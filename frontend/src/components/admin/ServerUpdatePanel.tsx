@@ -1,0 +1,121 @@
+'use client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiAdmin } from '@/lib/api';
+import { validUpdatePanelStatus, canConfirmUpdate, validUpdateOffer, installedUpdateCommit, type UpdatePanelStatus as Status } from '@/lib/server-update-panel-status';
+
+type Approval = { version?:string; fromVersion?:string; notes?:string; platform?:string; archiveSize?:number; commit:string; archiveSha256:string };
+type Changelog = { installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
+const short=(value?:string)=>value&&value!=='unknown'?value.slice(0,7):'—';
+export function ServerUpdatePanel() {
+  const [offer,setOffer]=useState<Changelog|null>(null);
+  const [status,setStatus]=useState<Status|null>(null);
+  const [history,setHistory]=useState<Status[]|null>([]);
+  const [version,setVersion]=useState('');
+  const [error,setError]=useState('');
+  const [statusError,setStatusError]=useState('');
+  const [fresh,setFresh]=useState(false);
+  const generation=useRef(0);
+  const lastVerifiedAt=useRef(0);
+  const [checking,setChecking]=useState(false);
+  const [pending,setPending]=useState(false);
+  const [confirmed,setConfirmed]=useState<Approval|null>(null);
+  const pollLock=useRef(false),actionLock=useRef(false),checkLock=useRef(false);
+  const poll=useCallback(async()=>{
+    if(pollLock.current||actionLock.current||checkLock.current)return;
+    pollLock.current=true;
+    const request=generation.current;
+    try {
+      const res=await apiAdmin<{status:Status;history?:Status[]|null;installedVersion?:string}>('/api/admin/system/changelog?action=status',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+      if(request!==generation.current)return;
+      if(!validUpdatePanelStatus(res.status))throw new Error('Invalid update status');
+      if(res.installedVersion)setVersion(res.installedVersion);
+      setHistory(Array.isArray(res.history)&&res.history.every(validUpdatePanelStatus)?res.history:null);
+      lastVerifiedAt.current=Date.now();
+      setStatus(res.status);setFresh(true);setStatusError('');
+      if(res.status.phase==='running'){setConfirmed(null);setOffer(null);}
+      if(res.status.phase==='done')setOffer(prev=>prev&&prev.approval?.commit===res.status.newCommit?{...prev,localCommit:res.status.newCommit!,hasUpdate:false,approval:null,commits:[]}:prev);
+    }catch{
+      if(request===generation.current){setFresh(false);setStatusError('تعذر قراءة الحالة الآن. قد يكون التحديث مستمرًا على الخادم.');}
+    }
+    finally{pollLock.current=false;}
+  },[]);
+  const check=useCallback(async()=>{
+    if(checkLock.current||actionLock.current)return;
+    checkLock.current=true;++generation.current;setFresh(false);setChecking(true);setConfirmed(null);setOffer(null);setError('');
+    try{const next=await apiAdmin<Changelog>('/api/admin/system/changelog',{cache:'no-store',signal:AbortSignal.timeout(55000)});if(!validUpdateOffer(next))throw new Error('Invalid update offer');setOffer(next);}
+    catch{setError('تعذر التحقق من الإصدار المعتمد.');}
+    finally{checkLock.current=false;setChecking(false);void poll();}
+  },[poll]);
+  useEffect(()=>{
+    void check();
+    const id=setInterval(()=>{
+      if(Date.now()-lastVerifiedAt.current>10000)setFresh(false);
+      void poll();
+    },3000);
+    const invalidate=()=>{
+      if(document.hidden){++generation.current;setFresh(false);setConfirmed(null);}
+      else void poll();
+    };
+    document.addEventListener('visibilitychange',invalidate);
+    return()=>{clearInterval(id);document.removeEventListener('visibilitychange',invalidate);};
+  },[check,poll]);
+  const installed=installedUpdateCommit(offer?.localCommit,status);
+  const completionConflict=!!offer && status?.phase==='done' && offer.localCommit!==status.newCommit;
+  const allowed=!status?.recoveryRequired&&canConfirmUpdate({fresh,phase:status?.phase,checking,pending,ready:offer?.ready,hasUpdate:offer?.hasUpdate,target:offer?.approval?.commit,installed:offer?.localCommit});
+  const start=async()=>{
+    if(!confirmed||!allowed||actionLock.current||!offer?.approval||offer.approval.commit!==confirmed.commit||offer.approval.archiveSha256!==confirmed.archiveSha256)return;
+    const age=Date.now()-lastVerifiedAt.current;
+    if(document.hidden || age<0 || age>10000) {
+      setConfirmed(null);setFresh(false);void poll();return;
+    }
+    actionLock.current=true;++generation.current;setFresh(false);setPending(true);setError('');
+    try{
+      const operationId=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      const res=await apiAdmin<{status:Status}>('/api/admin/system/changelog',{method:'POST',signal:AbortSignal.timeout(55000),headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'update',confirmed:true,operationId,targetCommit:confirmed.commit,archiveSha256:confirmed.archiveSha256})});
+      if(!validUpdatePanelStatus(res.status)||!['running','done'].includes(res.status.phase)||res.status.targetCommit!==confirmed.commit||res.status.operationId!==operationId)throw new Error('Invalid acceptance');
+      setStatus(res.status);
+      setOffer(null);
+    }catch{setOffer(null);setError('لم يؤكد الخادم قبول الطلب. تحقق من الحالة وأعد الفحص قبل المحاولة.');}
+    finally{setConfirmed(null);setPending(false);actionLock.current=false;void poll();}
+  };
+  const busy=pending||status?.phase==='running';
+  const button='rounded-xl border border-border px-3 py-2 text-sm font-semibold disabled:opacity-50';
+  return <section dir="rtl" className="ao-card space-y-4 p-4" aria-label="تحديث حضرموت راديوس">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-bold">تحديث حضرموت راديوس</h2>
+      <button type="button" className={button} disabled={checking||busy} onClick={check}>{checking?'جارٍ التحقق…':'التحقق من التحديثات'}</button></div>
+    <p className="text-sm text-muted-foreground">التحديث يدوي من هذه اللوحة بعد فحص جاهزية الخادم. تُعرض الإصدارات المعتمدة من مستودع حضرموت فقط. لا يكفي نجاح البناء.</p>
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm"><div className="rounded-xl border border-border p-3">الحالي <bdi dir="ltr">{version||offer?.installedVersion} · {short(installed)}</bdi></div><div className="rounded-xl border border-border p-3">المعتمد <bdi dir="ltr">{offer?.approval?.version} · {short(offer?.remoteCommit)}</bdi></div><div className="rounded-xl border border-border p-3">أحدث تعديل في main <bdi dir="ltr">{short(offer?.mainCommit)}</bdi></div></div>
+    {completionConflict&&<p role="alert" className="text-sm text-muted-foreground">آخر تحديث مسجل يختلف عن النسخة المثبتة التي جرى التحقق منها. لا يُعد السجل السابق إثباتًا للنسخة الحالية.</p>}
+    {offer&&<p className="text-sm font-medium">{!offer.ready?'مشرف التحديث غير جاهز':offer.hasUpdate?'يوجد إصدار معتمد للتحديث اليدوي':'لا يوجد تحديث معتمد متاح الآن'}</p>}{offer?.reason&&<p className="text-sm text-muted-foreground">{offer.reason}</p>}
+    {offer?.approval?.version&&<div className="space-y-2 rounded-xl border border-border p-3 text-sm">
+      <h3 className="font-semibold">إصدار موقّع متوافق مع <bdi dir="ltr">{offer.approval.fromVersion}</bdi></h3>
+      <p className="whitespace-pre-line break-words">{offer.approval.notes}</p>
+      <p><bdi dir="ltr">{offer.approval.platform} · {((offer.approval.archiveSize||0)/1048576).toFixed(1)} MiB</bdi> · لا يتطلب تغيير مخطط البيانات</p>
+    </div>}
+    {offer?.approval&&<details><summary className="cursor-pointer text-sm font-semibold">بصمات الإصدار المعتمد</summary><dl className="mt-2 text-xs space-y-2"><dt>الالتزام الكامل</dt><dd dir="ltr" className="font-mono break-all select-all">{offer.approval.commit}</dd><dt>بصمة الحزمة SHA-256</dt><dd dir="ltr" className="font-mono break-all select-all">{offer.approval.archiveSha256}</dd></dl></details>}
+    {offer?.hasUpdate&&<details open><summary className="cursor-pointer text-sm font-semibold">ملخص التغييرات</summary><ul className="mt-2 max-h-56 space-y-2 overflow-auto text-sm">{offer.commits.map(c=><li key={c.hash}><bdi dir="ltr" className="font-mono text-xs">{c.hash}</bdi> — {c.subject}</li>)}</ul></details>}
+    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    {statusError&&<p role="alert" className="text-sm text-destructive">{statusError} <button type="button" className="underline font-semibold" onClick={poll}>إعادة فحص الحالة</button></p>}
+    {status&&status.phase!=='idle'&&<div role="status" aria-live="polite" className="rounded-xl border border-border p-3 text-sm space-y-1">
+      <p className="font-bold">{status.phase==='done'?(completionConflict?'سجل تحديث سابق':'اكتمل التحديث وفحص الصحة'):status.phase==='error'?'لم يكتمل التحديث':'التحديث جارٍ على الخادم'}</p>
+      <p>{status.stepLabel||status.step}</p>
+      {status.operationId&&<p className="break-all">معرّف العملية <bdi dir="ltr">{status.operationId}</bdi></p>}
+      {status.recoveryRequired&&<p role="alert">أُوقف التحديث. احتفظ بسجل الاستعادة وراجع مسؤول الخادم قبل أي محاولة أخرى.</p>}
+      {status.phase==='running'&&<ol className="grid grid-cols-2 gap-1 text-xs" aria-label="مراحل التحديث">{[['preflight','فحص التوافق'],['verify','التحقق من الحزمة'],['download','التنزيل'],['stage','تجهيز الإصدار'],['migration','مطابقة الهجرات'],['backup','النسخ والاستعادة'],['switch','تبديل النسخة'],['health','فحص الصحة'],['rollback','استعادة النسخة السابقة']].map(([step,label])=><li key={step} aria-current={status.step===step?'step':undefined} className={status.step===step?'font-bold text-primary':'text-muted-foreground'}>{status.step===step?'● ':''}{label}</li>)}</ol>}<p>الإصدار المستهدف: <bdi dir="ltr">{short(status.targetCommit)}</bdi></p>
+      {!fresh&&<p className="text-muted-foreground">آخر حالة مؤكدة؛ لم يُتحقق من الحالة الحالية بعد.</p>}
+      {status.error&&<p className="text-destructive">{status.error}</p>}
+      {status.phase==='running'&&<p>يمكنك إغلاق الصفحة والعودة إليها لمتابعة الحالة.</p>}
+      {fresh&&status.phase==='done'&&!completionConflict&&<button type="button" onClick={()=>window.location.reload()} className={button}>إعادة تحميل الصفحة</button>}
+    </div>}
+    {history===null&&<p className="text-sm text-muted-foreground">تعذرت قراءة سجل العمليات السابقة.</p>}
+    {history&&history.length>0&&<details><summary className="cursor-pointer text-sm">سجل التحديثات الأخيرة</summary>
+      <ol className="space-y-2 p-2 text-sm">{history.map(h=><li className="break-words" key={h.operationId}>
+        <bdi dir="ltr">{short(h.targetCommit)}</bdi> · {h.phase==='done'?'نجح':h.recovered?'استعيد الإصدار السابق':h.recoveryRequired?'يتطلب استعادة':'لم يكتمل'}
+        {h.finishedAt&&<span> · {new Date(h.finishedAt*1000).toLocaleString('ar-YE-u-nu-latn',{timeZone:'Asia/Aden'})} بتوقيت عدن</span>}
+        <div className="break-all font-mono text-xs">{h.operationId}</div>
+      </li>)}</ol></details>}
+    {confirmed&&<div className="rounded-xl border border-border p-3 space-y-2 text-sm"><p>تأكيد الإصدار <bdi dir="ltr">{short(confirmed.commit)}</bdi> فقط. سيجري فحص الحزمة والنسخ والاستعادة قبل التبديل؛ قد تتوقف الخدمات مؤقتًا.</p><div className="flex gap-2"><button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={start}>نعم، حدّث الآن</button><button type="button" className={button} disabled={busy} onClick={()=>setConfirmed(null)}>إلغاء</button></div></div>}
+    {!confirmed&&<button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={()=>setConfirmed(offer?.approval||null)}>تحديث الآن</button>}
+    {offer&&!offer.ready&&<p className="text-xs text-muted-foreground">يتطلب تشغيل التحديث من اللوحة تجهيز مشرف التحديث مرة واحدة. <a className="underline" href="https://github.com/salehbinamrat/Hadramout-Radius2/blob/main/docs/SAFE-UPDATE-HOST-READINESS.md" target="_blank" rel="noreferrer">دليل فحص جاهزية الخادم</a>؛ لا تستخدم أمر التحديث القديم.</p>}
+  </section>;
+}

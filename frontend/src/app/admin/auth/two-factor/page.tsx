@@ -1,0 +1,170 @@
+'use client';
+
+import { useState, useEffect, Suspense } from 'react';
+import { signIn } from 'next-auth/react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Shield, Smartphone, Loader2, KeyRound, ArrowLeft } from 'lucide-react';
+import { apiAdmin } from '@/lib/api';
+
+export const dynamic = 'force-dynamic';
+
+function TwoFactorForm() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const [code, setCode] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [companyName, setCompanyName] = useState('حضرموت رايدوس');
+  const tfaToken = searchParams.get('t') || '';
+
+  useEffect(() => {
+    // Redirect to login if no token
+    if (!tfaToken) {
+      router.replace('/admin/login');
+      return;
+    }
+    (async () => {
+      try {
+        const d = await apiAdmin<{ success: boolean; company?: { name?: string } }>('/api/public/company');
+        if (d.success && d.company?.name) setCompanyName(d.company.name);
+      } catch {
+        // ignore
+      }
+    })();
+  }, [tfaToken, router]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!code.trim() || code.replace(/\s/g, '').length < 6) {
+      setError('أدخل الرمز المكون من 6 أرقام من تطبيق المصادقة.');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const result = await signIn('credentials', {
+        tfaToken,
+        tfaCode: code.replace(/\s/g, ''),
+        redirect: false,
+      });
+
+      if (result?.error) {
+        setError(result.error === 'CredentialsSignin' ? 'رمز المصادقة غير صحيح. حاول مجددًا.' : result.error);
+        setCode('');
+      } else if (result?.ok) {
+        router.push('/admin');
+        router.refresh();
+      }
+    } catch (err: unknown) {
+      setError((err instanceof Error ? err.message : String(err)) || 'فشل التحقق');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Auto-format code as user types (add space after 3 digits)
+  const handleCodeChange = (val: string) => {
+    const digits = val.replace(/\D/g, '').slice(0, 6);
+    const formatted = digits.length > 3 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : digits;
+    setCode(formatted);
+  };
+
+  return (
+    <div className="min-h-dvh bg-gradient-to-br from-slate-900 via-muted to-slate-900 relative overflow-hidden flex items-center justify-center p-4">
+      <div className="w-full max-w-sm relative z-10">
+        {/* Header */}
+        <div className="text-center mb-8">
+          <div className="inline-flex items-center justify-center w-20 h-20 bg-primary rounded-2xl mb-5 border border-border">
+            <Smartphone className="w-10 h-10 text-foreground" />
+          </div>
+          <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground tracking-tight">
+            {companyName}
+          </h1>
+          <p className="text-sm text-primary dark:text-brand-500 mt-2 font-mono">
+            المصادقة الثنائية
+          </p>
+        </div>
+
+        {/* 2FA Form */}
+        <div className="bg-card dark:bg-slate-900/60 rounded-2xl border border-border dark:border-border shadow-lg dark: p-8">
+          {/* Info box */}
+          <div className="mb-6 p-4 bg-primary/10 dark:bg-brand-500/10 border border-primary/30 dark:border-brand-500/30 rounded-xl">
+            <div className="flex items-start gap-3">
+              <Shield className="w-5 h-5 text-primary dark:text-brand-500 mt-0.5 shrink-0" />
+              <p className="text-sm text-muted-foreground dark:text-muted-foreground/90 leading-relaxed">
+                افتح تطبيق المصادقة (Google Authenticator أو Authy أو غيرهما) وأدخل رمز الحساب المكون من 6 أرقام.
+              </p>
+            </div>
+          </div>
+
+          {error && (
+            <div className="mb-5 p-4 bg-red-500/10 border border-red-500/40 rounded-xl">
+              <p className="text-sm text-red-600 dark:text-red-400 text-center font-medium">{error}</p>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-5">
+            <div>
+              <label className="block text-xs font-semibold text-primary dark:text-brand-500 mb-2">
+                رمز المصادقة
+              </label>
+              <div className="relative">
+                <div className="absolute left-4 top-1/2 -translate-y-1/2 text-primary dark:text-primary">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  value={code}
+                  onChange={e => handleCodeChange(e.target.value)}
+                  placeholder="000 000"
+                  className="w-full bg-background dark:bg-slate-900/80 border border-border dark:border-border rounded-xl px-4 py-3.5 pl-12 text-foreground dark:text-white placeholder-muted-foreground dark:placeholder-slate-500 focus:border-primary dark:focus:border-brand-500 focus:outline-none dark:focus: transition text-2xl font-mono tracking-[0.5em] text-center"
+                />
+              </div>
+              <p className="text-xs text-muted-foreground mt-2 text-center">الرمز صالح لمدة 30 ثانية</p>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full ao-gradient-primary text-white hover:brightness-110 font-bold py-3.5 rounded-xl transition duration-300 shadow-md dark:text-white dark: dark:hover: disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            >
+              {loading ? (
+                <><Loader2 className="w-5 h-5 animate-spin" /> جارٍ التحقق...</>
+              ) : (
+                <><Shield className="w-5 h-5" /> التحقق وتسجيل الدخول</>
+              )}
+            </button>
+          </form>
+
+          <div className="mt-5 text-center">
+            <button
+              onClick={() => router.push('/admin/login')}
+              className="text-sm text-muted-foreground hover:text-primary dark:hover:text-brand-500 transition-colors flex items-center gap-1 mx-auto"
+            >
+              <ArrowLeft className="w-4 h-4" /> العودة إلى تسجيل الدخول
+            </button>
+          </div>
+        </div>
+
+        <p className="text-center text-xs text-muted-foreground dark:text-slate-600 mt-6">
+          تنتهي هذه الجلسة خلال 10 دقائق.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export default function TwoFactorPage() {
+  return (
+    <Suspense fallback={
+      <div className="min-h-dvh bg-muted flex items-center justify-center">
+        <Loader2 className="w-10 h-10 animate-spin text-brand-500" />
+      </div>
+    }>
+      <TwoFactorForm />
+    </Suspense>
+  );
+}

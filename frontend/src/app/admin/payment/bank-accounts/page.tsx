@@ -1,0 +1,229 @@
+'use client';
+
+import { useState, useEffect } from 'react';
+import { useTranslation } from '@/hooks/useTranslation';
+import { Building2, Save, Loader2, Plus, Trash2, Landmark } from 'lucide-react';
+import { useToast } from '@/components/cyberpunk/CyberToast';
+import { apiAdmin } from '@/lib/api';
+import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+
+interface BankAccount {
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+}
+
+export default function BankAccountsPage() {
+  const { t } = useTranslation();
+  const { addToast } = useToast();
+  const queryClient = useQueryClient();
+  const [saving, setSaving] = useState(false);
+
+  // ─── React Query: Company data (for bank accounts) ───────────────────────────
+  const { data: companyData, isLoading: loading } = useApiQuery<{ bankAccounts?: BankAccount[] }>('/api/company', { staleTime: 30000 });
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
+
+  // Initialize local editable state from server data on first load
+  useEffect(() => {
+    if (companyData?.bankAccounts && bankAccounts.length === 0) {
+      setBankAccounts(companyData.bankAccounts);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyData]);
+
+  const YEMEN_BANK_PRESETS = [
+    'بنك الكريمي الإسلامي',
+    'محفظة جوالي',
+    'ون كاش (OneCash)',
+    'فلوسك (Floosak)',
+    'كاش (Cash)',
+    'بنك التضامن',
+    'بنك اليمن والكويت',
+    'بنك سبأ الإسلامي',
+  ];
+
+  const addAccount = (presetBankName = '') => {
+    setBankAccounts(prev => (prev.length >= 10 ? prev : [...prev, { bankName: presetBankName, accountNumber: '', accountName: '' }]));
+  };
+
+  const removeAccount = (index: number) => {
+    setBankAccounts(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const updateAccount = (index: number, field: keyof BankAccount, value: string) => {
+    setBankAccounts(prev => {
+      const next = [...prev];
+      next[index] = { ...next[index], [field]: value };
+      return next;
+    });
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      // First fetch current company data so we don't overwrite other fields
+      const current = await apiAdmin<Record<string, unknown>>('/api/company');
+
+      await apiAdmin('/api/company', {
+        method: 'POST',
+        body: JSON.stringify({ ...current, bankAccounts }),
+      });
+      addToast({ type: 'success', title: t('common.success'), description: t('settings.bankAccountsSaved') || 'تم حفظ الحسابات البنكية بنجاح', duration: 2500 });
+      queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/company') });
+    } catch {
+      addToast({ type: 'error', title: t('common.error'), description: t('settings.saveSettingsFailed') });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <Loader2 className="w-12 h-12 animate-spin text-brand-500 dark:text-brand-500 dark:drop- relative z-10" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-background relative">
+      <div className="relative z-10 space-y-6">
+        <div className="space-y-3">
+          {/* Header */}
+          <div>
+            <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground flex items-center gap-3 tracking-tight">
+              <span aria-hidden className="ao-gradient-primary hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm sm:inline-flex"><Building2 className="h-5 w-5" /></span>
+              <span>{t('settings.bankAccountsTitle') || 'الحسابات البنكية'}</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-muted-foreground mt-1">
+              {t('settings.bankAccountsHelp') || 'الحسابات التي تظهر في صفحة الدفع اليدوي للمشتركين'}
+            </p>
+          </div>
+
+          {/* Form */}
+          <form onSubmit={handleSubmit} className="ao-card p-3">
+            <div className="space-y-4">
+              {bankAccounts.length === 0 && (
+                <div className="text-center py-8 text-muted-foreground">
+                  <Landmark className="w-8 h-8 mx-auto mb-2 opacity-40" />
+                  <p className="text-sm">لا توجد حسابات بنكية. اضغط على الزر أدناه للإضافة.</p>
+                </div>
+              )}
+
+              {bankAccounts.map((account, index) => (
+                <div key={index} className="p-3 bg-muted rounded-lg border border-border">
+                  <div className="flex items-center justify-between mb-2 min-w-0">
+                    <h4 className="text-xs font-medium text-foreground">
+                      {t('settings.accountNumber') || 'الحساب'} {index + 1}
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => removeAccount(index)}
+                      className="p-1 hover:bg-destructive/10 hover:text-destructive rounded transition-colors"
+                      title="حذف الحساب"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <div>
+                      <label className="text-[11px] text-muted-foreground mb-1 block">
+                        {t('settings.bankName') || 'اسم البنك'}
+                      </label>
+                      <input
+                        type="text"
+                        value={account.bankName}
+                        onChange={(e) => updateAccount(index, 'bankName', e.target.value)}
+                        className="w-full px-2 py-1.5 text-xs border border-border rounded bg-card focus:ring-1 focus:ring-ring focus:border-primary"
+                        placeholder={t('settings.bankNamePlaceholder') || 'مثال: الكريمي، العمقي، التضامن'}
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-muted-foreground mb-1 block">
+                        {t('settings.accountNo') || 'رقم الحساب'}
+                      </label>
+                      <input
+                        type="text"
+                        value={account.accountNumber}
+                        onChange={(e) => updateAccount(index, 'accountNumber', e.target.value)}
+                        className="w-full px-2 py-1.5 text-xs border border-border rounded bg-card focus:ring-1 focus:ring-ring focus:border-primary"
+                        placeholder="رقم الحساب"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-muted-foreground mb-1 block">
+                        {t('settings.ownerName') || 'اسم صاحب الحساب'}
+                      </label>
+                      <input
+                        type="text"
+                        value={account.accountName}
+                        onChange={(e) => updateAccount(index, 'accountName', e.target.value)}
+                        className="w-full px-2 py-1.5 text-xs border border-border rounded bg-card focus:ring-1 focus:ring-ring focus:border-primary"
+                        placeholder={t('settings.ownerNamePlaceholder') || 'الاسم المطابق للحساب'}
+                        required
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+
+              {/* Quick-add Yemen banks & e-wallets */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-muted-foreground">إضافة سريعة (بنوك ومحافظ يمنية):</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {YEMEN_BANK_PRESETS.map((bank) => (
+                    <button
+                      key={bank}
+                      type="button"
+                      onClick={() => addAccount(bank)}
+                      disabled={bankAccounts.length >= 10}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-lg border border-border bg-muted/40 text-foreground hover:bg-primary/10 hover:border-primary/40 hover:text-primary transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Plus className="w-3 h-3" />
+                      {bank}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Add account button */}
+              <button
+                type="button"
+                onClick={() => addAccount()}
+                disabled={bankAccounts.length >= 10}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-dashed border-border rounded-lg hover:bg-accent transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                إضافة حساب مخصص
+              </button>
+
+              {/* Save button */}
+              <div className="pt-2">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="flex items-center justify-center gap-1.5 px-4 py-1.5 ao-gradient-primary hover:brightness-110 text-white text-xs font-medium rounded-xl transition-colors disabled:opacity-50"
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      {t('settings.saving') || 'جاري الحفظ...'}
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-3 h-3" />
+                      {t('settings.saveSettings') || 'حفظ'}
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}

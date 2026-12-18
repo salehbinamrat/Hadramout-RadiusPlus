@@ -1,0 +1,695 @@
+{
+  "code": "8123489103c9b37b6fffa1be7a331ead85ceefbe",
+  "clock": "ms",
+  "memory": "peak KiB of Node process",
+  "trials": {
+    "قبل تعديل اتساق القراءة": [
+      {
+        "count": 1000,
+        "total": 500000,
+        "mode": "rows",
+        "samplesMs": [
+          22.2,
+          14.31,
+          22.46
+        ],
+        "initialRss": 105799680,
+        "peakKiB": 108184,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "range",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": "idx_voucher_sale_router",
+            "key_len": "775",
+            "ref": null,
+            "rows": "1000",
+            "Extra": "Using index condition"
+          }
+        ]
+      },
+      {
+        "count": 1000,
+        "total": 500000,
+        "mode": "aggregate",
+        "samplesMs": [
+          21.18,
+          13.05,
+          13.8
+        ],
+        "initialRss": 84041728,
+        "peakKiB": 83864,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "range",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": "idx_voucher_sale_router",
+            "key_len": "775",
+            "ref": null,
+            "rows": "1000",
+            "Extra": "Using index condition"
+          }
+        ]
+      },
+      {
+        "count": 10000,
+        "total": 5000000,
+        "mode": "rows",
+        "samplesMs": [
+          147.14,
+          84.81,
+          132.3
+        ],
+        "initialRss": 83439616,
+        "peakKiB": 98800,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "106572",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 10000,
+        "total": 5000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          77.15,
+          75.67,
+          68.97
+        ],
+        "initialRss": 84488192,
+        "peakKiB": 84300,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "106572",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 50000,
+        "total": 25000000,
+        "mode": "rows",
+        "samplesMs": [
+          493.1,
+          464.34,
+          678.98
+        ],
+        "initialRss": 85401600,
+        "peakKiB": 185632,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "106572",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 50000,
+        "total": 25000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          86.31,
+          61.9,
+          75.62
+        ],
+        "initialRss": 86183936,
+        "peakKiB": 86084,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "106572",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 100000,
+        "total": 50000000,
+        "mode": "rows",
+        "samplesMs": [
+          1020.96,
+          786.16,
+          863.28
+        ],
+        "initialRss": 85397504,
+        "peakKiB": 266460,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "106572",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 100000,
+        "total": 50000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          100.81,
+          99.74,
+          95.05
+        ],
+        "initialRss": 83890176,
+        "peakKiB": 83852,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "106572",
+            "Extra": "Using where"
+          }
+        ]
+      }
+    ],
+    "بعد التعديل مع أعمال متزامنة": [
+      {
+        "count": 1000,
+        "total": 500000,
+        "mode": "rows",
+        "samplesMs": [
+          20.44,
+          11.55,
+          26.07
+        ],
+        "initialRss": 84180992,
+        "peakKiB": 88224,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "range",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": "idx_voucher_sale_router",
+            "key_len": "775",
+            "ref": null,
+            "rows": "1000",
+            "Extra": "Using index condition"
+          }
+        ]
+      },
+      {
+        "count": 1000,
+        "total": 500000,
+        "mode": "aggregate",
+        "samplesMs": [
+          27.54,
+          12.85,
+          12.95
+        ],
+        "initialRss": 84717568,
+        "peakKiB": 84012,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "range",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": "idx_voucher_sale_router",
+            "key_len": "775",
+            "ref": null,
+            "rows": "1000",
+            "Extra": "Using index condition"
+          }
+        ]
+      },
+      {
+        "count": 10000,
+        "total": 5000000,
+        "mode": "rows",
+        "samplesMs": [
+          233.04,
+          236.84,
+          171
+        ],
+        "initialRss": 85192704,
+        "peakKiB": 99336,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 10000,
+        "total": 5000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          233.5,
+          214.87,
+          225.5
+        ],
+        "initialRss": 83451904,
+        "peakKiB": 83164,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 50000,
+        "total": 25000000,
+        "mode": "rows",
+        "samplesMs": [
+          884.94,
+          627.65,
+          487.14
+        ],
+        "initialRss": 86171648,
+        "peakKiB": 184972,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 50000,
+        "total": 25000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          348.01,
+          78.38,
+          77.08
+        ],
+        "initialRss": 82817024,
+        "peakKiB": 82412,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 100000,
+        "total": 50000000,
+        "mode": "rows",
+        "samplesMs": [
+          1502.84,
+          1537.98,
+          840.79
+        ],
+        "initialRss": 85798912,
+        "peakKiB": 298536,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 100000,
+        "total": 50000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          381.84,
+          363.48,
+          333.75
+        ],
+        "initialRss": 83591168,
+        "peakKiB": 83044,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      }
+    ],
+    "إعادة القياس دون أوامر بناء متزامنة": [
+      {
+        "count": 1000,
+        "total": 500000,
+        "mode": "rows",
+        "samplesMs": [
+          29.15,
+          17.1,
+          28.04
+        ],
+        "initialRss": 82628608,
+        "peakKiB": 85940,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "range",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": "idx_voucher_sale_router",
+            "key_len": "775",
+            "ref": null,
+            "rows": "1000",
+            "Extra": "Using index condition"
+          }
+        ]
+      },
+      {
+        "count": 1000,
+        "total": 500000,
+        "mode": "aggregate",
+        "samplesMs": [
+          15.56,
+          9.84,
+          8.05
+        ],
+        "initialRss": 82841600,
+        "peakKiB": 82436,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "range",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": "idx_voucher_sale_router",
+            "key_len": "775",
+            "ref": null,
+            "rows": "1000",
+            "Extra": "Using index condition"
+          }
+        ]
+      },
+      {
+        "count": 10000,
+        "total": 5000000,
+        "mode": "rows",
+        "samplesMs": [
+          82.65,
+          90.84,
+          90.24
+        ],
+        "initialRss": 83345408,
+        "peakKiB": 98940,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 10000,
+        "total": 5000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          70.76,
+          215.65,
+          68.96
+        ],
+        "initialRss": 84221952,
+        "peakKiB": 83912,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 50000,
+        "total": 25000000,
+        "mode": "rows",
+        "samplesMs": [
+          324.02,
+          290.02,
+          400.31
+        ],
+        "initialRss": 84979712,
+        "peakKiB": 175872,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 50000,
+        "total": 25000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          78.59,
+          69.86,
+          70
+        ],
+        "initialRss": 85737472,
+        "peakKiB": 85396,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 100000,
+        "total": 50000000,
+        "mode": "rows",
+        "samplesMs": [
+          663.31,
+          1107.67,
+          795.92
+        ],
+        "initialRss": 83116032,
+        "peakKiB": 287572,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      },
+      {
+        "count": 100000,
+        "total": 50000000,
+        "mode": "aggregate",
+        "samplesMs": [
+          134.23,
+          80.51,
+          77.97
+        ],
+        "initialRss": 82874368,
+        "peakKiB": 82912,
+        "plan": [
+          {
+            "id": "1",
+            "select_type": "SIMPLE",
+            "table": "hotspot_vouchers",
+            "type": "ALL",
+            "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+            "key": null,
+            "key_len": null,
+            "ref": null,
+            "rows": "113226",
+            "Extra": "Using where"
+          }
+        ]
+      }
+    ]
+  },
+  "queryPlans": [
+    [
+      {
+        "id": 1,
+        "select_type": "SIMPLE",
+        "table": "radacct",
+        "type": "ref",
+        "possible_keys": "radacct_acctstoptime_idx,radacct_username_idx,radacct_username_acctstoptime_idx,radacct_acctstoptime_acctupdatetime_idx,idx_radacct_user_stop_start,idx_radacct_stoptime_id",
+        "key": "radacct_username_acctstoptime_idx",
+        "key_len": "266",
+        "ref": "const,const",
+        "rows": "1",
+        "Extra": "Using index condition"
+      }
+    ],
+    [
+      {
+        "id": 1,
+        "select_type": "SIMPLE",
+        "table": "radacct",
+        "type": "range",
+        "possible_keys": "radacct_acctstoptime_idx,radacct_acctstoptime_acctupdatetime_idx,idx_radacct_stoptime_id",
+        "key": "idx_radacct_stoptime_id",
+        "key_len": "8",
+        "ref": null,
+        "rows": "1030",
+        "Extra": "Using where; Using index"
+      }
+    ],
+    [
+      {
+        "id": 1,
+        "select_type": "SIMPLE",
+        "table": "hotspot_vouchers",
+        "type": "range",
+        "possible_keys": "hotspot_vouchers_status_idx,hotspot_vouchers_status_expiresAt_idx",
+        "key": "hotspot_vouchers_status_expiresAt_idx",
+        "key_len": "9",
+        "ref": null,
+        "rows": "187",
+        "Extra": "Using where; Using index"
+      }
+    ],
+    [
+      {
+        "id": 1,
+        "select_type": "SIMPLE",
+        "table": "hotspot_vouchers",
+        "type": "range",
+        "possible_keys": "hotspot_vouchers_routerId_idx,idx_voucher_sale_router",
+        "key": "idx_voucher_sale_router",
+        "key_len": "775",
+        "ref": null,
+        "rows": "1440",
+        "Extra": "Using index condition"
+      }
+    ]
+  ]
+}

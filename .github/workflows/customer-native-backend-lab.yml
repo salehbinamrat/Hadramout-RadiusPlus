@@ -1,0 +1,74 @@
+name: Customer native backend lab
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'mobile/customer_app/**'
+      - 'mobile/shared_ui/**'
+      - 'backend/src/app/api/customer/auth/**'
+      - 'backend/src/server/auth/mobile-otp.ts'
+      - 'backend/src/lib/mobile-auth.ts'
+      - 'backend/tests/customer-app-lab-seed.mjs'
+      - 'backend/tests/cron-secret.test.ts'
+      - 'backend/src/app/api/cron/**'
+      - '.github/workflows/customer-native-backend-lab.yml'
+permissions:
+  contents: read
+jobs:
+  customer-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: fixture-root
+          MARIADB_DATABASE: hadramout_customer_lab
+          MARIADB_USER: fixture
+          MARIADB_PASSWORD: fixture
+        ports:
+          - 3306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=12
+    env:
+      DATABASE_URL: mysql://fixture:fixture@127.0.0.1:3306/hadramout_customer_lab
+      NEXTAUTH_SECRET: ci-customer-lab-only-not-production
+      CRON_SECRET: ci-customer-lab-only-not-production
+      NEXTAUTH_URL: http://127.0.0.1:3001
+      NEXT_TELEMETRY_DISABLED: '1'
+      HADRAMOUT_CUSTOMER_LAB: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+      - run: pnpm --filter @salfanet/backend... install --frozen-lockfile
+      - run: pnpm --filter @salfanet/backend exec prisma generate
+      - run: pnpm --filter @salfanet/backend exec prisma db push --skip-generate
+      - run: node backend/tests/customer-app-lab-seed.mjs
+      - run: NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT="$GITHUB_SHA" pnpm --filter @salfanet/backend build
+      - name: Start real backend and run native Dart transport/providers
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          PORT=3001 HOSTNAME=127.0.0.1 node backend/.next/standalone/backend/server.js >"$RUNNER_TEMP/customer-backend.log" 2>&1 &
+          pid=$!
+          trap 'rc=$?; if [ "$rc" != 0 ]; then echo "Customer lab failed; check the readiness or Dart assertion above"; fi; kill "$pid" 2>/dev/null || true; exit "$rc"' EXIT
+          ready=0
+          for i in $(seq 1 60); do
+            kill -0 "$pid"
+            if curl --noproxy '*' -fsS --max-time 3 --max-filesize 16384 --write-out '\n%{http_code}' http://127.0.0.1:3001/api/health | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{try{const i=s.lastIndexOf("\n");const v=JSON.parse(s.slice(0,i));if(s.slice(i+1)!=="200"||v.status!=="ok"||v.dbReady!==true||v.commit!==process.env.GITHUB_SHA)process.exit(1)}catch{process.exit(1)}})'; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          echo "PASS: real backend /api/health confirms database and exact candidate commit"
+          # Real HTTP auth checks must run only after exact candidate readiness.
+          CRON_API_URL=http://127.0.0.1:3001 pnpm --filter @salfanet/backend exec tsx --test tests/cron-secret.test.ts
+          cd mobile/customer_app
+          flutter pub get
+          flutter test test/customer_backend_lab_test.dart

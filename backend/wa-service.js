@@ -1,0 +1,367 @@
+/**
+ * Salfanet Radius — Baileys Native WhatsApp Service
+ * Runs as a standalone Express server (PM2 process: salfanet-wa)
+ * Listens on 127.0.0.1:${WA_SERVICE_PORT} (default 4000)
+ *
+ * Endpoints:
+ *   GET  /status   - connection status
+ *   GET  /qr       - QR code as data URI (for scanning)
+ *   POST /send     - send WhatsApp message { phone, message }
+ *   POST /restart  - logout and reconnect (new QR)
+ */
+
+const express = require('express');
+const {
+  makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  Browsers,
+  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
+} = require('@whiskeysockets/baileys');
+const pino = require('pino');
+const fs = require('fs');
+const path = require('path');
+const QRCode = require('qrcode');
+
+// libsignal (inside Baileys) prints whole session records with console.info,
+// including private and root keys, whenever a session is closed or replaced.
+// The pino logger below does not cover console, so those lines ended up in
+// the PM2 log. Drop them before they are written.
+const SESSION_DUMP_PREFIXES = [
+  'Closing open session',
+  'Closing session',
+  'Opening session',
+  'Removing old closed session',
+  'Migrating session',
+  'Session already closed',
+  'Session already open',
+];
+function isSessionDump(args) {
+  const first = args[0];
+  if (typeof first === 'string' && SESSION_DUMP_PREFIXES.some((p) => first.startsWith(p))) return true;
+  return args.some((a) => a && typeof a === 'object' && a.constructor && a.constructor.name === 'SessionEntry');
+}
+for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+  const original = console[level].bind(console);
+  console[level] = (...args) => {
+    if (isSessionDump(args)) return;
+    original(...args);
+  };
+}
+
+const app = express();
+app.use(express.json());
+
+const PORT = process.env.WA_SERVICE_PORT || 4000;
+const AUTH_DIR = process.env.WA_AUTH_DIR || path.join(__dirname, '.baileys_auth');
+
+let sock = null;
+let qrCodeImage = null;
+let connectionStatus = 'initializing';
+let myNumber = null;
+let isConnecting = false; // Guard against duplicate connections
+let reconnectTimer = null;
+let connectStartedAt = 0;
+let lastError = null; // alasan koneksi terakhir gagal, ditampilkan di panel
+const CONNECT_STALL_MS = 30000;
+
+// Silent logger — no noise in PM2 logs except our console.log calls
+const logger = pino({ level: 'silent' });
+
+const withTimeout = (promise, ms) =>
+  Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]).catch(() => null);
+
+/**
+ * Versi WhatsApp Web yang dipakai Baileys harus yang terbaru; versi bawaan paket yang usang
+ * ditolak server dengan "Connection Failure" dan QR tidak pernah dibuat. Sumber utama adalah
+ * web.whatsapp.com (tidak bergantung pada format berkas GitHub), cadangannya GitHub Baileys.
+ * Hasil dengan isLatest false berarti pengambilan gagal dan versi bawaan yang dikembalikan.
+ */
+// Batas bawah versi yang diterima server WhatsApp. Versi bawaan paket Baileys lama (2.3000.1043857760)
+// sudah ditolak dengan 405 "Connection Failure"; angka ini dari paket Baileys 7.0.2.
+const MIN_WA_VERSION = [2, 3000, 1056491763];
+const isOlder = (a, b) => {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i];
+  }
+  return false;
+};
+
+async function resolveWaVersion() {
+  const sources = [];
+  if (typeof fetchLatestWaWebVersion === 'function') sources.push(['web.whatsapp.com', fetchLatestWaWebVersion]);
+  sources.push(['github', fetchLatestBaileysVersion]);
+  for (const [source, fetcher] of sources) {
+    const result = await withTimeout(fetcher(), 8000);
+    if (result && result.isLatest === true && Array.isArray(result.version)) {
+      return isOlder(result.version, MIN_WA_VERSION)
+        ? { version: MIN_WA_VERSION, source: `${source} أقدم من الحد الأدنى، سيُستخدم الحد الأدنى` }
+        : { version: result.version, source };
+    }
+    console.log(`[WA Service] تعذّر جلب الإصدار من ${source}: ${result && result.error ? (result.error.message || result.error) : 'timeout'}`);
+  }
+  // Pengambilan gagal: lebih baik batas bawah yang baru daripada versi bawaan paket yang mungkin usang.
+  return { version: MIN_WA_VERSION, source: 'الحد الأدنى الافتراضي للخدمة' };
+}
+
+async function connectToWhatsApp() {
+  // Prevent duplicate connections — only one Baileys instance at a time
+  if (isConnecting) {
+    console.log('[WA Service] connectToWhatsApp already in progress — skipping');
+    return;
+  }
+  isConnecting = true;
+
+  // Clear any pending reconnect timer
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
+  // Close existing socket if any
+  if (sock) {
+    try { await sock.end(undefined); } catch { }
+    sock = null;
+  }
+
+  connectionStatus = 'initializing';
+  qrCodeImage = null;
+  myNumber = null;
+  connectStartedAt = Date.now();
+
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    console.log(`[WA Service] Connecting (saved session: ${state.creds && state.creds.registered ? 'yes' : 'no'})`);
+    const resolved = await resolveWaVersion();
+    const version = resolved ? resolved.version : undefined;
+    console.log(`[WA Service] WhatsApp Web version: ${version ? version.join('.') : 'default Baileys (تعذّر تحميل أحدث إصدار)'}${resolved ? ` (sumber: ${resolved.source})` : ''}`);
+
+    sock = makeWASocket({
+      ...(version ? { version } : {}),
+      auth: state,
+      printQRInTerminal: false,
+      logger,
+      browser: Browsers.ubuntu('Chrome'),
+      syncFullHistory: false,
+      markOnlineOnConnect: false,
+      generateHighQualityLinkPreview: false,
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 30000,
+    });
+
+    const thisSock = sock;
+    sock.ev.on('connection.update', async (update) => {
+      if (sock !== thisSock) return; // event dari socket lama, abaikan
+      const { connection, lastDisconnect, qr } = update;
+      console.log(`[WA Service] update: connection=${connection || '-'} qr=${qr ? 'yes' : 'no'} error=${lastDisconnect?.error?.message || '-'}`);
+
+      if (qr) {
+        console.log('[WA Service] QR Code generated — awaiting scan...');
+        qrCodeImage = await QRCode.toDataURL(qr);
+        connectionStatus = 'qr';
+        lastError = null;
+      }
+
+      if (connection === 'close') {
+        const shouldReconnect =
+          lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+        console.log(
+          '[WA Service] Connection closed:',
+          lastDisconnect?.error?.message || 'unknown',
+          '| reconnect:',
+          shouldReconnect,
+        );
+
+        sock = null;
+        isConnecting = false;
+        myNumber = null;
+        qrCodeImage = null;
+        const code = lastDisconnect?.error?.output?.statusCode;
+        lastError = `${lastDisconnect?.error?.message || 'unknown'}${code ? ` (الرمز ${code})` : ''}`;
+
+        // Sesi rusak: mencoba ulang dengan berkas yang sama akan gagal selamanya, jadi dibuang.
+        if (code === DisconnectReason.badSession) {
+          console.log('[WA Service] Bad session — deleting auth files');
+          try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); } catch { }
+        }
+
+        if (shouldReconnect) {
+          connectionStatus = 'reconnecting';
+          reconnectTimer = setTimeout(connectToWhatsApp, 5000);
+        } else {
+          console.log('[WA Service] Logged out — deleting session...');
+          connectionStatus = 'logged_out';
+          try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); } catch { }
+        }
+      } else if (connection === 'open') {
+        console.log('[WA Service] ✅ Connected to WhatsApp!');
+        connectionStatus = 'connected';
+        qrCodeImage = null;
+        lastError = null;
+        if (sock?.user?.id) {
+          myNumber = sock.user.id.split(':')[0].split('@')[0];
+          console.log('[WA Service] Phone:', myNumber);
+        }
+      }
+    });
+
+    sock.ev.on('creds.update', saveCreds);
+  } catch (err) {
+    console.error('[WA Service] Connection error:', err);
+    isConnecting = false;
+    connectionStatus = 'error';
+  }
+}
+
+// Start on launch
+connectToWhatsApp().catch(err => {
+  console.error('[WA Service] Startup error:', err);
+  isConnecting = false;
+  connectionStatus = 'error';
+});
+
+// ─── API Routes ──────────────────────────────────────────────────────────────
+
+// Health / status
+app.get('/status', (_req, res) => {
+  res.json({
+    status: connectionStatus,
+    connected: connectionStatus === 'connected',
+    phone: connectionStatus === 'connected' ? myNumber : null,
+    lastError,
+  });
+});
+
+// QR Code (Base64 data URI)
+app.get('/qr', (_req, res) => {
+  if (connectionStatus === 'connected') {
+    return res.status(422).json({
+      status: 'ALREADY_LOGGED_IN',
+      message: 'الجهاز متصل بالفعل!',
+      alreadyConnected: true,
+    });
+  }
+
+  // Auto-restart if session was logged out or errored — so user just needs to click QR
+  // Koneksi yang tidak kunjung menghasilkan QR atau terbuka dianggap macet; mulai ulang.
+  if (isConnecting && !qrCodeImage && connectionStatus !== 'connected' && Date.now() - connectStartedAt > CONNECT_STALL_MS) {
+    console.log('[WA Service] Connection stalled — resetting and clearing saved session');
+    try { if (sock) sock.end(undefined); } catch { }
+    sock = null;
+    isConnecting = false;
+    connectionStatus = 'error';
+    lastError = 'لا توجد استجابة من خادم واتساب خلال 45 ثانية (تم مسح الجلسة القديمة وجارٍ إعادة المحاولة)';
+    // Sesi tersimpan yang tidak dijawab server biasanya sudah dihapus dari HP; tanpa dibuang, QR tidak akan pernah dibuat.
+    try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); } catch { }
+  }
+
+  const needsStart =
+    (connectionStatus === 'logged_out' || connectionStatus === 'error' || !sock) &&
+    !isConnecting &&
+    !reconnectTimer;
+  if (needsStart) {
+    console.log(`[WA Service] Auto-restarting from state '${connectionStatus}' on QR request...`);
+    connectToWhatsApp().catch(err => console.error('[WA Service] Auto-restart error:', err));
+  }
+
+  if (!qrCodeImage) {
+    return res.status(400).json({
+      status: 'WAITING',
+      message: lastError
+        ? `رمز QR غير جاهز بعد. فشل الاتصال بواتساب: ${lastError}`
+        : isConnecting
+          ? `جارٍ إنشاء رمز QR، بانتظار خادم واتساب (${Math.round((Date.now() - connectStartedAt) / 1000)} ثانية)...`
+          : 'جارٍ إنشاء رمز QR، يرجى المحاولة بعد بضع ثوانٍ.',
+    });
+  }
+
+  // Wrapped in MPWA-compatible format so the UI can handle it uniformly
+  res.json({ status: 'qrcode', qrcode: qrCodeImage });
+});
+
+// Send message
+app.post('/send', async (req, res) => {
+  const { phone, message, international } = req.body;
+
+  if (!phone || !message) {
+    return res.status(400).json({ status: false, message: 'أدخل رقم الجوال والرسالة' });
+  }
+
+  if (connectionStatus !== 'connected' || !sock) {
+    return res.status(503).json({
+      status: false,
+      message: `واتساب غير متصل (الحالة ${connectionStatus})`,
+    });
+  }
+
+  try {
+    // Normalise to JID
+    let jid;
+    if (international === true) {
+      if (typeof phone !== 'string' || !/^9677[0-9]{8}$/.test(phone)) {
+        return res.status(400).json({ status: false, message: 'Invalid international recipient' });
+      }
+      jid = phone;
+    } else {
+      const compact = typeof phone === 'string' ? phone
+        .replace(/[٠-٩۰-۹]/g, d => String(d.charCodeAt(0) & 15))
+        .replace(/[\s\u200e\u200f()\-]/g, '') : '';
+      const mobile = /^(?:(?:\+|00)?967|0)?(7[0-9]{8})$/.exec(compact);
+      if (!mobile) return res.status(400).json({ status: false, message: 'رقم جوال يمني غير صالح' });
+      jid = '967' + mobile[1];
+    }
+    jid = jid + '@s.whatsapp.net';
+
+    // Verify the number is on WhatsApp
+    const [result] = await sock.onWhatsApp(jid);
+    if (!result?.exists) {
+      return res.status(400).json({ status: false, message: 'الرقم غير مسجل في واتساب' });
+    }
+
+    await sock.sendMessage(jid, { text: message });
+    res.json({ status: true, message: 'تم إرسال الرسالة بنجاح' });
+  } catch (error) {
+    console.error('[WA Service] Send error:', error);
+    res.status(500).json({
+      status: false,
+      message: 'Failed to send message: ' + (error.message || 'Unknown error'),
+    });
+  }
+});
+
+// Restart / logout session — triggers new QR
+app.post('/restart', async (req, res) => {
+  console.log('[WA Service] Restart requested...');
+
+  // Clear any pending reconnect
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
+  try {
+    if (sock) {
+      try { await sock.logout('Restart requested'); } catch { }
+    }
+    try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }); } catch { }
+  } catch (e) {
+    console.error('[WA Service] Restart cleanup error:', e);
+  }
+
+  sock = null;
+  isConnecting = false;
+  connectionStatus = 'initializing';
+  qrCodeImage = null;
+  myNumber = null;
+
+  setTimeout(() => {
+    connectToWhatsApp().catch(err => console.error('[WA Service] Reconnect error:', err));
+  }, 2000);
+
+  res.json({ success: true, message: 'Session restarted — scan new QR code' });
+});
+
+app.listen(PORT, '127.0.0.1', () => {
+  console.log(`[WA Service] Listening on http://127.0.0.1:${PORT}`);
+});

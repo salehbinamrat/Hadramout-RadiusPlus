@@ -1,0 +1,230 @@
+{
+  "baseline": "Hadramout-RADIUS-v1.1.0-improved-source.zip",
+  "baseline_sha256": "28a75641bc3bd07604892e9c85f8230deeba3a06c5cfe2972f17daaf7ee1ed89",
+  "scope": "all source files; manifest itself excluded from file hashes",
+  "counts": {
+    "original_files": 2010,
+    "modified": 30,
+    "added_excluding_manifest": 6,
+    "deleted": 0,
+    "final_files_including_manifest": 2017
+  },
+  "changes": [
+    {
+      "path": ".github/workflows/check-web.yml",
+      "status": "modified",
+      "before": "6879a98c34c7d20b49d2353626da594781cd4a471fc862357f74018e9751a122",
+      "after": "a32c8dc5a2c67a48459cf6ab2cdf41d081ee4ad32a5a77dcb96e79116ddd72d5"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "status": "modified",
+      "before": "e620776adcc55cf272b2a02acb181655db5c78a6168c3f56596c1bac3cc4e3a3",
+      "after": "a470c225c42bc73453ba89d5a8b907bee129a56222dd98672160360d18360a88"
+    },
+    {
+      "path": "DEVELOPMENT_REPORT.md",
+      "status": "modified",
+      "before": "b20b4e2ecdc23d4b25ce3deadc4324edf5598e30572fd4c3fb586a07a0dfaa75",
+      "after": "ec2f71bdba1806df974a5cba0cb6646f5abc94adfe3517d32171303380be4693"
+    },
+    {
+      "path": "REMAINING_TASKS.md",
+      "status": "modified",
+      "before": "d62dc20c60351b6a1e858984dbb8bb16caf1f6bbba9f9321aae78f050ad16b46",
+      "after": "571c3e7777e5ec84ce1138e6dcd08d0b6b683a0c374a4abbbe510e9c05b5a8c1"
+    },
+    {
+      "path": "STABILIZATION_REPORT_AR.md",
+      "status": "added",
+      "before": null,
+      "after": "b9d220000fba023a51174f9575384bb0eff82579ad955f6fc9369fbc1881ece9"
+    },
+    {
+      "path": "TEST_RESULTS.md",
+      "status": "modified",
+      "before": "4a06a7fce5cf8c757e2622657586e86ee8477e6c4b933642e32f5110bcc88243",
+      "after": "20a92971a1adc3d294be21916007913d15243259643fd2a992fd4dddc8b388db"
+    },
+    {
+      "path": "backend/freeradius-config/sites-available/default",
+      "status": "modified",
+      "before": "1c288ba2cc131092909dff992e0e0a65d5f39fa5b7ffac8bcf3164eafb676dbc",
+      "after": "0867a6cf465c43bb5521d990c97dd16472b19ad2f3f7779a9e5896697a3d6552"
+    },
+    {
+      "path": "backend/freeradius-config/sites-enabled/default",
+      "status": "modified",
+      "before": "1c288ba2cc131092909dff992e0e0a65d5f39fa5b7ffac8bcf3164eafb676dbc",
+      "after": "0867a6cf465c43bb5521d990c97dd16472b19ad2f3f7779a9e5896697a3d6552"
+    },
+    {
+      "path": "backend/src/app/api/agent/vouchers/print-html/route.ts",
+      "status": "modified",
+      "before": "1497217ca90aafd1e1913801d82d43254ceb048882cce9c7c47d32b4d7881994",
+      "after": "22d4355b0f5d6d6b93a7c5b80f5e4ae29900f5e5c52f8684a710c15966d52d7f"
+    },
+    {
+      "path": "backend/src/app/api/customer/voucher-status/route.ts",
+      "status": "modified",
+      "before": "ff42865942e2408201a2b2e92c5dcf9cbe225797071730758e34e0936bb7714a",
+      "after": "374e66b66e7ee14a8919a6eab1f4eada421649cc747cc8d9f0cf0cfae99f546f"
+    },
+    {
+      "path": "backend/src/app/api/customer/wifi/route.ts",
+      "status": "modified",
+      "before": "715db7a66704c49d8d34625a11c151451287e2d6ac6c7f39b53480ed54698466",
+      "after": "83edac607ea199693b9734979bdcd2407dd93929dd2d2f58e6b16720d994e37b"
+    },
+    {
+      "path": "backend/src/app/api/hotspot/voucher/cleanup-mikrotik/route.ts",
+      "status": "modified",
+      "before": "5aa7b947350235b3bca8790e8ffd2b29a86ed2dacf4de728f851a1d993888208",
+      "after": "847df2faab250d830e2071a562c4000ec82d6f4671eb0b2307f800f0159ed941"
+    },
+    {
+      "path": "backend/src/app/api/hotspot/voucher/print-html/route.ts",
+      "status": "modified",
+      "before": "229236c3746649705a447f1793922ffff2255be9fdfb1206c66b4d393c9cc6dc",
+      "after": "1e90361dfff4cb347108a83d9d6425f1ef315e68b2010797051b65dbcbec44ae"
+    },
+    {
+      "path": "backend/src/app/api/network/routers/[id]/diagnostics/route.ts",
+      "status": "modified",
+      "before": "27e3a9b4f2474ccfccc77e1cc1d946205051e13802668068769cc4809e47fa00",
+      "after": "1acef8228eddda2693087648f0510b57b69b0d9173774819613ae1b1cbbbbd44"
+    },
+    {
+      "path": "backend/src/app/api/radius/accounting/route.ts",
+      "status": "modified",
+      "before": "cc8edee29c01c51cfae87cb265321a28f89bb538904a6532af265cff90e3d27d",
+      "after": "3cbf022ac66fe417d6bd58365a35a0f3134d6a4bf4f634ac9e454935238e39e6"
+    },
+    {
+      "path": "backend/src/app/api/radius/authorize/route.ts",
+      "status": "modified",
+      "before": "73fc45c326ec2d890b2458006b9ebdc0a6150a028cb5acca168b798acb0c299d",
+      "after": "5dbea763a1c37c33d2b234b0a6fa2db12a37318e22a9c5045b40e0b0c2bc8216"
+    },
+    {
+      "path": "backend/src/lib/genieacs/api-client.ts",
+      "status": "modified",
+      "before": "d3335ef348b39b37a9fa117b47ae5e5aa7911785351071ff91136dfb07201480",
+      "after": "a366a32f00fc6c794c72787ab325fef47a09f7a8b90d6d0ef7cdd33ff99138cf"
+    },
+    {
+      "path": "backend/src/lib/genieacs/disabled-credentials.ts",
+      "status": "added",
+      "before": null,
+      "after": "f342299b9733930d97c6a16f67beea6509036ca9dabc62127535c84b21fe989c"
+    },
+    {
+      "path": "backend/src/lib/mikrotik-voucher-guard.ts",
+      "status": "modified",
+      "before": "25ea9af94345cf4ac669c1822501da9ad884e2ca2f0bd574da979f0ab0b8be14",
+      "after": "80cd33e2d50a74af3ec88c074b4768edfebe185c90442c0d68fe411932748804"
+    },
+    {
+      "path": "backend/src/lib/nas-diagnostics.ts",
+      "status": "modified",
+      "before": "65a5890722b64e11075ceb75a0e0d65f5ca00aceea3a5825a46c8cb2a6038081",
+      "after": "0b250a929e79420a975b6c269e371c6f8ad2ff7fcb990e670abaa3c2b32a6a90"
+    },
+    {
+      "path": "backend/src/lib/radius-quota.ts",
+      "status": "modified",
+      "before": "6433dd584e8782a5212b57bd01c3c960b5a3d04ac8e98b147a43200c4cb32405",
+      "after": "0f5f7b692aa44c844dbbefd19366b5cd93bf31578bf7607a48f695e1e486397e"
+    },
+    {
+      "path": "backend/src/lib/voucher-print-policy.ts",
+      "status": "added",
+      "before": null,
+      "after": "dd2e1d4431d6de7517d4c3b948635505e3cf2e5ee1810ccf159ecd6443795bb3"
+    },
+    {
+      "path": "backend/src/server/services/hotspot.service.ts",
+      "status": "modified",
+      "before": "da993e26ddab2d9744e6621e242d51bea07937cd59557ac873ab6a9ef889287a",
+      "after": "9c73c47f426de0d6494cb6246639fe41662012b1d3a6aecdc1dbe1ff095071a4"
+    },
+    {
+      "path": "backend/src/server/services/mikrotik/arp-hotspot.service.ts",
+      "status": "modified",
+      "before": "f5b54d8cc0b10e95ffdaf19ff30791be3c7e192b1188097b154c55e1ce9fcce1",
+      "after": "54a3bf464c036d407bf380b46d4a7561ba2c91953c5fef1ea065b0ffc2351dad"
+    },
+    {
+      "path": "backend/src/server/services/mikrotik/hotspot-profile.service.ts",
+      "status": "modified",
+      "before": "df55607d197beee402d5f06779b9e8e0f9fccf4e10c5fd6c4d68b84375b4c411",
+      "after": "4084220fff24f4451032b148709183115d3b957215e999e44b006d34523f7fb1"
+    },
+    {
+      "path": "backend/src/server/services/mikrotik/hotspot-voucher.service.ts",
+      "status": "modified",
+      "before": "aa632f1c3bf0eb63d48fb426a6ebf344624a61483c8c64a979954ccfa7653a32",
+      "after": "367058fa5c6af3c5d590ca3c14370de537bad6d03a1dd973f288a23848e5039a"
+    },
+    {
+      "path": "backend/src/server/services/mikrotik/ppp-secret.service.ts",
+      "status": "modified",
+      "before": "e240dd3659a26c46b348acec1341f307d2dd585d5d484135764530e26b3df09f",
+      "after": "74efbbcd9c118c4ce58790f48df685c2a710ba11ff0d5c68e74e7525fe06aeb3"
+    },
+    {
+      "path": "backend/src/server/services/notifications/telegram-bot.service.ts",
+      "status": "modified",
+      "before": "a910aa00c7f43f735664da2b5d9b4ac7a403905deef2fe2c72b968f6eaeafaf6",
+      "after": "7cb8d8fea0f5847f955e57d064f4c8138547c0d048da09c5703a64f40134ebc3"
+    },
+    {
+      "path": "backend/src/server/services/radius/radacct-retention.ts",
+      "status": "modified",
+      "before": "a45cd3cd899582d47f7f02c7699503fea60fa92b2175b26e652a7e42bec80dd7",
+      "after": "b08a3692307fc4641f39f7e97b2dc42e11e83cf80de88ef6bbb8e7509bfc01f2"
+    },
+    {
+      "path": "backend/src/server/services/voucher-print.service.ts",
+      "status": "added",
+      "before": null,
+      "after": "5632da2bc3f1a2766fc6eecb5454d41b7ab0311fb80b9229af2874bc83988b79"
+    },
+    {
+      "path": "backend/tests/p0-hardening-suite.test.mjs",
+      "status": "modified",
+      "before": "c8630e083f6b49d734306260f754b16f7af0f6cd5c603111afbbe0629b043f5e",
+      "after": "7e7a4c30f64d7e7749fb26e947e0860382fa451a6d35d4956f1cdb6b7ae85342"
+    },
+    {
+      "path": "backend/tests/p0-stabilization.test.mjs",
+      "status": "added",
+      "before": null,
+      "after": "88bfeb3a2d6dc1552e3081d81328a2accfc00ae0bddd1760ada9f6dec8cc332e"
+    },
+    {
+      "path": "backend/tsconfig.json",
+      "status": "modified",
+      "before": "ca54021cf222b84051b2d9a9f4eadb25af85b94b7b5828fbd2bb457be93a5e5b",
+      "after": "2b756157aec705b8450048910594f8f03ab0c35d972e1e1e1bb2b0140175b1de"
+    },
+    {
+      "path": "frontend/src/app/admin/hotspot/voucher/page.tsx",
+      "status": "modified",
+      "before": "2a7377152bb55bfe4534558a389e3f28a0a364c555712df00ef9ab5151bd5420",
+      "after": "67043315d126b85ad7474154b84f213a760f312a0a3c5bcb9b2ab23cbb99fb08"
+    },
+    {
+      "path": "frontend/tsconfig.json",
+      "status": "modified",
+      "before": "215847b7b0d41de7e9818b747907e7af40aad12f18cdfaa57b8da42450ab5ca7",
+      "after": "b75663afec7e6b1273abe8fd0dc9db177b94659476e495ac99679a45425eca26"
+    },
+    {
+      "path": "STABILIZATION_TEST_RESULTS.log",
+      "status": "added",
+      "before": null,
+      "after": "4870a4da77aceafe848bdb871c7061d1edeaa40caee1bf97d85f0ebe63d56e9b"
+    }
+  ]
+}

@@ -1,0 +1,586 @@
+{
+  "base_archive": "Hadramout-RADIUS-v1.1.0-stabilization-P0-source.zip",
+  "base_sha256": "eed97731dc8dc847fe0c93494b83fce355e4e5f968cd1be247056b98bb132b04",
+  "candidate_version": "1.1.0",
+  "note": "Manifest itself is excluded from file hash inventory to avoid self-reference; counted separately in final zip.",
+  "counts": {
+    "original": 2017,
+    "candidate_excluding_manifest": 2038,
+    "modified": 74,
+    "added_excluding_manifest": 21,
+    "deleted": 0,
+    "unchanged": 1943
+  },
+  "files": [
+    {
+      "path": ".github/workflows/check-web.yml",
+      "status": "modified",
+      "before_sha256": "a32c8dc5a2c67a48459cf6ab2cdf41d081ee4ad32a5a77dcb96e79116ddd72d5",
+      "after_sha256": "b4e137932ec4d0b8519c0c5be6a6cc32a1a13fa323c37fbe6256fc90446c4c49"
+    },
+    {
+      "path": ".github/workflows/customer-native-backend-lab.yml",
+      "status": "modified",
+      "before_sha256": "c00078f66844797d2409c81630a9536d8a40681cb6fe28f1bd0355af50692c15",
+      "after_sha256": "16ba1c83828f3cefea096e861cd705228bb5e5c2817d1db360753d8719607ab0"
+    },
+    {
+      "path": "backend/src/app/api/admin/download-apk/route.ts",
+      "status": "modified",
+      "before_sha256": "82f0bd16a0a03e39ff7aef9d933f81341144db17c3d76483b0e2597d2536e329",
+      "after_sha256": "079659fe5c554e934aae01ced2e174490205ef2e124f16e9a6b3562070d73798"
+    },
+    {
+      "path": "backend/src/app/api/agent/login/route.ts",
+      "status": "modified",
+      "before_sha256": "01c6fca57f8ce60556289318048d149adbc434278de1a358d5a4c73c1e9d9c03",
+      "after_sha256": "6ea0c90815b6885e3efbc7d5b7ef6c1896f960deea5d13e31b973fb46857ff1c"
+    },
+    {
+      "path": "backend/src/app/api/agent/verify-otp/route.ts",
+      "status": "modified",
+      "before_sha256": "f35a2fe59c6fb6e2540598d4b15800feaf08926f1fb73b0e665eaa936ec3cbd4",
+      "after_sha256": "3141254fa0cfc28c0e0d664e73ca12291111464bcc2870df43069ebcb10ec061"
+    },
+    {
+      "path": "backend/src/app/api/customer/auth/bypass-login/route.ts",
+      "status": "modified",
+      "before_sha256": "49de167aeac87af48318e97c6691edc5c2d4b88e9bc30d8444ee4dc86932efcd",
+      "after_sha256": "abb38b1271818663af4fe998ef2d1ef7c56a5926bca4683dd9e1db3f1160f7a9"
+    },
+    {
+      "path": "backend/src/app/api/customer/auth/login/route.ts",
+      "status": "modified",
+      "before_sha256": "c10964471ae6168d370501b45fc026305097ef790ac9aa2d46e8eebd03d8087b",
+      "after_sha256": "9dee8d7d4c48860784ae39c501fa522c67d6d178b48b37606ca79cdb29d00018"
+    },
+    {
+      "path": "backend/src/app/api/customer/auth/send-otp/route.ts",
+      "status": "modified",
+      "before_sha256": "2aec7dea8eb59837d2adf3636bc52a6929d157915a6fd58c91d30dcb2e9e1a85",
+      "after_sha256": "b38c2e3543a3c1a796e0959a9dd4cc84045001a499683bd0ab230c5b54a85de7"
+    },
+    {
+      "path": "backend/src/app/api/customer/auth/verify-otp/route.ts",
+      "status": "modified",
+      "before_sha256": "dde8666f429dfd86ca65d45bf893c5bf41f9762bdf1fb094753e829a11155332",
+      "after_sha256": "8f056f827a7b0ba42ec95cc87f574b96cd6b510564f51c5c15bb9f0ec9613d14"
+    },
+    {
+      "path": "backend/src/server/services/notifications/whatsapp-templates.service.ts",
+      "status": "modified",
+      "before_sha256": "5a6730e53974af048cf63682c6a46c27342e379ceee40078f515f66ee0be5c99",
+      "after_sha256": "5d37277c1975c43956dbe5d82656972fcee9ff6b1b59166bc1f3d7cc6f57f4f1"
+    },
+    {
+      "path": "backend/src/server/services/notifications/whatsapp.service.ts",
+      "status": "modified",
+      "before_sha256": "11410edf0f4646c76b3521e14a939be8d95b527379b76e301ec800d9f1c28fa2",
+      "after_sha256": "bcee8313c5baa9bd2de663c988c45944d120a7b863b0200f44783a9dcef08298"
+    },
+    {
+      "path": "frontend/src/app/admin/AdminClientLayout.tsx",
+      "status": "modified",
+      "before_sha256": "b047a401d4e8f56f6524e7af57bfa40c76f5e195b36b88dfdb50ede29085d077",
+      "after_sha256": "565a3d6da0c97b25d08977dd0ebb6724d87899de623545a457e8843fd363b050"
+    },
+    {
+      "path": "frontend/src/app/customer/login/page.tsx",
+      "status": "modified",
+      "before_sha256": "7279b82630610c62db7e78fc3a7dbc00e87db0e6c8f83b270db5310896586a16",
+      "after_sha256": "fc448850e25bc78ed37c31dd6582694f85f230e971b58d5a4ffb8561e5b8778f"
+    },
+    {
+      "path": "frontend/src/app/globals.css",
+      "status": "modified",
+      "before_sha256": "ce7d066385bf7643769b2dbb4de17a5da2452c8a37b51770897f06b20e7363e3",
+      "after_sha256": "306517d64a44ab7cbff7e154e85326ba7e4800b8132722cfc368582efd7ab96a"
+    },
+    {
+      "path": "frontend/src/locales/ar.json",
+      "status": "modified",
+      "before_sha256": "20b72b51989288dc23e0f6e71e3fac7b288f6fbfc66f76251af2014043197331",
+      "after_sha256": "2b8c6b4b0a17dd0f12c00bd236c5bbbc858594de9c92c114dfac0b6a6e9dcc86"
+    },
+    {
+      "path": "frontend/src/locales/id.json",
+      "status": "modified",
+      "before_sha256": "b831afb69792d3e0ba31c17c9cb7edae2b45cfee78a9079277d4d35bbdf90505",
+      "after_sha256": "04aa6cf5e3acce13a5d10cd10b80b665217f59978c31ba528e9b5d50e55cb549"
+    },
+    {
+      "path": "mobile/admin_app/android/app/src/main/AndroidManifest.xml",
+      "status": "modified",
+      "before_sha256": "004823fbb589ab1fa8fcd34a4253801db9d757c9970cb851d5cdfd67793640c5",
+      "after_sha256": "9a4727b1982a31398d62ce114996f4a366fe549107c441a04ff44beafa5b3830"
+    },
+    {
+      "path": "mobile/admin_app/lib/core/api/api_client.dart",
+      "status": "modified",
+      "before_sha256": "0b330590715e26e365e448b029163c79f71375e03411bcf1cfe9d364b125cd44",
+      "after_sha256": "07eed66e5b39ef8a8dff35b3beeb1dafd9837ed114f058848644d74d2ae348b7"
+    },
+    {
+      "path": "mobile/admin_app/lib/core/theme/app_theme.dart",
+      "status": "modified",
+      "before_sha256": "ec4785f3a3b0e20be5bb5a66adc29c797c0a7ec32dbb1a0568f3a699489f9e6b",
+      "after_sha256": "dc53c0c4b7b245f6a9e93962e75fbc34ed9017a8e9fada524c8e51f49365969e"
+    },
+    {
+      "path": "mobile/admin_app/lib/core/update/app_updater.dart",
+      "status": "modified",
+      "before_sha256": "74ca44293fca74c92e2ec55ae18d3e7f534d329e6134efb7bfe6440f4ae9b584",
+      "after_sha256": "4d3190fac289dc9d03e5932604eb75c184094d74d8b74653b24b4ac5af96cbfd"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/auth/auth_provider.dart",
+      "status": "modified",
+      "before_sha256": "32511d05a6b8f6b91f3a222e9e577ad979bff41530712ed1f708fab0f593ef0f",
+      "after_sha256": "1ff4c65d12a0e5261ea591272819f0eb5b7752260b93c17f31dc1b2461773b3b"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/auth/login_screen.dart",
+      "status": "modified",
+      "before_sha256": "ccb9ae5785b4631a7dbf4f63f653beb086a86ffb2d1af4b30e2c6f02ac0be489",
+      "after_sha256": "4a564fbe1800c25cbbb16c13b1b2ba4d43f9a1f2a3acd0172e0b3ac01fdeb489"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/auth/server_settings_screen.dart",
+      "status": "modified",
+      "before_sha256": "b6d8a8dc17b3f39582b776ab8a5f280b174868b157e62b08dd5237794280d659",
+      "after_sha256": "23fdf2e772d7a36eb608a7a20e256f0493a0a3df4a03918f3ddbbaa2209087d3"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/manual_payments/manual_payment_detail_screen.dart",
+      "status": "modified",
+      "before_sha256": "9c2489ca0e63da8e4b00a0d7f0d5de879e94c8e388c1f60c75ecd648aece69e3",
+      "after_sha256": "abf451fc431d0f47cc93d2d46ecfcf6a9ab633d064984c83c8e0b8fdda9a7c92"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/ont_removal/ont_removal_screen.dart",
+      "status": "modified",
+      "before_sha256": "621370d86095ee1c187a16d99ca11ce3ec7cf8d31d9580b090dc318953e8176b",
+      "after_sha256": "71fc86f438e74842da4fb1e776806cd24891ab5a44965d155a76607a055fa802"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/payment_proofs/payment_proof_list_screen.dart",
+      "status": "modified",
+      "before_sha256": "d84e0d01d981fc12b2a89aeeabb3769dd662c825d1c6a1b5a58ba09c79a37574",
+      "after_sha256": "954c94994fc2f8f94b2a6f525d2638c34b13b831b485a74a52ce7fd834111a67"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/profile/profile_screen.dart",
+      "status": "modified",
+      "before_sha256": "7cfcb3b2fd4ac745592444fbe884e18187a23fa2a2dfcec355c2b1f2325d50d1",
+      "after_sha256": "ebd2ba070255441cf504bd8763493ee3ac9e41de8f73ec0e04016d96c95da0ea"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/registrations/registration_detail_screen.dart",
+      "status": "modified",
+      "before_sha256": "23800d1c4f7c9c06ae9b6ad651b4161065c4df1370d17382dd0703ef5163faf3",
+      "after_sha256": "90c3397b77992c1dc6d754da6dda73532045e13668040a3dc007240cf6ad415b"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/resources/hotspot_resources.dart",
+      "status": "modified",
+      "before_sha256": "40172472750a89584e29d24e43521c21217042af653bb832a2816a5ab7d8fc88",
+      "after_sha256": "302642ca8006993c4682a11ad14dfa1c0db74db2ff4211c85e6af54a718887ac"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/sessions/session_list_screen.dart",
+      "status": "modified",
+      "before_sha256": "cf14b9f9bc8838b53ce596a582e3a8f2007457a81a774131c4070cc44a3a9e1a",
+      "after_sha256": "a3e7144726aa43ff7c92ab15197335c4cc51c4afff58c635aa40ade7d3f1070d"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/suspend_requests/suspend_request_list_screen.dart",
+      "status": "modified",
+      "before_sha256": "7048dae9a4936d9f3d29789703127fc6066df329451513cfccb661f3176c5663",
+      "after_sha256": "2785dc067d40bd071d2be669f73716009e9222693a2fa3dd0a3d8a3965915234"
+    },
+    {
+      "path": "mobile/admin_app/lib/main.dart",
+      "status": "modified",
+      "before_sha256": "d45bee203b3f9ef0e564c7114ee896a041ff3148d8b0b49d72457d4018032331",
+      "after_sha256": "bfaac125bc54c0162e15ed8a8f9093352de5d6e9853902a60111575a21579e56"
+    },
+    {
+      "path": "mobile/admin_app/lib/models/admin_user.dart",
+      "status": "modified",
+      "before_sha256": "22e57498e27cce0d3024bb8978051e9ec69128fe496cdf43f2583dd1fbd69a15",
+      "after_sha256": "1db9a675370753f319e0df712c0c0d24f9699b74cc5f4b7832143b11e956f4db"
+    },
+    {
+      "path": "mobile/admin_app/test/screens_test.dart",
+      "status": "modified",
+      "before_sha256": "a2bffdee48b22646ca1740971d6e4cb785fbba5258ee60222099d7a6b91b4197",
+      "after_sha256": "cb618b2b4212d4a0c40ed6c7a52c0a9a25bdccdba16369e1cf34c440746de76e"
+    },
+    {
+      "path": "mobile/agent_app/android/app/src/main/AndroidManifest.xml",
+      "status": "modified",
+      "before_sha256": "29d93bbc269153ce6751797941cecd185d115bb5559b4f24a602d0d8fd41adea",
+      "after_sha256": "219e33f567d817b2036acd51548100b8da7ee0e33f4865e076e52774a37fff1f"
+    },
+    {
+      "path": "mobile/agent_app/lib/core/api/api_client.dart",
+      "status": "modified",
+      "before_sha256": "df7514d5611dbdcb5009710eae1434f7ee118d6dc5eac5116aa8a3463d9f6a72",
+      "after_sha256": "3620f1d6b358087decd603ef5b8954c7415f5673d57e4dfe2ed13444ad4435de"
+    },
+    {
+      "path": "mobile/agent_app/lib/core/theme/app_theme.dart",
+      "status": "modified",
+      "before_sha256": "fbcd2447b242d273f64937a970bbd40d18a2aefc54f6dea40a7d549a63e66e65",
+      "after_sha256": "e5300bdb2674e73c019340b4c0ae960b451dd68a05535f689695264cc08ebbbb"
+    },
+    {
+      "path": "mobile/agent_app/lib/core/update/app_updater.dart",
+      "status": "modified",
+      "before_sha256": "427b5d4a8b7eb17e4c82a145940f0f444dcfdb468d9bdef70970f4f787a42923",
+      "after_sha256": "1dbb1381c245db49ec6ebd5fb3ac8a1e5d149e8a7507f1106af5e271ca6772a6"
+    },
+    {
+      "path": "mobile/agent_app/lib/features/auth/auth_provider.dart",
+      "status": "modified",
+      "before_sha256": "cf52de5ce4239f49d1f276cba615f22759d7c31a5a7dbb2413e613eee5ea4d69",
+      "after_sha256": "985f44b8cfed75763f5aacae84bfb3b0774b38b868ea46bb9c2e1e3fa4c53eda"
+    },
+    {
+      "path": "mobile/agent_app/lib/features/auth/login_screen.dart",
+      "status": "modified",
+      "before_sha256": "ee0a8a6ac0ac8bb237323c411fa66cbb93ec87a47fdedf449dce313fefe952fb",
+      "after_sha256": "2e77f948594c98d46a49f5448ffcf39795622899fdc270ec4ebf43d227ae0556"
+    },
+    {
+      "path": "mobile/agent_app/lib/features/auth/server_settings_screen.dart",
+      "status": "modified",
+      "before_sha256": "b6d8a8dc17b3f39582b776ab8a5f280b174868b157e62b08dd5237794280d659",
+      "after_sha256": "4720da1217e2c21d43e474163e7418d88ab122d29e327b5e481513217d591c76"
+    },
+    {
+      "path": "mobile/agent_app/lib/main.dart",
+      "status": "modified",
+      "before_sha256": "7c11e6108fcc0fd00404f3c385bcdd9e64905e4b9e9a2bf89b85a4ced255c84b",
+      "after_sha256": "47280bacb59cf83b8013b6de657f0fd5ac45c2085f1fb8924d2f3e72b0b5bf3c"
+    },
+    {
+      "path": "mobile/collector_app/android/app/src/main/AndroidManifest.xml",
+      "status": "modified",
+      "before_sha256": "fb4b3aec44e644a9f5ae56ea4f981d7aa3ae8c7668709218474be84bee769e0f",
+      "after_sha256": "92953d91cf5cecf41cfe6d1b5fa7da40121fdd6cc2ea3591ee95f32ab87c8f4a"
+    },
+    {
+      "path": "mobile/collector_app/lib/core/api/api_client.dart",
+      "status": "modified",
+      "before_sha256": "f7efc2412f4a0820ebb7e2b3646d867bcb6a43a1c0c8b27205ffcc545f1cef4d",
+      "after_sha256": "1fa2ce33901b449f8e671d17d4430cf0d1f80c5310332e6e54d45b8245f69c51"
+    },
+    {
+      "path": "mobile/collector_app/lib/core/theme/app_theme.dart",
+      "status": "modified",
+      "before_sha256": "a73c3c577558f2aa0e17bc7c6665a5c783c87b345609463ae6a442b5ce748e4a",
+      "after_sha256": "dc53c0c4b7b245f6a9e93962e75fbc34ed9017a8e9fada524c8e51f49365969e"
+    },
+    {
+      "path": "mobile/collector_app/lib/core/update/app_updater.dart",
+      "status": "modified",
+      "before_sha256": "1037a8c5d49619a098a9b78188c6520d379491d66eb62820d003852702ddbd7a",
+      "after_sha256": "54df8cf34af9b58e08172bd9e3596a4e5a3bda63f5262ac29606cafc75082dd7"
+    },
+    {
+      "path": "mobile/collector_app/lib/features/auth/login_screen.dart",
+      "status": "modified",
+      "before_sha256": "ded7e405cc0133957c66cb4f61fd95ed85a4c9f43de46cd1ed6932c680e43570",
+      "after_sha256": "c9193c1068aaa4d0413488f53f46fcda67aed2b380a82f0fbc9f211c10eb5341"
+    },
+    {
+      "path": "mobile/collector_app/lib/features/auth/server_settings_screen.dart",
+      "status": "modified",
+      "before_sha256": "b6d8a8dc17b3f39582b776ab8a5f280b174868b157e62b08dd5237794280d659",
+      "after_sha256": "3274583ea2e3c106f880d24cc486773c390466bdfb85671bee71363912385877"
+    },
+    {
+      "path": "mobile/collector_app/lib/features/ont/ont_screen.dart",
+      "status": "modified",
+      "before_sha256": "c929f7e9a0963df5ab5bf7b7850e3821aaff3690f3e06e0f3acc37e8909fb364",
+      "after_sha256": "0a785b2070b652ede930245a9e3e2dd3d08d5573913ce7c89a4b7ce2331d5d8c"
+    },
+    {
+      "path": "mobile/collector_app/lib/main.dart",
+      "status": "modified",
+      "before_sha256": "b683f668135490603dce49cfb5613f2767e0c3a211ce652fa6ee0ef589125d1d",
+      "after_sha256": "34b1b5655160c537569d2266751c20fcbc1e2979dd06aa5c4b2058403a1cd261"
+    },
+    {
+      "path": "mobile/customer_app/android/app/src/main/AndroidManifest.xml",
+      "status": "modified",
+      "before_sha256": "25077042d7128a2c6e158fad241a322fd94ef63b24d7bffb9235d743acede29b",
+      "after_sha256": "7acbc544165d8ce8611b9de93c3cc532e9208a03acef12e8e96f81ec5285511d"
+    },
+    {
+      "path": "mobile/customer_app/lib/core/api/api_client.dart",
+      "status": "modified",
+      "before_sha256": "d02baa9e8ae31af33930586c756b00b051a32126ad26638ccfa7898628678578",
+      "after_sha256": "e13569455879fe13e81bb405da956c97606f5e1d73ac358db1e0ce5e6599c62d"
+    },
+    {
+      "path": "mobile/customer_app/lib/core/theme/app_theme.dart",
+      "status": "modified",
+      "before_sha256": "e16bee67eb439269d7f2f7db3433f001cc7eb65afe73c337efab703183508c51",
+      "after_sha256": "0ac0dc6cf02354ec6ab20680326414f2168237cedabea68975c8ece09d94cd68"
+    },
+    {
+      "path": "mobile/customer_app/lib/core/update/app_updater.dart",
+      "status": "modified",
+      "before_sha256": "198a515b21c39d837a07bcd6e2baf03aeb1a5db2368848d58b1f227a327d5867",
+      "after_sha256": "06b25d159e4869eb3501c2806a98f5e81c55e81e68d3e405f323b1c483277a82"
+    },
+    {
+      "path": "mobile/customer_app/lib/features/auth/auth_provider.dart",
+      "status": "modified",
+      "before_sha256": "5a5625b3432a4861748b94bac1616adcd25194836843a55c293b4e1c512e0763",
+      "after_sha256": "225599865ee396e21e94d31c40d80c67caf344e292d90697478c1e83015cd90e"
+    },
+    {
+      "path": "mobile/customer_app/lib/features/auth/login_screen.dart",
+      "status": "modified",
+      "before_sha256": "50aad9bbf9e43430d80e326734c8c1718c8b6ca053110c6bfbb0250e2c0f8bf1",
+      "after_sha256": "ef76da8aace450d7fd74d3080b4c6a6e4db2e2e80c76d4409c81a835a57042df"
+    },
+    {
+      "path": "mobile/customer_app/lib/features/auth/server_settings_screen.dart",
+      "status": "modified",
+      "before_sha256": "ee9690a1fe0c4ca2ae22f8e62207dfc79840904f9cbc85cf03575a8a2e3931e8",
+      "after_sha256": "43186396a63ced90d1c597a68854fd15d6bbbe2dae54d14afc2638cb8a67a918"
+    },
+    {
+      "path": "mobile/customer_app/lib/features/more/more_screen.dart",
+      "status": "modified",
+      "before_sha256": "3e6cc95d273b6aa09243a9c12891b425ccdb151f4453bf84ee517877e2b3706e",
+      "after_sha256": "33c75ad5cbd47b2ce3037dbbf3ef5864fef7e91f685c11ffd14949400bc1f771"
+    },
+    {
+      "path": "mobile/customer_app/lib/features/suspend/suspend_screen.dart",
+      "status": "modified",
+      "before_sha256": "1a0ecd4e6860b3b4806b1f05472930aaaa9413ad1326a26e10a41daeeb56da36",
+      "after_sha256": "5636b3495427278a1144245924db748e137b960c21f5db54263c3a0bb685d93d"
+    },
+    {
+      "path": "mobile/customer_app/lib/features/tickets/create_ticket_screen.dart",
+      "status": "modified",
+      "before_sha256": "48b9437fcb8ea15b07284b863cbd49d212b93102d514d837a73e1ec9d67e6641",
+      "after_sha256": "eed8f1057b677cfe22e755590b87cd35e539887cb22a1f9e942b1700e1785765"
+    },
+    {
+      "path": "mobile/customer_app/lib/main.dart",
+      "status": "modified",
+      "before_sha256": "14c7bdbf9a22fdc4c3826a8522b0c9eb37e1836f6d4fc42f3782cdecfeba154c",
+      "after_sha256": "bed4e320dd4f649e02b2d9537c60f4382b38222f0a25e0c6890d5d025b057b5f"
+    },
+    {
+      "path": "mobile/customer_app/test/customer_backend_lab_test.dart",
+      "status": "modified",
+      "before_sha256": "7744d0eac3e1dfe88d2e94b6098b060842458f2add631d10f5b7de3c53815d41",
+      "after_sha256": "51cf54c05b44115629828b934a98bbd3fe54f877b457c63debccd3777a236525"
+    },
+    {
+      "path": "mobile/scripts/server-config.test.mjs",
+      "status": "modified",
+      "before_sha256": "d96cfa5dd3b2580126db82007a4ea4e0f12a79b78f347ccba2df36dd0c424813",
+      "after_sha256": "4fb6a8f9bba682f64d8b6e849ec78836871fbc9f5d35f7af73745ef662d75587"
+    },
+    {
+      "path": "mobile/shared_ui/lib/salfanet_shared_ui.dart",
+      "status": "modified",
+      "before_sha256": "cbf49154cfe02a6d37dab66aff535a4440ada410dbb74851d9bf193328d933f6",
+      "after_sha256": "291d35fff61977b2e403f9308f8685b8800a6fdaf3fd242ce985eb4e9f882f8f"
+    },
+    {
+      "path": "mobile/shared_ui/lib/src/hadramout_auth.dart",
+      "status": "modified",
+      "before_sha256": "ba222aa532de6ff431072dfa39a9b8111f53cdde26f35593cb622c5881e07e81",
+      "after_sha256": "76d09219a5411ec38d5f9323164331f143b85ee502e9c0ae393267062eb36d89"
+    },
+    {
+      "path": "mobile/technician_app/android/app/src/main/AndroidManifest.xml",
+      "status": "modified",
+      "before_sha256": "6155521d65b2b541f635f0b15b3b3a3b0a6ae902c97324e11b9ea39cc541a361",
+      "after_sha256": "1fd4283796a79d412d743a3277b9a56e5520ddaabd68b33cc699318363667aa1"
+    },
+    {
+      "path": "mobile/technician_app/lib/core/api/api_client.dart",
+      "status": "modified",
+      "before_sha256": "2f2de413da724a6f875c3009b3a3cca51b85d92b3c1893a5a1ebe86c90fa3221",
+      "after_sha256": "1ba618868a6e3e998f506fe776184ebbde354822ab9db202048eff408fc5b443"
+    },
+    {
+      "path": "mobile/technician_app/lib/core/theme/app_theme.dart",
+      "status": "modified",
+      "before_sha256": "d2c50b09cbed84ccb9987e109595b5dfcd1637a17d5420a2ab40ea5bc7cfc5df",
+      "after_sha256": "af62c2d2a468d1af2279078672dd0f2563f640f8c73b8c027d3073c60464ba7e"
+    },
+    {
+      "path": "mobile/technician_app/lib/core/update/app_updater.dart",
+      "status": "modified",
+      "before_sha256": "40be94134a017663bec9ecad17bbc7774287d17a1e0d7078d41fc17d720b41f8",
+      "after_sha256": "ac59a4afe29bffe284f78aa74833e1a99f2e2990d6701543ca592b2030157b4f"
+    },
+    {
+      "path": "mobile/technician_app/lib/features/account/account_screen.dart",
+      "status": "modified",
+      "before_sha256": "047b6291629bd6be345c84b1342c2b3a8713ea0aa315bc579d7d586b90f9adb8",
+      "after_sha256": "010d4e302299d4ba1064d311d3999c6053aef50477030b5d0b035d9424dfd4c5"
+    },
+    {
+      "path": "mobile/technician_app/lib/features/auth/login_screen.dart",
+      "status": "modified",
+      "before_sha256": "33e7b0f742a7b31a0de44d487c08f9fde0b0d25d27dd74250317b251595d1872",
+      "after_sha256": "6073e899c5d359761b8752d6192d7f8c013a5ac86a62c72258e5294f73bbffce"
+    },
+    {
+      "path": "mobile/technician_app/lib/features/auth/server_settings_screen.dart",
+      "status": "modified",
+      "before_sha256": "b6d8a8dc17b3f39582b776ab8a5f280b174868b157e62b08dd5237794280d659",
+      "after_sha256": "3a48f050a9851754b4cf2f9e3f469c3085b371a66b855db117039bbf904fc69d"
+    },
+    {
+      "path": "mobile/technician_app/lib/features/ont/ont_screen.dart",
+      "status": "modified",
+      "before_sha256": "b8e9646434362fb150e364e77902984bbc039808bee925804f246160e8eabe7a",
+      "after_sha256": "5fa553724f1032b07bb4ec404cd75b32b7b8e469f1bcd9d2a5318ff50cda0d0a"
+    },
+    {
+      "path": "mobile/technician_app/lib/main.dart",
+      "status": "modified",
+      "before_sha256": "50f2dcc080bbda2e9c87f2711c66f1a1bb4dd4407c7a91fe7da00735ea864a78",
+      "after_sha256": "5115726a784bd66160cd4146a21f5c777088d67467aefb0773999869b917c049"
+    },
+    {
+      "path": "ADMIN_APP_GUIDE_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "9bc423430d1688fa62a86b2cdfeb35c30e2ec985773a1e55a156b546fa0f6287"
+    },
+    {
+      "path": "AGENT_APP_GUIDE_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "5c6530ffff3c3a755caf9f52b1c0b5b7326a64c4611b242de76c6a9d944b7f10"
+    },
+    {
+      "path": "API_CONNECTION_GUIDE_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "6996a3d7ac4ea29d8fdae5da6865884ad6fa4f6908e8a694a69c7a1762ae0dc4"
+    },
+    {
+      "path": "COLLECTOR_APP_GUIDE_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "320e1faa032861958995e8bea462c3709930257109d5552f5dae5444f9e8c4b3"
+    },
+    {
+      "path": "CUSTOMER_APP_GUIDE_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "e36589f6bc6582c4d6419fb184c4508096a32ca55160a48717ba5f14b65d20ed"
+    },
+    {
+      "path": "MOBILE_APPS_SETUP_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "a010cdd5f5bf4892186af1be50bc26dce47c6c4d14223377d51a3219cf97b805"
+    },
+    {
+      "path": "MOBILE_STABILIZATION_REPORT_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "1d7eaf44143dd5db455ea2311861bc25e14282c7f2ae790ab172d9ab6aca1528"
+    },
+    {
+      "path": "MOBILE_TEST_RESULTS.log",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "b7000cba076673a626fe3604361ac3433cb2f65944201f7693e548258dbdd52a"
+    },
+    {
+      "path": "MOBILE_TROUBLESHOOTING_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "da64f2b0767f401ebd282f72e74886169b853c2ae5f12c02cca9189a2530efea"
+    },
+    {
+      "path": "REFERENCE_IMPLEMENTATION_REPORT.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "2a2cda2d0d25edcf8266781408d23832350ba811536cb91b8f2bf6ea3db678c7"
+    },
+    {
+      "path": "TECHNICIAN_APP_GUIDE_AR.md",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "09e95cd62b3e8df3b9917ca50f7440372a43034b77f605e22431fef4837b18cc"
+    },
+    {
+      "path": "backend/src/app/api/admin/mobile-connection/route.ts",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "f96360c5ef515639a26d28ce830aba6dd274ce197249573913ff6ed5ad51d0e9"
+    },
+    {
+      "path": "backend/src/app/api/public/mobile-connection/route.ts",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "05d52a6567602d0261030e14d2730d8b5f3c910bb75ff968069b30d5f14fbeb8"
+    },
+    {
+      "path": "backend/src/lib/mobile-auth.ts",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "5d086155f04c560c4b02132eef24d5808b7d63462c1cd74f14a92f2a9fabe786"
+    },
+    {
+      "path": "backend/src/lib/mobile-connection.ts",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "0fb687eb86df815ec41d2baa21bf4c19f512dc3314afef4d0abe9e71f800ce82"
+    },
+    {
+      "path": "backend/src/server/auth/mobile-otp.ts",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "fd1ce7538f295e54a591f0d3eab381795b9e201a377f1d53a9aa177663a97d63"
+    },
+    {
+      "path": "backend/tests/mobile-connection-security.test.mjs",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "50eefe17c06271897cc74efbb90050c43a2e7d103c6c6f6a65751354935f8a82"
+    },
+    {
+      "path": "frontend/src/app/admin/settings/mobile-apps/page.tsx",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "8b6b7f0c3f484fb27da0e05c85e30c357dbefa828832a489ef63f55d0b5d7ed7"
+    },
+    {
+      "path": "mobile/shared_ui/lib/src/hadramout_connection.dart",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "7f1732a96f82f0c93142465ab9e954117e0edd11c203b9b54a449d1b5013396c"
+    },
+    {
+      "path": "mobile/shared_ui/lib/src/hadramout_messages.dart",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "1e3497a85284ec090e308b22d1f2fb667fbb7c89a33c318798d9e7836e2e8315"
+    },
+    {
+      "path": "mobile/shared_ui/test/hadramout_connection_test.dart",
+      "status": "added",
+      "before_sha256": null,
+      "after_sha256": "288df931ff7fb153ecc274be5426f6db83f4ea20b28ed37cceaba53a20bf31c5"
+    }
+  ]
+}

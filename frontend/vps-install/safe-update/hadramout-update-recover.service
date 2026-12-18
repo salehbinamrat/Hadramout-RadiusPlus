@@ -1,0 +1,11 @@
+[Unit]
+Description=Recover interrupted Hadramout update before PM2
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/lib/hadramout-update/worker.sh --recover boot
+RemainAfterExit=yes
+StandardOutput=null
+StandardError=null

@@ -1,0 +1,425 @@
+'use client';
+import { showError } from '@/lib/sweetalert';
+import { formatWIB } from '@/lib/timezone';
+import { useEffect, useState } from 'react';
+import { useParams } from 'next/navigation';
+import { Wifi, CheckCircle, Clock, AlertCircle, CreditCard, Building2, Loader2, User, Phone, Package, Calendar, MapPin, Router, Network, Mail, Hash, Zap, QrCode } from 'lucide-react';
+import { formatCurrency } from '@/lib/utils';
+
+interface Invoice {
+  id: string;
+  invoiceNumber: string;
+  customerName: string;
+  customerPhone: string;
+  amount: number;
+  status: string;
+  dueDate: string;
+  createdAt: string;
+  paidAt: string | null;
+  user: {
+    name: string;
+    phone: string;
+    email: string | null;
+    username: string;
+    address: string | null;
+    customerId: string | null;
+    subscriptionType: string;
+    status: string;
+    profile: { name: string; price: number; downloadSpeed: number; uploadSpeed: number; } | null;
+    area: { name: string; } | null;
+    router: { shortname: string; } | null;
+  } | null;
+}
+
+interface PaymentGateway { id: string; name: string; provider: string; isActive: boolean; }
+interface CompanySetting { name: string; address: string | null; phone: string | null; email: string | null; qrisEnabled?: boolean; qrisMerchantName?: string | null; }
+
+export default function PaymentPage() {
+  const params = useParams();
+  const token = params.token as string;
+  const [loading, setLoading] = useState(true);
+  const [invoice, setInvoice] = useState<Invoice | null>(null);
+  const [paymentGateways, setPaymentGateways] = useState<PaymentGateway[]>([]);
+  const [company, setCompany] = useState<CompanySetting | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [processing, setProcessing] = useState(false);
+  const [duitkuMethods, setDuitkuMethods] = useState<{ code: string; name: string; group: string }[]>([]);
+  const [loadingDuitkuMethods, setLoadingDuitkuMethods] = useState(false);
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { loadInvoice(); }, [token]);
+
+  const loadInvoice = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch(`/api/invoices/by-token/${token}`);
+      const data = await res.json();
+      if (!res.ok) { setError(data.error || 'Failed to load invoice'); return; }
+      setInvoice(data.invoice);
+      setPaymentGateways(data.paymentGateways || []);
+      setCompany(data.company || null);
+      // If Duitku is in the list, fetch its payment methods
+      if ((data.paymentGateways || []).some((g: PaymentGateway) => g.provider === 'duitku')) {
+        fetchDuitkuMethods(data.invoice?.amount || 10000);
+      }
+    } catch (_err) { setError('Failed to load invoice'); } finally { setLoading(false); }
+  };
+
+  const fetchDuitkuMethods = async (amount: number) => {
+    setLoadingDuitkuMethods(true);
+    try {
+      const res = await fetch(`/api/payment/duitku-methods?amount=${amount}`);
+      const data = await res.json();
+      setDuitkuMethods(data.methods || []);
+    } catch {
+      // Use empty = will show nothing for Duitku methods
+    } finally {
+      setLoadingDuitkuMethods(false);
+    }
+  };
+
+  const formatDate = (dateStr: string) => formatWIB(dateStr, 'd MMM yyyy');
+
+  const getStatusBadge = (status: string) => {
+    const styles: Record<string, string> = {
+      PAID: 'bg-green-500/20 text-green-500 border border-green-500/40',
+      PENDING: 'bg-pink-500/20 text-pink-500 border border-pink-500/40',
+      OVERDUE: 'bg-red-500/20 text-cyber-pink border border-red-500/40'
+    };
+    const icons: Record<string, React.ReactNode> = { PAID: <CheckCircle className="w-3 h-3" />, PENDING: <Clock className="w-3 h-3" />, OVERDUE: <AlertCircle className="w-3 h-3" /> };
+    return <span className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-lg ${styles[status] || 'bg-gray-100'}`}>{icons[status]} {status}</span>;
+  };
+
+  const handlePayment = async (gateway: string, paymentMethod?: string) => {
+    if (!invoice) return;
+    setProcessing(true);
+    try {
+      const body: { invoiceId: string; gateway: string; paymentMethod?: string; paymentToken: string } = { invoiceId: invoice.id, gateway, paymentToken: token };
+      if (paymentMethod) body.paymentMethod = paymentMethod;
+      const res = await fetch('/api/payment/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await res.json();
+      if (!res.ok) { await showError(data.error || 'Failed'); return; }
+      if (data.paymentUrl) window.location.href = data.paymentUrl; else await showError('Payment URL not available');
+    } catch { await showError('Failed to process payment'); } finally { setProcessing(false); }
+  };
+
+
+  if (loading) return (
+    <div className="min-h-dvh bg-muted relative overflow-hidden flex items-center justify-center">
+      <div className="text-center relative z-10">
+        <Loader2 className="w-10 h-10 animate-spin mx-auto text-brand-500 mb-3" />
+        <p className="text-xs text-muted-foreground/70">Loading...</p>
+      </div>
+    </div>
+  );
+
+  if (error || !invoice) return (
+    <div className="min-h-dvh bg-muted relative overflow-hidden flex items-center justify-center p-4">
+      <div className="relative z-10 bg-muted/80 rounded-2xl border border-red-500/50 p-6 max-w-sm w-full text-center ">
+        <AlertCircle className="w-12 h-12 text-cyber-pink mx-auto mb-3" />
+        <h2 className="text-base font-bold text-white mb-1">لم يتم العثور على الفاتورة</h2>
+        <p className="text-xs text-muted-foreground/70">{error || 'رابط الدفع غير صالح أو منتهي الصلاحية.'}</p>
+      </div>
+    </div>
+  );
+
+  if (invoice.status === 'PAID') return (
+    <div className="min-h-dvh bg-muted relative overflow-hidden flex items-center justify-center p-4">
+      <div className="relative z-10 bg-muted/80 rounded-2xl border border-green-500/50 p-6 max-w-sm w-full text-center ">
+        <div className="w-14 h-14 bg-green-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-green-500/50 ">
+          <CheckCircle className="w-7 h-7 text-green-500" />
+        </div>
+        <h2 className="text-base font-bold text-white mb-1">تم استلام الدفعة</h2>
+        <p className="text-xs text-muted-foreground/70 mb-4">هذه الفاتورة مدفوعة مسبقًا</p>
+        <div className="bg-card/50 rounded-xl p-4 text-left space-y-2">
+          <div className="flex justify-between text-xs"><span className="text-muted-foreground/60">الفاتورة</span><span className="font-mono font-bold text-white">{invoice.invoiceNumber}</span></div>
+          <div className="flex justify-between text-xs"><span className="text-muted-foreground/60">المبلغ</span><span className="font-bold text-green-500">{formatCurrency(invoice.amount)}</span></div>
+          {invoice.paidAt && <div className="flex justify-between text-xs"><span className="text-muted-foreground/60">مدفوعة</span><span className="text-white">{formatDate(invoice.paidAt)}</span></div>}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-dvh bg-muted relative py-6 px-4">
+      <div className="max-w-lg mx-auto space-y-4 relative z-10">
+        {/* Header */}
+        <div className="text-center">
+          <div className="inline-flex items-center gap-2 px-4 py-2 bg-primary rounded-full mb-3">
+            <Wifi className="w-4 h-4 text-white" />
+            <span className="text-xs font-bold text-white">فاتورة السداد</span>
+          </div>
+          <p className="text-xs text-muted-foreground/70">يرجى مراجعة تفاصيل فاتورتك أدناه</p>
+        </div>
+
+        {/* Invoice Card */}
+        <div className="bg-muted/80 rounded-2xl border border-border overflow-hidden">
+          <div className="bg-primary px-4 py-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-white">تفاصيل الفاتورة</span>
+              {getStatusBadge(invoice.status)}
+            </div>
+          </div>
+          <div className="p-4 space-y-4">
+            {/* Invoice Number */}
+            <div className="flex justify-between items-center pb-3 border-b border-border">
+              <span className="text-xs text-muted-foreground/60">رقم الفاتورة</span>
+              <span className="font-mono font-bold text-sm text-brand-500">{invoice.invoiceNumber}</span>
+            </div>
+
+            {/* Customer Info */}
+            <div>
+              <p className="text-[11px] font-bold text-brand-500 mb-2 flex items-center gap-2">
+                <span className="w-6 h-[1px] bg-gradient-to-r from-brand-500 to-transparent"></span>
+                المعلومات المشترك
+              </p>
+              <div className="bg-card/50 rounded-xl p-3 space-y-2.5">
+                {/* Nama */}
+                <div className="flex justify-between items-start text-xs gap-2">
+                  <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><User className="w-3 h-3 text-primary" />الاسم</span>
+                  <span className="font-semibold text-white text-right">{invoice.user?.name || invoice.customerName}</span>
+                </div>
+                {/* Username */}
+                {invoice.user?.username && (
+                  <div className="flex justify-between items-start text-xs gap-2">
+                    <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><Hash className="w-3 h-3 text-primary" />Username</span>
+                    <span className="font-mono text-brand-500 text-right">{invoice.user.username}</span>
+                  </div>
+                )}
+                {/* Customer ID */}
+                {invoice.user?.customerId && (
+                  <div className="flex justify-between items-start text-xs gap-2">
+                    <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><Hash className="w-3 h-3 text-brand-500" />ID المشترك</span>
+                    <span className="font-mono text-white text-right">{invoice.user.customerId}</span>
+                  </div>
+                )}
+                {/* Telepon */}
+                <div className="flex justify-between items-start text-xs gap-2">
+                  <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><Phone className="w-3 h-3 text-brand-500" />الهاتف</span>
+                  <span className="font-medium text-white text-right">{invoice.user?.phone || invoice.customerPhone}</span>
+                </div>
+                {/* Email */}
+                {invoice.user?.email && (
+                  <div className="flex justify-between items-start text-xs gap-2">
+                    <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><Mail className="w-3 h-3 text-pink-500" />Email</span>
+                    <span className="font-medium text-white text-right break-all">{invoice.user.email}</span>
+                  </div>
+                )}
+                {/* Alamat */}
+                {invoice.user?.address && (
+                  <div className="flex justify-between items-start text-xs gap-2">
+                    <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><MapPin className="w-3 h-3 text-pink-500" />العنوان</span>
+                    <span className="font-medium text-white text-right max-w-[60%]">{invoice.user.address}</span>
+                  </div>
+                )}
+                {/* Area */}
+                {invoice.user?.area?.name && (
+                  <div className="flex justify-between items-start text-xs gap-2">
+                    <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><Network className="w-3 h-3 text-primary" />Area</span>
+                    <span className="font-medium text-white text-right">{invoice.user.area.name}</span>
+                  </div>
+                )}
+
+                {/* Divider */}
+                <div className="border-t border-border pt-2 space-y-2.5">
+                  {/* Paket */}
+                  {invoice.user?.profile && (
+                    <div className="flex justify-between items-start text-xs gap-2">
+                      <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><Package className="w-3 h-3 text-pink-500" />الباقة</span>
+                      <div className="text-right">
+                        <p className="font-semibold text-white">{invoice.user.profile.name}</p>
+                        {(invoice.user.profile.downloadSpeed > 0) && (
+                          <p className="text-[11px] text-brand-500/70 flex items-center justify-end gap-1"><Zap className="w-2.5 h-2.5" />{invoice.user.profile.downloadSpeed}M / {invoice.user.profile.uploadSpeed}M</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {/* Tipe & Status */}
+                  <div className="flex justify-between items-center text-xs gap-2">
+                    <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><CreditCard className="w-3 h-3 text-brand-500" />النوع</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                        invoice.user?.subscriptionType === 'PREPAID'
+                          ? 'bg-pink-500/20 text-pink-500 border border-pink-500/30'
+                          : 'bg-brand-500/15 text-brand-500 border border-brand-500/30'
+                      }`}>{invoice.user?.subscriptionType || 'POSTPAID'}</span>
+                    </div>
+                  </div>
+                  {/* Router */}
+                  {invoice.user?.router?.shortname && (
+                    <div className="flex justify-between items-start text-xs gap-2">
+                      <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><Router className="w-3 h-3 text-primary" />Router</span>
+                      <span className="font-medium text-white text-right">{invoice.user.router.shortname}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Amount */}
+            <div className="salfanet-featured bg-card rounded-xl p-5 text-center border border-border">
+              <p className="text-[11px] text-muted-foreground/60 mb-1">إجمالي الفواتير</p>
+              <p className="text-3xl font-bold text-brand-500">{formatCurrency(invoice.amount)}</p>
+            </div>
+
+            {/* Dates */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-card/50 rounded-xl p-3">
+                <p className="text-[11px] text-muted-foreground/60 mb-0.5 flex items-center gap-1"><Calendar className="w-3 h-3 text-primary" />تاريخ الإصدار</p>
+                <p className="text-xs font-medium text-white">{formatDate(invoice.createdAt)}</p>
+              </div>
+              <div className="bg-card/50 rounded-xl p-3">
+                <p className="text-[11px] text-muted-foreground/60 mb-0.5 flex items-center gap-1"><Calendar className="w-3 h-3 text-brand-500" />تاريخ الاستحقاق</p>
+                <p className="text-xs font-medium text-white">{formatDate(invoice.dueDate)}</p>
+              </div>
+            </div>
+
+            {/* Overdue Warning */}
+            {invoice.status === 'OVERDUE' && (
+              <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-cyber-pink mt-0.5 flex-shrink-0" />
+                  <div>
+                    <p className="text-xs font-bold text-cyber-pink">فاتورة متأخرة السداد</p>
+                    <p className="text-[11px] text-cyber-pink/80 mt-0.5">يرجى إتمام الدفع في أقرب وقت.</p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Payment Methods */}
+        <div className="bg-muted/80 rounded-2xl border border-border overflow-hidden">
+          <div className="px-4 py-3 border-b border-border">
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-brand-500" />
+              طريقة الدفع
+            </h2>
+          </div>
+          <div className="p-4">
+            {/* QRIS Mandiri option */}
+            {company?.qrisEnabled && (
+              <button
+                               onClick={() => handlePayment('qris_own')}
+                disabled={processing}
+                className="w-full flex items-center justify-between p-4 bg-card/50 border border-border rounded-xl hover:border-brand-500/50 hover:bg-card transition disabled:opacity-50 mb-2"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 bg-brand-500 rounded-xl flex items-center justify-center ">
+                    <QrCode className="w-5 h-5 text-white" />
+                  </div>
+                  <div className="text-left">
+                    <p className="text-xs font-bold text-white">QRIS Mandiri</p>
+                    <p className="text-[11px] text-muted-foreground/60">امسح رمز QR — بدون رسوم بوابة دفع</p>
+                  </div>
+                </div>
+                {processing ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                ) : (
+                  <span className="text-[11px] text-brand-500 font-medium">الدفع عبر QR ←</span>
+                )}
+              </button>
+            )}
+            {paymentGateways.length === 0 && !company?.qrisEnabled ? (
+              <div className="text-center py-6">
+                <Building2 className="w-10 h-10 text-muted-foreground/40 mx-auto mb-2" />
+                <p className="text-xs text-muted-foreground/60">لا توجد وسيلة دفع متاحة حاليًا.</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {paymentGateways.map((gateway) => {
+                  // For Duitku: show individual payment method options
+                  if (gateway.provider === 'duitku') {
+                    if (loadingDuitkuMethods) {
+                      return (
+                        <div key={gateway.id} className="flex items-center justify-center py-4">
+                          <Loader2 className="w-5 h-5 animate-spin text-brand-500 mr-2" />
+                          <span className="text-xs text-muted-foreground/60">جاري تحميل وسائل الدفع...</span>
+                        </div>
+                      );
+                    }
+                    if (duitkuMethods.length > 0) {
+                      return (
+                        <div key={gateway.id} className="space-y-2">
+                          <p className="text-[11px] font-bold text-brand-500 px-1">{gateway.name}</p>
+                          {duitkuMethods.map((method) => (
+                            <button
+                              key={method.code}
+                              onClick={() => handlePayment('duitku', method.code)}
+                              disabled={processing}
+                              className="w-full flex items-center justify-between p-4 bg-card/50 border border-border rounded-xl hover:border-brand-500/50 hover:bg-card transition disabled:opacity-50"
+                            >
+                              <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center">
+                                  <CreditCard className="w-5 h-5 text-white" />
+                                </div>
+                                <div className="text-left">
+                                  <p className="text-xs font-bold text-white">{method.name}</p>
+                                  <p className="text-[11px] text-muted-foreground/60">{method.code}</p>
+                                </div>
+                              </div>
+                              {processing ? (
+                                <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                              ) : (
+                                <span className="text-[11px] text-brand-500 font-medium">ادفع ←</span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    }
+                    // Fallback: show single Duitku button with SP default
+                  }
+
+                  return (
+                    <button
+                      key={gateway.id}
+                      onClick={() => handlePayment(gateway.provider)}
+                      disabled={processing}
+                      className="w-full flex items-center justify-between p-4 bg-card/50 border border-border rounded-xl hover:border-brand-500/50 hover:bg-card transition disabled:opacity-50"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center">
+                          <CreditCard className="w-5 h-5 text-white" />
+                        </div>
+                        <div className="text-left">
+                          <p className="text-xs font-bold text-white">{gateway.name}</p>
+                          <p className="text-[11px] text-muted-foreground/60 capitalize">{gateway.provider}</p>
+                        </div>
+                      </div>
+                      {processing ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
+                      ) : (
+                        <span className="text-[11px] text-brand-500 font-medium">ادفع الآن ←</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Company Info */}
+        {company && (
+          <div className="bg-muted/80 rounded-2xl border border-border p-4 text-center">
+            <h3 className="text-sm font-bold text-white">{company.name}</h3>
+            {company.address && <p className="text-[11px] text-slate-300 mt-1">{company.address}</p>}
+            <div className="flex flex-wrap justify-center gap-3 text-[11px] text-slate-300 mt-2">
+              {company.phone && <span>{company.phone}</span>}
+              {company.email && <span className="inline-flex items-center gap-1"><Mail className="w-3.5 h-3.5 shrink-0" />{company.email}</span>}
+            </div>
+          </div>
+        )}
+
+        {/* Footer */}
+        <div className="text-center space-y-1">
+          <p className="text-[11px] text-muted-foreground/50">دفع آمن مدعوم بواسطة</p>
+          <p className="text-sm font-semibold text-foreground">{company?.name || 'ISP Billing'}</p>
+        </div>
+      </div>
+
+    </div>
+  );
+}

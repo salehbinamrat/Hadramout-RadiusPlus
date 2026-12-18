@@ -1,0 +1,68 @@
+import 'package:salfanet_shared_ui/src/yemen_phone.dart';
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../theme/app_theme.dart';
+
+/// Text for a JSON value, or [fallback] when it is missing or blank.
+String str(dynamic v, [String fallback = '-']) {
+  final t = v?.toString();
+  return (t == null || t.isEmpty || t == 'null') ? fallback : t;
+}
+
+/// A JSON list of objects as typed maps. Anything else gives an empty list.
+List<Map<String, dynamic>> maps(dynamic v) =>
+    v is List ? v.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : <Map<String, dynamic>>[];
+
+/// رقم جوال يمني صالح لروابط واتساب.
+String waNumber(String phone) => yemenMobile(phone);
+
+String rupiah(num v) {
+  final s = v.round().abs().toString();
+  final b = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 == 0) b.write('.');
+    b.write(s[i]);
+  }
+  return '${v < 0 ? '-' : ''}$b';
+}
+
+Future<void> openLink(BuildContext context, Uri uri) async {
+  var ok = false;
+  try {
+    ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } catch (_) {}
+  if (!ok && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('لا يوجد تطبيق يمكنه فتح هذا المحتوى.')));
+  }
+}
+
+/// A small coloured label, e.g. a status. Legacy Material colours are mapped
+/// to the theme's semantic tones so dark mode keeps enough contrast.
+class Pill extends StatelessWidget {
+  const Pill(this.text, {super.key, this.color});
+  final String text;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final raw = color;
+    final c = raw == null
+        ? context.tone(Tone.primary)
+        : raw == Colors.green
+            ? context.tone(Tone.success)
+            : raw == Colors.red
+                ? context.tone(Tone.danger)
+                : raw == Colors.orange
+                    ? context.tone(Tone.warning)
+                    : raw == Colors.grey
+                        ? context.tone(Tone.neutral)
+                        : raw;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      decoration: BoxDecoration(color: c.withValues(alpha: dark ? 0.18 : 0.10), borderRadius: BorderRadius.circular(AppTheme.radiusPill)),
+      child: Text(text, style: TextStyle(color: c, fontSize: 11.5, fontWeight: FontWeight.w700)),
+    );
+  }
+}

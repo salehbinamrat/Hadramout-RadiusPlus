@@ -1,0 +1,474 @@
+/**
+ * Cron jobs tambahan — hotspot_sync, agent_sales, session_monitor, pppoe_session_sync
+ *
+ * Implementasi 4 job yang sebelumnya hanya placeholder "not yet implemented".
+ */
+import { prisma } from '@/server/db/client';
+import { nowWIB } from '@/lib/timezone';
+import { listPppActive } from '@/server/services/mikrotik/ppp-secret.service';
+import { fetchAllVoucherStatusesFromMikrotik } from '@/server/services/mikrotik/hotspot-voucher.service';
+import { syncVoucherStatusFromRadius } from '@/server/services/radius/hotspot-sync.service';
+
+// ─── hotspot_sync ───────────────────────────────────────────────────────────
+/**
+ * Sinkronisasi voucher hotspot:
+ *   1. Sync status dari MikroTik API (active users, schedulers) — semua router
+ *   2. Sync status dari RADIUS radacct (acctstoptime IS NULL) — untuk radius mode
+ *   3. Expire voucher yang sudah lewat masa berlakunya (expiresAt < now)
+ */
+export async function runHotspotSync(): Promise<{ expired: number; expiredSessionsClosed: number; total: number; activated: number; mikrotikUpdated: number; syntheticCreated: number; syntheticClosed: number; timeoutUpdated: number; errors: string[] }> {
+  const errors: string[] = [];
+  const now = nowWIB();
+
+  try {
+    // 1. Sync voucher statuses from MikroTik API (works for ALL routers with API creds)
+    let mikrotikUpdated = 0;
+    try {
+      const mtResult = await fetchAllVoucherStatusesFromMikrotik();
+      mikrotikUpdated = mtResult.results.reduce((sum, r) => sum + r.updated, 0);
+      for (const r of mtResult.results) {
+        errors.push(...r.errors);
+      }
+    } catch (err: any) {
+      errors.push(`MikroTik sync: ${err?.message || 'Unknown'}`);
+    }
+
+    // 2. Sync voucher statuses from RADIUS radacct (for RADIUS-mode routers)
+    let activated = 0;
+    try {
+      const radiusResult = await syncVoucherStatusFromRadius();
+      activated = radiusResult.activated;
+      errors.push(...radiusResult.errors);
+    } catch (err: any) {
+      errors.push(`RADIUS sync: ${err?.message || 'Unknown'}`);
+    }
+
+    // 3. Expire vouchers yang sudah lewat masa berlakunya
+    const expired = await prisma.hotspotVoucher.updateMany({
+      where: {
+        status: { in: ['WAITING', 'ACTIVE'] },
+        expiresAt: { lt: now, not: null },
+      },
+      data: { status: 'EXPIRED' },
+    });
+
+    // Expiration is a policy decision, never proof of a disconnect.
+    // Retain legacy response fields for existing cron dashboards.
+    const expiredSessionsClosed = 0, syntheticCreated = 0, syntheticClosed = 0;
+
+    // 5. Update Session-Timeout in radgroupreply for ACTIVE vouchers
+    // Ensures remaining timeleft is sent on re-authentication (not reset to full validity)
+    let timeoutUpdated = 0;
+    try {
+      const timeoutResult = await updateActiveVoucherSessionTimeout();
+      timeoutUpdated = timeoutResult.updated;
+      errors.push(...timeoutResult.errors);
+    } catch (e: any) {
+      errors.push(`Session-Timeout update: ${e?.message || 'Unknown'}`);
+    }
+
+    // Count active vouchers for reporting
+    const activeCount = await prisma.hotspotVoucher.count({
+      where: { status: 'ACTIVE' },
+    });
+
+    return {
+      expired: expired.count,
+      expiredSessionsClosed,
+      total: activeCount,
+      activated,
+      mikrotikUpdated,
+      syntheticCreated,
+      syntheticClosed,
+      timeoutUpdated,
+      errors,
+    };
+  } catch (error: any) {
+    errors.push(error?.message || 'Unknown error');
+    return { expired: 0, expiredSessionsClosed: 0, total: 0, activated: 0, mikrotikUpdated: 0, syntheticCreated: 0, syntheticClosed: 0, timeoutUpdated: 0, errors };
+  }
+}
+
+/**
+ * Update Session-Timeout in radgroupreply for ACTIVE vouchers.
+ * Called by hotspot_sync cronjob every minute.
+ *
+ * When a voucher is ACTIVE (has firstLoginAt and expiresAt), the Session-Timeout
+ * in radgroupreply should reflect the REMAINING timeleft, not the full validity.
+ * This ensures that when a voucher reconnects (re-authenticates), RADIUS sends
+ * the correct remaining time — not a reset full duration.
+ *
+ * Each voucher has a unique radgroupreply group (hotspot-{profile}-{code}),
+ * so we can update Session-Timeout per-voucher without affecting others.
+ */
+async function updateActiveVoucherSessionTimeout(): Promise<{ updated: number; errors: string[] }> {
+  const errors: string[] = [];
+  let updated = 0;
+
+  try {
+    const activeVouchers = await prisma.hotspotVoucher.findMany({
+      where: {
+        status: 'ACTIVE',
+        expiresAt: { not: null },
+      },
+      select: {
+        id: true,
+        code: true,
+        expiresAt: true,
+        profile: { select: { name: true } },
+      },
+    });
+
+    if (activeVouchers.length === 0) return { updated: 0, errors };
+
+    const now = new Date();
+
+    for (const voucher of activeVouchers) {
+      try {
+        const remainingMs = (voucher.expiresAt as Date).getTime() - now.getTime();
+        const remainingSec = Math.max(0, Math.floor(remainingMs / 1000));
+
+        // Build the unique group name (same logic as syncVoucherToRadius)
+        const profileName = voucher.profile.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const uniqueGroupName = `hotspot-${profileName}-${voucher.code}`;
+
+        // Update Session-Timeout in radgroupreply
+        await prisma.radgroupreply.updateMany({
+          where: {
+            groupname: uniqueGroupName,
+            attribute: 'Session-Timeout',
+          },
+          data: {
+            value: remainingSec > 0 ? remainingSec.toString() : '1',
+          },
+        });
+        updated++;
+      } catch (e: any) {
+        // Non-fatal — skip this voucher
+        console.error(`[HOTSPOT_SYNC] Failed to update Session-Timeout for ${voucher.code}:`, e?.message);
+      }
+    }
+  } catch (e: any) {
+    errors.push(`Session-Timeout update: ${e?.message || 'Unknown'}`);
+  }
+
+  return { updated, errors };
+}
+
+// ─── agent_sales ────────────────────────────────────────────────────────────
+/**
+ * Catat penjualan voucher agent:
+ *   - Cari voucher dengan status ACTIVE/EXPIRED yang punya agentId & firstLoginAt
+ *     yang belum tercatat di agent_sales
+ *   - Buat record agent_sale untuk tracking komisi/setoran
+ */
+export async function runAgentSales(): Promise<{ recorded: number; total: number; errors: string[] }> {
+  const errors: string[] = [];
+
+  try {
+    const pending = await prisma.$queryRaw<Array<{
+      id: string; code: string; agentId: string; profileName: string; amount: number; firstLoginAt: Date;
+    }>>`
+      SELECT v.id, v.code, v.agentId, p.name AS profileName, v.snapshot_reseller_fee AS amount, v.firstLoginAt
+      FROM hotspot_vouchers v
+      JOIN hotspot_profiles p ON p.id = v.profileId
+      WHERE v.status IN ('ACTIVE','EXPIRED','SOLD') AND v.agentId IS NOT NULL
+        AND v.firstLoginAt IS NOT NULL AND v.snapshot_reseller_fee IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM agent_sales s WHERE s.voucherCode = v.code)
+      ORDER BY v.firstLoginAt, v.id LIMIT 500`;
+    if (!pending.length) return { recorded: 0, total: 0, errors };
+    // A deterministic primary key makes duplicate cron executions idempotent.
+    const result = await prisma.agentSale.createMany({
+      data: pending.map(v => ({
+        id: 'sale_' + v.id, agentId: v.agentId, voucherCode: v.code,
+        profileName: v.profileName, amount: v.amount, createdAt: v.firstLoginAt,
+      })), skipDuplicates: true,
+    });
+    return { recorded: result.count, total: pending.length, errors };
+  } catch {
+    return { recorded: 0, total: 0, errors: ['تعذر تسجيل عمولات الوكلاء'] };
+  }
+}
+
+// ─── session_monitor ────────────────────────────────────────────────────────
+/**
+ * Monitor sesi mencurigakan:
+ *   - Sesi di radacct dengan acctstoptime IS NULL tapi user sudah isolated/suspended
+ *   - Sesi dengan durasi > 30 hari (kemungkinan stale)
+ *   - Sesi dengan username yang tidak ada di pppoe_users (orphan)
+ *   - Log ke cron_history untuk alert admin
+ */
+export async function runSessionMonitor(): Promise<{ suspicious: number; stale: number; orphaned: number; errors: string[] }> {
+  const errors: string[] = [];
+  const now = nowWIB();
+  const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+
+  try {
+    // 1. Sesi aktif (acctstoptime IS NULL) dari user yang sudah isolated/suspended
+    const suspiciousSessions = await prisma.radacct.findMany({
+      where: {
+        acctstoptime: null,
+        username: {
+          in: (await prisma.pppoeUser.findMany({
+            where: { status: { in: ['isolated', 'suspended'] } },
+            select: { username: true },
+          })).map(u => u.username),
+        },
+      },
+      select: { radacctid: true, username: true, nasipaddress: true, acctstarttime: true },
+      take: 50,
+    });
+
+    // 2. Sesi stale — acctstoptime IS NULL dan acctstarttime > 30 hari
+    const staleSessions = await prisma.radacct.findMany({
+      where: {
+        acctstoptime: null,
+        acctstarttime: { lt: thirtyDaysAgo },
+      },
+      select: { radacctid: true, username: true, acctstarttime: true },
+      take: 50,
+    });
+
+    // 3. Sesi orphan — username di radacct tidak ada di pppoe_users maupun hotspot_vouchers
+    const activeUsernames = await prisma.radacct.findMany({
+      where: { acctstoptime: null },
+      select: { username: true },
+      distinct: ['username'],
+    });
+
+    const orphanedSessions: { radacctid: BigInt; username: string }[] = [];
+    if (activeUsernames.length > 0) {
+      const [knownPppoeUsers, knownVouchers] = await Promise.all([
+        prisma.pppoeUser.findMany({
+          where: { username: { in: activeUsernames.map(u => u.username) } },
+          select: { username: true },
+        }),
+        prisma.hotspotVoucher.findMany({
+          where: { code: { in: activeUsernames.map(u => u.username) } },
+          select: { code: true },
+        }),
+      ]);
+      const knownUsers = new Set([
+        ...knownPppoeUsers.map(u => u.username),
+        ...knownVouchers.map(v => v.code),
+      ]);
+
+      const orphanUsernames = activeUsernames
+        .map(u => u.username)
+        .filter(u => !knownUsers.has(u));
+
+      if (orphanUsernames.length > 0) {
+        const orphanDb = await prisma.radacct.findMany({
+          where: {
+            acctstoptime: null,
+            username: { in: orphanUsernames },
+          },
+          select: { radacctid: true, username: true },
+          take: 50,
+        });
+        orphanedSessions.push(...orphanDb.map(s => ({ radacctid: s.radacctid, username: s.username })));
+
+        // An absent account is an alert, not an Accounting-Stop.
+      }
+    }
+
+    // Log summary
+    if (suspiciousSessions.length > 0) {
+      console.log(`[SESSION_MONITOR] ${suspiciousSessions.length} suspicious sessions (user isolated/suspended but still active)`);
+    }
+    if (staleSessions.length > 0) {
+      console.log(`[SESSION_MONITOR] ${staleSessions.length} stale sessions (>30 days) — review required`);
+    }
+    if (orphanedSessions.length > 0) {
+      console.log(`[SESSION_MONITOR] ${orphanedSessions.length} orphaned sessions (not registered) — review required`);
+    }
+
+    return {
+      suspicious: suspiciousSessions.length,
+      stale: staleSessions.length,
+      orphaned: orphanedSessions.length,
+      errors,
+    };
+  } catch (error: any) {
+    errors.push(error?.message || 'Unknown error');
+    return { suspicious: 0, stale: 0, orphaned: 0, errors };
+  }
+}
+
+// ─── pppoe_session_sync ─────────────────────────────────────────────────────
+/**
+ * Sync sesi PPPoE dari MikroTik ke database:
+ *   - Ambil daftar PPP active dari setiap router via RouterOS API (per-router)
+ *   - Bandingkan dengan radacct (acctstoptime IS NULL)
+ *   - Close sesi stale HANYA untuk router yang API-nya berhasil
+ *   - Close sesi orphaned (username tidak terdaftar di pppoe_users/hotspot_vouchers)
+ *   - JANGAN close sesi jika MikroTik API gagal (kemungkinan timeout, bukan stale)
+ *
+ * SAFETY: Jika semua router API gagal, skip stale-close entirely.
+ *         Hanya close orphaned (username tidak terdaftar) yang aman.
+ */
+export async function runPppoeSessionSync(): Promise<{ synced: number; closed: number; orphaned: number; total: number; created: number; errors: string[] }> {
+  const errors: string[] = [];
+  const now = nowWIB();
+
+  try {
+    // Ambil semua router aktif
+    const routers = await prisma.router.findMany({
+      where: { isActive: true, authMode: 'radius' },
+      select: { id: true, name: true, nasname: true, ipAddress: true },
+    });
+
+    if (routers.length === 0) {
+      return { synced: 0, closed: 0, orphaned: 0, total: 0, created: 0, errors };
+    }
+
+    // Per-router fetch PPP active — track which routers succeeded
+    const routerActiveMap = new Map<string, Set<string>>(); // nasIp → active usernames
+    const successNasIps = new Set<string>();
+    let anySuccess = false;
+
+    for (const router of routers) {
+      try {
+        const active = await listPppActive(router.id);
+        const nasIp = router.nasname || router.ipAddress || '';
+        routerActiveMap.set(nasIp, active);
+        if (router.ipAddress && router.ipAddress !== nasIp) {
+          routerActiveMap.set(router.ipAddress, active);
+        }
+        successNasIps.add(nasIp);
+        if (router.ipAddress) successNasIps.add(router.ipAddress);
+        anySuccess = true;
+      } catch (err: any) {
+        errors.push(`Router ${router.name} API failed: ${err?.message || 'Unknown'}`);
+      }
+    }
+
+    // Cari sesi open di radacct
+    const openSessions = await prisma.radacct.findMany({
+      where: { acctstoptime: null, nasipaddress: { in: [...successNasIps] } },
+      select: { radacctid: true, username: true, nasipaddress: true, acctstarttime: true },
+      take: 500,
+    });
+
+    if (openSessions.length === 0) {
+      return { synced: 0, closed: 0, orphaned: 0, total: 0, created: 0, errors };
+    }
+
+    // Ambil daftar username yang terdaftar di pppoe_users dan hotspot_vouchers
+    const allUsernames = [...new Set(openSessions.map(s => s.username))];
+    const [pppoeUsers, hotspotVouchers] = await Promise.all([
+      prisma.pppoeUser.findMany({
+        where: { username: { in: allUsernames } },
+        select: { username: true },
+      }),
+      prisma.hotspotVoucher.findMany({
+        where: { code: { in: allUsernames } },
+        select: { code: true },
+      }),
+    ]);
+    const registeredUsernames = new Set([
+      ...pppoeUsers.map(u => u.username),
+      ...hotspotVouchers.map(v => v.code),
+    ]);
+    // Build set of PPPoE-only usernames (not hotspot vouchers)
+    // Hotspot vouchers use /ip/hotspot/active, not /ppp/active — so they
+    // should NOT be closed as stale by this PPPoE-only sync job.
+    const pppoeUsernames = new Set(pppoeUsers.map(u => u.username));
+    const hotspotVoucherCodes = new Set(hotspotVouchers.map(v => v.code));
+
+    // Klasifikasi sesi
+    let closed = 0;
+    let orphaned = 0;
+    let synced = 0;
+    const toCloseStale: bigint[] = [];
+    const toCloseOrphaned: bigint[] = [];
+
+    for (const session of openSessions) {
+      const isRegistered = registeredUsernames.has(session.username);
+      const isHotspotVoucher = hotspotVoucherCodes.has(session.username);
+      const isPppoeUser = pppoeUsernames.has(session.username);
+      const nasIp = session.nasipaddress;
+      const routerActive = routerActiveMap.get(nasIp);
+      const routerSucceeded = routerActive !== undefined;
+      const isOnMikrotik = routerSucceeded && routerActive.has(session.username);
+
+      if (!isRegistered) {
+        // Orphaned — username tidak terdaftar di pppoe_users maupun hotspot_vouchers
+        // Aman untuk close terlepas dari MikroTik API status
+        toCloseOrphaned.push(session.radacctid);
+      } else if (isHotspotVoucher && !isPppoeUser) {
+        // Hotspot voucher — skip stale-close entirely.
+        // Hotspot vouchers use /ip/hotspot/active (not /ppp/active), so
+        // checking PPP active would incorrectly mark them as stale.
+        // Hotspot session cleanup is handled by hotspot_sync cronjob instead.
+        synced++;
+      } else if (routerSucceeded && !isOnMikrotik) {
+        // Stale — router API berhasil, user terdaftar, tapi tidak di PPP active MikroTik
+        toCloseStale.push(session.radacctid);
+      } else if (!routerSucceeded) {
+        // Router API gagal — JANGAN close, user mungkin masih online
+        // Skip entirely, biarkan sesi open sampai API berhasil atau Accounting-Stop datang
+        synced++; // anggap masih aktif
+      } else {
+        // Active — user terdaftar dan online di MikroTik
+        synced++;
+      }
+    }
+
+    // Close stale sessions (hanya untuk router yang API-nya berhasil)
+    const batchSize = 50;
+    for (let i = 0; i < toCloseStale.length; i += batchSize) {
+      const batch = toCloseStale.slice(i, i + batchSize);
+      try {
+        await prisma.radacct.updateMany({
+          where: { radacctid: { in: batch }, acctstoptime: null },
+          data: {
+            acctstoptime: now,
+            acctupdatetime: now,
+            acctterminatecause: 'Session-Timeout-Cron',
+          },
+        });
+        closed += batch.length;
+      } catch (err: any) {
+        errors.push(`Stale close error: ${err?.message || 'Unknown'}`);
+      }
+    }
+
+    // Close orphaned sessions (username tidak terdaftar di sistem)
+    for (let i = 0; i < toCloseOrphaned.length; i += batchSize) {
+      const batch = toCloseOrphaned.slice(i, i + batchSize);
+      try {
+        await prisma.radacct.updateMany({
+          where: { radacctid: { in: batch }, acctstoptime: null },
+          data: {
+            acctstoptime: now,
+            acctupdatetime: now,
+            acctterminatecause: 'Orphaned-Session-Cleanup',
+          },
+        });
+        orphaned += batch.length;
+      } catch (err: any) {
+        errors.push(`Orphan close error: ${err?.message || 'Unknown'}`);
+      }
+    }
+
+    if (!anySuccess && openSessions.length > 0) {
+      console.log(`[PPPOE_SESSION_SYNC] All router APIs failed — skipped stale-close for ${openSessions.length} sessions`);
+    }
+
+    // Local RouterOS sessions are shown directly and never inserted into radacct.
+    const created = 0;
+
+    return {
+      synced,
+      closed,
+      orphaned,
+      total: openSessions.length,
+      created,
+      errors,
+    };
+  } catch (error: any) {
+    errors.push(error?.message || 'Unknown error');
+    return { synced: 0, closed: 0, orphaned: 0, total: 0, created: 0, errors };
+  }
+}

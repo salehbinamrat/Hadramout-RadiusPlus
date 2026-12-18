@@ -1,0 +1,291 @@
+'use client';
+
+import { useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useTranslation } from '@/hooks/useTranslation';
+import { Database, Plus, Trash2, Search, Loader2, KeyRound } from 'lucide-react';
+import { Pagination } from '@/components/Pagination';
+import { useToast } from '@/components/cyberpunk/CyberToast';
+import { apiAdmin } from '@/lib/api';
+import { useApiQuery, useQueryClient } from '@/lib/api/hooks';
+
+interface RadCheckItem {
+    id: number;
+    username: string;
+    attribute: string;
+    op: string;
+    value: string;
+}
+
+export default function RadCheckPage() {
+    const { t } = useTranslation();
+    const { addToast, confirm } = useToast();
+    const queryClient = useQueryClient();
+    const [search, setSearch] = useState('');
+    const [page, setPage] = useState(1);
+
+    // New Item State
+    const [showAdd, setShowAdd] = useState(false);
+    const [newItem, setNewItem] = useState({
+        username: '',
+        attribute: 'Cleartext-Password',
+        op: ':=',
+        value: ''
+    });
+
+
+    // ─── React Query: RadCheck list (auto-refetches on page/search change) ───────
+    const { data: radcheckData, isLoading: loading, isError, refetch } = useApiQuery<{ success: boolean; data: RadCheckItem[]; total?: number; error?: string }>('/api/freeradius/radcheck', {
+        params: { page, limit: 10, search },
+    });
+
+    const invalidResponse = !loading && (isError || radcheckData?.success !== true || !!radcheckData?.error || !Array.isArray(radcheckData?.data));
+    const items = invalidResponse ? [] : (radcheckData?.data || []);
+    const totalPages = invalidResponse ? 0 : Math.ceil((radcheckData?.total || 0) / 10);
+
+    const handleDelete = async (id: number) => {
+        if (await confirm({
+            title: t('radius.deleteConfirm'),
+            message: t('radius.deleteWarning'),
+            confirmText: t('common.yes'),
+            cancelText: t('common.cancel'),
+            variant: 'danger',
+        })) {
+            try {
+                const result = await apiAdmin<{success:boolean}>(`/api/freeradius/radcheck?id=${id}`, { method: 'DELETE' });
+                if (result?.success !== true) throw new Error('unconfirmed deletion');
+                addToast({ type: 'success', title: 'تم الحذف', description: 'تم حذف السجل بنجاح.' });
+                queryClient.invalidateQueries({ queryKey: ['/api/freeradius/radcheck'] });
+            } catch (_err) {
+                addToast({ type: 'error', title: 'خطأ', description: 'تعذر حذف السجل.' });
+            }
+        }
+    };
+
+    const handleAdd = async () => {
+        if (!newItem.username || !newItem.value) {
+            addToast({ type: 'error', title: 'خطأ', description: t('radius.requiredFields') });
+            return;
+        }
+
+        try {
+            const result = await apiAdmin<{success:boolean;data?:RadCheckItem}>('/api/freeradius/radcheck', {
+                method: 'POST',
+                body: JSON.stringify(newItem)
+            });
+            if (result?.success !== true || !Number.isInteger(result.data?.id)) throw new Error('unconfirmed creation');
+
+            addToast({ type: 'success', title: t('common.success'), description: t('radius.createSuccess') });
+            setShowAdd(false);
+            setNewItem({ username: '', attribute: 'Cleartext-Password', op: ':=', value: '' });
+            queryClient.invalidateQueries({ queryKey: ['/api/freeradius/radcheck'] });
+        } catch (_err) {
+            addToast({ type: 'error', title: 'خطأ', description: 'تعذر إضافة السجل.' });
+        }
+    };
+
+    return (
+        <div className="space-y-6">
+            {/* Header */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                    <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground flex items-center gap-3 tracking-tight">
+                        <span aria-hidden className="ao-gradient-primary hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm sm:inline-flex"><Database className="h-5 w-5" /></span>
+                        {t('radius.radCheckTitle')}
+                    </h1>
+                    <p className="text-sm text-muted-foreground mt-1">
+                        {t('radius.radCheckSubtitle')}
+                    </p>
+                </div>
+                <button
+                    onClick={() => setShowAdd(true)} disabled={invalidResponse || loading}
+                    className="flex items-center gap-2 px-4 py-2 ao-gradient-primary text-white font-medium rounded-xl hover:brightness-110 transition-colors shadow-sm"
+                >
+                    <Plus className="w-4 h-4" />
+                    {t('radius.addAttribute')}
+                </button>
+            </div>
+
+            {/* Main Card */}
+            <div className="ao-card overflow-hidden">
+                {/* Search */}
+                <div className="p-4 border-b border-border bg-muted/20">
+                    <div className="relative max-w-md">
+                        <Search className="absolute start-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                        <input
+                            type="text"
+                            value={search}
+                            onChange={(e) => {setSearch(e.target.value);setPage(1);}}
+                            placeholder={t('radius.searchUser')}
+                            className="w-full ps-9 pe-4 py-2 bg-background border border-border rounded-lg text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
+                        />
+                    </div>
+                </div>
+
+                {invalidResponse && <div role="alert" className="p-4 text-destructive text-sm">تعذر تحميل سجلات المصادقة. لا يمكن تأكيد وجود السجلات أو عددها.<button type="button" className="ms-3 underline" onClick={()=>void refetch()}>إعادة المحاولة</button></div>}
+                {/* Mobile Card View */}
+                <div className={invalidResponse?'hidden':'block md:hidden space-y-3 p-4'}>
+                    {loading ? (
+                        <div className="flex justify-center py-8">
+                            <Loader2 className="w-6 h-6 animate-spin" />
+                        </div>
+                    ) : items.length === 0 ? (
+                        <div className="text-center py-8 text-muted-foreground text-sm"><KeyRound className="w-8 h-8 mx-auto mb-2 opacity-40" /><p>{t('radius.noRecords')}</p></div>
+                    ) : (
+                        items.map((item) => (
+                            <div key={item.id} className="ao-card p-3">
+                                <div className="flex items-center justify-between mb-2 min-w-0">
+                                    <span className="text-sm font-medium text-foreground">{item.username}</span>
+                                    <button
+                                        onClick={() => handleDelete(item.id)}
+                                        className="p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors"
+                                        title="حذف السجل"
+                                    >
+                                        <Trash2 className="w-4 h-4" />
+                                    </button>
+                                </div>
+                                <div className="grid grid-cols-2 gap-1.5 text-xs">
+                                    <div>
+                                        <span className="text-muted-foreground">المعرّف</span>
+                                        <p className="font-mono text-xs">{item.id}</p>
+                                    </div>
+                                    <div>
+                                        <span className="text-muted-foreground">{t('radius.op')}</span>
+                                        <p className="font-mono text-xs text-primary"><bdi dir="ltr">{item.op}</bdi></p>
+                                    </div>
+                                    <div className="col-span-2">
+                                        <span className="text-muted-foreground">السمة</span>
+                                        <p className="font-mono text-xs text-muted-foreground"><bdi dir="ltr">{item.attribute}</bdi></p>
+                                    </div>
+                                    <div className="col-span-2">
+                                        <span className="text-muted-foreground">{t('radius.value')}</span>
+                                        <p className="font-mono text-xs bg-muted/20 px-1.5 py-0.5 rounded">{item.value}</p>
+                                    </div>
+                                </div>
+                            </div>
+                        ))
+                    )}
+                </div>
+
+                {/* Desktop Table */}
+                <div className={invalidResponse?'hidden':'overflow-x-auto hidden md:block'}>
+                    <table className="ao-table w-full text-sm text-start">
+                        <thead className="text-xs text-muted-foreground bg-muted/50 border-b border-border">
+                            <tr>
+                                <th className="px-6 py-3">المعرّف</th>
+                                <th className="px-6 py-3">{t('radius.username')}</th>
+                                <th className="px-6 py-3">السمة</th>
+                                <th className="px-6 py-3">{t('radius.op')}</th>
+                                <th className="px-6 py-3">{t('radius.value')}</th>
+                                <th className="px-6 py-3 text-end">{t('common.actions')}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {loading ? (
+                                <tr>
+                                    <td colSpan={6} className="px-6 py-8 text-center text-muted-foreground">
+                                        <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />
+                                        {t('common.loading')}
+                                    </td>
+                                </tr>
+                            ) : items.length === 0 ? (
+                                <tr>
+                                    <td colSpan={6} className="px-6 py-8 text-center text-muted-foreground">
+                                        {t('radius.noRecords')}
+                                    </td>
+                                </tr>
+                            ) : (
+                                items.map((item) => (
+                                    <tr key={item.id} className="bg-card hover:bg-muted/50 border-b border-border last:border-0 transition-colors">
+                                        <td className="px-6 py-3 font-mono text-xs">{item.id}</td>
+                                        <td className="px-6 py-3 font-medium text-foreground">{item.username}</td>
+                                        <td className="px-6 py-3 text-muted-foreground font-mono text-xs"><bdi dir="ltr">{item.attribute}</bdi></td>
+                                        <td className="px-6 py-3 font-mono text-xs text-primary"><bdi dir="ltr">{item.op}</bdi></td>
+                                        <td className="px-6 py-3 font-mono text-xs bg-muted/20">{item.value}</td>
+                                        <td className="px-6 py-3 text-end">
+                                            <button
+                                                onClick={() => handleDelete(item.id)}
+                                                className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors"
+                                                title="حذف السجل"
+                                            >
+                                                <Trash2 className="w-4 h-4" />
+                                            </button>
+                                        </td>
+                                    </tr>
+                                ))
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+
+                {/* Pagination */}
+                <div className={invalidResponse?'hidden':'p-4 border-t border-border'}>
+                    <Pagination
+                        page={page}
+                        totalPages={totalPages}
+                        total={(radcheckData?.total || 0)}
+                        limit={10}
+                        onPageChange={setPage}
+                    />
+                </div>
+            </div>
+
+            {/* Add Item Modal/Panel - Simplified inline for now */}
+            {showAdd && createPortal(
+                <div dir="rtl" className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm p-2.5 sm:p-4">
+                    <div className="bg-card w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-[20px] border border-border shadow-lg p-4 sm:p-6">
+                        <h3 className="text-lg font-bold mb-4">{t('radius.addAttribute')}</h3>
+                        <div className="space-y-4">
+                            <div>
+                                <label className="text-sm font-medium block mb-1">{t('radius.username')}</label>
+                                <input
+                                    className="w-full px-3 py-2 bg-muted border border-border rounded-lg"
+                                    value={newItem.username}
+                                    onChange={e => setNewItem({ ...newItem, username: e.target.value })}
+                                    placeholder="اسم المستخدم"
+                                />
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label className="text-sm font-medium block mb-1">السمة</label>
+                                    <input
+                                        className="w-full px-3 py-2 bg-muted border border-border rounded-lg"
+                                        dir="ltr" value={newItem.attribute}
+                                        onChange={e => setNewItem({ ...newItem, attribute: e.target.value })}
+                                    />
+                                </div>
+                                <div>
+                                    <label className="text-sm font-medium block mb-1">{t('radius.op')}</label>
+                                    <select
+                                        className="w-full px-3 py-2 bg-muted border border-border rounded-lg"
+                                        dir="ltr" value={newItem.op}
+                                        onChange={e => setNewItem({ ...newItem, op: e.target.value })}
+                                    >
+                                        <option value=":=">:=</option>
+                                        <option value="=">=</option>
+                                        <option value="==">==</option>
+                                        <option value="+=">+=</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div>
+                                <label className="text-sm font-medium block mb-1">{t('radius.value')}</label>
+                                <input
+                                    className="w-full px-3 py-2 bg-muted border border-border rounded-lg"
+                                    value={newItem.value}
+                                    onChange={e => setNewItem({ ...newItem, value: e.target.value })}
+                                    placeholder="قيمة السمة"
+                                />
+                            </div>
+                        </div>
+                        <div className="flex justify-end gap-3 mt-6">
+                            <button onClick={() => setShowAdd(false)} className="px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted rounded-lg">{t('common.cancel')}</button>
+                            <button onClick={handleAdd} className="px-4 py-2 text-sm font-medium ao-gradient-primary text-white rounded-xl">{t('common.save')}</button>
+                        </div>
+                    </div>
+                </div>,
+                document.body
+            )}
+        </div>
+    );
+}

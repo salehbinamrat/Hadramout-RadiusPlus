@@ -1,0 +1,160 @@
+{
+  "originals": {
+    "Hadramout-Radius2-v24.0.1-Astra-Local-Reference-Directive-EN.txt": "60561e19ca21b743ad9f5e6fda554875d9478990c00edf4745065c387aa97d82",
+    "Hadramout-Radius2-Developed-v24.0.1-Candidate.zip": "60c199d27fc5ab1a0b5f731ac58a8a7c41a6d45444111821b054f9b97e93d6c8",
+    "Hadramout-Radius2-Astra-End-to-End-Completion-EN.txt": "7d97c98d3991fecb360611eae5b49bb64b6900b3894992ef80608df7c8a8e8f7"
+  },
+  "originalFiles": {
+    "RADIUS2_REFERENCE_REPORT_AR.md": "b43a659d9fa44617fcf58e467afb46536a6bc66d03860175eb2f9dfd3627036c",
+    "REFERENCE_IMPLEMENTATION_REPORT.md": "06e19b7069f27a9327b04bf2f6ad50ee65e7f430b138586fc6ab4fa8142be0f8",
+    "docs/RADIUS2-REFERENCE-AND-AUDIT-AR.md": "7e5a985bafa43b96c2d2e2d4d48a346d3a4907952a1b1d2994b8903e144dda92",
+    "docs/radius2-historical-reference-lock.json": "9eb47a92f142ba6c11d7687657e286e51da055b9142014b8c6a6edab66742469",
+    "docs/ACCOUNTING-EXPORT-REFERENCE-01.md": "21a0a4cda964357840a2f7d4833f487a7546ebcf492d1dbe21b5b796e8239919",
+    "docs/features/OLT-SNMP-REFERENCE.md": "92d17d7fdcf465c6be9d0751065989e49297679e0b8bcf1d5b00a365f5d46169",
+    "docs/ROADMAP.md": "2ff1ccc91e504ef0589143956f1122b196c72d930a0e747ffb07791862830e3b",
+    "docs/MAINTENANCE_ROADMAP.md": "dd292bf218c88dc7bbd54fddfd5fbfa64589f07fd329f8a03b952a4342bf53e6",
+    "docs/MIGRATION_ROADMAP.md": "22779307910358dd2ed26138325368e5098ce26b04c041f3bdd8884e5ea1badf",
+    "docs/VOUCHER-VISUAL-EDITOR-PLAN.md": "8b8030c49a07a4a6a624d5ff84a755791705af03d9a3f7facf881acb8d556ff0",
+    "docs/NATIVE_APK_REDESIGN_IMPLEMENTATION_PLAN.md": "6877a489fb62d180f266876121d21958ec5d0374aa1cf16ebf83413b102c0e8b",
+    "docs/PROFESSIONAL_REFINEMENT_PLAN.md": "c1553564a6309f5d7ae451cc68d3361d158fcefadcb806548515eb58b1265f03",
+    "V24.0.1-REMAINING-ISSUES.md": "2ec0a86433d9514e6398e77a04b818a3fc213eadba440547ffc1968b8a911ab6",
+    "V24.0.1-VERIFICATION-REPORT.md": "d28e99dcb33da3d6bc64c5e974f15395904293513e445ccc988dd0be6e4bd3da",
+    "V24.0.1-DEVELOPMENT-REPORT.md": "b1e73262a71f822fb4efaab8ffe68ad79e20d7056e5587378de71ae6b9a6c426",
+    "MASTER-DEVELOPMENT-STATUS.md": "69abb84f561faef7a8cf8a6309c5d9a950058703bc1a3d857b62885abe80f8af",
+    "CHANGES_MANIFEST.json": "f66c1df25d4f3495477499f15b5f3d85de58331a109e4bfd8dbea805eeb0b259",
+    "REMAINING_TASKS.md": "571c3e7777e5ec84ce1138e6dcd08d0b6b683a0c374a4abbbe510e9c05b5a8c1",
+    "UPGRADE_GUIDE.md": "ac1e0fa811db2d660890688901efdaa2807c84b48389b387eb6a31f3e361ca6e",
+    "ROLLBACK_GUIDE.md": "6eafce44e46fdf4bed5911094f55c0858c45aba9bbcde4cb811f3be240aa678a",
+    "INSTALLATION_GUIDE.md": "83dbe3d74530aabd54f33500b35c09802d4fd8ce3734d24e5088070ab26d9f76",
+    "LICENSE": "75b6e81a8da245a093bc9740da2149d1519e28667cfdf955a1187df0d60030f6"
+  },
+  "external": {
+    "7bae1a804c4066cbd875a1d738a33d842c23f6e5": {
+      "url": "https://raw.githubusercontent.com/salehbinamrat/Hadramout-RADUIS/6a8104a611262669222a7cf8bb647d1cf0716038/frontend/src/app/customer/wifi/page.tsx",
+      "http": "200",
+      "sha256": "400348753c1538b1fab2881396a9b46b7e277160a61797d5a251933e84303e6d",
+      "blobMatch": true
+    },
+    "7cbef9f5c651d47478cb6be3bdf30fff6d4b8e6f": {
+      "url": "https://raw.githubusercontent.com/salehbinamrat/Hadramout-RADUIS/44e86965c5b95971086913b28f897bf9bc97226d/frontend/vps-install/safe-update/debian-vm-service-guest.sh",
+      "http": "200",
+      "sha256": "37c7e0db849ae50ff80c882ed8fc6733ac1ef1841d676d5c22eaf99f6a685f9e",
+      "blobMatch": true
+    },
+    "830d9317640c0c58251c2379ea1aa66cb3be31b6": {
+      "url": "https://raw.githubusercontent.com/salehbinamrat/Hadramout-RADUIS/2c24ca2490471ad76e6a59f80472c0f14aaafd84/frontend/src/components/admin/ServerUpdatePanel.tsx",
+      "http": "200",
+      "sha256": "c7b3f76bbd04a7f7220ccc5bce8b5a1363a988f807ae869220e6f143f441a49a",
+      "blobMatch": true
+    },
+    "9aaae0d3719c870ad48891cd65ab8133dcc7c13a": {
+      "url": "https://raw.githubusercontent.com/salehbinamrat/Hadramout-RADUIS/c1c75d94aa2f25acd2f2414c9eb381040a3c5414/frontend/src/components/invoices/InvoiceLoadFailure.tsx",
+      "http": "200",
+      "sha256": "332b3bd4c5ad62f2099bf9a896af91ec9d058bbd0e2b8961be3a08b7910a7e94",
+      "blobMatch": true
+    },
+    "02b5fe0c416b4989fbd20dc0e471c7bf25ddea4c": {
+      "url": "https://raw.githubusercontent.com/salehbinamrat/Hadramout-RADUIS/f60bb83f51360eeedb711c43bfbec4a3f885ae9f/mobile/customer_app/lib/features/auth/auth_provider.dart",
+      "http": "200",
+      "sha256": "5a5625b3432a4861748b94bac1616adcd25194836843a55c293b4e1c512e0763",
+      "blobMatch": true
+    },
+    "2865": {
+      "url": "https://www.rfc-editor.org/rfc/rfc2865.txt",
+      "http": "200",
+      "sha256": "f0e29bff65ae4be6bf1511e31b02a8ab4d60d7f852c2d171ecdd8d664d0562d4"
+    },
+    "2866": {
+      "url": "https://www.rfc-editor.org/rfc/rfc2866.txt",
+      "http": "200",
+      "sha256": "b8d0fbab82c0397de674274822343765ff92a441278a4ac9308d0b087a42b08c"
+    },
+    "5176": {
+      "url": "https://www.rfc-editor.org/rfc/rfc5176.txt",
+      "http": "200",
+      "sha256": "084ee4d8a99866ad6a121847861cb3eed1dd5623ef00515d0a7985fce791e958"
+    },
+    "5080": {
+      "url": "https://www.rfc-editor.org/rfc/rfc5080.txt",
+      "http": "200",
+      "sha256": "d740fa71e5ccc73b6497e95b4defc579bee5095ffa1c194c38a87d9e12208e3f"
+    },
+    "2869": {
+      "url": "https://www.rfc-editor.org/rfc/rfc2869.txt",
+      "http": "200",
+      "sha256": "99052a8d3ff02fba3ec913a8856366618f1964c4300605e3054022a80f29deb4"
+    },
+    "6614": {
+      "url": "https://www.rfc-editor.org/rfc/rfc6614.txt",
+      "http": "200",
+      "sha256": "ca8de65cc14a6b37779ad99218d8cf0bd304dc289377a5068613c72427c0e8f5"
+    },
+    "8032": {
+      "url": "https://www.rfc-editor.org/rfc/rfc8032.txt",
+      "http": "200",
+      "sha256": "ed63657ff389301282b169b0abde9b5dd2c7e4d524fdfa5da6ff3094fc93c4c3"
+    },
+    "crypto": {
+      "url": "https://nodejs.org/docs/latest-v24.x/api/crypto.html",
+      "http": "200",
+      "sha256": "55e8c68888403bddd5fc61bae0458fdbf72138ea5849654b2b94ed34eaa4bba3"
+    },
+    "archive": {
+      "url": "https://git-scm.com/docs/git-archive",
+      "http": "200",
+      "sha256": "a56dc780ea5222cdefec348f44da5dd890f27fcce42df334961b52b1849a0797"
+    },
+    "rest": {
+      "url": "https://www.freeradius.org/documentation/freeradius-server/3.2.8/",
+      "http": "200",
+      "sha256": "3aa1d6da667df340a25e1e49a9f2ab2107a1961b38d8bf35f7e6e55f44862677"
+    },
+    "sql": {
+      "url": "https://mariadb.com/docs/server/clients-and-utilities/backup-restore-and-import-clients/mariadb-dump",
+      "http": "200",
+      "sha256": "83b58944472f7ecba1bdc282c2df34bfc13136013db78e9148b98532d36891e5"
+    },
+    "transactions": {
+      "url": "https://www.prisma.io/docs/orm/prisma-client/queries/transactions",
+      "http": "200",
+      "sha256": "9ea5249ad909b3dbd8a21ca0f13f76e9656f0cf6f0889860dc5e6e955440e3f9"
+    },
+    "routeros": {
+      "url": "https://help.mikrotik.com/docs/spaces/ROS/pages/328097/RADIUS",
+      "http": "200",
+      "sha256": "53fc4accd7a448df066fdf0312662fe5677c79ee082305b2df7e2b2c45a45ded"
+    },
+    "cdata": {
+      "url": "https://api.github.com/repos/librenms/librenms/contents/mibs/cdata?ref=a830932fc5001f54375978f0c92f049e19c05c1c",
+      "license": "NOASSERTION",
+      "revision": "a830932fc5001f54375978f0c92f049e19c05c1c",
+      "sha256": "7eabfde0b6a1836c398a69157fd9d887046005c3d5215987a3e0503b65176d57"
+    },
+    "vsolution": {
+      "url": "https://api.github.com/repos/librenms/librenms/contents/mibs/vsolution?ref=a830932fc5001f54375978f0c92f049e19c05c1c",
+      "license": "NOASSERTION",
+      "revision": "a830932fc5001f54375978f0c92f049e19c05c1c",
+      "sha256": "4e3018091a4f0541d8fa9013842f6b1f297fd72e09cc5994d94c12af3e1afb60"
+    },
+    "README.md": {
+      "url": "https://raw.githubusercontent.com/clarkzjw/starlink_exporter/d8363a4f84109f9c1f2382dc2011f2b92965916d/README.md",
+      "license": "GPL-3.0",
+      "revision": "d8363a4f84109f9c1f2382dc2011f2b92965916d",
+      "sha256": "a0c43547310528350143e4a55098a95eeb5fbb8f4207efe2fac76ea671150dc3"
+    },
+    "FD-ONU-MIB": {
+      "url": "https://raw.githubusercontent.com/librenms/librenms/a830932fc5001f54375978f0c92f049e19c05c1c/mibs/cdata/FD-ONU-MIB",
+      "license": "NOASSERTION",
+      "revision": "a830932fc5001f54375978f0c92f049e19c05c1c",
+      "sha256": "2b09c5533ec08ade250591f34ebd0618590a21533e27a1131aee51dd2e9f111b",
+      "blob": "c7987de751c6efe9879a11697dc91b3a6d594956"
+    },
+    "CDATA-GPON-MIB": {
+      "url": "https://raw.githubusercontent.com/librenms/librenms/a830932fc5001f54375978f0c92f049e19c05c1c/mibs/cdata/CDATA-GPON-MIB",
+      "license": "NOASSERTION",
+      "revision": "a830932fc5001f54375978f0c92f049e19c05c1c",
+      "sha256": "1f3d88c5ddd735b57d53c12f7a282c5d2f60fea99d2a4537ce951f3cd741b34a",
+      "blob": "14b039f44a899f72f94a7d40696fe7ededf927af"
+    }
+  }
+}

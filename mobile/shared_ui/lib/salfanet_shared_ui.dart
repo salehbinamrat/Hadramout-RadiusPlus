@@ -1,0 +1,24 @@
+/// Fondasi UI bersama untuk keempat APK Salfanet.
+///
+/// Paket ini sengaja TIDAK bergantung pada tema, provider, maupun API milik
+/// aplikasi mana pun: semua warna diambil dari `Theme.of(context)`, sehingga
+/// identitas warna tiap role dan branding dinamis customer tetap utuh.
+library;
+
+export 'src/adaptive_nav.dart';
+export 'src/lazy_indexed_stack.dart';
+export 'src/list_detail_layout.dart';
+export 'src/permission_guide.dart';
+export 'src/responsive_container.dart';
+export 'src/role_icon_tile.dart';
+export 'src/section_header.dart';
+export 'src/skeleton.dart';
+export 'src/tokens.dart';
+
+export 'src/hadramout_auth.dart';
+
+export 'src/hadramout_locale.dart';
+
+export 'src/hadramout_connection.dart';
+export 'src/hadramout_messages.dart';
+export 'src/hadramout_qr_scanner.dart';

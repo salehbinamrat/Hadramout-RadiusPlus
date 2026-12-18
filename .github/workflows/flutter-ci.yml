@@ -1,0 +1,56 @@
+name: Flutter Apps CI
+
+on:
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - 'scripts/verify-flutter-apps.sh'
+      - '.github/workflows/flutter-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: flutter-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    name: Flutter (${{ matrix.app }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          - admin_app
+          - agent_app
+          - collector_app
+          - customer_app
+          - technician_app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify bundled offline Cairo fonts
+        run: |
+          for f in Cairo-Regular.ttf Cairo-Medium.ttf Cairo-SemiBold.ttf Cairo-Bold.ttf OFL-Cairo.txt; do
+            test -f "mobile/${{ matrix.app }}/assets/fonts/$f"
+          done
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        working-directory: mobile/${{ matrix.app }}
+        run: flutter pub get
+
+      - name: Static analysis
+        working-directory: mobile/${{ matrix.app }}
+        run: flutter analyze --no-fatal-infos
+
+      - name: Unit and widget tests
+        working-directory: mobile/${{ matrix.app }}
+        run: |
+          if [ -d test ]; then
+            flutter test
+          fi

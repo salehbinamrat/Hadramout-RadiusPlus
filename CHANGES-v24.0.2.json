@@ -1,0 +1,694 @@
+{
+  "version": "24.0.2",
+  "disposition": "UNSIGNED_CANDIDATE",
+  "scope": "Implementation only, before delivery reports and guide revisions. Synthetic local Git identities, no remote publication.",
+  "baseline": {
+    "commit": "8ebfa11446dbac34f6a0fceadb7ea553682c6daa",
+    "tree": "2f76a1c9f4272ebc4772cdba4a5f1b7a4e333a6b"
+  },
+  "implementation": {
+    "commit": "cacee874ab68f789a22adb8d9b29e583d119eb18",
+    "tree": "c59d4d56f2cf3ca8c0169771ced8bf12ce65ac01"
+  },
+  "fileCount": 113,
+  "files": [
+    {
+      "path": ".gitignore",
+      "status": "M",
+      "beforeSha256": "e95cc1860a4d117a09586cd545da88705dded1f28bcbf5b48c45d6c38e086ba7",
+      "afterSha256": "bcac3aae28de4d0dc7c993591e562db04f1916f10fc9792920d1a930bf474179"
+    },
+    {
+      "path": "VERSION",
+      "status": "M",
+      "beforeSha256": "2d3eb9eb5a6a515b7f9bdfa8309b3c97af9c5a1272ca34d728efc5e505925143",
+      "afterSha256": "7a6a43728275aa1bee8c7c3a0c108c1db6b2942de5ec1a3f5913b68cc2d941a9"
+    },
+    {
+      "path": "backend/freeradius-config/mods-available/rest",
+      "status": "M",
+      "beforeSha256": "627899f541548afd7f3eb9b8e0def17a64c131cea885f359a1a48abc93b2c7b5",
+      "afterSha256": "c8107c29cee341acfcbd7eb4d2ed5da5bfdf469cbc605793b2651299425cc64c"
+    },
+    {
+      "path": "backend/freeradius-config/mods-available/sql",
+      "status": "M",
+      "beforeSha256": "8ce5ee17bdcb253c54540e9839b825d5fc840f53509b5ad4154300d93b599c99",
+      "afterSha256": "11ddb365c541c8f35ff0871f31cd8d2c5f9982c527a7e5a73f8951c832fa0dfa"
+    },
+    {
+      "path": "backend/freeradius-config/mods-enabled/rest",
+      "status": "M",
+      "beforeSha256": "7de9502e8b195da359581a3dfc8a9494e0aed3d03fefeb12a6695ed33aebd67f",
+      "afterSha256": "64195a25c1fac2a69beb7765e32793c810ae2445ae7416d1d50db05eb55c49ff"
+    },
+    {
+      "path": "backend/freeradius-config/mods-enabled/sql",
+      "status": "M",
+      "beforeSha256": "cbd13de7eaa0321ff30e280ef09d0a99aa1535d052d0de6f94580d3e0f8d9bbf",
+      "afterSha256": "b8d496a2537327a2e45b53808a08389e16cd9d781c7611efaa56d806557f6a07"
+    },
+    {
+      "path": "backend/package.json",
+      "status": "M",
+      "beforeSha256": "806a5eef14813197a84a459a544099a32254d4986b2d6130f2a3789077396455",
+      "afterSha256": "6750edfe11b346cadff7e42c5bd93ea482f81d6c6d6252e8f24ebabed850d8e2"
+    },
+    {
+      "path": "backend/src/app/api/admin/system/changelog/route.ts",
+      "status": "M",
+      "beforeSha256": "406a14714f47f9a11b14d80e69fe4d52adad35f2fcaf436bf81b02e57a9eb8ad",
+      "afterSha256": "3812e86a75ab029ab564c0ca22f1f3dcaff497e2bdd38549021e34d877a31171"
+    },
+    {
+      "path": "backend/src/app/api/radius/authorize/route.ts",
+      "status": "M",
+      "beforeSha256": "fd773ccc24a636576894b07d4742e2f91ea417def34bef4c1fb15c222dbbd3db",
+      "afterSha256": "f24c4ed2745e907e79be3b774962cc9715db1b3595ebfa6317856ad7ae473712"
+    },
+    {
+      "path": "backend/src/app/api/radius/post-auth/route.ts",
+      "status": "M",
+      "beforeSha256": "b368f82794f0eea29f4cfdf6bb315edf1fedd4fd6834303d619ee25810b8b5cd",
+      "afterSha256": "fd74936d92467fa2089a252a6afb6dfcd9c393f48949a4ca9f4e10c59a1cf411"
+    },
+    {
+      "path": "backend/src/server/app-version.ts",
+      "status": "M",
+      "beforeSha256": "cede51208458ef1ba10379615c5f3c9915912a9f0c3cc1bd7d2942a5462c7588",
+      "afterSha256": "788756f2f5173109fca5b08fa9a3b670a1f470563adddf7097feda4724fb70fe"
+    },
+    {
+      "path": "backend/src/server/finance/invoice-receipt.ts",
+      "status": "M",
+      "beforeSha256": "fb860322b064500eeacff7cff2df0a6f3bcc598231db3202f8305c915e3bbd23",
+      "afterSha256": "1c3505fd8fbfeb68400de6b47586f4b88c8bed2fc0014ea41a33e1ccc96aedb5"
+    },
+    {
+      "path": "backend/src/server/server-update-policy.ts",
+      "status": "M",
+      "beforeSha256": "b26333d680ffd4e4ee77c3e02518cca9d9bc00cf935b38a4c26f69c1dc027266",
+      "afterSha256": "2c5334122ff2c38b85dbebcfd6007ca0bf8dd00eef9107848a14b34d0dd25fcb"
+    },
+    {
+      "path": "backend/src/server/server-update.ts",
+      "status": "M",
+      "beforeSha256": "42abd7c7b74c1da050e27a19a08cab46f55b0bf65fdfa48f4930df6d3337de58",
+      "afterSha256": "fcc9923ecbee266c6476fa9de54276397e6b2a054529ebc7c2a242753277b8c0"
+    },
+    {
+      "path": "backend/src/server/services/radius/access-policy.ts",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "c5f78a7649ccffbbac08f3ad075f7addc1ee5064c3348820dd7d899e1e2099cb"
+    },
+    {
+      "path": "backend/src/server/services/radius/voucher-activation.ts",
+      "status": "M",
+      "beforeSha256": "a09d164946f35bd979ae27093163a658c480a879a174af76cfdbd006fc6c2741",
+      "afterSha256": "3db93a83006af17715673a6cafbfef9aeb9c12c4c10aaf6ddb0973aad567206f"
+    },
+    {
+      "path": "backend/src/server/services/voucher-print.service.ts",
+      "status": "M",
+      "beforeSha256": "d893ece85776fbf05899d20ed3004fc553a45caffbeb074943e1ce97a212d6df",
+      "afterSha256": "4238b5c9b26aeac7a5ccd3f0ff4af0f087196c880e24265f676d550cbba9ed91"
+    },
+    {
+      "path": "backend/tests/hadramout-update-source.test.mjs",
+      "status": "M",
+      "beforeSha256": "231622e5cc371a0653bd82e4ee558bf78f351c4ba593c4ca1379d4e691d1bf11",
+      "afterSha256": "d8156722bba053d6c8b7e84a7df1a6f132e9669bdf407652cc50a15e70bd6c04"
+    },
+    {
+      "path": "backend/tests/radius-duration-runtime-fixture.mjs",
+      "status": "M",
+      "beforeSha256": "12f3955cd310f7d46ad947c00fb3a1e77099c5c2a834629f8e37eaf4f393d17a",
+      "afterSha256": "e2976b0bf11236d6bea77d1234504365a8321786551dc248b6166209f9835614"
+    },
+    {
+      "path": "backend/tests/server-update-auth-fixture.mjs",
+      "status": "M",
+      "beforeSha256": "6affbf092886ef327d3233c24555bd91916601cfd1dfecd023adebd92d779beb",
+      "afterSha256": "5a93c3b851db6215f3a85f14b725a06a880b1333556e6568e1d6be973bb8e08a"
+    },
+    {
+      "path": "backend/tests/signed-release.test.mjs",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "f9290614b78b66adac2e7550f3b59d4453762458d16b9cf29f147164696cc098"
+    },
+    {
+      "path": "backend/tests/v23-hardening.test.mjs",
+      "status": "M",
+      "beforeSha256": "e1f704283c97552faa728e265265b5ff6eff084c68fe3d722483f0c11a1557d7",
+      "afterSha256": "5f74ba1948ab5112a736ab3964fbb8d00280ef2d8dc2b33f273789c3c538b3cf"
+    },
+    {
+      "path": "backend/tests/v24-local-update.test.mjs",
+      "status": "M",
+      "beforeSha256": "4c3946c8b2a017fbc49c4238a89155a55b5a3de45bffac1fc6e805b5ba656a2f",
+      "afterSha256": "7bc5bc81c9e6dfd2f9be3672359d492edf0fb6211695a34e123ff6055e31aa44"
+    },
+    {
+      "path": "backend/tests/v24-mariadb-live.ts",
+      "status": "M",
+      "beforeSha256": "ca6db4cf743723ac9c23504690cc15b197e06e08ebc4d461c34ed6f4004cbbe4",
+      "afterSha256": "f1e13cd2376fc4e04cf932ec366f30a90e530877f5f9ddf3e161a80a90a6854b"
+    },
+    {
+      "path": "backend/tests/v24-print-browser.cjs",
+      "status": "M",
+      "beforeSha256": "daaae5a54cdfde23b805920cd64099815154f9afb42b8699cb368aff60b9bce4",
+      "afterSha256": "9db1e9ae4d18d575f5346e87261a9414ebef5633fe410dc68e5702afeef7c9b3"
+    },
+    {
+      "path": "backend/tests/v24-print-live.cjs",
+      "status": "M",
+      "beforeSha256": "c77e0d130cb1bf7040f4393e5db6cd5421a7d1c3054f68e02938c8b5b7b02823",
+      "afterSha256": "f337105ed288a023a5e258303795bbc7752c8900f4c7052e68fb97df5a024cb6"
+    },
+    {
+      "path": "backend/tests/v24-radius-local.cjs",
+      "status": "M",
+      "beforeSha256": "dc7ef7e90c525ba1a085df0006949ea4a4f7b72bb46185781abc8c2e5cc1be75",
+      "afterSha256": "62eb09e31f4c360ce528765a54c6386d925ae699d6ef1c176d28ce6ce21f710f"
+    },
+    {
+      "path": "backend/tests/v24-regressions.test.mjs",
+      "status": "M",
+      "beforeSha256": "25d7ddbb63fa0b8a538d04a33d2cdce86ef5089e61784efd4e0e81d43f627289",
+      "afterSha256": "bb471a571196d1ead27744f872525705293cf22bdb2394c114beab35d1a2f5c2"
+    },
+    {
+      "path": "backend/tests/v242-multi-router.ts",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "c291dbbfa2951e32e579e892bc28f6482888560772311087f00116e63e5f5cc9"
+    },
+    {
+      "path": "backend/tests/v242-nas.test.mjs",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "1332837c8336f833176ef94ee1a29da3e10b8918300c34bcd2b3ea5c7fd00064"
+    },
+    {
+      "path": "backend/tests/v242-qr-export.cjs",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "fd2004d0d9a6a8cda801a3722c0ab62a9fc4a140eaaa9dd83ea9b2dbe4ad4b05"
+    },
+    {
+      "path": "backend/tests/v242-radius-wire.cjs",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "95f98eb2ca01d1b2dae9826e246524021713333896617fb1b78b283b18d31854"
+    },
+    {
+      "path": "backend/tests/v242-restore.cjs",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "637b82e377acb6b4063ab3a388a8e4c43cce4626a4c0d7c6ad80fafe8f78adb3"
+    },
+    {
+      "path": "deploy/check-migration-history.mjs",
+      "status": "M",
+      "beforeSha256": "488fee948e1a57b8c2a6a8fd7f8e78a5b9797e73a937356b4cc4542bf1960d20",
+      "afterSha256": "42cd62753ea4a68e8fce3617aee4240cc776d78a41642fc5e7532494faa25e39"
+    },
+    {
+      "path": "deploy/deploy.sh",
+      "status": "M",
+      "beforeSha256": "476df1fb00a06505d8f64a98a6e3560bcb49ded388c93d1fbf2f55c097b3e516",
+      "afterSha256": "885f960acd14f0ef3e95dce9ed85077680cb23dedcca599a1409ae52c6e56ccb"
+    },
+    {
+      "path": "frontend/package.json",
+      "status": "M",
+      "beforeSha256": "b09d2b4c735d6ccc43e035e51c0f0262267d8aa70cad4327bbd35f31d5961357",
+      "afterSha256": "6a96bf8e0065f036bc995464abeecdb3dbff964d4815edaee2e211f1d8658cf6"
+    },
+    {
+      "path": "frontend/scripts/invoice-arabic-browser.mjs",
+      "status": "M",
+      "beforeSha256": "fe5f975eec0f66bd43d175613d07f3163a8f974a0cbb960b7aeb980d76cd0643",
+      "afterSha256": "8cad34a8615ac2df571d6458ead69b183bd925df909186ea06298bec93e08882"
+    },
+    {
+      "path": "frontend/scripts/update-panel-browser.mjs",
+      "status": "M",
+      "beforeSha256": "18a3bf4d24351df2f0ce0d668f1944002d33f583ed236f821f026f8c82494dd8",
+      "afterSha256": "7582dcb1a82cc970f1b05d4667cccab7edaa87388ac1b4499332d970cc0dc855"
+    },
+    {
+      "path": "frontend/scripts/voucher-editor-browser.mjs",
+      "status": "M",
+      "beforeSha256": "c594fe56ede1f2dde2c7320848db28abc7cfd52a60fcd9dd824b51953d4e4016",
+      "afterSha256": "611ef266602870d9f3691b422698dba841895bcae4a04b52d0ac571f80591da5"
+    },
+    {
+      "path": "frontend/src/components/admin/ServerUpdatePanel.tsx",
+      "status": "M",
+      "beforeSha256": "544b1ee4ff56d6e74cbeea77f1f177e8e163906b503d17c62d149ff5e4e4aee1",
+      "afterSha256": "b8e4ad590f317327a9816cf11acab07d6ef84a6d4905fda32ba0275b7b179fbd"
+    },
+    {
+      "path": "frontend/src/lib/api/client.ts",
+      "status": "M",
+      "beforeSha256": "9d4eacc9340a274714a34aff0fd0f8d06867ac1a8915ec32988c1d7301f7d6c7",
+      "afterSha256": "85f944ea28bc4193979e92bc6b62cd03d984696627de840b8cbddf51066343dc"
+    },
+    {
+      "path": "frontend/src/lib/server-update-panel-status.ts",
+      "status": "M",
+      "beforeSha256": "204350076e4368519003a01e601b76a3c5aae59eeb28d175e7fa8b4623c1fcd4",
+      "afterSha256": "ee41d258970872f3b32f45fd1165ebd9199d360a9aad20483d04b4faf15ddbeb"
+    },
+    {
+      "path": "frontend/vps-install/install-app.sh",
+      "status": "M",
+      "beforeSha256": "54412fa5a1e888ce1b974e9cd3ccd5959810d463f26916632d0ecd373f1af4c1",
+      "afterSha256": "b3f972e9fcf4e507b54a3d023d14158bf03344df8a87e7b432e5528da4023eac"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/bootstrap.sh",
+      "status": "M",
+      "beforeSha256": "d5f473ec5d5da5f13021b5f99b51d92f0e460d298a4f48df9568560f9a9eb75e",
+      "afterSha256": "62ccabe6b9ad26f1902c70b0ab3987e4a76f4c4ba8cc44d500c30d1993a98f15"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/journal.mjs",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "66bca3059b42c144490639abff917d21480113ec64be80d146d1baf13e94cecf"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/lab-panel-client.mjs",
+      "status": "M",
+      "beforeSha256": "43a3c75c6e1c0c5b6a6fa4077674f389a640d0360b5027435ec265936e69f688",
+      "afterSha256": "0ee68a16e4f41804a81d71bf7bdee14709196f4e9f3c31615d04c989d91d2321"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/request.sh",
+      "status": "M",
+      "beforeSha256": "3daf833aee1cbb61b3c8b71cc64756c57b8134d965f937362c0905dd87cb34ea",
+      "afterSha256": "62ab37b80d354fb5c83b3a64567f5ba0aa33b43b958afc8b62ee6c54629092b3"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/verify-approval.mjs",
+      "status": "M",
+      "beforeSha256": "3e0f75f665aca71ed8706a9767c7900ae3ff8e02825e17715284e2272c17f824",
+      "afterSha256": "cb2ecad249508d323746f4c07171593775f3fbdd41cde89f5c852c5b09897e76"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/verify-deployment.sh",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "17efd3b97f243327fe3ab8ad60cff2771707776a9a4570eef5b98022f06ad9d7"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/verify-recovery.sh",
+      "status": "M",
+      "beforeSha256": "6e4135b23f59319bd336a47f20bbbc5445663b216d1da32239024d4d51a5bf38",
+      "afterSha256": "1e66cbc46d66adfc714918d86dbafb3798aaf054f1cc6abb21b0c82b3d1551ad"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/worker.sh",
+      "status": "M",
+      "beforeSha256": "bebe0f54e68ddb02c4b51ec0e81a98bf57e76a5eca74d54149d34cbbba2dda87",
+      "afterSha256": "e9d7cf3760c77b062e18eb4c14c34836052a0650016c47ab853653792a6bc997"
+    },
+    {
+      "path": "frontend/vps-install/vps-installer-debian.sh",
+      "status": "M",
+      "beforeSha256": "c3d021824be4299d63756edd48527d3fe93417d8ac7ec17c6d0cf1a366e269a3",
+      "afterSha256": "5202e5504273de1651dbaca8b6336f5de6a0219c27da2218a4542d4be372cc46"
+    },
+    {
+      "path": "mobile/admin_app/analysis_options.yaml",
+      "status": "M",
+      "beforeSha256": "e0ea485cfdbc3e12b93efb8679a5ea73ebfe20ea4ca0c473dc594fc2fb274ed5",
+      "afterSha256": "0f69a62792519bdcd99c1ddf92ea541b0f9d79b2eb1d2c5974ee4442c335021f"
+    },
+    {
+      "path": "mobile/admin_app/android/app/build.gradle.kts",
+      "status": "M",
+      "beforeSha256": "3e4b8be63a54117e7c705a42991083acc52b7e55a8ba592522c63278579b2fd0",
+      "afterSha256": "047ca24fd8378fbf9769f382bd41c0a5ce60d834923f62d949dad911eedc8435"
+    },
+    {
+      "path": "mobile/admin_app/android/gradle.properties",
+      "status": "M",
+      "beforeSha256": "20c411ebbe5162992d16d170656ee19a9ffe0571e6c4d4c5a5314bb06da0a672",
+      "afterSha256": "b490a7ec86e26b3bf4c2debedb855e099afdba37177d0a106e481a8b6bdb8a8f"
+    },
+    {
+      "path": "mobile/admin_app/android/gradle/wrapper/gradle-wrapper.properties",
+      "status": "M",
+      "beforeSha256": "4f0df93978f8c53f8995c6afcdecd9d290b5df35fa08f236163e8e5df8557c8e",
+      "afterSha256": "3261c96c7db1a6268af5c2d530c781da106152c2b3947b8510e32c6182039903"
+    },
+    {
+      "path": "mobile/admin_app/android/settings.gradle.kts",
+      "status": "M",
+      "beforeSha256": "7c814c3f84659358f4ec43f9779fa6b8f9ca07e47958eb3c8671fa924d2fbbba",
+      "afterSha256": "93d4b5fdb8446270bf896004bd648d887ff5e5a4e2b83eeffa15ece643e2c9c6"
+    },
+    {
+      "path": "mobile/admin_app/lib/core/crud/crud_list_screen.dart",
+      "status": "M",
+      "beforeSha256": "54731e208c0c8304440506d5cb6345e88f2c068f2e647d01d47c2918b8c2b48a",
+      "afterSha256": "6d889f10d5e61b09f81ff134da56cc2b254c38d015c9b83d84f05abf181b98c2"
+    },
+    {
+      "path": "mobile/admin_app/lib/core/guides/guides.dart",
+      "status": "M",
+      "beforeSha256": "e07d9c38e9b8662f06260d1af5c402d6426457e2d86e308e2b797e48ce017e01",
+      "afterSha256": "abf318e01cbeb07e35ef30b7ade75ac3cfcd5515c3cd4ad72ae34e9acd48369a"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/dashboard/dashboard_screen.dart",
+      "status": "M",
+      "beforeSha256": "a99eea2bf6c36519b0d9c1d6b5ef14fa5345ac8ba0f16748e1faedf429dea5e5",
+      "afterSha256": "484c2699e237ef98fd07a3dad65c9bf2bfb84ac8ca55da3dcfada823994e21a9"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/keuangan/biaya_screen.dart",
+      "status": "M",
+      "beforeSha256": "ff936289cb12670a21871389ebc36cda8225274d5fa3e5a563f048c31183abdd",
+      "afterSha256": "d03fbfef07ea7081df40c1626c9f75f5b4a1063d9ebaea56e255b40dc546b95c"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/more/more_menu_screen.dart",
+      "status": "M",
+      "beforeSha256": "40d5e2ba7dbfee1f5ab861027f60956dc63136bfcdc49878b7a48ad80380bc18",
+      "afterSha256": "e2f1268c19ce4405e57054b593239916f4b1e351d863048adbdd26ffcc53ae41"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/network_map/network_map_screen.dart",
+      "status": "M",
+      "beforeSha256": "8dc691805998738a8768fff59100e52a6b47216dde3525f3e8561e6c01b8782f",
+      "afterSha256": "f8cb960537d2bf06da32bc41af8a1f8775c421d774db89571b7e1d6eebc1f0b8"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/push_broadcast/push_broadcast_screen.dart",
+      "status": "M",
+      "beforeSha256": "79f50bdee2415451c0927271244a9a7759cf4062018fd147bf30c3f783b2db97",
+      "afterSha256": "39b2e2b8d9261b21e8ad4527af4685b22614f6f2e84d3f3ee9dde2ce50ddd7c4"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/resources/network_resources.dart",
+      "status": "M",
+      "beforeSha256": "f8b01e2f403d71a24e2a1df7cdb9750ad6ef0096e78412b40a0566ed762b828a",
+      "afterSha256": "80b7141817deba010d3426bc585a73f5d3d8670d65d7df52f0e0acade6dbb13c"
+    },
+    {
+      "path": "mobile/admin_app/lib/features/resources/settings_resources.dart",
+      "status": "M",
+      "beforeSha256": "713cabb4129ec538e386b64991cbe61fdd5ea5d5a4b6b0a6151720984f9e9bba",
+      "afterSha256": "c3c5facee854fa2a8327eb98c88ce4d22a575dac8b1b51dd0b3274c00ebca023"
+    },
+    {
+      "path": "mobile/admin_app/pubspec.lock",
+      "status": "M",
+      "beforeSha256": "a54858fc231aeb87424be0e1fbf5c91cb9586676d5ad5bb8a6dd764ef48fa54d",
+      "afterSha256": "0a3540ad2342a7bb41d82e6eb6cba8d8fa476b3accc08468e7956cf8cfd47f99"
+    },
+    {
+      "path": "mobile/admin_app/pubspec.yaml",
+      "status": "M",
+      "beforeSha256": "d7d01812dd70c9cfb4a17052e2e5b48ee1b13fdba2f725197c69b49e3787c9cd",
+      "afterSha256": "6523290dc6189f205f44ed79881cb61e18743a8665b428eb5e9783fa187d304e"
+    },
+    {
+      "path": "mobile/admin_app/test/biaya_screen_test.dart",
+      "status": "M",
+      "beforeSha256": "23b6a351851ca65fa3d2753a4388ad01251f01d2f978aac2f7e45c701fe61386",
+      "afterSha256": "359b993ce5584dc349c11399d69c9a673f07964d685dd2aec34622bb301c0a71"
+    },
+    {
+      "path": "mobile/admin_app/test/dashboard_paging_test.dart",
+      "status": "M",
+      "beforeSha256": "7e3dbd9bdce3826e89b3552143d46516425c13cd8873adb2333c10ddba7dab55",
+      "afterSha256": "278ce9c1c476289c22af7a6a314e9d8b7f192a8952771c72463947f958741954"
+    },
+    {
+      "path": "mobile/admin_app/test/forms_test.dart",
+      "status": "M",
+      "beforeSha256": "5f1e3c996dcaecd30a8b9306342a83cfa4692a22264ffd795278b39fd2aadb92",
+      "afterSha256": "fe7255bd91ea59c23198dbf84e99d9eee1a9d7fa5afe4853807237185e756ee6"
+    },
+    {
+      "path": "mobile/admin_app/test/push_qris_test.dart",
+      "status": "M",
+      "beforeSha256": "4470d2553c02b4e6fe7ebadc02ca5f75beff55e6202960f6d1cedba34fc9c8ca",
+      "afterSha256": "8654fecdf216ac0c3ae439b63e9eeb2916bdcaac628457db0b1aaa055e23123a"
+    },
+    {
+      "path": "mobile/admin_app/test/report_screens_test.dart",
+      "status": "M",
+      "beforeSha256": "50bad3afa2ca28d17235f72d9a47b314eb1fb31e23e39793ce7ac1ab4047d985",
+      "afterSha256": "c724b1b49ace744c746aeeb32e50d5a78a3e06fa5ce228057666c72065256285"
+    },
+    {
+      "path": "mobile/admin_app/test/screens_test.dart",
+      "status": "M",
+      "beforeSha256": "da201a0395f0a940e8af93a3cd467988a8b91f65e8b830e5bd75e5840e9d6986",
+      "afterSha256": "a8f13a1d247181c295159744ca4389f121a3be316bdab587c9d871f9f2c42b64"
+    },
+    {
+      "path": "mobile/agent_app/analysis_options.yaml",
+      "status": "M",
+      "beforeSha256": "e0ea485cfdbc3e12b93efb8679a5ea73ebfe20ea4ca0c473dc594fc2fb274ed5",
+      "afterSha256": "0f69a62792519bdcd99c1ddf92ea541b0f9d79b2eb1d2c5974ee4442c335021f"
+    },
+    {
+      "path": "mobile/agent_app/android/app/build.gradle.kts",
+      "status": "M",
+      "beforeSha256": "39a1caf3ab9d2bf387c3f4a0fc6c5f857305bd3412a4aeb7d6afbd055d2d0805",
+      "afterSha256": "6b90c7797f123c0d572324dad02172a4553c3b05e32dfb6d3a5bfc9c53da8720"
+    },
+    {
+      "path": "mobile/agent_app/android/gradle.properties",
+      "status": "M",
+      "beforeSha256": "20c411ebbe5162992d16d170656ee19a9ffe0571e6c4d4c5a5314bb06da0a672",
+      "afterSha256": "b490a7ec86e26b3bf4c2debedb855e099afdba37177d0a106e481a8b6bdb8a8f"
+    },
+    {
+      "path": "mobile/agent_app/android/gradle/wrapper/gradle-wrapper.properties",
+      "status": "M",
+      "beforeSha256": "4f0df93978f8c53f8995c6afcdecd9d290b5df35fa08f236163e8e5df8557c8e",
+      "afterSha256": "3261c96c7db1a6268af5c2d530c781da106152c2b3947b8510e32c6182039903"
+    },
+    {
+      "path": "mobile/agent_app/android/settings.gradle.kts",
+      "status": "M",
+      "beforeSha256": "7c814c3f84659358f4ec43f9779fa6b8f9ca07e47958eb3c8671fa924d2fbbba",
+      "afterSha256": "93d4b5fdb8446270bf896004bd648d887ff5e5a4e2b83eeffa15ece643e2c9c6"
+    },
+    {
+      "path": "mobile/agent_app/pubspec.lock",
+      "status": "M",
+      "beforeSha256": "a54858fc231aeb87424be0e1fbf5c91cb9586676d5ad5bb8a6dd764ef48fa54d",
+      "afterSha256": "3a82ec466cd03a51992847faa2fe9166da6752e9370acfbde1ff22eeec98d135"
+    },
+    {
+      "path": "mobile/agent_app/pubspec.yaml",
+      "status": "M",
+      "beforeSha256": "6d8ef23f2a71681d54e0732c5d0367f44f2619523a5a6a8818a018c9a12dbf51",
+      "afterSha256": "6ce46775d92c4a8bad44aef87ded3d4a963571c5e0955f01bd351b605ca0591e"
+    },
+    {
+      "path": "mobile/collector_app/analysis_options.yaml",
+      "status": "M",
+      "beforeSha256": "e0ea485cfdbc3e12b93efb8679a5ea73ebfe20ea4ca0c473dc594fc2fb274ed5",
+      "afterSha256": "0f69a62792519bdcd99c1ddf92ea541b0f9d79b2eb1d2c5974ee4442c335021f"
+    },
+    {
+      "path": "mobile/collector_app/android/app/build.gradle.kts",
+      "status": "M",
+      "beforeSha256": "0401453b2051faad2606d0edb42f19ee28e9446531e80fbc53e784eb2023c4c8",
+      "afterSha256": "6d235b5547bbf5ca47d85cc0645b6583179c276a49b867ec63689c6f46ba237a"
+    },
+    {
+      "path": "mobile/collector_app/android/gradle.properties",
+      "status": "M",
+      "beforeSha256": "20c411ebbe5162992d16d170656ee19a9ffe0571e6c4d4c5a5314bb06da0a672",
+      "afterSha256": "b490a7ec86e26b3bf4c2debedb855e099afdba37177d0a106e481a8b6bdb8a8f"
+    },
+    {
+      "path": "mobile/collector_app/android/gradle/wrapper/gradle-wrapper.properties",
+      "status": "M",
+      "beforeSha256": "4f0df93978f8c53f8995c6afcdecd9d290b5df35fa08f236163e8e5df8557c8e",
+      "afterSha256": "3261c96c7db1a6268af5c2d530c781da106152c2b3947b8510e32c6182039903"
+    },
+    {
+      "path": "mobile/collector_app/android/settings.gradle.kts",
+      "status": "M",
+      "beforeSha256": "7c814c3f84659358f4ec43f9779fa6b8f9ca07e47958eb3c8671fa924d2fbbba",
+      "afterSha256": "93d4b5fdb8446270bf896004bd648d887ff5e5a4e2b83eeffa15ece643e2c9c6"
+    },
+    {
+      "path": "mobile/collector_app/lib/features/more/more_screen.dart",
+      "status": "M",
+      "beforeSha256": "2cc7a233d7f2eb58999077441f52a5fca699a614729110b391273abe110f0e2a",
+      "afterSha256": "90fb07aecb611d2a7bb1fbdfdb339f8385b3afa36634b0b036b66c869b99d274"
+    },
+    {
+      "path": "mobile/collector_app/pubspec.lock",
+      "status": "M",
+      "beforeSha256": "a54858fc231aeb87424be0e1fbf5c91cb9586676d5ad5bb8a6dd764ef48fa54d",
+      "afterSha256": "85f5ce2d760d60793f6057f73a5e69f824f705a8ce7f21d2845ae18f6dcac19d"
+    },
+    {
+      "path": "mobile/collector_app/pubspec.yaml",
+      "status": "M",
+      "beforeSha256": "fa439f2280a4547f4e0426281df4dc5a11a089d6614bbaa061c272b8bb1ca1b0",
+      "afterSha256": "e8b8717675f9cf5e45d2e9bd9585e9bce774d9949fc45b17b1bebfa82ee2674d"
+    },
+    {
+      "path": "mobile/collector_app/test/responsive_a11y_test.dart",
+      "status": "M",
+      "beforeSha256": "f4a02b898a91bd4b477d5eb27b1de04a41453992ab7e2233327137b99df18217",
+      "afterSha256": "07c59b1bf076fa627c76f9f57f5dae19169357775bf5768fd20a306025ace869"
+    },
+    {
+      "path": "mobile/customer_app/analysis_options.yaml",
+      "status": "M",
+      "beforeSha256": "e0ea485cfdbc3e12b93efb8679a5ea73ebfe20ea4ca0c473dc594fc2fb274ed5",
+      "afterSha256": "0f69a62792519bdcd99c1ddf92ea541b0f9d79b2eb1d2c5974ee4442c335021f"
+    },
+    {
+      "path": "mobile/customer_app/android/app/build.gradle.kts",
+      "status": "M",
+      "beforeSha256": "8ac9e2f38c8d23b1f7e7f106478ec65a1302629c01c12a3f5f425edc3e4de9ab",
+      "afterSha256": "6d3bc45ea7c085e6715afa80fbb36fadd91d1f98821fe92b48383895fc7a4202"
+    },
+    {
+      "path": "mobile/customer_app/android/gradle.properties",
+      "status": "M",
+      "beforeSha256": "20c411ebbe5162992d16d170656ee19a9ffe0571e6c4d4c5a5314bb06da0a672",
+      "afterSha256": "b490a7ec86e26b3bf4c2debedb855e099afdba37177d0a106e481a8b6bdb8a8f"
+    },
+    {
+      "path": "mobile/customer_app/android/gradle/wrapper/gradle-wrapper.properties",
+      "status": "M",
+      "beforeSha256": "4f0df93978f8c53f8995c6afcdecd9d290b5df35fa08f236163e8e5df8557c8e",
+      "afterSha256": "3261c96c7db1a6268af5c2d530c781da106152c2b3947b8510e32c6182039903"
+    },
+    {
+      "path": "mobile/customer_app/android/settings.gradle.kts",
+      "status": "M",
+      "beforeSha256": "7c814c3f84659358f4ec43f9779fa6b8f9ca07e47958eb3c8671fa924d2fbbba",
+      "afterSha256": "93d4b5fdb8446270bf896004bd648d887ff5e5a4e2b83eeffa15ece643e2c9c6"
+    },
+    {
+      "path": "mobile/customer_app/lib/features/dashboard/voucher_status_service.dart",
+      "status": "M",
+      "beforeSha256": "dd05a6ae3d2d5379f6341cd317ccd1547960718f61f8fdd37a9768d1e2f133a8",
+      "afterSha256": "d379905546722992e866cd5421703c46b55c4d839422cd5ab9b85d606673f5a9"
+    },
+    {
+      "path": "mobile/customer_app/lib/features/hub/hub_screens.dart",
+      "status": "M",
+      "beforeSha256": "1f7075b5cd57a79b4d5146402b1ec46f229e0fac931ef17b10fe68447731f31c",
+      "afterSha256": "320026e1b9bf20002cb6f4dc886c2264db05eebf6da9066686328dc7f989ce9e"
+    },
+    {
+      "path": "mobile/customer_app/pubspec.lock",
+      "status": "M",
+      "beforeSha256": "4fd95722157778bacc8d3967a0e60e9ad1e8ddf1f106671f2efce37410df39f6",
+      "afterSha256": "646baa67b53fd42db3f8d66a15df672a1afbb6aa51e38a8556e917e4801dd915"
+    },
+    {
+      "path": "mobile/customer_app/pubspec.yaml",
+      "status": "M",
+      "beforeSha256": "de2b4afbc45fa5dcd3b61353fa1d2dbc711dc5d8b66b2334866ee32483ecd96d",
+      "afterSha256": "03e5febad5fad3ab9d9bd2e5f869cdfb5b8412ddd6c1202331101847b464370b"
+    },
+    {
+      "path": "mobile/customer_app/test/screens_test.dart",
+      "status": "M",
+      "beforeSha256": "10b73796c1e38dbbc95c310a7b11147147f3b2de3314956ea058d38423182487",
+      "afterSha256": "4e993786f446cae1e0538df5e6717f3f111eecd90d180752270b37b4ad816f41"
+    },
+    {
+      "path": "mobile/scripts/api-contracts.test.mjs",
+      "status": "M",
+      "beforeSha256": "bbd36ca557f459363f226872f7b9ccd914eeb72e32ee8d1307baf36c9482233f",
+      "afterSha256": "436a23c216ad5a57fde4f28bceddb35b7e15ae4a2012db9928eadf462da31713"
+    },
+    {
+      "path": "mobile/technician_app/analysis_options.yaml",
+      "status": "M",
+      "beforeSha256": "e0ea485cfdbc3e12b93efb8679a5ea73ebfe20ea4ca0c473dc594fc2fb274ed5",
+      "afterSha256": "0f69a62792519bdcd99c1ddf92ea541b0f9d79b2eb1d2c5974ee4442c335021f"
+    },
+    {
+      "path": "mobile/technician_app/android/app/build.gradle.kts",
+      "status": "M",
+      "beforeSha256": "4f90edc2be786e6521bfd476afa5ee8bf4698e1528cbc413e862f72ac2908b68",
+      "afterSha256": "9b5e9d6895e2e5430caeece85020454423640140b29ef5cfb7730a77f77d5726"
+    },
+    {
+      "path": "mobile/technician_app/android/gradle.properties",
+      "status": "M",
+      "beforeSha256": "20c411ebbe5162992d16d170656ee19a9ffe0571e6c4d4c5a5314bb06da0a672",
+      "afterSha256": "b490a7ec86e26b3bf4c2debedb855e099afdba37177d0a106e481a8b6bdb8a8f"
+    },
+    {
+      "path": "mobile/technician_app/android/gradle/wrapper/gradle-wrapper.properties",
+      "status": "M",
+      "beforeSha256": "4f0df93978f8c53f8995c6afcdecd9d290b5df35fa08f236163e8e5df8557c8e",
+      "afterSha256": "3261c96c7db1a6268af5c2d530c781da106152c2b3947b8510e32c6182039903"
+    },
+    {
+      "path": "mobile/technician_app/android/settings.gradle.kts",
+      "status": "M",
+      "beforeSha256": "7c814c3f84659358f4ec43f9779fa6b8f9ca07e47958eb3c8671fa924d2fbbba",
+      "afterSha256": "93d4b5fdb8446270bf896004bd648d887ff5e5a4e2b83eeffa15ece643e2c9c6"
+    },
+    {
+      "path": "mobile/technician_app/lib/features/menu/menu_screen.dart",
+      "status": "M",
+      "beforeSha256": "187220edfd1e214b61d335181918cb14bded8476b56ee15d4cef672f2592847d",
+      "afterSha256": "05d89c9f04a7b1f23455f575ac7b1801176d1a644c1b40d08d21fdab0ffec779"
+    },
+    {
+      "path": "mobile/technician_app/pubspec.lock",
+      "status": "M",
+      "beforeSha256": "a54858fc231aeb87424be0e1fbf5c91cb9586676d5ad5bb8a6dd764ef48fa54d",
+      "afterSha256": "acc86100226d8a22622f77bfc9c5be0a03e8dd4a711434a9b802528f7de1b8d0"
+    },
+    {
+      "path": "mobile/technician_app/pubspec.yaml",
+      "status": "M",
+      "beforeSha256": "6fe564d68792f3499a3895ecada24efa85e1d2be55d69e14815e095760395f8a",
+      "afterSha256": "3005fc6754271a546941ddfce0f75f55e37e4b332f9b012a0878faad50fdbca3"
+    },
+    {
+      "path": "package.json",
+      "status": "M",
+      "beforeSha256": "7f72914ed2b550b0d105016faaed8cd534f3a6fd9d80747607454d9d76b5b866",
+      "afterSha256": "2964608caa667888d234d0190a126c9278c21b0720c941cc5dd016e1ab509b1b"
+    },
+    {
+      "path": "packages/shared-types/package.json",
+      "status": "M",
+      "beforeSha256": "db93d759d614926db3e1756876bb48bea2752ccb25a19c0c669621a7ef7fca3d",
+      "afterSha256": "df9f016008518a876d1218c9056cf6412da4fda303a071b86a96bd73a80d293d"
+    },
+    {
+      "path": "scripts/v242-journal-lab.sh",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "5c46af9c9477db6ac4047bc6f3774795c20fac9c58fb341867b2f90941a49cc0"
+    },
+    {
+      "path": "scripts/v242-panel-lab.mjs",
+      "status": "A",
+      "beforeSha256": null,
+      "afterSha256": "d574bc426ea6c00569d462d92e2b01716e2666d931be3ca7e459bbc0660b7410"
+    }
+  ]
+}

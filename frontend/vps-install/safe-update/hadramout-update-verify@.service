@@ -1,0 +1,11 @@
+[Unit]
+Description=Verify Hadramout recovery after PM2 startup (%i)
+After=hadramout-update-recover.service pm2-%i.service mariadb.service freeradius.service nginx.service
+Requires=hadramout-update-recover.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/lib/hadramout-update/worker.sh --recover verify-boot
+TimeoutStartSec=10min
+StandardOutput=null
+StandardError=null

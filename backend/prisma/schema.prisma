@@ -1,0 +1,3572 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model agentSale {
+  id            String    @id
+  agentId       String
+  voucherCode   String
+  profileName   String
+  amount        Int
+  createdAt     DateTime  @default(now())
+  paymentStatus String    @default("UNPAID") // UNPAID, PAID
+  paymentDate   DateTime?
+  paymentMethod String? // CASH, TRANSFER, etc
+  paymentNote   String?   @db.Text
+  paidAmount    Int       @default(0)
+  agents        agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId])
+  @@index([voucherCode])
+  @@index([createdAt])
+  @@index([paymentStatus])
+  @@map("agent_sales")
+}
+
+model agentDeposit {
+  id                      String    @id
+  agentId                 String
+  amount                  Int
+  status                  String    @default("PENDING") // PENDING, PAID, EXPIRED, FAILED
+  paymentGateway          String? // midtrans, xendit, duitku
+  paymentToken            String?   @unique
+  paymentUrl              String?   @db.Text
+  transactionId           String?
+  targetBankName          String?
+  targetBankAccountNumber String?
+  targetBankAccountName   String?
+  senderAccountName       String?
+  senderAccountNumber     String?
+  receiptImage            String?   @db.Text
+  note                    String?   @db.Text
+  paidAt                  DateTime?
+  expiredAt               DateTime?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+  agent                   agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId])
+  @@index([status])
+  @@index([paymentToken])
+  @@map("agent_deposits")
+}
+
+model agent {
+  id                String                  @id
+  name              String
+  phone             String                  @unique
+  email             String?
+  address           String?
+  isActive          Boolean                 @default(true)
+  balance           Int                     @default(0) // Saldo agent untuk generate voucher
+  minBalance        Int                     @default(0) // Min saldo untuk generate voucher
+  routerId          String? // Router/NAS yang ditangani agent ini
+  router            router?                 @relation(fields: [routerId], references: [id], onDelete: SetNull)
+  lastLogin         DateTime? // Waktu login terakhir agent
+  sessionVersion    Int                     @default(0) // JWT revocation: increment to invalidate all existing tokens
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+  sales             agentSale[]
+  deposits          agentDeposit[]
+  vouchers          hotspotVoucher[]
+  notifications     agentNotification[]
+  pushTokens        agentPushToken[]
+  pushSubscriptions agentPushSubscription[]
+
+  @@index([phone])
+  @@index([routerId])
+  @@map("agents")
+}
+
+model company {
+  id               String   @id
+  name             String
+  address          String?
+  phone            String?
+  email            String?
+  logo             String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  adminPhone       String?
+  baseUrl          String?  @default("http://localhost:3000")
+  timezone         String?  @default("Asia/Aden")
+  bankAccounts     Json? // Array of bank account objects: [{bankName, accountNumber, accountName}]
+  poweredBy        String?  @default("SALFANET RADIUS")
+  customerIdPrefix String?  @db.VarChar(10) // Prefix for generated customer IDs e.g. "SF-"
+  speedtestUrl     String?  @db.VarChar(255) // URL speedtest server terdekat (mis. OpenSpeedTest di server ISP); kosong = openspeedtest.com
+
+  // Footer settings for different portals
+  footerAdmin      String? @db.Text // Footer for admin login page
+  footerCustomer   String? @db.Text // Footer for customer login page
+  footerTechnician String? @db.Text // Footer for technician login page
+  footerAgent      String? @db.Text // Footer for agent login page
+  footerCollector  String? @db.Text // Footer for collector login page
+
+  invoiceGenerateDays Int? @default(7) // Days before expiry to generate invoice
+  gracePeriodDays     Int? @default(0) // Grace period days after expiry user can still online
+  postpaidIsolirMode  PostpaidIsolirMode @default(DUE_DATE) // Default for new POSTPAID customers
+
+  // Isolation settings
+  isolationEnabled            Boolean? @default(true) // Enable/disable auto isolation
+  isolationIpPool             String?  @default("192.168.200.0/24") @db.VarChar(100) // IP pool for isolated users
+  isolationServerIp           String?  @db.VarChar(100) // VPS/billing server IP for MikroTik NAT redirect (must be IP, not hostname)
+  isolationRateLimit          String?  @default("64k/64k") @db.VarChar(50) // Rate limit for isolated users
+  isolationRedirectUrl        String?  @db.Text // URL to redirect isolated users
+  isolationMessage            String?  @db.Text // Custom message for isolated users (deprecated - use templates)
+  isolationAllowDns           Boolean? @default(true) // Allow DNS for isolated users
+  isolationAllowPayment       Boolean? @default(true) // Allow access to payment page
+  isolationNotifyWhatsapp     Boolean? @default(true) // Send WhatsApp notification when isolated
+  isolationNotifyEmail        Boolean? @default(false) // Send Email notification when isolated
+  isolationWhatsappTemplateId String?  @db.VarChar(191) // WhatsApp template ID
+  isolationEmailTemplateId    String?  @db.VarChar(191) // Email template ID
+  isolationHtmlTemplateId     String?  @db.VarChar(191) // HTML page template ID
+
+  // PPPoE Renewal settings
+  pppoeRenewalAnytime    Boolean? @default(false) // Allow renewal anytime
+  pppoeRenewalDaysBefore Int?     @default(7) // Days before expiry to allow renewal
+
+  // Referral system settings
+  referralEnabled        Boolean? @default(false) // Enable/disable referral system
+  referralRewardAmount   Int?     @default(10000) // Reward amount (IDR) for referrer
+  referralRewardType     String?  @default("FIRST_PAYMENT") // REGISTRATION or FIRST_PAYMENT
+  referralRewardBoth     Boolean? @default(false) // Also reward the referred customer
+  referralReferredAmount Int?     @default(0) // Reward amount for referred customer
+
+  // QRIS Mandiri (tanpa pihak ke-3) — konversi QRIS statis dari bank ke dinamis
+  qrisStaticCode         String?  @db.Text // Kode QRIS statis dari bank/merchant
+  qrisMerchantName       String?  @db.VarChar(191) // Nama merchant untuk display
+  qrisEnabled            Boolean? @default(false) // Enable/disable QRIS mandiri
+  qrisDeviceKey          String?  @db.VarChar(100) // Device key for Android QrisListener app auth
+  qrisDeviceSecret       String?  @db.VarChar(100) // V2 HMAC signing key (never sent over network)
+  qrisUniqueMin          Int?     @default(1) // Angka unik minimum (suffix)
+  qrisUniqueMax          Int?     @default(999) // Angka unik maksimum (suffix)
+
+  @@map("companies")
+}
+
+model qrisPending {
+  id           String    @id
+  invoiceId    String?
+  userId       String?
+  orderId      String    @unique
+  baseAmount   Int
+  uniqueAmount Int
+  qrString     String    @db.Text
+  status       String    @default("pending") // pending | paid | expired
+  sourceApp    String?
+  expiresAt    DateTime
+  paidAt       DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([uniqueAmount])
+  @@index([status])
+  @@index([invoiceId])
+  @@map("qris_pending")
+}
+
+model isolationTemplate {
+  id        String                 @id
+  type      isolationTemplate_type
+  name      String                 @db.VarChar(255)
+  subject   String?                @db.VarChar(500) // Email subject only
+  message   String                 @db.Text
+  variables Json? // Available variables for this template
+  isActive  Boolean                @default(true)
+  createdAt DateTime               @default(now())
+  updatedAt DateTime               @updatedAt
+
+  @@index([type])
+  @@index([isActive])
+  @@map("isolation_templates")
+}
+
+enum isolationTemplate_type {
+  whatsapp
+  email
+  html_page
+}
+
+model hotspotProfile {
+  id                String                        @id
+  name              String                        @unique
+  sharedUsers       Int                           @default(1)
+  createdAt         DateTime                      @default(now())
+  updatedAt         DateTime                      @updatedAt
+  agentAccess       Boolean                       @default(true)
+  costPrice         Int
+  eVoucherAccess    Boolean                       @default(true)
+  groupProfile      String?
+  isActive          Boolean                       @default(true)
+  resellerFee       Int                           @default(0)
+  sellingPrice      Int
+  speed             String
+  validityUnit      hotspot_profiles_validityUnit
+  validityValue     Int
+  usageQuota        BigInt? // Kuota data dalam bytes (null = unlimited)
+  usageDuration     Int? // Durasi penggunaan (null = unlimited)
+  usageDurationUnit hotspot_profiles_validityUnit @default(HOURS) // Unit durasi: MINUTES, HOURS, DAYS
+  voucherTemplateId String?
+  voucherTemplate   voucherTemplate?              @relation(fields: [voucherTemplateId], references: [id], onDelete: SetNull)
+  vouchers          hotspotVoucher[]
+  orders            voucherOrder[]
+
+  @@index([voucherTemplateId])
+  @@map("hotspot_profiles")
+}
+
+model hotspotVoucher {
+  id           String                  @id
+  code         String                  @unique
+  password     String? // Separate password for username != password mode
+  profileId    String
+  routerId     String? // Router/NAS that this voucher belongs to
+  agentId      String? // Agent who created/owns this voucher
+  voucherType  String                  @default("same") // "same" = username=password, "different" = separate password
+  codeType     String                  @default("alphanumeric") // Code combination type
+  status       hotspot_vouchers_status @default(WAITING)
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  batchCode    String?
+  expiresAt    DateTime?
+  firstLoginAt DateTime?
+  lastUsedBy   String?
+  orderId      String?
+  snapshotCostPrice    Int?                    @map("snapshot_cost_price")
+  snapshotSellingPrice Int?                    @map("snapshot_selling_price")
+  snapshotResellerFee  Int?                    @map("snapshot_reseller_fee")
+  order        voucherOrder?           @relation(fields: [orderId], references: [id])
+  profile      hotspotProfile          @relation(fields: [profileId], references: [id])
+  router       router?                 @relation(fields: [routerId], references: [id])
+  agent        agent?                  @relation(fields: [agentId], references: [id])
+
+  @@index([batchCode])
+  @@index([orderId])
+  @@index([profileId], map: "hotspot_vouchers_profileId_fkey")
+  @@index([routerId])
+  @@index([agentId])
+  @@index([status])
+  @@index([status, expiresAt])
+  @@index([firstLoginAt, routerId], map: "idx_voucher_sale_router")
+  @@index([code, status])
+  @@map("hotspot_vouchers")
+}
+
+model invoice {
+  id               String          @id
+  invoiceNumber    String          @unique
+  userId           String?
+  amount           Int
+  status           invoices_status @default(PENDING)
+  dueDate          DateTime
+  paidAt           DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+  paymentLink      String?
+  paymentToken     String?         @unique
+  customerName     String?
+  customerPhone    String?
+  customerEmail    String? // Customer email for email reminders
+  customerUsername String?
+  sentReminders    String?         @db.Text // JSON array of sent reminder days, e.g., "[-7, -5, -3]"
+
+  // Notes / catatan internal admin
+  notes String? @db.Text
+
+  // Collector payment tracking
+  paidById       String?  @map("paid_by_id") // adminUser.id of collector who marked invoice as paid
+  paymentMethod  String?  @db.VarChar(20) // cash, transfer, discount
+  collectorProof String?  @db.MediumText // Base64 or URL of transfer proof image uploaded by collector
+  discountReason String?  @db.VarChar(255) // Reason for discount
+  discountById   String?  @map("discount_by_id") // adminUser.id who applied discount
+
+  // Finance's check of what the collector handed over, one payment at a time.
+  // A day confirmed as a whole (collector_settlement_confirmations) also counts.
+  settlementConfirmedById String?   @map("settlement_confirmed_by")
+  settlementConfirmedAt   DateTime? @map("settlement_confirmed_at")
+
+  // NEW: Invoice type and tax fields
+  invoiceType    InvoiceType @default(MONTHLY)
+  baseAmount     Int? // Amount before tax
+  taxRate        Decimal?    @db.Decimal(5, 2) // Tax percentage
+  additionalFees Json? // [{name: string, amount: number}]
+  addonAmount    Int         @default(0) // Total addon charges for this invoice
+
+  user           pppoeUser?           @relation(fields: [userId], references: [id])
+  payments       payment[]
+  manualPayments manualPayment[]
+  registration   registrationRequest?
+  invoiceAddons  invoiceAddon[]
+  paymentAttempts paymentAttempt[]
+
+  @@index([userId], map: "invoices_userId_fkey")
+  @@index([status])
+  @@index([dueDate])
+  @@index([invoiceType])
+  // Phase 7: composite indexes for common query patterns
+  @@index([userId, status]) // mark-paid, check-isolation: WHERE userId=? AND status=?
+  @@index([status, dueDate]) // cron invoice jobs: WHERE status IN (...) AND dueDate <= ?
+  @@index([paidAt]) // financial reports: WHERE paidAt BETWEEN ? AND ?
+  @@map("invoices")
+}
+
+enum PostpaidIsolirMode {
+  DUE_DATE // Isolir mengikuti tanggal jatuh tempo tagihan
+  PAYMENT_DATE // Isolir mengikuti tanggal bayar terakhir
+}
+
+enum InvoiceType {
+  MONTHLY // Tagihan bulanan regular
+  INSTALLATION // Biaya pemasangan
+  ADDON // Biaya tambahan
+  TOPUP // Top up saldo (prepaid)
+  RENEWAL // Perpanjangan (prepaid)
+}
+
+model vpnServer {
+  id             String   @id @default(uuid())
+  name           String
+  host           String
+  username       String
+  password       String
+  apiPort        Int      @default(8728)
+  subnet         String
+  poolStart      Int      @default(10) // First IP in pool (e.g. 10 → .10)
+  poolEnd        Int      @default(254) // Last IP in pool (e.g. 254 → .254)
+  gateway        String? // Gateway IP override (default: subnet .1)
+  l2tpEnabled    Boolean  @default(false)
+  sstpEnabled    Boolean  @default(false)
+  pptpEnabled    Boolean  @default(false)
+  wgEnabled      Boolean  @default(false)
+  wgPublicKey    String?  @db.Text
+  wgPort         Int?     @default(51820)
+  openVpnEnabled Boolean  @default(false)
+  openVpnPort    Int?     @default(1194)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  vpnClients vpnClient[]
+
+  @@map("vpn_servers")
+}
+
+model vpnClient {
+  id               String   @id @default(uuid())
+  name             String
+  vpnServerId      String
+  vpnIp            String
+  username         String   @unique
+  password         String
+  vpnType          String   @default("L2TP")
+  description      String?  @db.Text
+  winboxPort       Int?
+  apiUsername      String?
+  apiPassword      String?
+  clientPublicKey  String?  @db.Text
+  clientPrivateKey String?  @db.Text
+  isActive         Boolean  @default(true)
+  isRadiusServer   Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  vpnServer vpnServer @relation(fields: [vpnServerId], references: [id], onDelete: Cascade)
+  routers   router[]
+
+  @@unique([vpnServerId, vpnIp])
+  @@map("vpn_clients")
+}
+
+model router {
+  id             String             @id
+  name           String
+  nasname        String // NAS IP Address (can be same for multiple NAS with different ports)
+  shortname      String
+  type           String             @default("mikrotik")
+  authMode       String             @default("radius") // "local" | "radius" (hybrid removed — use local OR radius only)
+  ipAddress      String
+  username       String?
+  password       String?
+  port           Int                @default(8728)
+  secret         String
+  ports          Int                @default(1812)
+  server         String?
+  community      String?
+  description    String?
+  latitude       Float? // GPS latitude for map display
+  longitude      Float? // GPS longitude for map display
+  vpnClientId    String? // Optional: Connect via VPN Client
+  isActive       Boolean            @default(true)
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  users          pppoeUser[]
+  networkServers networkServer[]
+  vouchers       hotspotVoucher[]
+  agents         agent[] // Agents assigned to this router
+  oltRouters     networkOLTRouter[] // OLT router assignments
+  vpnClient      vpnClient?         @relation(fields: [vpnClientId], references: [id], onDelete: SetNull)
+
+  @@unique([nasname, ports, secret]) // Allow same IP with different port/secret
+  @@index([nasname])
+  @@index([shortname])
+  @@index([vpnClientId])
+  @@map("nas")
+}
+
+model paymentGateway {
+  id                  String       @id
+  name                String
+  isActive            Boolean      @default(false)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+  midtransClientKey   String?
+  midtransEnvironment String       @default("sandbox")
+  midtransServerKey   String?
+  provider            String       @unique
+  xenditApiKey        String?
+  xenditEnvironment   String       @default("sandbox")
+  xenditWebhookToken  String?
+  duitkuMerchantCode  String?
+  duitkuApiKey        String? // API Key untuk signature
+  duitkuEnvironment   String       @default("sandbox")
+  tripayMerchantCode  String?
+  tripayApiKey        String?
+  tripayPrivateKey    String?
+  tripayEnvironment   String       @default("sandbox")
+  payments            payment[]
+  logs                webhookLog[]
+
+  @@map("payment_gateways")
+}
+
+model payment {
+  id        String          @id
+  invoiceId String          @unique
+  amount    Int
+  method    String
+  gatewayId String?
+  status    String
+  notes     String?         @db.Text
+  paidAt    DateTime        @default(now())
+  createdAt DateTime        @default(now())
+  gateway   paymentGateway? @relation(fields: [gatewayId], references: [id])
+  invoice   invoice         @relation(fields: [invoiceId], references: [id])
+
+  @@index([gatewayId], map: "payments_gatewayId_fkey")
+  @@index([invoiceId], map: "payments_invoiceId_fkey")
+  // Phase 7: indexes for financial reporting queries
+  @@index([status]) // filter by payment status
+  @@index([paidAt]) // financial reports: WHERE paidAt BETWEEN ? AND ?
+  @@map("payments")
+}
+
+model registrationRequest {
+  id              String       @id
+  name            String
+  phone           String       @unique
+  email           String?
+  latitude        Float?
+  longitude       Float?
+  address         String
+  profileId       String
+  installationFee Decimal      @default(0) @db.Decimal(10, 2)
+  notes           String?      @db.Text
+  referralCode    String?      @db.VarChar(10) // Referral code used during registration
+  idCardNumber    String?      @db.VarChar(20)
+  idCardPhoto     String?      @db.Text
+  areaId          String?
+  area            pppoeArea?   @relation(fields: [areaId], references: [id])
+  status          String       @default("PENDING")
+  rejectionReason String?      @db.Text
+  invoiceId       String?      @unique
+  pppoeUserId     String?      @unique
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  profile         pppoeProfile @relation(fields: [profileId], references: [id])
+  invoice         invoice?     @relation(fields: [invoiceId], references: [id])
+  pppoeUser       pppoeUser?   @relation(fields: [pppoeUserId], references: [id])
+
+  @@index([profileId])
+  @@index([status])
+  @@index([phone])
+  @@index([areaId])
+  @@map("registration_requests")
+}
+
+model pppoeCustomer {
+  id           String      @id
+  customerId   String      @unique @db.VarChar(10) // 8-char display ID (generated on creation)
+  name         String
+  phone        String
+  email        String?
+  address      String?     @db.Text
+  idCardNumber String?     @db.VarChar(50)
+  idCardPhoto  String?     @db.VarChar(500)
+  isActive     Boolean     @default(true)
+  areaId       String?
+  area         pppoeArea?  @relation(fields: [areaId], references: [id])
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  pppoeUsers   pppoeUser[]
+
+  @@index([phone])
+  @@index([customerId])
+  @@index([isActive])
+  @@index([areaId])
+  @@map("pppoe_customers")
+}
+
+model pppoeProfile {
+  id                  String                      @id
+  name                String                      @unique
+  price               Int
+  createdAt           DateTime                    @default(now())
+  updatedAt           DateTime                    @updatedAt
+  description         String?
+  downloadSpeed       Int
+  uploadSpeed         Int
+  rateLimit           String? // Store complex MikroTik rate limit formats
+  groupName           String
+  mikrotikProfileName String?
+  ipPoolName          String?
+  ipPoolRange         String? // IP range untuk pool MikroTik (contoh: 192.168.10.100-192.168.10.200)
+  localAddress        String? // IP lokal PPP profile MikroTik
+  radiusPoolName      String? // RADIUS IP Pool (radippool.pool_name) — if set, used for Pool-Name attribute; NULL = auto from speed-tier
+  lastRouterId        String? // Router terakhir yang digunakan sync MikroTik
+  hpp                 Int? // Harga Modal / Biaya Pokok Penjualan
+  ppnActive           Boolean                     @default(false) // PPN aktif
+  ppnRate             Int                         @default(11) // Tarif PPN (%)
+  isActive            Boolean                     @default(true)
+  hiddenFromPublic    Boolean                     @default(false) // Sembunyikan dari pendaftaran/pilihan paket pelanggan (admin & teknisi tetap melihatnya)
+  lastSyncAt          DateTime?
+  syncedToRadius      Boolean                     @default(false)
+  validityUnit        pppoe_profiles_validityUnit @default(MONTHS)
+  validityValue       Int                         @default(1)
+  sharedUser          Boolean                     @default(true) // Only one device per username
+  users               pppoeUser[]
+  registrations       registrationRequest[]
+
+  @@index([groupName])
+  @@map("pppoe_profiles")
+}
+
+model pppoeArea {
+  id            String                @id
+  name          String                @unique
+  description   String?
+  isActive      Boolean               @default(true)
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  users         pppoeUser[]
+  customers     pppoeCustomer[]
+  registrations registrationRequest[]
+  adminUsers    adminUser[]
+  technicianAreas technicianArea[]
+
+  @@map("pppoe_areas")
+}
+
+model pppoeUser {
+  id               String           @id
+  username         String           @unique
+  customerId       String?          @unique @map("customer_id") @db.VarChar(20)
+  pppoeCustomerId  String?          @map("pppoe_customer_id")
+  pppoeCustomer    pppoeCustomer?   @relation(fields: [pppoeCustomerId], references: [id], onDelete: SetNull)
+  password         String
+  profileId        String?
+  areaId           String?
+  status           String           @default("active")
+  ipAddress        String?
+  macAddress       String?
+  comment          String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  expiredAt        DateTime? // PREPAID: expiry date, POSTPAID: null
+  address          String?
+  latitude         Float?
+  longitude        Float?
+  email            String?
+  lastSyncAt       DateTime?
+  name             String
+  phone            String
+  syncedToRadius   Boolean          @default(false)
+  routerId         String?
+  subscriptionType SubscriptionType @default(POSTPAID)
+  lastPaymentDate  DateTime?
+  snapshotMonthlyPrice Int?         @map("snapshot_monthly_price")
+
+  // NEW: Billing configuration fields
+  billingDay           Int?           @default(1) // 1-31, untuk POSTPAID (default: tanggal 1)
+  autoIsolationEnabled Boolean        @default(true) // Allow auto isolation
+  // POSTPAID: which date isolation runs on. The bill is due on billingDay either way.
+  postpaidIsolirMode   PostpaidIsolirMode @default(DUE_DATE)
+  balance              Int            @default(0) // Saldo deposit (prepaid)
+  autoRenewal          Boolean        @default(false) // Auto renew from balance
+  connectionType       ConnectionType @default(PPPOE)
+  fcmTokens            String?        @db.Text // @deprecated — FCM removed, digantikan Web Push (pushSubscriptions). Kolom ini akan di-drop di migrasi berikutnya.
+
+  // Customer document & installation fields (from billing-radius)
+  idCardNumber       String? @db.VarChar(50) // NIK KTP
+  idCardPhoto        String? @db.VarChar(500) // URL foto KTP
+  installationPhotos Json? // Array of installation photo URLs
+  followRoad         Boolean @default(false) // Garis ke ODP ikuti jalanan
+
+  // PSB wizard fields (from home.pmynet.id reference)
+  odp          String?   @db.VarChar(100) // ODP reference (cth: ODP-01-GRD)
+  discount     Int?      @default(0) // Diskon tagihan bulanan (Rp)
+  discountNote String?   @db.VarChar(255) // Alasan diskon
+  installDate  DateTime? // Tanggal pemasangan (berbeda dari createdAt)
+
+  // Referral system fields
+  referralCode String? @unique @db.VarChar(10) // Auto-generated referral code
+  referredById String? @map("referred_by_id") // ID of user who referred this customer
+
+  // Technician who registered this customer (PSB)
+  registeredByTechnicianId String? @map("registered_by_technician_id")
+
+  // Installer (instalatur) who installed this customer. Null = "Belum ditentukan".
+  installerId String? @map("installer_id")
+
+  // Approval workflow: technician registrations require admin approval
+  approvalStatus String?  @db.VarChar(20) // null = direct (admin), 'pending', 'approved', 'rejected'
+  approvedBy     String?  @map("approved_by") // admin user ID who approved
+  approvedAt     DateTime?
+
+  invoices                invoice[]
+  manualPayments          manualPayment[]
+  tickets                 ticket[]
+  profile                 pppoeProfile?          @relation(fields: [profileId], references: [id])
+  area                    pppoeArea?             @relation(fields: [areaId], references: [id])
+  router                  router?                @relation(fields: [routerId], references: [id])
+  sessions                sessions[]
+  registration            registrationRequest?
+  odpAssignment           odpCustomerAssignment?
+  suspendRequests         suspendRequest[]
+  referredBy              pppoeUser?             @relation("Referrals", fields: [referredById], references: [id], onDelete: SetNull)
+  referrals               pppoeUser[]            @relation("Referrals") // Users referred by this customer
+  referralRewardsGiven    referralReward[]       @relation("ReferrerRewards")
+  referralRewardsReceived referralReward[]       @relation("ReferredRewards")
+  pushSubscriptions       pushSubscription[]
+  customerPushTokens      customerPushToken[]
+  appNotices              customerAppNotice[]
+  oltOnuStatuses          oltOnuStatus[]
+  registeredByTechnician  technician?            @relation(fields: [registeredByTechnicianId], references: [id], onDelete: SetNull)
+  installer               installer?             @relation(fields: [installerId], references: [id], onDelete: Restrict)
+  customerAddons          customerAddon[]
+  paymentPromises         paymentPromise[]
+  transactions            transaction[]
+
+  @@index([profileId], map: "pppoe_users_profileId_fkey")
+  @@index([routerId], map: "pppoe_users_routerId_fkey")
+  @@index([areaId])
+  @@index([status])
+  @@index([username])
+  @@index([subscriptionType])
+  @@index([billingDay])
+  @@index([autoRenewal])
+  @@index([referralCode])
+  @@index([referredById])
+  @@index([pppoeCustomerId])
+  @@index([registeredByTechnicianId])
+  @@index([installerId])
+  @@index([approvalStatus])
+  // Performance indexes: common lookup patterns
+  @@index([phone]) // customer login by phone number
+  @@index([expiredAt]) // cron auto-isolate expired users
+  @@index([status, expiredAt]) // composite: filter active+expired users
+  @@index([subscriptionType, status]) // Phase 7: reporting queries
+  @@index([lastPaymentDate]) // Phase 7: renewal reports
+  @@map("pppoe_users")
+}
+
+enum ConnectionType {
+  PPPOE
+  HOTSPOT
+  STATIC_IP
+}
+
+model radacct {
+  radacctid           BigInt    @id @default(autoincrement())
+  acctsessionid       String    @db.VarChar(64)
+  acctuniqueid        String    @unique @db.VarChar(32)
+  username            String    @db.VarChar(64)
+  groupname           String    @default("") @db.VarChar(64)
+  realm               String?   @db.VarChar(64)
+  nasipaddress        String    @db.VarChar(15)
+  nasportid           String?   @db.VarChar(32)
+  nasporttype         String?   @db.VarChar(32)
+  acctstarttime       DateTime?
+  acctupdatetime      DateTime?
+  acctstoptime        DateTime?
+  acctinterval        Int?
+  acctsessiontime     Int?      @db.UnsignedInt
+  acctauthentic       String?   @db.VarChar(32)
+  connectinfo_start   String?   @db.VarChar(50)
+  connectinfo_stop    String?   @db.VarChar(50)
+  acctinputoctets     BigInt?
+  acctoutputoctets    BigInt?
+  calledstationid     String    @db.VarChar(50)
+  callingstationid    String    @db.VarChar(50)
+  acctterminatecause  String    @db.VarChar(32)
+  servicetype         String?   @db.VarChar(32)
+  framedprotocol      String?   @db.VarChar(32)
+  framedipaddress     String    @db.VarChar(15)
+  framedipv6address   String    @default("") @db.VarChar(45)
+  framedipv6prefix    String    @default("") @db.VarChar(45)
+  framedinterfaceid   String    @default("") @db.VarChar(44)
+  delegatedipv6prefix String    @default("") @db.VarChar(45)
+
+  @@index([username, acctstoptime, acctstarttime], map: "idx_radacct_user_stop_start")
+  @@index([acctstoptime, radacctid], map: "idx_radacct_stoptime_id")
+  @@index([acctinterval])
+  @@index([acctsessionid])
+  @@index([acctsessiontime])
+  @@index([acctstarttime])
+  @@index([acctstoptime])
+  @@index([framedipaddress])
+  @@index([nasipaddress])
+  @@index([username])
+  // Composite indexes untuk query paling sering digunakan
+  @@index([username, acctstoptime]) // active session per user: WHERE username=? AND acctstoptime IS NULL
+  @@index([acctstoptime, acctupdatetime]) // online user count: WHERE acctstoptime IS NULL AND acctupdatetime >= ?
+  @@index([nasipaddress, acctstoptime, acctupdatetime]) // multi-NAS active session lookup: WHERE nasipaddress=? AND acctstoptime IS NULL AND acctupdatetime >= ?
+}
+
+model radacctUsageArchive {
+  username              String   @id @db.VarChar(64)
+  archivedInputBytes    BigInt   @default(0) @map("archived_input_bytes")
+  archivedOutputBytes   BigInt   @default(0) @map("archived_output_bytes")
+  archivedTotalBytes    BigInt   @default(0) @map("archived_total_bytes")
+  archivedSessionTime   Int      @default(0) @db.UnsignedInt @map("archived_session_time")
+  archivedSessionsCount Int      @default(0) @db.UnsignedInt @map("archived_sessions_count")
+  lastArchivedRadacctId BigInt   @default(0) @map("last_archived_radacct_id")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@map("radacct_usage_archive")
+}
+
+model radcheck {
+  id             Int     @id @default(autoincrement())
+  username       String  @db.VarChar(64)
+  attribute      String  @db.VarChar(64)
+  op             String  @default(":=") @db.Char(2)
+  value          String  @db.VarChar(253)
+  nas_identifier String? @db.VarChar(128) // Multi-NAS isolation: router.id (diadopsi dari home.pmynet.id-main)
+
+  @@unique([username, attribute, nas_identifier])
+  @@index([username])
+  @@index([nas_identifier])
+}
+
+model radgroupcheck {
+  id        Int    @id @default(autoincrement()) @db.UnsignedInt
+  groupname String @db.VarChar(64)
+  attribute String @db.VarChar(64)
+  op        String @default("==") @db.Char(2)
+  value     String @db.VarChar(253)
+
+  @@index([groupname])
+}
+
+model radgroupreply {
+  id        Int    @id @default(autoincrement())
+  groupname String @db.VarChar(64)
+  attribute String @db.VarChar(64)
+  op        String @default(":=") @db.Char(2)
+  value     String @db.VarChar(253)
+
+  @@index([groupname])
+}
+
+model radpostauth {
+  id       Int      @id @default(autoincrement())
+  username String   @db.VarChar(64)
+  pass     String   @db.VarChar(64)
+  reply    String   @db.VarChar(32)
+  authdate DateTime @default(now())
+
+  @@index([authdate])
+  @@index([username])
+  // Composite: auth log per user sorted by date (admin panel)
+  @@index([username, authdate])
+}
+
+model radreply {
+  id             Int     @id @default(autoincrement()) @db.UnsignedInt
+  username       String  @db.VarChar(64)
+  attribute      String  @db.VarChar(64)
+  op             String  @default("=") @db.Char(2)
+  value          String  @db.VarChar(253)
+  nas_identifier String? @db.VarChar(128) // Multi-NAS isolation: router.id
+
+  @@unique([username, attribute, nas_identifier])
+  @@index([username])
+  @@index([nas_identifier])
+}
+
+model radusergroup {
+  id             Int     @id @default(autoincrement())
+  username       String  @db.VarChar(64)
+  groupname      String  @db.VarChar(64)
+  priority       Int     @default(1)
+  nas_identifier String? @db.VarChar(128) // Multi-NAS isolation: router.id
+
+  @@unique([username, groupname, nas_identifier])
+  @@index([groupname])
+  @@index([username])
+  @@index([nas_identifier])
+}
+
+model sessions {
+  id            String     @id
+  username      String
+  userId        String?
+  nasIpAddress  String
+  sessionId     String     @unique
+  startTime     DateTime   @default(now())
+  stopTime      DateTime?
+  uploadBytes   BigInt     @default(0)
+  downloadBytes BigInt     @default(0)
+  createdAt     DateTime   @default(now())
+  user          pppoeUser? @relation(fields: [userId], references: [id])
+
+  @@index([userId], map: "sessions_userId_fkey")
+}
+
+model users {
+  id        String     @id
+  email     String     @unique
+  password  String
+  name      String
+  role      users_role @default(ADMIN)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+}
+
+model voucherOrder {
+  snapshotCostPrice    Int? @map("snapshot_cost_price")
+  snapshotSellingPrice Int? @map("snapshot_selling_price")
+  snapshotResellerFee  Int? @map("snapshot_reseller_fee")
+  id            String                @id
+  orderNumber   String                @unique
+  profileId     String
+  quantity      Int                   @default(1)
+  customerName  String
+  customerPhone String
+  customerEmail String?
+  totalAmount   Int
+  status        voucher_orders_status @default(PENDING)
+  paymentToken  String?               @unique
+  paymentLink   String?
+  paidAt        DateTime?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  vouchers      hotspotVoucher[]
+  profile       hotspotProfile        @relation(fields: [profileId], references: [id])
+
+  @@index([orderNumber])
+  @@index([profileId], map: "voucher_orders_profileId_fkey")
+  @@index([status])
+  @@map("voucher_orders")
+}
+
+model voucherTemplate {
+  id              String           @id
+  name            String
+  htmlTemplate    String           @db.Text
+  visualConfig    Json?
+  backgroundImage String?          @db.LongText
+  isDefault       Boolean          @default(false)
+  isActive        Boolean          @default(true)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  profiles        hotspotProfile[]
+
+  @@map("voucher_templates")
+}
+
+model webhookLog {
+  id             String          @id
+  gateway        String
+  gatewayId      String?
+  orderId        String
+  status         String
+  transactionId  String?
+  amount         Int?
+  payload        String?         @db.Text
+  response       String?         @db.Text
+  success        Boolean         @default(true)
+  errorMessage   String?         @db.Text
+  createdAt      DateTime        @default(now())
+  paymentGateway paymentGateway? @relation(fields: [gatewayId], references: [id])
+
+  @@index([createdAt])
+  @@index([gatewayId], map: "webhook_logs_gatewayId_fkey")
+  @@index([gateway])
+  @@index([orderId])
+  @@map("webhook_logs")
+}
+
+model whatsapp_history {
+  id           String   @id
+  phone        String
+  message      String   @db.Text
+  status       String
+  response     String?  @db.Text
+  providerName String?
+  providerType String?
+  sentAt       DateTime @default(now())
+}
+
+model whatsapp_providers {
+  id           String   @id
+  name         String
+  type         String
+  apiKey       String
+  apiUrl       String
+  senderNumber String?
+  isActive     Boolean  @default(true)
+  priority     Int      @default(0)
+  description  String?  @db.Text
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model whatsapp_templates {
+  id        String   @id
+  name      String
+  type      String   @unique
+  message   String   @db.Text
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model whatsapp_reminder_settings {
+  id           String   @id
+  enabled      Boolean  @default(true)
+  reminderDays String   @db.Text // JSON array: "[-7, -5, -3, 0]" where 0 = H-day, -3 = H-3, etc
+  reminderTime String   @default("09:00") // Time in HH:mm format (WIB)
+  otpEnabled   Boolean  @default(true) // Enable/disable customer OTP login
+  otpExpiry    Int      @default(5) // OTP expiry in minutes
+  batchSize    Int      @default(10) // Number of messages per batch
+  batchDelay   Int      @default(60) // Delay between batches in seconds
+  randomize    Boolean  @default(true) // Randomize message order to avoid pattern detection
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model customerSession {
+  id        String    @id @default(cuid())
+  userId    String // pppoeUser.id
+  phone     String
+  otpCode   String?
+  otpExpiry DateTime?
+  token     String?   @unique
+  expiresAt DateTime?
+  verified  Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([phone])
+  @@index([token])
+  @@index([userId])
+  @@map("customer_sessions")
+}
+
+model pushSubscription {
+  id             String    @id @default(cuid())
+  userId         String
+  user           pppoeUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint       String    @unique @db.VarChar(500)
+  p256dh         String    @db.Text
+  auth           String    @db.Text
+  expirationTime DateTime?
+  userAgent      String?   @db.Text
+  isActive       Boolean   @default(true)
+  lastUsedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([userId, isActive])
+  @@index([createdAt])
+  @@map("push_subscriptions")
+}
+
+// FCM device token for the customer Flutter app (separate from pushSubscription,
+// which stores browser Web Push/VAPID subscriptions for the customer PWA).
+model customerPushToken {
+  id         String    @id @default(cuid())
+  userId     String
+  user       pppoeUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String    @unique @db.VarChar(500)
+  platform   String    @default("android")
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime  @default(now())
+
+  @@index([userId])
+  @@map("customer_push_tokens")
+}
+
+/// One-time markers and small switches the server keeps for itself, such as
+/// "the collector ledger backfill has run".
+model appFlag {
+  key       String   @id @db.VarChar(100)
+  value     String?  @db.VarChar(255)
+  createdAt DateTime @default(now())
+
+  @@map("app_flags")
+}
+
+/// Copy of every push sent to a customer, so the native app can fetch what
+/// it missed when the server has no Firebase (FCM) configured.
+model customerAppNotice {
+  id        String    @id @default(cuid())
+  userId    String
+  user      pppoeUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String    @db.VarChar(255)
+  body      String    @db.Text
+  url       String?   @db.VarChar(500)
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@map("customer_app_notices")
+}
+
+model agentPushSubscription {
+  id             String    @id @default(cuid())
+  agentId        String
+  agent          agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  endpoint       String    @unique @db.VarChar(500)
+  p256dh         String    @db.Text
+  auth           String    @db.Text
+  expirationTime DateTime?
+  userAgent      String?   @db.Text
+  isActive       Boolean   @default(true)
+  lastUsedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([agentId, isActive])
+  @@index([createdAt])
+  @@map("agent_push_subscriptions")
+}
+
+model technicianPushSubscription {
+  id             String     @id @default(cuid())
+  technicianId   String
+  technician     technician @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+  endpoint       String     @unique @db.VarChar(500)
+  p256dh         String     @db.Text
+  auth           String     @db.Text
+  expirationTime DateTime?
+  userAgent      String?    @db.Text
+  isActive       Boolean    @default(true)
+  lastUsedAt     DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  @@index([technicianId, isActive])
+  @@index([createdAt])
+  @@map("technician_push_subscriptions")
+}
+
+model transactionCategory {
+  id           String        @id
+  name         String        @unique
+  type         category_type // INCOME or EXPENSE
+  description  String?       @db.Text
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  transactions transaction[]
+
+  @@index([type])
+  @@map("transaction_categories")
+}
+
+model transaction {
+  id          String              @id
+  categoryId  String
+  type        transaction_type // INCOME or EXPENSE
+  amount      Int
+  description String              @db.Text
+  date        DateTime            @default(now())
+  reference   String? // Invoice number, payment ID, etc
+  notes       String?             @db.Text
+  createdBy   String? // Admin user ID
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  category    transactionCategory @relation(fields: [categoryId], references: [id])
+
+  // Customer behind this row, resolved from `reference` (INV-…, TOPUP-…,
+  // AUTO-RENEW-…) by linkTransactionCustomers(). Null = not a customer row
+  // (expense, voucher, agent deposit) or the customer was deleted.
+  pppoeUserId      String?    @map("pppoe_user_id")
+  pppoeUser        pppoeUser? @relation(fields: [pppoeUserId], references: [id], onDelete: SetNull)
+  // When the link was resolved; null = not looked at yet.
+  customerLinkedAt DateTime?  @map("customer_linked_at")
+
+  @@index([categoryId])
+  @@index([type])
+  @@index([date])
+  @@index([reference])
+  @@index([pppoeUserId])
+  @@index([customerLinkedAt])
+  @@map("transactions")
+}
+
+/// Rates and identity for the yearly BHP Telekomunikasi and USO report. The row
+/// exists only once an admin has saved the settings, which also turns on the
+/// deadline reminder: an ISP operating as a partner has nothing to pay.
+model regulatorySetting {
+  id                String   @id @default("default")
+  bhpRate           Decimal  @default(0.50) @db.Decimal(5, 2)
+  usoRate           Decimal  @default(1.25) @db.Decimal(5, 2)
+  pphFinalRate      Decimal  @default(0) @db.Decimal(5, 2)
+  revenueBasis      String   @default("ISSUED") @db.VarChar(20) // ISSUED | COLLECTED
+  ledgerCategoryIds Json? // INCOME categories counted as revenue; null = the default set
+  npwp              String?  @db.VarChar(32)
+  licenseNumber     String?  @db.VarChar(100)
+  updatedAt         DateTime @updatedAt
+
+  @@map("regulatory_settings")
+}
+
+/// What the report cannot read from billing: bad debts written off, interconnection
+/// owed to other operators, revenue that is not telecom, revenue outside this panel.
+model regulatoryAdjustment {
+  id            String   @id
+  year          Int
+  month         Int
+  type          String   @db.VarChar(20) // WRITE_OFF | INTERCONNECTION | NON_TELECOM | OTHER_REVENUE
+  amount        Int
+  description   String   @db.VarChar(255)
+  invoiceNumber String?  @unique @db.VarChar(191) // WRITE_OFF only: one write-off per invoice
+  createdBy     String?
+  createdAt     DateTime @default(now())
+
+  @@index([year])
+  @@map("regulatory_adjustments")
+}
+
+model cronHistory {
+  id          String    @id
+  jobType     String // voucher_sync, agent_sales, invoice_generate, invoice_reminder, notification_check
+  status      String // running, success, error
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  duration    Int? // milliseconds
+  result      String?   @db.Text
+  error       String?   @db.Text
+
+  @@index([jobType])
+  @@index([status])
+  @@index([startedAt])
+  @@map("cron_history")
+}
+
+model cronScheduleConfig {
+  jobType   String   @id
+  schedule  String // cron expression, e.g. "0 7 * * *"
+  enabled   Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+  updatedBy String?
+
+  @@map("cron_schedule_config")
+}
+
+// ─── FreeRADIUS Sync Retry Queue ────────────────────────────────────────────
+// Tracks failed RADIUS syncs for retry with exponential backoff.
+// Reconciliation detects drift between SalfaNet DB and FreeRADIUS DB.
+model radiusSyncQueue {
+  id             String   @id
+  pppoeUserId    String   @map("pppoe_user_id")
+  username       String   @db.VarChar(64)
+  syncType       String   @db.VarChar(32) @map("sync_type") // full, password, profile, ip, status, delete
+  status         String   @default("PENDING") @db.VarChar(16) // PENDING, SYNCING, SYNCED, FAILED, DEAD
+  retryCount     Int      @default(0) @map("retry_count")
+  maxRetries     Int      @default(5) @map("max_retries")
+  lastError      String?  @db.Text @map("last_error")
+  lastAttemptAt  DateTime? @map("last_attempt_at")
+  nextRetryAt    DateTime? @map("next_retry_at")
+  completedAt    DateTime? @map("completed_at")
+  failedAt       DateTime? @map("failed_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@index([nextRetryAt])
+  @@index([pppoeUserId])
+  @@map("radius_sync_queue")
+}
+
+// ─── External Task Outbox ───────────────────────────────────────────────────
+// Transactional outbox pattern: external side effects (MikroTik, WhatsApp,
+// Email, FreeRADIUS reload, CoA) are recorded in the same DB transaction as
+// the main operation, then processed asynchronously by a cron-based worker.
+//
+// This ensures: if DB succeeds but external fails, the task is retried.
+// Idempotency is enforced via uniqueConstraint (entityType + entityId + operation).
+// The worker checks current state before applying side effects to avoid duplicates.
+model externalTask {
+  id             String   @id @default(uuid()) @db.VarChar(191)
+  entityType     String   @db.VarChar(32) @map("entity_type") // pppoe_user, invoice, payment
+  entityId       String   @db.VarChar(191) @map("entity_id")
+  operation      String   @db.VarChar(32) // create, update, delete, sync_radius, sync_mikrotik, send_wa, send_email, coa_disconnect, reload_radius
+  status         String   @default("PENDING") @db.VarChar(16) // PENDING, PROCESSING, SUCCESS, FAILED, DEAD
+  retryCount     Int      @default(0) @map("retry_count")
+  maxRetries     Int      @default(5) @map("max_retries")
+  payload        Json     // operation-specific data (username, password, routerId, etc.)
+  result         String?  @db.Text // last result message
+  lastError      String?  @db.Text @map("last_error")
+  lastAttemptAt  DateTime? @map("last_attempt_at")
+  nextRetryAt    DateTime? @map("next_retry_at")
+  completedAt    DateTime? @map("completed_at")
+  failedAt       DateTime? @map("failed_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([entityType, entityId, operation])
+  @@index([status])
+  @@index([nextRetryAt])
+  @@index([entityType, entityId])
+  @@map("external_task")
+}
+
+// ─── Atomic Cron Lock (MySQL-based distributed lock) ────────────────────────
+// Replaces in-memory Set + findFirst race condition.
+// Uses INSERT ... ON DUPLICATE KEY UPDATE for atomic acquisition.
+model cronLock {
+  jobKey      String   @id @db.VarChar(64) @map("job_key") // unique per job type, e.g. "invoice_generate"
+  ownerToken  String   @db.VarChar(64) @map("owner_token") // random token to identify lock owner
+  acquiredAt  DateTime @default(now()) @map("acquired_at")
+  expiresAt   DateTime @map("expires_at") // TTL — stale locks are reclaimable
+
+  @@map("cron_lock")
+}
+
+enum hotspot_vouchers_status {
+  WAITING
+  ACTIVE
+  EXPIRED
+  SOLD
+}
+
+enum invoices_status {
+  PENDING
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum users_role {
+  ADMIN
+  AGENT
+  USER
+}
+
+enum voucher_orders_status {
+  PENDING
+  PAID
+  CANCELLED
+  EXPIRED
+}
+
+enum pppoe_profiles_validityUnit {
+  MINUTES
+  HOURS
+  DAYS
+  MONTHS
+}
+
+enum hotspot_profiles_validityUnit {
+  MINUTES
+  HOURS
+  DAYS
+  MONTHS
+}
+
+enum category_type {
+  INCOME
+  EXPENSE
+}
+
+enum transaction_type {
+  INCOME
+  EXPENSE
+}
+
+// Network Map Models
+model networkServer {
+  id        String   @id
+  name      String
+  ipAddress String
+  latitude  Float
+  longitude Float
+  status    String   @default("active")
+  routerId  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  router    router?  @relation(fields: [routerId], references: [id])
+
+  @@index([routerId])
+  @@map("network_servers")
+}
+
+model networkOLT {
+  id                   String   @id
+  name                 String
+  ipAddress            String
+  latitude             Float
+  longitude            Float
+  status               String   @default("active")
+  followRoad           Boolean  @default(false)
+  customRouteWaypoints Json?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  // Monitoring fields
+  vendor            String?   @default("huawei") // huawei|zte|fiberhome|bdcom|raisecom|hioso|cdata|hsgq|vsol|auto
+  model             String?
+  firmwareVersion   String?
+  snmpEnabled       Boolean   @default(true)
+  snmpCommunity     String    @default("public")
+  snmpWriteCommunity String?  @db.VarChar(100) // SNMP SET only; never returned by the API, monitoring reads
+  snmpPort          Int       @default(161)
+  telnetEnabled     Boolean   @default(false)
+  telnetPort        Int       @default(23)
+  webPort           Int       @default(80)
+  sshEnabled        Boolean   @default(false)
+  sshPort           Int       @default(22)
+  username          String?
+  password          String?
+  monitoringEnabled Boolean   @default(false)
+  pollingInterval   Int       @default(300) // seconds
+  lastPollAt        DateTime?
+  isOnline          Boolean   @default(false)
+  uptime            BigInt    @default(0)
+  temperature       Float?
+  cpuUsage          Float?
+  memoryUsage       Float?
+  totalOnu          Int       @default(0)
+  onlineOnu         Int       @default(0)
+  offlineOnu        Int       @default(0)
+
+  routers            networkOLTRouter[]
+  odcs               networkODC[]
+  odps               networkODP[]
+  otbs               network_otbs[]
+  onuStatuses        oltOnuStatus[]
+  performanceMetrics oltPerformanceMetric[]
+  alerts             oltAlert[]
+  alertSettings      oltAlertSettings[]
+  monitoringLogs     oltMonitoringLog[]
+  customAlertRules   oltCustomAlertRule[]
+
+  @@map("network_olts")
+}
+
+// ONU Status tracking
+model oltOnuStatus {
+  id              String       @id @default(cuid())
+  oltId           String
+  onuIndex        Int          @default(0)
+  frame           Int          @default(0)
+  slot            Int          @default(0)
+  port            Int
+  onuId           Int
+  macAddress      String?
+  serialNumber    String?
+  onuType         String?
+  description     String?      @db.Text
+  status          OltOnuStatus @default(offline)
+  rxPower         Float?
+  txPower         Float?
+  distance        Int?
+  temperature     Float?
+  voltage         Float?
+  biasCurrent     Float?
+  lastDeregReason String?
+  ipAddress       String?
+  vlanId          Int?
+  bandwidthUp     BigInt       @default(0)
+  bandwidthDown   BigInt       @default(0)
+  customerId      String?
+  firstSeenAt     DateTime     @default(now())
+  lastSeenAt      DateTime?
+  lastOfflineAt   DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  olt       networkOLT @relation(fields: [oltId], references: [id], onDelete: Cascade)
+  customer  pppoeUser? @relation(fields: [customerId], references: [id])
+  oltAlerts oltAlert[]
+
+  @@unique([oltId, frame, slot, port, onuId])
+  @@index([oltId])
+  @@index([status])
+  @@index([serialNumber])
+  @@index([macAddress])
+  @@index([customerId])
+  @@map("olt_onu_status")
+}
+
+// Performance metrics time-series
+model oltPerformanceMetric {
+  id          String   @id @default(cuid())
+  oltId       String
+  cpuUsage    Float?
+  memoryUsage Float?
+  temperature Float?
+  uptime      BigInt?
+  totalOnu    Int      @default(0)
+  onlineOnu   Int      @default(0)
+  offlineOnu  Int      @default(0)
+  rxBytes     BigInt   @default(0)
+  txBytes     BigInt   @default(0)
+  rxErrors    BigInt   @default(0)
+  txErrors    BigInt   @default(0)
+  recordedAt  DateTime @default(now())
+
+  olt networkOLT @relation(fields: [oltId], references: [id], onDelete: Cascade)
+
+  @@index([oltId])
+  @@index([recordedAt])
+  @@map("olt_performance_metrics")
+}
+
+// Alert records
+model oltAlert {
+  id                  String           @id @default(cuid())
+  oltId               String?
+  onuId               String?
+  alertType           OltAlertType     @default(onu_offline)
+  severity            OltAlertSeverity @default(warning)
+  message             String           @db.Text
+  details             Json?
+  isResolved          Boolean          @default(false)
+  resolvedAt          DateTime?
+  resolvedBy          String?
+  notifiedViaEmail    Boolean          @default(false)
+  notifiedViaWhatsapp Boolean          @default(false)
+  emailSentAt         DateTime?
+  whatsappSentAt      DateTime?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  olt networkOLT?   @relation(fields: [oltId], references: [id], onDelete: Cascade)
+  onu oltOnuStatus? @relation(fields: [onuId], references: [id], onDelete: Cascade)
+
+  @@index([oltId])
+  @@index([onuId])
+  @@index([alertType])
+  @@index([severity])
+  @@index([isResolved])
+  @@index([createdAt])
+  @@map("olt_alerts")
+}
+
+// Alert configuration
+model oltAlertSettings {
+  id                 String   @id @default(cuid())
+  oltId              String?
+  alertType          String
+  isEnabled          Boolean  @default(true)
+  thresholdValue     Float?
+  notifyEmail        Boolean  @default(false)
+  notifyWhatsapp     Boolean  @default(true)
+  emailRecipients    String?  @db.Text
+  whatsappRecipients String?  @db.Text
+  cooldownMinutes    Int      @default(30)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  olt networkOLT? @relation(fields: [oltId], references: [id], onDelete: Cascade)
+
+  @@index([oltId])
+  @@index([alertType])
+  @@map("olt_alert_settings")
+}
+
+// Monitoring audit logs
+model oltMonitoringLog {
+  id        String                   @id @default(cuid())
+  oltId     String
+  logType   OltMonitoringLogType     @default(poll)
+  message   String?                  @db.Text
+  data      Json?
+  severity  OltMonitoringLogSeverity @default(info)
+  createdAt DateTime                 @default(now())
+
+  olt networkOLT @relation(fields: [oltId], references: [id], onDelete: Cascade)
+
+  @@index([oltId])
+  @@index([logType])
+  @@index([severity])
+  @@index([createdAt])
+  @@map("olt_monitoring_logs")
+}
+
+// Custom alert rules engine
+model oltCustomAlertRule {
+  id              String    @id @default(cuid())
+  name            String
+  description     String?   @db.Text
+  oltId           String?
+  isEnabled       Boolean   @default(true)
+  priority        Int       @default(0)
+  conditions      Json
+  actions         Json
+  schedule        Json?
+  cooldownSeconds Int       @default(900)
+  lastTriggeredAt DateTime?
+  triggerCount    Int       @default(0)
+  createdBy       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  olt networkOLT? @relation(fields: [oltId], references: [id], onDelete: Cascade)
+
+  @@index([oltId])
+  @@index([isEnabled])
+  @@index([priority])
+  @@map("olt_custom_alert_rules")
+}
+
+enum OltOnuStatus {
+  online
+  offline
+  dying_gasp
+  los
+  auth_failed
+}
+
+enum OltAlertType {
+  olt_offline
+  olt_high_temp
+  onu_offline
+  low_signal
+  high_errors
+  dying_gasp
+  unauthorized_onu
+}
+
+enum OltAlertSeverity {
+  info
+  warning
+  critical
+}
+
+enum OltMonitoringLogType {
+  poll
+  alert
+  command
+  error
+  reboot
+}
+
+enum OltMonitoringLogSeverity {
+  info
+  warning
+  error
+  critical
+}
+
+model networkOLTRouter {
+  id         String     @id
+  oltId      String
+  routerId   String
+  uplinkPort String?
+  priority   Int        @default(0)
+  isActive   Boolean    @default(true)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  olt        networkOLT @relation(fields: [oltId], references: [id], onDelete: Cascade)
+  router     router     @relation(fields: [routerId], references: [id], onDelete: Cascade)
+
+  @@unique([oltId, routerId])
+  @@index([oltId])
+  @@index([routerId])
+  @@map("network_olt_routers")
+}
+
+model networkODC {
+  id                   String        @id
+  name                 String
+  latitude             Float
+  longitude            Float
+  oltId                String
+  otbId                String?
+  ponPort              Int
+  portCount            Int           @default(8)
+  status               String        @default("active")
+  followRoad           Boolean       @default(false)
+  customRouteWaypoints Json?
+  fiberCableType       String?
+  splitterConfig       Json?
+  incomingCableId      String?
+  incomingCoreId       String?
+  spliceTrayCount      Int           @default(2)
+  totalSpliceCapacity  Int           @default(48)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  olt                  networkOLT    @relation(fields: [oltId], references: [id], onDelete: Cascade)
+  otb                  network_otbs? @relation(fields: [otbId], references: [id])
+  odps                 networkODP[]
+
+  @@index([oltId])
+  @@index([otbId])
+  @@index([incomingCableId])
+  @@map("network_odcs")
+}
+
+model networkODP {
+  id                   String                     @id
+  name                 String
+  latitude             Float
+  longitude            Float
+  status               String                     @default("active")
+  followRoad           Boolean                    @default(false)
+  portCount            Int                        @default(8)
+  oltId                String?
+  ponPort              Int?
+  odcId                String?
+  parentOdpId          String?
+  childType            String                     @default("standalone")
+  customRouteWaypoints Json?
+  parentConnectionCore Int?
+  splitterDiagram      Json?
+  splitterRatio        String                     @default("1:8")
+  splitterType         String                     @default("PLC")
+  hierarchyLevel       Int                        @default(0)
+  upstreamType         network_odps_upstreamType?
+  upstreamId           String?
+  maxChildLevel        Int                        @default(2)
+  fbtRatioType         network_odps_fbtRatioType  @default(even)
+  fbtTapLoss           Decimal?                   @db.Decimal(5, 2)
+  fbtThroughLoss       Decimal?                   @db.Decimal(5, 2)
+  incomingCableId      String?
+  incomingCoreId       String?
+  createdAt            DateTime                   @default(now())
+  updatedAt            DateTime                   @updatedAt
+  olt                  networkOLT?                @relation(fields: [oltId], references: [id], onDelete: SetNull)
+  odc                  networkODC?                @relation(fields: [odcId], references: [id], onDelete: SetNull)
+  parentOdp            networkODP?                @relation("ODPHierarchy", fields: [parentOdpId], references: [id])
+  childOdps            networkODP[]               @relation("ODPHierarchy")
+  customers            odpCustomerAssignment[]
+
+  @@index([oltId])
+  @@index([odcId])
+  @@index([parentOdpId])
+  @@index([hierarchyLevel])
+  @@index([upstreamType, upstreamId])
+  @@map("network_odps")
+}
+
+model odpCustomerAssignment {
+  id         String     @id
+  customerId String     @unique
+  odpId      String
+  portNumber Int
+  distance   Float? // Distance in km from customer to ODP
+  notes      String?    @db.Text
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  customer   pppoeUser  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  odp        networkODP @relation(fields: [odpId], references: [id], onDelete: Cascade)
+
+  @@unique([odpId, portNumber])
+  @@index([customerId])
+  @@index([odpId])
+  @@map("odp_customer_assignments")
+}
+
+model mapSettings {
+  id          String   @id
+  osrmApiUrl  String   @default("http://router.project-osrm.org")
+  followRoad  Boolean  @default(false)
+  defaultLat  Float    @default(-7.071273611475302)
+  defaultLon  Float    @default(108.04475042198051)
+  defaultZoom Int      @default(13)
+  mapTheme    String   @default("default")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("map_settings")
+}
+
+model genieacsSettings {
+  id        String   @id
+  host      String // e.g. http://localhost:7557
+  username  String
+  password  String // Will be encrypted
+  isActive  Boolean  @default(true)
+  // Admin has acknowledged that GenieACS NBI has no auth of its own — the
+  // username/password above only do anything if a reverse proxy in front of
+  // NBI actually enforces them. Gates the one-time warning modal on the
+  // settings page; does not affect NBI request behavior.
+  nbiSecurityAcknowledged Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("genieacs_settings")
+}
+
+model notification {
+  id        String   @id @default(cuid())
+  type      String // 'invoice_overdue', 'new_registration', 'payment_received', 'user_expired', 'system_alert'
+  title     String
+  message   String   @db.Text
+  link      String? // Optional link to related resource
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model pushBroadcast {
+  id          String   @id @default(cuid())
+  title       String
+  body        String   @db.Text
+  type        String   @default("broadcast") // broadcast | tagihan | info | custom
+  targetType  String   @default("all") // all | area | status | selected
+  targetIds   String?  @db.Text // JSON array of user/area IDs for targeted sends
+  sentCount   Int      @default(0)
+  failedCount Int      @default(0)
+  sentBy      String? // admin username
+  data        String?  @db.Text // JSON extra data
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([type])
+  @@map("push_broadcasts")
+}
+
+model agentNotification {
+  id        String   @id @default(cuid())
+  agentId   String
+  agent     agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  type      String // 'voucher_generated', 'deposit_success', 'low_balance', 'voucher_sold'
+  title     String
+  message   String   @db.Text
+  link      String? // Optional link to related resource
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([agentId])
+  @@index([isRead])
+  @@index([createdAt])
+  @@map("agent_notifications")
+}
+
+model customerNotificationRead {
+  id        String   @id @default(cuid())
+  userId    String
+  eventKey  String   // e.g. "paid-{invoiceId}", "reply-{ticketMsgId}"
+  readAt    DateTime @default(now())
+
+  @@unique([userId, eventKey])
+  @@index([userId])
+  @@map("customer_notification_reads")
+}
+
+model adminUser {
+  id                String                  @id @default(cuid())
+  username          String                  @unique
+  email             String?                 @unique
+  password          String // bcrypt hashed
+  name              String
+  role              AdminRole               @default(CUSTOMER_SERVICE)
+  isActive          Boolean                 @default(true)
+  phone             String?
+  areaId            String?                 @map("area_id") // For COLLECTOR role: assigned pppoeArea
+  // For COLLECTOR role: routers/NAS whose customers they collect from (JSON
+  // array of router ids). Together with areaId; empty means any router.
+  collectorRouterIds Json?                  @map("collector_router_ids")
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+  lastLogin         DateTime?
+  // Two-Factor Authentication
+  twoFactorEnabled  Boolean                 @default(false)
+  twoFactorSecret   String?                 @db.VarChar(255) // TOTP secret (base32)
+  userPermissions   userPermission[]
+  pushSubscriptions adminPushSubscription[]
+  pushTokens        adminPushToken[]
+  collectorPushTokens collectorPushToken[]
+  // Collector portal only (role COLLECTOR)
+  collectorNotifications      collectorNotification[]
+  collectorPushSubscriptions  collectorPushSubscription[]
+  area              pppoeArea?              @relation(fields: [areaId], references: [id], onDelete: SetNull)
+
+  @@index([username])
+  @@index([email])
+  @@index([role])
+  @@index([areaId])
+  @@map("admin_users")
+}
+
+// FCM device token for the admin Flutter app. adminPushSubscription holds
+// the browser Web Push subscriptions of the web panel; a native app needs FCM.
+model adminPushToken {
+  id         String    @id @default(cuid())
+  adminId    String
+  admin      adminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  token      String    @unique @db.VarChar(500)
+  platform   String    @default("android")
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime  @default(now())
+
+  @@index([adminId])
+  @@map("admin_push_tokens")
+}
+
+// FCM device token for the collector Flutter app. collectorPushSubscription
+// holds the browser Web Push subscriptions of the collector portal.
+model collectorPushToken {
+  id          String    @id @default(cuid())
+  collectorId String
+  collector   adminUser @relation(fields: [collectorId], references: [id], onDelete: Cascade)
+  token       String    @unique @db.VarChar(500)
+  platform    String    @default("android")
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime  @default(now())
+
+  @@index([collectorId])
+  @@map("collector_push_tokens")
+}
+
+// FCM device token for the technician Flutter app. technicianId is either a technician or an
+// adminUser with role TECHNICIAN, so there is no relation.
+model technicianPushToken {
+  id           String   @id @default(cuid())
+  technicianId String
+  token        String   @unique @db.VarChar(500)
+  platform     String   @default("android")
+  createdAt    DateTime @default(now())
+  lastUsedAt   DateTime @default(now())
+
+  @@index([technicianId])
+  @@map("technician_push_tokens")
+}
+
+// FCM device token for the agent Flutter app.
+model agentPushToken {
+  id         String   @id @default(cuid())
+  agentId    String
+  agent      agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  token      String   @unique @db.VarChar(500)
+  platform   String   @default("android")
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+
+  @@index([agentId])
+  @@map("agent_push_tokens")
+}
+
+// What the collector portal's bell lists. Stored, so each one can be marked
+// read; older versions derived them from the last 24 hours on every poll.
+model collectorNotification {
+  id          String    @id @default(cuid())
+  collectorId String
+  collector   adminUser @relation(fields: [collectorId], references: [id], onDelete: Cascade)
+  type        String    @db.VarChar(40)
+  title       String    @db.VarChar(160)
+  message     String    @db.VarChar(500)
+  link        String?   @db.VarChar(200)
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([collectorId, readAt, createdAt])
+  @@index([createdAt])
+  @@map("collector_notifications")
+}
+
+// Browser push subscriptions of the collector portal. Kept apart from
+// adminPushSubscription: admin broadcasts go to every row of that table, and
+// a collector must not receive them.
+model collectorPushSubscription {
+  id             String    @id @default(cuid())
+  collectorId    String
+  collector      adminUser @relation(fields: [collectorId], references: [id], onDelete: Cascade)
+  endpoint       String    @unique @db.VarChar(500)
+  p256dh         String    @db.Text
+  auth           String    @db.Text
+  expirationTime DateTime?
+  userAgent      String?   @db.Text
+  isActive       Boolean   @default(true)
+  lastUsedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([collectorId, isActive])
+  @@map("collector_push_subscriptions")
+}
+
+model adminPushSubscription {
+  id             String    @id @default(cuid())
+  adminId        String
+  admin          adminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  endpoint       String    @unique @db.VarChar(500)
+  p256dh         String    @db.Text
+  auth           String    @db.Text
+  expirationTime DateTime?
+  userAgent      String?   @db.Text
+  isActive       Boolean   @default(true)
+  lastUsedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([adminId, isActive])
+  @@index([createdAt])
+  @@map("admin_push_subscriptions")
+}
+
+model adminTwoFactorPending {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([token])
+  @@index([userId])
+  @@map("admin_two_factor_pending")
+}
+
+// Permission master list
+model permission {
+  id              String           @id @default(cuid())
+  key             String           @unique // e.g., "invoices.view", "users.create"
+  name            String // Display name
+  description     String?          @db.Text
+  category        String // Group: INVOICES, USERS, NETWORK, etc.
+  isActive        Boolean          @default(true)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  rolePermissions rolePermission[]
+  userPermissions userPermission[]
+
+  @@index([category])
+  @@index([key])
+  @@map("permissions")
+}
+
+// Default permissions per role (templates)
+model rolePermission {
+  id           String     @id @default(cuid())
+  role         AdminRole
+  permissionId String
+  permission   permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+
+  @@unique([role, permissionId])
+  @@index([role])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+// Custom permissions per user (overrides role template)
+model userPermission {
+  id           String     @id @default(cuid())
+  userId       String
+  permissionId String
+  user         adminUser  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission   permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+
+  @@unique([userId, permissionId])
+  @@index([userId])
+  @@index([permissionId])
+  @@map("user_permissions")
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  FINANCE
+  CUSTOMER_SERVICE
+  TECHNICIAN
+  MARKETING
+  VIEWER
+  COLLECTOR
+}
+
+enum SubscriptionType {
+  POSTPAID // Pascabayar
+  PREPAID // Prabayar
+}
+
+enum ManualPaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model manualPayment {
+  id              String              @id @default(cuid())
+  userId          String
+  invoiceId       String
+  amount          Decimal             @db.Decimal(10, 2)
+  paymentDate     DateTime
+  bankName        String // Bank/E-Wallet yang digunakan (BCA, BNI, Mandiri, DANA, GoPay, dll)
+  accountNumber   String? // Nomor rekening atau nomor e-wallet pengirim
+  accountName     String // Nama lengkap pengirim sesuai rekening/e-wallet
+  receiptImage    String? // Path to uploaded receipt image
+  notes           String?             @db.Text
+  status          ManualPaymentStatus @default(PENDING)
+  approvedBy      String? // Admin user ID who approved/rejected
+  approvedAt      DateTime?
+  rejectionReason String?             @db.Text
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  user            pppoeUser           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  invoice         invoice             @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([invoiceId])
+  @@index([status])
+  @@index([paymentDate])
+  @@map("manual_payments")
+}
+
+model ontRemoval {
+  id          String   @id @default(cuid())
+  username    String   @db.VarChar(64)
+  collectorId String?  @map("collector_id") // adminUser.id of collector
+  notes       String?  @db.Text
+  removedAt   DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  @@index([collectorId])
+  @@index([username])
+  @@index([removedAt])
+  @@map("ont_removals")
+}
+
+// Cabut ONT work-order lifecycle: admin/NOC creates a task assigned to a
+// technician and/or collector for a specific customer (collectors cannot start
+// one themselves); the assignee completes or cancels
+// it; a task is also auto-cancelled if the customer pays their bill before
+// the technician gets there. Separate from `ontRemoval` above, which is the
+// collector's own field log of a physical removal — the two are
+// independent records, adopted from a sibling ISP billing project that has
+// this workflow but this project previously didn't.
+model ontRemovalTask {
+  id                   String     @id @default(cuid())
+  username             String     @db.VarChar(64)
+  // Not a Prisma relation: a "technician" in this system can be either a
+  // `technician` row or an `adminUser` with role=TECHNICIAN (same dual-id
+  // space `ticket.assignedToId` already deals with elsewhere), so this is
+  // a plain id string resolved against whichever table it belongs to.
+  assignedTechnicianId String?    @map("assigned_technician_id")
+  // adminUser.id of a collector. A task goes to a technician, a collector,
+  // or both; whoever finishes it first completes it for the other.
+  assignedCollectorId  String?    @map("assigned_collector_id")
+  status               String     @default("PENDING") // PENDING, COMPLETED, CANCELLED
+  reason               String?    @db.Text // why the task was created
+  createdById          String     @map("created_by_id") // adminUser.id
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+  completedAt          DateTime?
+  completedNotes       String?    @db.Text
+  cancelReason         String?    @db.Text
+  cancelledBy          String?    @map("cancelled_by") // adminUser.id, technician.id, or 'system'
+  cancelledAt          DateTime?
+  completedById        String?    @map("completed_by_id")
+  completedByRole      String?    @map("completed_by_role") @db.VarChar(20) // technician | collector
+
+  @@index([assignedTechnicianId])
+  @@index([assignedCollectorId])
+  @@index([status])
+  @@index([username])
+  @@map("ont_removal_tasks")
+}
+
+model collectorSettlementConfirmation {
+  id          String   @id @default(cuid())
+  collectorId String   @map("collector_id")
+  date        String   @db.VarChar(10) // YYYY-MM-DD
+  confirmedBy String   @map("confirmed_by") // adminUser.id of admin
+  confirmedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  @@unique([collectorId, date])
+  @@index([collectorId])
+  @@index([date])
+  @@map("collector_settlement_confirmations")
+}
+
+model paymentProof {
+  id            String   @id @default(cuid())
+  invoiceId     String   @map("invoice_id")
+  username      String   @db.VarChar(64)
+  amount        Int
+  proofImage    String?  @db.MediumText // Base64 image
+  status        String   @default("pending") // pending, approved, rejected
+  rejectReason  String?  @db.VarChar(255)
+  reviewedById  String?  @map("reviewed_by_id") // adminUser.id
+  reviewedAt    DateTime?
+  collectorId   String?  @map("collector_id") // adminUser.id of collector who uploaded
+  createdAt     DateTime @default(now())
+
+  @@index([invoiceId])
+  @@index([username])
+  @@index([status])
+  @@map("payment_proofs")
+}
+
+model backupHistory {
+  id        String   @id @default(cuid())
+  filename  String
+  filepath  String? // Local path
+  filesize  BigInt // bytes
+  type      String // 'auto' | 'manual'
+  status    String // 'success' | 'failed'
+  method    String   @default("local") // 'local' | 'telegram' | 'both'
+  error     String?  @db.Text
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([type])
+  @@index([status])
+  @@map("backup_history")
+}
+
+model telegramBackupSettings {
+  id            String   @id @default(cuid())
+  enabled       Boolean  @default(false)
+  botToken      String
+  chatId        String
+  backupTopicId String?
+  healthTopicId String?
+  schedule      String   @default("daily") // 'daily', '12h', '6h', 'weekly'
+  scheduleTime  String   @default("02:00") // HH:mm
+  keepLastN     Int      @default(7)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("telegram_backup_settings")
+}
+
+/// Telegram Bot 2-arah untuk teknisi/admin (cek redaman, cek pelanggan).
+/// Terpisah dari telegramBackupSettings (yang khusus notifikasi backup).
+model telegramBotSettings {
+  id              String   @id @default(cuid())
+  enabled         Boolean  @default(false)
+  botToken        String
+  // Secret token untuk verifikasi webhook (X-Telegram-Bot-Api-Secret-Token).
+  // Mencegah pesan Telegram palsu yang bisa memicu perintah bot tanpa auth.
+  webhookSecret   String
+  // Daftar chat ID yang diizinkan memakai bot (CSV). Kosong = semua user.
+  // Format: "123456789,987654321" (chat ID numerik Telegram).
+  allowedChatIds  String?  @db.Text
+  // Toggle per-fitur: '1' = aktif, '0' = nonaktif
+  enableRedaman    Boolean  @default(true) // /redaman <username|serial>
+  enableCekPelanggan Boolean @default(true) // /cekpelanggan <nama>
+  enableStart      Boolean  @default(true) // /start, /help
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@map("telegram_bot_settings")
+}
+
+model activityLog {
+  id          String   @id @default(cuid())
+  userId      String?
+  username    String
+  userRole    String?
+  action      String
+  description String   @db.Text
+  module      String // 'pppoe', 'hotspot', 'voucher', 'invoice', 'payment', 'agent', 'session', 'transaction', 'system', etc
+  status      String   @default("success") // 'success', 'warning', 'error'
+  ipAddress   String?
+  metadata    String?  @db.Text // JSON string for additional data
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([module])
+  @@index([status])
+  @@index([createdAt])
+  @@map("activity_logs")
+}
+
+model emailSettings {
+  id           String  @id @default(cuid())
+  enabled      Boolean @default(false)
+  smtpHost     String  @default("smtp.gmail.com")
+  smtpPort     Int     @default(587)
+  smtpSecure   Boolean @default(false) // true for 465, false for other ports
+  smtpUser     String // Gmail address
+  smtpPassword String // App password
+  fromEmail    String // Sender email
+  fromName     String  @default("RADIUS Notification")
+
+  // Notification settings
+  notifyNewUser Boolean @default(true)
+  notifyExpired Boolean @default(true)
+  notifyInvoice Boolean @default(true)
+  notifyPayment Boolean @default(true)
+
+  // Invoice reminder settings
+  reminderEnabled Boolean @default(true)
+  reminderTime    String  @default("09:00") // Format: HH:mm
+  reminderDays    String  @default("7,3,1") // Days before due date, comma-separated
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("email_settings")
+}
+
+model emailHistory {
+  id      String   @id @default(cuid())
+  toEmail String
+  toName  String?
+  subject String
+  body    String   @db.Text
+  status  String // 'sent', 'failed'
+  error   String?  @db.Text
+  sentAt  DateTime @default(now())
+
+  @@index([toEmail])
+  @@index([status])
+  @@index([sentAt])
+  @@map("email_history")
+}
+
+model emailTemplate {
+  id        String   @id @default(cuid())
+  name      String // Display name
+  type      String   @unique // new-user, expiration-reminder, invoice-reminder, payment-confirmation
+  subject   String // Email subject with variables
+  htmlBody  String   @db.Text // HTML email body with variables
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([type])
+  @@index([isActive])
+  @@map("email_templates")
+}
+
+model genieacsVirtualParameter {
+  id            String   @id @default(cuid())
+  name          String
+  parameter     String   @unique // Target parameter path exposed to ACS
+  expression    String   @db.Text // GenieACS virtual parameter script/expression
+  displayType   String   @default("card") // card, badge, meter, list
+  displayOrder  Int      @default(0) // Sort order for display
+  icon          String? // Icon name (lucide-react)
+  color         String? // Color theme: blue, green, red, purple, orange, etc
+  category      String? // Group category
+  unit          String? // Unit of measurement (dBm, °C, MB, etc)
+  showInSummary Boolean  @default(true) // Show in device summary
+  description   String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([isActive])
+  @@index([category])
+  @@index([displayOrder])
+  @@map("genieacs_virtual_parameters")
+}
+
+// GenieACS config stored in Prisma as source-of-truth, auto-synced to GenieACS via NBI
+model genieacsProvision {
+  id          String    @id @default(cuid())
+  name        String    @unique // provision _id in GenieACS
+  script      String    @db.LongText
+  description String?   @db.Text
+  syncedAt    DateTime? // last successful sync to GenieACS
+  syncError   String?   @db.Text
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([createdAt])
+  @@map("genieacs_provisions")
+}
+
+model genieacsPreset {
+  id           String    @id @default(cuid())
+  name         String    @unique // preset _id in GenieACS
+  weight       Int       @default(100)
+  channel      String?
+  schedule     String?   @db.Text // cron expression
+  events       String?   @db.Text // JSON array of events
+  precondition String?   @db.Text // GenieACS query string
+  provisions   String    @db.Text // JSON array of [provisionName, ...args]
+  description  String?   @db.Text
+  syncedAt     DateTime? // last successful sync to GenieACS
+  syncError    String?   @db.Text
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([createdAt])
+  @@map("genieacs_presets")
+}
+
+model genieacsVpScript {
+  id          String    @id @default(cuid())
+  name        String    @unique // VP _id in GenieACS
+  script      String    @db.LongText
+  description String?   @db.Text
+  syncedAt    DateTime? // last successful sync to GenieACS
+  syncError   String?   @db.Text
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([createdAt])
+  @@map("genieacs_vp_scripts")
+}
+
+model parameterDisplayConfig {
+  id             Int        @id @default(autoincrement())
+  configType     ConfigType
+  section        String     @db.VarChar(100) // Section name (e.g., device_info, connection_info, optical_info)
+  parameterName  String // Parameter name (e.g., serialNumber, rxPower)
+  label          String // Display label
+  parameterPaths Json // Array of parameter paths to try
+  enabled        Boolean    @default(true)
+  displayOrder   Int        @default(0)
+  columnWidth    String?    @db.VarChar(50) // Column width for table (e.g., 150px, 20%)
+  format         String?    @db.VarChar(50) // Value format (e.g., dBm, °C, bytes, date)
+  colorCoding    Json? // Color coding rules for values
+  icon           String?    @db.VarChar(50) // Icon name from lucide-react
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  @@unique([configType, section, parameterName])
+  @@index([configType])
+  @@index([section])
+  @@index([enabled])
+  @@map("parameter_display_config")
+}
+
+enum ConfigType {
+  DEVICE_LIST
+  DEVICE_DETAIL
+}
+
+// Inventory Management Models
+model inventoryCategory {
+  id          String          @id @default(cuid())
+  name        String          @unique
+  description String?         @db.Text
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  items       inventoryItem[]
+
+  @@map("inventory_categories")
+}
+
+model inventorySupplier {
+  id          String          @id @default(cuid())
+  name        String          @unique
+  contactName String?
+  phone       String?
+  email       String?
+  address     String?         @db.Text
+  notes       String?         @db.Text
+  isActive    Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  items       inventoryItem[]
+
+  @@map("inventory_suppliers")
+}
+
+model inventoryItem {
+  id            String              @id @default(cuid())
+  sku           String              @unique // Stock Keeping Unit
+  name          String
+  description   String?             @db.Text
+  categoryId    String?
+  supplierId    String?
+  unit          String              @default("pcs") // Unit of measurement (pcs, box, meter, etc)
+  minimumStock  Int                 @default(0) // Alert when stock below this
+  currentStock  Int                 @default(0)
+  purchasePrice Int                 @default(0) // Harga beli
+  sellingPrice  Int                 @default(0) // Harga jual
+  location      String? // Storage location
+  notes         String?             @db.Text
+  isActive      Boolean             @default(true)
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  category      inventoryCategory?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  supplier      inventorySupplier?  @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  movements     inventoryMovement[]
+
+  @@index([categoryId])
+  @@index([supplierId])
+  @@index([sku])
+  @@map("inventory_items")
+}
+
+model inventoryMovement {
+  id            String        @id @default(cuid())
+  itemId        String
+  movementType  String // IN (masuk), OUT (keluar), ADJUSTMENT (penyesuaian)
+  quantity      Int
+  previousStock Int
+  newStock      Int
+  referenceNo   String? // Nomor referensi (PO, DO, invoice, etc)
+  notes         String?       @db.Text
+  userId        String? // User yang melakukan transaksi
+  userName      String? // Nama user
+  createdAt     DateTime      @default(now())
+  item          inventoryItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId])
+  @@index([movementType])
+  @@index([createdAt])
+  @@map("inventory_movements")
+}
+
+// Work Order & Technician Management Models
+model technician {
+  id                  String                       @id @default(cuid())
+  name                String
+  phoneNumber         String                       @unique
+  // Sign-in, same as collectors: username + password set in Kelola Teknisi.
+  // Null on technicians made before that until an admin fills them in.
+  // Unique by the API (usernameTaken), not a constraint: db push in the
+  // web updater refuses to add a unique constraint without --accept-data-loss.
+  username            String?
+  password            String?
+  email               String?
+  isActive            Boolean                      @default(true)
+  requireOtp          Boolean                      @default(true)
+  createdAt           DateTime                     @default(now())
+  updatedAt           DateTime                     @updatedAt
+  lastLoginAt         DateTime?
+  otpTokens           technicianOtp[]
+  workOrders          workOrder[]
+  pushSubscriptions   technicianPushSubscription[]
+  registeredCustomers pppoeUser[]
+  installer           installer?
+
+  @@index([phoneNumber])
+  @@index([username])
+  @@index([isActive])
+  @@map("technicians")
+}
+
+// Instalatur: who installed a customer. Name + active only, so it also fits
+// freelancers without a technician account. Never deleted, only deactivated,
+// so customers keep their installer history (relation is onDelete: Restrict).
+model installer {
+  id           String      @id @default(cuid())
+  name         String      @unique @db.VarChar(100)
+  isActive     Boolean     @default(true)
+  // Set when the installer was made from a technician account, so customers
+  // a technician registers (PSB) get this installer automatically.
+  technicianId String?     @unique @map("technician_id")
+  technician   technician? @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  users        pppoeUser[]
+
+  @@index([isActive])
+  @@map("installers")
+}
+
+model technicianOtp {
+  id           String     @id @default(cuid())
+  technicianId String
+  phoneNumber  String
+  otpCode      String
+  isUsed       Boolean    @default(false)
+  expiresAt    DateTime
+  createdAt    DateTime   @default(now())
+  technician   technician @relation(fields: [technicianId], references: [id], onDelete: Cascade)
+
+  @@index([technicianId])
+  @@index([phoneNumber])
+  @@index([otpCode])
+  @@index([expiresAt])
+  @@map("technician_otps")
+}
+
+model workOrder {
+  id              String      @id @default(cuid())
+  technicianId    String?
+  customerName    String
+  customerPhone   String
+  customerAddress String      @db.Text
+  issueType       String // CONNECTION, SLOW_SPEED, NO_INTERNET, DEVICE_ISSUE, etc
+  description     String      @db.Text
+  priority        String      @default("MEDIUM") // LOW, MEDIUM, HIGH, URGENT
+  status          String      @default("OPEN") // OPEN, ASSIGNED, IN_PROGRESS, COMPLETED, CANCELLED
+  scheduledDate   DateTime?
+  estimatedHours  Float?
+  notes           String?     @db.Text
+  technicianNotes String?     @db.Text
+  completedAt     DateTime?
+  assignedAt      DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  technician      technician? @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+
+  @@index([technicianId])
+  @@index([status])
+  @@index([priority])
+  @@index([createdAt])
+  @@map("work_orders")
+}
+
+model ticket {
+  id             String          @id @default(cuid())
+  ticketNumber   String          @unique
+  customerId     String?
+  customerName   String
+  customerEmail  String?
+  customerPhone  String
+  subject        String
+  description    String          @db.Text
+  categoryId     String?
+  priority       String          @default("MEDIUM") // LOW, MEDIUM, HIGH, URGENT
+  status         String          @default("OPEN") // OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED, CLOSED
+  assignedToId   String?
+  assignedToType String? // ADMIN, TECHNICIAN
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  closedAt       DateTime?
+  resolvedAt     DateTime?
+  lastResponseAt DateTime?
+  /// Perkiraan waktu perbaikan (ETA repair) — diisi teknisi/admin.
+  /// Format ISO string atau teks bebas seperti "2 jam", "Besok sore".
+  estimatedRepair String?         @db.VarChar(255)
+  latitude       Float?
+  longitude      Float?
+  locationTag    String?         @db.VarChar(500)
+  attachments    String?         @db.Text // JSON array of file paths
+  /// Area gangguan yang dipilih admin saat dispatch (nama disimpan agar riwayat tetap terbaca).
+  areaId         String?
+  areaName       String?         @db.VarChar(100)
+  /// JSON array id teknisi yang dituju dispatch. Null = semua teknisi.
+  targetTechnicianIds String?    @db.Text
+  customer       pppoeUser?      @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  category       ticketCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  messages       ticketMessage[]
+
+  @@index([ticketNumber])
+  @@index([customerId])
+  @@index([categoryId])
+  @@index([status])
+  @@index([priority])
+  @@index([assignedToId])
+  @@index([createdAt])
+  @@map("tickets")
+}
+
+model ticketMessage {
+  id          String   @id @default(cuid())
+  ticketId    String
+  senderType  String // CUSTOMER, ADMIN, TECHNICIAN, SYSTEM
+  senderId    String?
+  senderName  String
+  message     String   @db.Text
+  isInternal  Boolean  @default(false)
+  attachments String?  @db.Text // JSON array of file paths
+  createdAt   DateTime @default(now())
+  ticket      ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId])
+  @@index([createdAt])
+  @@map("ticket_messages")
+}
+
+model ticketCategory {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?  @db.Text
+  color       String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  tickets     ticket[]
+
+  @@map("ticket_categories")
+}
+
+model promoBanner {
+  id        String   @id @default(cuid())
+  imageUrl  String
+  linkUrl   String?
+  title     String?
+  order     Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isActive, order])
+  @@map("promo_banners")
+}
+
+model suspendRequest {
+  id          String    @id @default(cuid())
+  userId      String
+  status      String    @default("PENDING") // PENDING, APPROVED, REJECTED, CANCELLED
+  reason      String?   @db.Text
+  startDate   DateTime
+  endDate     DateTime
+  adminNotes  String?   @db.Text
+  requestedAt DateTime  @default(now())
+  approvedAt  DateTime?
+  approvedBy  String?
+  updatedAt   DateTime  @updatedAt
+  user        pppoeUser @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@index([requestedAt])
+  @@map("suspend_requests")
+}
+
+// === Referral System ===
+model referralReward {
+  id         String    @id @default(cuid())
+  referrerId String // pppoeUser who referred (gets the reward)
+  referredId String // pppoeUser who was referred
+  amount     Int // Reward amount in IDR
+  status     String    @default("PENDING") // PENDING, CREDITED, EXPIRED
+  type       String    @default("FIRST_PAYMENT") // REGISTRATION, FIRST_PAYMENT
+  creditedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  referrer   pppoeUser @relation("ReferrerRewards", fields: [referrerId], references: [id], onDelete: Cascade)
+  referred   pppoeUser @relation("ReferredRewards", fields: [referredId], references: [id], onDelete: Cascade)
+
+  @@index([referrerId])
+  @@index([referredId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("referral_rewards")
+}
+
+// =============================================================================
+// === FIBER NETWORK TOPOLOGY ENUMS ===
+// =============================================================================
+
+enum cable_segments_status {
+  ACTIVE
+  INACTIVE
+  DAMAGED
+}
+
+enum core_assignment_history_action {
+  ASSIGN
+  RELEASE
+  RESERVE
+  TRANSFER
+  DAMAGE
+  REPAIR
+}
+
+enum fiber_cables_cableType {
+  GPON
+  ADSS
+  OPGW
+  Figure_8
+  Aerial
+  Underground
+  Indoor
+  SM_G652
+  SM_G657A1
+  SM_G657A2
+  MM_OM3
+  MM_OM4
+}
+
+enum fiber_cables_status {
+  ACTIVE
+  INACTIVE
+  DAMAGED
+}
+
+enum fiber_cores_status {
+  AVAILABLE
+  ASSIGNED
+  RESERVED
+  DAMAGED
+  DARK
+}
+
+enum fiber_tubes_status {
+  ACTIVE
+  DAMAGED
+  RESERVED
+}
+
+enum network_joint_closures_closureType {
+  INLINE
+  BRANCHING
+  TERMINAL
+}
+
+enum network_nodes_status {
+  active
+  inactive
+  maintenance
+  damaged
+}
+
+enum network_nodes_type {
+  OLT
+  OTB
+  ODC
+  ODP
+  JOINT_CLOSURE
+}
+
+enum network_odps_fbtRatioType {
+  even
+  uneven
+}
+
+enum network_odps_upstreamType {
+  OLT
+  OTB
+  JC
+  ODC
+  ODP_PARENT
+  ODP_SUB_PARENT
+}
+
+enum splice_points_deviceType {
+  OTB
+  JOINT_CLOSURE
+  ODC
+  ODP
+}
+
+enum splice_points_spliceType {
+  FUSION
+  MECHANICAL
+}
+
+// ─── Add-on System (from home.pmynet.id-main) ────────────────────────────────
+
+model addonType {
+  id             String          @id @default(cuid())
+  name           String          @db.VarChar(100)
+  description    String?         @db.VarChar(255)
+  price          Int             @default(0) // harga dalam Rupiah
+  isRecurring    Boolean         @default(true) // true = bulanan, false = sekali bayar
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  customerAddons customerAddon[]
+  invoiceAddons  invoiceAddon[]
+
+  @@index([isActive])
+  @@map("addon_types")
+}
+
+model customerAddon {
+  id               String    @id @default(cuid())
+  pppoeUserId      String    @map("pppoe_user_id")
+  addonTypeId      String    @map("addon_type_id")
+  priceOverride    Int? // null = pakai harga default dari addonType
+  startDate        DateTime  @default(now())
+  endDate          DateTime? // null = masih aktif
+  notes            String?   @db.VarChar(255)
+  createdByAdminId String?   @map("created_by_admin_id") // admin who assigned
+  createdAt        DateTime  @default(now())
+
+  pppoeUser pppoeUser @relation(fields: [pppoeUserId], references: [id], onDelete: Cascade)
+  addonType addonType @relation(fields: [addonTypeId], references: [id], onDelete: Cascade)
+
+  @@index([pppoeUserId])
+  @@index([addonTypeId])
+  @@index([endDate])
+  @@map("customer_addons")
+}
+
+model invoiceAddon {
+  id          String  @id @default(cuid())
+  invoiceId   String  @map("invoice_id")
+  addonTypeId String? @map("addon_type_id") // null jika addon type sudah dihapus
+  addonName   String  @db.VarChar(100) // snapshot nama addon saat invoice dibuat
+  amount      Int // harga addon dalam Rupiah
+
+  invoice   invoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  addonType addonType? @relation(fields: [addonTypeId], references: [id], onDelete: SetNull)
+
+  @@index([invoiceId])
+  @@map("invoice_addons")
+}
+
+// ─── Promise to Pay / Janji Bayar ────────────────────────────────────────────
+
+model paymentPromise {
+  id               String   @id @default(cuid())
+  pppoeUserId      String   @map("pppoe_user_id")
+  invoiceId        String?  @map("invoice_id") // optional: link ke invoice tertentu
+  promiseDate      DateTime // tanggal janji bayar
+  notes            String?  @db.Text
+  status           String   @default("active") // active, fulfilled, broken
+  createdByAdminId String?  @map("created_by_admin_id")
+  createdByRole    String?  @map("created_by_role") // 'admin' | 'collector' — who actually captured the GPS
+  latitude         Float?   @map("latitude") // GPS captured at the moment the promise was made — proof of an actual site visit
+  longitude        Float?   @map("longitude")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  pppoeUser pppoeUser @relation(fields: [pppoeUserId], references: [id], onDelete: Cascade)
+
+  @@index([pppoeUserId])
+  @@index([status])
+  @@index([promiseDate, status])
+  @@map("payment_promises")
+}
+
+enum splice_points_status {
+  ACTIVE
+  REPAIRED
+  DAMAGED
+}
+
+// =============================================================================
+// === FIBER NETWORK TOPOLOGY MODELS ===
+// =============================================================================
+
+model network_otbs {
+  id                  String       @id
+  name                String       @db.VarChar(255)
+  code                String       @unique @db.VarChar(100)
+  latitude            Float
+  longitude           Float
+  address             String?      @db.Text
+  oltId               String?
+  portCount           Int          @default(24)
+  usedPorts           Int          @default(0)
+  cableType           String?      @db.VarChar(100)
+  feederCable         String?      @db.VarChar(100)
+  hasSplitter         Boolean      @default(true)
+  splitterRatio       String?      @db.VarChar(50)
+  coverageRadiusKm    Float?       @default(3)
+  installDate         DateTime?
+  status              String       @default("ACTIVE") @db.VarChar(50)
+  notes               String?      @db.Text
+  metadata            Json?
+  incomingCableId     String?
+  spliceTrayCount     Int          @default(1)
+  totalSpliceCapacity Int          @default(24)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+  olt                 networkOLT?  @relation(fields: [oltId], references: [id], onDelete: SetNull)
+  odcs                networkODC[]
+
+  @@index([code])
+  @@index([incomingCableId])
+  @@index([oltId])
+  @@index([status])
+}
+
+model fiber_cables {
+  id            String                 @id
+  code          String                 @unique @db.VarChar(100)
+  name          String                 @db.VarChar(255)
+  cableType     fiber_cables_cableType @default(SM_G652)
+  tubeCount     Int
+  coresPerTube  Int
+  totalCores    Int?
+  outerDiameter Decimal?               @db.Decimal(5, 2)
+  manufacturer  String?                @db.VarChar(100)
+  partNumber    String?                @db.VarChar(100)
+  status        fiber_cables_status    @default(ACTIVE)
+  notes         String?                @db.Text
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+  segments      cable_segments[]
+  tubes         fiber_tubes[]
+
+  @@index([cableType])
+  @@index([status])
+}
+
+model fiber_tubes {
+  id             String             @id
+  cableId        String
+  tubeNumber     Int
+  colorCode      String             @db.VarChar(20)
+  colorHex       String             @default("#000000") @db.VarChar(7)
+  coreCount      Int
+  usedCores      Int                @default(0)
+  availableCores Int?
+  status         fiber_tubes_status @default(ACTIVE)
+  notes          String?            @db.Text
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  cores          fiber_cores[]
+  cable          fiber_cables       @relation(fields: [cableId], references: [id], onDelete: Cascade)
+
+  @@unique([cableId, tubeNumber])
+  @@index([cableId])
+  @@index([status])
+}
+
+model fiber_cores {
+  id                String                    @id
+  tubeId            String
+  coreNumber        Int
+  colorCode         String                    @db.VarChar(20)
+  colorHex          String                    @default("#000000") @db.VarChar(7)
+  status            fiber_cores_status        @default(AVAILABLE)
+  assignedToType    String?                   @db.VarChar(50)
+  assignedToId      String?
+  attenuation       Decimal?                  @db.Decimal(6, 3)
+  notes             String?                   @db.Text
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+  assignmentHistory core_assignment_history[]
+  tube              fiber_tubes               @relation(fields: [tubeId], references: [id], onDelete: Cascade)
+  incomingSplices   splice_points[]           @relation("IncomingSpliceCore")
+  outgoingSplices   splice_points[]           @relation("OutgoingSpliceCore")
+
+  @@unique([tubeId, coreNumber])
+  @@index([assignedToId])
+  @@index([assignedToType])
+  @@index([status])
+  @@index([tubeId])
+}
+
+model splice_points {
+  id             String                   @id
+  deviceType     splice_points_deviceType
+  deviceId       String
+  trayNumber     Int                      @default(1)
+  incomingCoreId String
+  outgoingCoreId String
+  spliceType     splice_points_spliceType @default(FUSION)
+  insertionLoss  Decimal?                 @db.Decimal(5, 3)
+  reflectance    Decimal?                 @db.Decimal(5, 3)
+  spliceDate     DateTime?
+  splicedBy      String?
+  status         splice_points_status     @default(ACTIVE)
+  notes          String?                  @db.Text
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  incomingCore   fiber_cores              @relation("IncomingSpliceCore", fields: [incomingCoreId], references: [id], onDelete: Cascade)
+  outgoingCore   fiber_cores              @relation("OutgoingSpliceCore", fields: [outgoingCoreId], references: [id], onDelete: Cascade)
+
+  @@index([deviceType, deviceId])
+  @@index([incomingCoreId])
+  @@index([outgoingCoreId])
+  @@index([status])
+}
+
+model cable_segments {
+  id                    String                @id
+  cableId               String
+  fromDeviceType        String                @db.VarChar(50)
+  fromDeviceId          String
+  fromPort              Int?
+  toDeviceType          String                @db.VarChar(50)
+  toDeviceId            String
+  toPort                Int?
+  lengthMeters          Decimal               @default(0.00) @db.Decimal(10, 2)
+  attenuationPerKm      Decimal               @default(0.350) @db.Decimal(5, 3)
+  calculatedAttenuation Decimal?              @db.Decimal(6, 3)
+  status                cable_segments_status @default(ACTIVE)
+  installDate           DateTime?             @db.Date
+  notes                 String?               @db.Text
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  cable                 fiber_cables          @relation(fields: [cableId], references: [id], onDelete: Cascade)
+
+  @@index([cableId])
+  @@index([fromDeviceType, fromDeviceId])
+  @@index([status])
+  @@index([toDeviceType, toDeviceId])
+}
+
+model core_assignment_history {
+  id                     String                         @id
+  coreId                 String
+  action                 core_assignment_history_action
+  previousStatus         String?                        @db.VarChar(50)
+  newStatus              String                         @db.VarChar(50)
+  previousAssignedToType String?                        @db.VarChar(50)
+  previousAssignedToId   String?
+  newAssignedToType      String?                        @db.VarChar(50)
+  newAssignedToId        String?
+  performedBy            String?
+  reason                 String?                        @db.Text
+  createdAt              DateTime                       @default(now())
+  core                   fiber_cores                    @relation(fields: [coreId], references: [id], onDelete: Cascade)
+
+  @@index([action])
+  @@index([coreId])
+  @@index([createdAt])
+}
+
+model network_joint_closures {
+  id                   String                             @id
+  name                 String
+  code                 String                             @unique
+  type                 String
+  latitude             Float
+  longitude            Float
+  address              String?                            @db.Text
+  cableType            String
+  fiberCount           Int
+  connections          Json
+  hasSplitter          Boolean                            @default(false)
+  splitterRatio        String?
+  status               String                             @default("active")
+  installDate          DateTime?
+  lastInspection       DateTime?
+  followRoad           Boolean                            @default(true)
+  customRouteWaypoints Json?
+  spliceTrayCount      Int                                @default(4)
+  totalSpliceCapacity  Int                                @default(96)
+  closureType          network_joint_closures_closureType @default(BRANCHING)
+  createdAt            DateTime                           @default(now())
+  updatedAt            DateTime                           @updatedAt
+
+  @@index([closureType])
+  @@index([code])
+  @@index([status])
+  @@index([type])
+}
+
+model network_maintenance_history {
+  id          String   @id
+  nodeType    String
+  nodeId      String
+  jobId       String?
+  action      String
+  description String?  @db.Text
+  performedBy String?
+  performedAt DateTime
+  notes       String?  @db.Text
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([jobId])
+  @@index([nodeId])
+  @@index([nodeType])
+  @@index([performedAt])
+}
+
+model network_nodes {
+  id         String                @id
+  type       network_nodes_type
+  code       String                @unique @db.VarChar(100)
+  name       String                @db.VarChar(255)
+  latitude   Decimal               @db.Decimal(10, 8)
+  longitude  Decimal               @db.Decimal(11, 8)
+  address    String?               @db.Text
+  status     network_nodes_status? @default(active)
+  upstreamId String?
+  metadata   Json?
+  createdAt  DateTime?             @default(now())
+  updatedAt  DateTime?             @updatedAt
+
+  @@index([code])
+  @@index([status])
+  @@index([type])
+  @@index([upstreamId])
+}
+
+model network_fiber_paths {
+  id                String    @id
+  name              String
+  pathNodes         Json
+  cableType         String
+  usedCores         Json
+  length            Float?
+  status            String    @default("active")
+  lastVerified      DateTime?
+  verifiedBy        String?
+  affectedCustomers Int       @default(0)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([status])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// RADIUS IP Pool — FreeRADIUS ippool module
+// Diadopsi dari home.pmynet.id-main (FreeRADIUS 3.2.8 schema)
+// ─────────────────────────────────────────────────────────────────────────────
+model radippool {
+  id               Int       @id @default(autoincrement()) @db.UnsignedInt
+  pool_name        String    @db.VarChar(30)
+  framedipaddress  String    @db.VarChar(15)
+  nasipaddress     String    @default("") @db.VarChar(15)
+  calledstationid  String    @default("") @db.VarChar(30)
+  callingstationid String    @default("") @db.VarChar(30)
+  expiry_time      DateTime? @default(now())
+  username         String    @default("") @db.VarChar(64)
+  pool_key         String    @default("") @db.VarChar(30)
+
+  @@index([pool_name, expiry_time])
+  @@index([framedipaddress])
+  @@index([nasipaddress, pool_key, framedipaddress])
+  @@map("radippool")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NAS Registry — sudah ada via model `router` (mapped to `nas` table)
+// Lihat model router di atas (line 316) — sudah punya nasname, secret, ports, dll
+// ─────────────────────────────────────────────────────────────────────────────
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Data Usage by Period — bandwidth reporting per user per period
+// Diadopsi dari FreeRADIUS process-radacct.sql (home.pmynet.id-main)
+// ─────────────────────────────────────────────────────────────────────────────
+model data_usage_by_period {
+  username         String    @db.VarChar(64)
+  period_start     DateTime
+  period_end       DateTime?
+  acctinputoctets  BigInt?
+  acctoutputoctets BigInt?
+
+  @@id([username, period_start])
+  @@index([period_start])
+  @@index([period_end])
+  @@map("data_usage_by_period")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CUI (Chargeable User Identity) — FreeRADIUS cui module
+// Diadopsi dari home.pmynet.id-main (FreeRADIUS 3.2.8 schema)
+// Tracking user unik lintas session/NAS untuk billing dan audit
+// ─────────────────────────────────────────────────────────────────────────────
+model cui {
+  clientipaddress  String   @db.VarChar(46)
+  callingstationid String   @db.VarChar(50)
+  username         String   @db.VarChar(64)
+  cui              String   @db.VarChar(32)
+  creationdate     DateTime @default(now())
+  lastaccounting   DateTime @default(now())
+
+  @@id([username, clientipaddress, callingstationid])
+  @@map("cui")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NAS Reload — FreeRADIUS lightweight accounting-on/off tracking
+// Diadopsi dari FreeRADIUS standard schema (home.pmynet.id-main)
+// ─────────────────────────────────────────────────────────────────────────────
+model nasreload {
+  nasipaddress String   @id @db.VarChar(15)
+  reloadtime   DateTime @default(now())
+
+  @@map("nasreload")
+}
+
+// ─── Payment Attempt (Phase 1 — Payment Integrity) ───────────────────────────
+// Tracks each payment attempt lifecycle with a state machine.
+// Only one ACTIVE attempt (CREATED/PROCESSING/PENDING) per invoice at a time.
+// orderId is globally unique — prevents duplicate gateway orders.
+enum PaymentAttemptStatus {
+  CREATED
+  PROCESSING
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+  CANCELLED
+}
+
+model paymentAttempt {
+  id              String              @id @default(cuid())
+  invoiceId       String
+  orderId         String              @unique // Gateway order ID — prevents duplicate attempts
+  gateway         String
+  amount          Int // Expected amount (from invoice)
+  gatewayAmount   Int? // Actual amount from gateway webhook
+  status          PaymentAttemptStatus @default(CREATED)
+  paymentToken    String?
+  transactionId   String? // Gateway transaction ID
+  paymentUrl      String?             @db.Text
+  snapToken       String?
+  qrString        String?             @db.Text
+  mismatchFlagged Boolean             @default(false)
+  errorMessage    String?             @db.Text
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  paidAt          DateTime?
+  expiredAt       DateTime?
+
+  invoice         invoice             @relation(fields: [invoiceId], references: [id])
+
+  @@index([invoiceId])
+  @@index([status])
+  @@index([gateway])
+  @@index([transactionId])
+  @@index([mismatchFlagged])
+  @@index([invoiceId, status]) // Phase 7: find active attempts for invoice
+  @@map("payment_attempts")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Kepegawaian (tahap 1): profil karyawan, shift, jadwal, lokasi kerja.
+// Semua tabel baru. Tabel lama (technicians, admin_users) tidak diubah: profil
+// karyawan menunjuk ke akun lewat kolom id biasa, tanpa foreign key.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Profil kepegawaian. Menunjuk ke salah satu akun: technicians (teknisi) atau
+// admin_users (kolektor dan karyawan kantor).
+model employee {
+  id              String    @id @default(cuid())
+  employeeType    String    @default("TECHNICIAN") // TECHNICIAN, COLLECTOR, OFFICE
+  technicianId    String?   @unique @map("technician_id")
+  adminUserId     String?   @unique @map("admin_user_id")
+  employeeCode    String?   @map("employee_code") @db.VarChar(50)
+  position        String?   @db.VarChar(100)
+  joinDate        DateTime? @map("join_date") @db.Date
+  supervisorId    String?   @map("supervisor_id") // employees.id
+  defaultShiftId  String?   @map("default_shift_id")
+  // Pelacakan lokasi hanya boleh aktif bila true DAN karyawan sudah menyetujui.
+  trackingEnabled Boolean   @default(false) @map("tracking_enabled")
+  // Foto wajah acuan, diambil langsung dari kamera aplikasi oleh karyawan. Admin bisa mereset.
+  faceRefPhoto    String?   @map("face_ref_photo") @db.VarChar(255)
+  faceRefAt       DateTime? @map("face_ref_at")
+  isActive        Boolean   @default(true) @map("is_active")
+  leftAt          DateTime? @map("left_at")
+  notes           String?   @db.Text
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  defaultShift workShift?         @relation("employeeDefaultShift", fields: [defaultShiftId], references: [id], onDelete: SetNull)
+  consents     trackingConsent[]
+  roster       shiftRoster[]
+
+  @@index([employeeType])
+  @@index([isActive])
+  @@index([supervisorId])
+  @@index([defaultShiftId])
+  @@map("employees")
+}
+
+// Persetujuan pelacakan lokasi: versi teks, waktu setuju, waktu dicabut.
+model trackingConsent {
+  id         String    @id @default(cuid())
+  employeeId String    @map("employee_id")
+  version    String    @db.VarChar(20)
+  grantedAt  DateTime  @default(now()) @map("granted_at")
+  revokedAt  DateTime? @map("revoked_at")
+  deviceInfo String?   @map("device_info") @db.VarChar(255)
+
+  employee employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId])
+  @@map("tracking_consents")
+}
+
+// Titik kantor atau area kerja untuk geofence absen.
+model workLocation {
+  id           String   @id @default(cuid())
+  name         String   @db.VarChar(100)
+  latitude     Float
+  longitude    Float
+  radiusMeters Int      @default(100) @map("radius_meters")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  shifts workShift[]
+
+  @@index([isActive])
+  @@map("work_locations")
+}
+
+// Area tugas teknisi: wilayah mana saja yang menjadi bagian perbaikannya.
+// technicianId menunjuk technicians.id atau admin_users.id (teknisi dari Admin & Role), jadi tanpa relasi.
+model technicianArea {
+  id           String    @id @default(cuid())
+  technicianId String
+  areaId       String
+  area         pppoeArea @relation(fields: [areaId], references: [id], onDelete: Cascade)
+  createdAt    DateTime  @default(now())
+
+  @@unique([technicianId, areaId])
+  @@index([technicianId])
+  @@index([areaId])
+  @@map("technician_areas")
+}
+
+// Master shift. Jam dalam format HH:mm (zona Asia/Aden).
+model workShift {
+  id                   String   @id @default(cuid())
+  name                 String   @db.VarChar(100)
+  startTime            String   @map("start_time") @db.VarChar(5)
+  endTime              String   @map("end_time") @db.VarChar(5)
+  crossesMidnight      Boolean  @default(false) @map("crosses_midnight")
+  // Siaga 24 jam: satu absen masuk dan satu absen pulang per giliran, status berganti selama giliran.
+  isOnCall             Boolean  @default(false) @map("is_on_call")
+  lateGraceMinutes     Int      @default(15) @map("late_grace_minutes")
+  earlyGraceMinutes    Int      @default(15) @map("early_grace_minutes")
+  checkInOpenMinutes   Int      @default(60) @map("check_in_open_minutes")
+  requirePhoto         Boolean  @default(true) @map("require_photo")
+  requireGeofence      Boolean  @default(false) @map("require_geofence")
+  workLocationId       String?  @map("work_location_id")
+  isActive             Boolean  @default(true) @map("is_active")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  workLocation     workLocation? @relation(fields: [workLocationId], references: [id], onDelete: SetNull)
+  defaultEmployees employee[]    @relation("employeeDefaultShift")
+  roster           shiftRoster[]
+
+  @@index([isActive])
+  @@index([workLocationId])
+  @@map("work_shifts")
+}
+
+// Jadwal: shift apa yang dipakai karyawan pada tanggal mulai giliran tertentu.
+model shiftRoster {
+  id         String   @id @default(cuid())
+  employeeId String   @map("employee_id")
+  shiftId    String   @map("shift_id")
+  workDate   DateTime @map("work_date") @db.Date
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  employee employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  shift    workShift @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, workDate])
+  @@index([workDate])
+  @@index([shiftId])
+  @@map("shift_roster")
+}
+
+// Absensi: satu baris per karyawan per tanggal mulai giliran.
+// Jam jadwal disimpan sebagai snapshot supaya perubahan shift tidak mengubah riwayat.
+model attendance {
+  id               String    @id @default(cuid())
+  employeeId       String    @map("employee_id")
+  workDate         DateTime  @map("work_date") @db.Date
+  shiftId          String?   @map("shift_id")
+  shiftName        String?   @map("shift_name") @db.VarChar(100)
+  scheduledStart   DateTime? @map("scheduled_start")
+  scheduledEnd     DateTime? @map("scheduled_end")
+  // PRESENT, LATE, LEAVE, SICK, ABSENT, OFF. Baris tanpa absen masuk hanya dibuat admin.
+  status           String    @default("PRESENT") @db.VarChar(20)
+  checkInAt        DateTime? @map("check_in_at")
+  checkInLat       Float?    @map("check_in_lat")
+  checkInLng       Float?    @map("check_in_lng")
+  checkInAccuracy  Float?    @map("check_in_accuracy")
+  checkInDistance  Int?      @map("check_in_distance")
+  checkInPhoto     String?   @map("check_in_photo") @db.VarChar(255)
+  checkOutAt       DateTime? @map("check_out_at")
+  checkOutLat      Float?    @map("check_out_lat")
+  checkOutLng      Float?    @map("check_out_lng")
+  checkOutAccuracy Float?    @map("check_out_accuracy")
+  checkOutDistance Int?      @map("check_out_distance")
+  checkOutPhoto    String?   @map("check_out_photo") @db.VarChar(255)
+  lateMinutes      Int       @default(0) @map("late_minutes")
+  earlyLeaveMinutes Int      @default(0) @map("early_leave_minutes")
+  workMinutes      Int       @default(0) @map("work_minutes")
+  // Penanda untuk ditinjau admin (lokasi palsu, di luar radius, dll). Hanya penanda, tidak memotong apa pun.
+  flags            Json?
+  source           String    @default("APP") @db.VarChar(10)
+  note             String?   @db.Text
+  correctedBy      String?   @map("corrected_by") @db.VarChar(100)
+  correctedAt      DateTime? @map("corrected_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  @@unique([employeeId, workDate])
+  @@index([workDate])
+  @@index([status])
+  @@map("attendance")
+}
+
+// Titik lokasi selama shift. Hanya dikirim saat absen masuk terbuka, ada persetujuan, dan tidak sedang istirahat.
+// Titik mentah dihapus setelah 90 hari oleh cron tracking_cleanup.
+model locationPing {
+  id           String   @id @default(cuid())
+  employeeId   String   @map("employee_id")
+  attendanceId String   @map("attendance_id")
+  latitude     Float
+  longitude    Float
+  accuracy     Float?
+  speed        Float?
+  battery      Int?
+  isMock       Boolean  @default(false) @map("is_mock")
+  // Penanda untuk ditinjau, mis. JUMP (loncatan tidak masuk akal). Bukan sanksi.
+  flag         String?  @db.VarChar(20)
+  recordedAt   DateTime @map("recorded_at")
+  receivedAt   DateTime @default(now()) @map("received_at")
+
+  @@index([employeeId, recordedAt])
+  @@index([attendanceId, recordedAt])
+  @@index([recordedAt])
+  @@map("location_pings")
+}
+
+// Istirahat dalam giliran siaga 24 jam: pelacakan berhenti selama istirahat berjalan.
+model attendanceBreak {
+  id           String    @id @default(cuid())
+  attendanceId String    @map("attendance_id")
+  employeeId   String    @map("employee_id")
+  startedAt    DateTime  @map("started_at")
+  endedAt      DateTime? @map("ended_at")
+
+  @@index([attendanceId])
+  @@index([employeeId, endedAt])
+  @@map("attendance_breaks")
+}
+
+// Komponen gaji tetap per karyawan. Semua uang dalam rupiah bulat (Int).
+// Potongan alpha dan telat bernilai 0 secara bawaan: tidak ada potongan kecuali admin mengisinya.
+model salaryProfile {
+  id                     String   @id @default(cuid())
+  employeeId             String   @unique @map("employee_id")
+  baseSalary             Int      @default(0) @map("base_salary")
+  mealPerDay             Int      @default(0) @map("meal_per_day")
+  transportPerDay        Int      @default(0) @map("transport_per_day")
+  fixedAllowance         Int      @default(0) @map("fixed_allowance")
+  absentDeductionPerDay  Int      @default(0) @map("absent_deduction_per_day")
+  lateDeductionPerMinute Int      @default(0) @map("late_deduction_per_minute")
+  note                   String?  @db.VarChar(255)
+  updatedBy              String?  @map("updated_by") @db.VarChar(100)
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  @@map("salary_profiles")
+}
+
+// Periode gaji bulanan. DRAFT boleh dihitung ulang; APPROVED dan PAID terkunci.
+model payrollPeriod {
+  id         String    @id @default(cuid())
+  month      String    @unique @db.VarChar(7)
+  status     String    @default("DRAFT") @db.VarChar(10)
+  note       String?   @db.VarChar(255)
+  approvedBy String?   @map("approved_by") @db.VarChar(100)
+  approvedAt DateTime? @map("approved_at")
+  paidAt     DateTime? @map("paid_at")
+  createdBy  String?   @map("created_by") @db.VarChar(100)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  payslips payslip[]
+
+  @@index([status])
+  @@map("payroll_periods")
+}
+
+model payslip {
+  id            String   @id @default(cuid())
+  periodId      String   @map("period_id")
+  employeeId    String   @map("employee_id")
+  // Nama saat dibuat, supaya slip lama tetap terbaca bila akun dihapus.
+  employeeName  String   @map("employee_name") @db.VarChar(100)
+  scheduledDays Int      @default(0) @map("scheduled_days")
+  presentDays   Int      @default(0) @map("present_days")
+  lateMinutes   Int      @default(0) @map("late_minutes")
+  leaveDays     Int      @default(0) @map("leave_days")
+  absentDays    Int      @default(0) @map("absent_days")
+  // Hari terjadwal tanpa catatan absen. Hanya informasi, tidak dipotong.
+  unrecordedDays Int     @default(0) @map("unrecorded_days")
+  grossAmount   Int      @default(0) @map("gross_amount")
+  deductionAmount Int    @default(0) @map("deduction_amount")
+  netAmount     Int      @default(0) @map("net_amount")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  period payrollPeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  lines  payslipLine[]
+
+  @@unique([periodId, employeeId])
+  @@index([employeeId])
+  @@map("payslips")
+}
+
+model payslipLine {
+  id        String   @id @default(cuid())
+  payslipId String   @map("payslip_id")
+  // EARNING menambah, DEDUCTION mengurangi.
+  kind      String   @db.VarChar(10)
+  // BASE, FIXED, MEAL, TRANSPORT, ABSENT, LATE, KASBON, MANUAL
+  code      String   @db.VarChar(12)
+  label     String   @db.VarChar(120)
+  amount    Int
+  // Untuk baris KASBON: id kasbon yang dicicil.
+  refId     String?  @map("ref_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  payslip payslip @relation(fields: [payslipId], references: [id], onDelete: Cascade)
+
+  @@index([payslipId])
+  @@map("payslip_lines")
+}
+
+// Kasbon (pinjaman di muka). REQUESTED -> APPROVED -> DISBURSED -> SETTLED; atau REJECTED / CANCELLED.
+// Hanya DISBURSED yang dicicil lewat gaji. Aplikasi hanya mencatat; tidak ada uang yang bergerak.
+model cashAdvance {
+  id                 String    @id @default(cuid())
+  employeeId         String    @map("employee_id")
+  employeeName       String    @map("employee_name") @db.VarChar(100)
+  amount             Int
+  installments       Int       @default(1)
+  monthlyInstallment Int       @map("monthly_installment")
+  repaidAmount       Int       @default(0) @map("repaid_amount")
+  reason             String?   @db.VarChar(255)
+  status             String    @default("REQUESTED") @db.VarChar(12)
+  source             String    @default("ADMIN") @db.VarChar(10)
+  requestedBy        String?   @map("requested_by") @db.VarChar(100)
+  requestedAt        DateTime  @default(now()) @map("requested_at")
+  decidedBy          String?   @map("decided_by") @db.VarChar(100)
+  decidedAt          DateTime? @map("decided_at")
+  decisionNote       String?   @map("decision_note") @db.VarChar(255)
+  disbursedAt        DateTime? @map("disbursed_at")
+  settledAt          DateTime? @map("settled_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  repayments cashAdvanceRepayment[]
+
+  @@index([employeeId, status])
+  @@index([status])
+  @@map("cash_advances")
+}
+
+model cashAdvanceRepayment {
+  id        String   @id @default(cuid())
+  advanceId String   @map("advance_id")
+  payslipId String?  @map("payslip_id")
+  amount    Int
+  // PAYROLL: dipotong dari gaji saat periode disetujui. MANUAL: dicatat admin.
+  source    String   @db.VarChar(10)
+  note      String?  @db.VarChar(255)
+  paidAt    DateTime @default(now()) @map("paid_at")
+  createdBy String?  @map("created_by") @db.VarChar(100)
+
+  advance cashAdvance @relation(fields: [advanceId], references: [id], onDelete: Cascade)
+
+  @@unique([advanceId, payslipId])
+  @@index([payslipId])
+  @@map("cash_advance_repayments")
+}
+
+
+// Independent inventory: no foreign keys or modifications to existing fiber data.
+model starlinkTerminal {
+  id          String   @id @default(cuid())
+  name        String   @db.VarChar(100)
+  site        String   @db.VarChar(120)
+  kitNumber   String?  @unique @db.VarChar(100)
+  endpointKey String?  @unique @db.VarChar(60)
+  latitude    Float?
+  longitude   Float?
+  notes       String?  @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("starlink_terminals")
+}

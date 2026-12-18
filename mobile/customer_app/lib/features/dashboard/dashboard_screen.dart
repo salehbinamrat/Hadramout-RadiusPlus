@@ -1,0 +1,822 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart';
+
+import '../../core/company/company_logo.dart';
+import '../../core/company/company_provider.dart';
+import '../../core/formatters.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/theme/feature_colors.dart';
+import '../../core/widgets/state_views.dart';
+import '../../models/customer.dart';
+import '../../models/dashboard_data.dart';
+import '../../models/invoice.dart';
+import '../auth/auth_provider.dart';
+import '../invoices/invoice_detail_screen.dart';
+import '../invoices/invoice_provider.dart';
+import '../../core/push/push_service.dart';
+import '../notifications/notifications_provider.dart';
+import '../notifications/notifications_screen.dart';
+import '../referral/referral_screen.dart';
+import '../renewal/renewal_screen.dart';
+import '../speedtest/speedtest_screen.dart';
+import '../topup/topup_screen.dart';
+import '../upgrade/upgrade_screen.dart';
+import '../wifi/wifi_screen.dart';
+import 'dashboard_provider.dart';
+import 'usage_history_screen.dart';
+import 'promo_carousel.dart';
+import 'promo_provider.dart';
+
+class DashboardScreen extends StatefulWidget {
+  const DashboardScreen({super.key, required this.onNavigateToTab});
+  final void Function(int tabIndex) onNavigateToTab;
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  Timer? _liveTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<InvoiceProvider>().load();
+      context.read<DashboardProvider>().load();
+      context.read<NotificationsProvider>().load();
+      context.read<CompanyProvider>().load();
+      context.read<PromoProvider>().load();
+    });
+
+    // Connection status and usage are the one thing on this screen that
+    // changes without the customer doing anything, so it refreshes itself
+    // instead of waiting for a manual pull. Silent: it must never yank the
+    // screen into a loading state while someone is reading it.
+    PushService.instance.incoming.addListener(_refreshBell);
+    _liveTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) context.read<DashboardProvider>().load(silent: true);
+    });
+  }
+
+  /// Keeps the bell's unread count current when a push arrives or the app returns.
+  void _refreshBell() {
+    if (mounted) context.read<NotificationsProvider>().load(quiet: true);
+  }
+
+  @override
+  void dispose() {
+    PushService.instance.incoming.removeListener(_refreshBell);
+    _liveTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    await Future.wait([
+      context.read<AuthProvider>().fetchMe(),
+      context.read<InvoiceProvider>().load(force: true),
+      context.read<DashboardProvider>().load(),
+      context.read<NotificationsProvider>().load(),
+      context.read<PromoProvider>().load(),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final customer = context.watch<AuthProvider>().customer;
+    final invoiceProvider = context.watch<InvoiceProvider>();
+    final dashboardProvider = context.watch<DashboardProvider>();
+    final unreadCount = context.watch<NotificationsProvider>().unreadCount;
+    final company = context.watch<CompanyProvider>().info;
+    final banners = context.watch<PromoProvider>().banners;
+
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 16,
+        toolbarHeight: 64,
+        title: Row(
+          children: [
+            CompanyLogo(company: company, size: 34, radius: 10),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    company?.name ?? 'حضرموت راديوس',
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  if (customer != null)
+                    Text(
+                      customer.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: Badge(
+              label: Text('$unreadCount'),
+              isLabelVisible: unreadCount > 0,
+              child: const Icon(Icons.notifications_none_rounded),
+            ),
+            tooltip: 'الإشعارات',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => NotificationsScreen(
+                  onNavigateToTab: widget.onNavigateToTab,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _refresh,
+        child: customer == null
+            ? const ScrollableCenter(
+                child: AppLoadingState(label: 'جارٍ تحميل بيانات الحساب…'),
+              )
+            : ResponsiveContainer(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                  children: [
+                    Text(
+                      'مرحبًا، ${customer.name.split(' ').first}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    if (customer.customerId?.trim().isNotEmpty == true) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'ID: ${customer.customerId}',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    _StatusHeroCard(customer: customer),
+                    // الترتيب menurut prioritas aksi: tagihan yang belum dibayar
+                    // satu-satunya hal di layar ini yang merugikan bila terlewat.
+                    if (invoiceProvider.error != null) Text('تعذر تحديث الفواتير؛ قد تكون البيانات المعروضة قديمة.'),
+                    if (invoiceProvider.nextUnpaid != null) ...[
+                      const SizedBox(height: 14),
+                      _UnpaidInvoiceCard(invoice: invoiceProvider.nextUnpaid!),
+                    ],
+                    const SizedBox(height: 18),
+                    _SectionLabel('القائمة السريعة'),
+                    const SizedBox(height: 10),
+                    _QuickMenu(onNavigateToTab: widget.onNavigateToTab),
+                    if (banners.isNotEmpty) ...[
+                      const SizedBox(height: 18),
+                      _SectionLabel('العروض والأخبار'),
+                      const SizedBox(height: 10),
+                      PromoCarousel(banners: banners),
+                    ],
+                    const SizedBox(height: 18),
+                    const _SectionLabel('حالة الاتصال'),
+                    const SizedBox(height: 10),
+                    _ConnectionCard(isOnline: dashboardProvider.error == null ? dashboardProvider.data?.isOnline : null),
+                    const SizedBox(height: 18),
+                    const _SectionLabel('استهلاك الإنترنت'),
+                    const SizedBox(height: 10),
+                    if (dashboardProvider.error != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('تعذر تحديث بيانات الاتصال. البيانات المعروضة من آخر قراءة ناجحة.', style: Theme.of(context).textTheme.bodySmall)),
+                    _UsageCard(data: dashboardProvider.data),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(text, style: Theme.of(context).textTheme.titleMedium);
+  }
+}
+
+/// The focal point of the screen: the one figure a customer opens this app to
+/// check is how much time is left on their package, so it is the largest thing
+/// on the page and everything else defers to it.
+class _StatusHeroCard extends StatelessWidget {
+  const _StatusHeroCard({required this.customer});
+  final CustomerProfile customer;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final brightness = Theme.of(context).brightness;
+    final profile = customer.profile;
+    final daysLeft = customer.expiredAt?.difference(DateTime.now()).inDays;
+    final expiringSoon = daysLeft != null && daysLeft <= 3;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(
+          scheme.primary.withValues(alpha: 0.10),
+          scheme.surfaceContainerLow,
+        ),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.22)),
+        borderRadius: BorderRadius.circular(AppRadius.hero),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'الباقة النشطة',
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      profile?.name ?? 'بدون باقة',
+                      style: Theme.of(context).textTheme.titleLarge
+                          ?.copyWith(color: scheme.onSurface),
+                    ),
+                  ],
+                ),
+              ),
+              _StatusChip(status: customer.status),
+            ],
+          ),
+          if (profile?.price case final price?) ...[
+            const SizedBox(height: 4),
+            Text(
+              '${formatCurrency(price)} / شهريًا',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ],
+          if (customer.address?.trim() case final String address
+              when address.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.location_on_outlined,
+                  size: 16,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    address,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 12),
+          if (daysLeft != null && daysLeft > 0)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'الصلاحية المتبقية',
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: '$daysLeft',
+                        style: Theme.of(context).textTheme.displayMedium
+                            ?.copyWith(color: scheme.primary),
+                      ),
+                      TextSpan(
+                        text: '  يوم',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            )
+          else
+            Text(
+              _daysLabel(daysLeft),
+              style: Theme.of(context).textTheme.headlineMedium
+                  ?.copyWith(color: scheme.onSurface),
+            ),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              if (expiringSoon) ...[
+                Icon(
+                  Icons.error_outline_rounded,
+                  size: 15,
+                  color: StatusColors.danger(brightness),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Expanded(
+                child: Text(
+                  customer.expiredAt == null
+                      ? 'لم يتم تحديد تاريخ الانتهاء'
+                      : 'سارية حتى ${formatDate(customer.expiredAt!)}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: expiringSoon
+                        ? StatusColors.danger(brightness)
+                        : scheme.onSurfaceVariant,
+                    fontWeight: expiringSoon ? FontWeight.w600 : null,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (profile?.downloadSpeed case final download?)
+                _HeroPill(
+                  icon: Icons.download_rounded,
+                  text: 'التنزيل $download Mbps',
+                ),
+              if (profile?.uploadSpeed case final upload?)
+                _HeroPill(
+                  icon: Icons.upload_rounded,
+                  text: 'الرفع $upload Mbps',
+                ),
+              _HeroPill(
+                icon: Icons.account_balance_wallet_outlined,
+                text: 'الرصيد ${formatCurrency(customer.balance ?? 0)}',
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            customer.autoRenewal == true
+                ? 'التجديد التلقائي مفعّل'
+                : 'التجديد التلقائي معطّل',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const padding = 10.0;
+              const iconSize = 16.0;
+              const gap = 8.0;
+              final textStyle =
+                  FilledButtonTheme.of(context).style?.textStyle?.resolve({}) ??
+                  Theme.of(context).textTheme.labelLarge;
+              final label = TextPainter(
+                text: TextSpan(text: 'تجديد', style: textStyle),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+                maxLines: 1,
+              )..layout();
+              final buttonWidth =
+                  label.width.ceilToDouble() + padding * 2 + iconSize + gap + 4;
+              label.dispose();
+
+              final renew = FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: padding),
+                ),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const RenewalScreen()),
+                ),
+                icon: const Icon(Icons.event_repeat_rounded, size: iconSize),
+                label: const Text('تجديد', softWrap: false),
+              );
+              final topUp = OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: padding),
+                  foregroundColor: scheme.primary,
+                  side: BorderSide(
+                    color: scheme.primary.withValues(alpha: 0.40),
+                  ),
+                ),
+                onPressed: () => Navigator.of(
+                  context,
+                ).push(MaterialPageRoute(builder: (_) => const TopupScreen())),
+                icon: const Icon(Icons.add_card_rounded, size: iconSize),
+                label: const Text('شحن الرصيد', softWrap: false),
+              );
+
+              if (constraints.maxWidth < buttonWidth * 2 + gap) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    renew,
+                    const SizedBox(height: gap),
+                    topUp,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: renew),
+                  const SizedBox(width: gap),
+                  Expanded(child: topUp),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _daysLabel(int? daysLeft) {
+    if (daysLeft == null) return '-';
+    if (daysLeft < 0) return 'انتهت الصلاحية';
+    if (daysLeft == 0) return 'تنتهي اليوم';
+    return 'متبقي $daysLeft يوم';
+  }
+}
+
+class _HeroPill extends StatelessWidget {
+  const _HeroPill({required this.icon, required this.text});
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: scheme.onSurfaceVariant.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(AppRadius.control),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              text,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusChip extends StatelessWidget {
+  const _StatusChip({required this.status});
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final scheme = Theme.of(context).colorScheme;
+    final active = status.toUpperCase() == 'ACTIVE';
+    final color = active
+        ? StatusColors.success(brightness)
+        : StatusColors.danger(brightness);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            active ? Icons.check_circle_rounded : Icons.pause_circle_rounded,
+            size: 13,
+            color: color,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            active ? 'نشط' : status,
+            style: TextStyle(
+              color: color,
+              fontWeight: FontWeight.w700,
+              fontSize: 11.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickMenuItem {
+  const _QuickMenuItem(this.icon, this.label, this.accent, this.onTap);
+  final IconData icon;
+  final String label;
+  final FeatureAccent accent;
+  final VoidCallback onTap;
+}
+
+/// Each destination keeps its own hue here and everywhere else it appears, so
+/// the grid becomes something a customer navigates by color instead of
+/// re-reading eight labels every time.
+class _QuickMenu extends StatelessWidget {
+  const _QuickMenu({required this.onNavigateToTab});
+  final void Function(int) onNavigateToTab;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = [
+      _QuickMenuItem(
+        Icons.receipt_long_rounded,
+        'الفاتورة',
+        FeatureColors.invoice,
+        () => onNavigateToTab(1),
+      ),
+      _QuickMenuItem(
+        Icons.router_rounded,
+        'WiFi',
+        FeatureColors.wifi,
+        () => _push(context, const WifiScreen()),
+      ),
+      _QuickMenuItem(
+        Icons.account_balance_wallet_rounded,
+        'شحن الرصيد',
+        FeatureColors.topup,
+        () => _push(context, const TopupScreen()),
+      ),
+      _QuickMenuItem(
+        Icons.event_repeat_rounded,
+        'تجديد',
+        FeatureColors.renewal,
+        () => _push(context, const RenewalScreen()),
+      ),
+      _QuickMenuItem(
+        Icons.trending_up_rounded,
+        'ترقية الباقة',
+        FeatureColors.upgrade,
+        () => _push(context, const UpgradeScreen()),
+      ),
+      _QuickMenuItem(
+        Icons.volunteer_activism_rounded,
+        'دعوة صديق',
+        FeatureColors.referral,
+        () => _push(context, const ReferralScreen()),
+      ),
+      _QuickMenuItem(
+        Icons.network_check_rounded,
+        'Speed Test',
+        FeatureColors.speedtest,
+        () => _push(context, const SpeedtestScreen()),
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final itemWidth = (constraints.maxWidth - 12) / 4;
+        return Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            for (final item in items)
+              SizedBox(
+                width: itemWidth,
+                child: _QuickMenuTile(item: item),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _push(BuildContext context, Widget screen) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+  }
+}
+
+class _QuickMenuTile extends StatelessWidget {
+  const _QuickMenuTile({required this.item});
+  final _QuickMenuItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppRadius.card),
+      onTap: item.onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FeatureIconTile(icon: item.icon, accent: item.accent),
+            const SizedBox(height: 5),
+            Text(
+              item.label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The one card allowed to break the calm: an unpaid bill is the only thing on
+/// this screen that costs the customer something if they scroll past it, so it
+/// carries the amount at title size and its own action button.
+class _UnpaidInvoiceCard extends StatelessWidget {
+  const _UnpaidInvoiceCard({required this.invoice});
+  final Invoice invoice;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final brightness = Theme.of(context).brightness;
+    final overdue = invoice.isOverdue;
+    final accentColor = overdue
+        ? StatusColors.danger(brightness)
+        : StatusColors.warning(brightness);
+
+    // A plain card like the rest of the page: the status reads from the
+    // colored icon and label, and the brand button stays the only filled
+    // color, instead of a tinted panel competing with it.
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                overdue ? Icons.warning_amber_rounded : Icons.schedule_rounded,
+                size: 18,
+                color: accentColor,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  overdue ? 'فاتورة متأخرة' : 'الفاتورة غير مدفوع',
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(color: accentColor),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            formatCurrency(invoice.amount),
+            style: Theme.of(context).textTheme.headlineSmall
+                ?.copyWith(color: scheme.onSurface),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            'الاستحقاق ${formatDate(invoice.dueDate)} · ${invoice.invoiceNumber}',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 14),
+          FilledButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => InvoiceDetailScreen(invoice: invoice),
+              ),
+            ),
+            child: const Text('عرض ودفع'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ConnectionCard extends StatelessWidget {
+  const _ConnectionCard({required this.isOnline});
+  final bool? isOnline;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final (label, icon, color) = switch (isOnline) {
+      true => (
+        'متصل',
+        Icons.wifi_rounded,
+        StatusColors.success(theme.brightness),
+      ),
+      false => (
+        'غير متصل',
+        Icons.wifi_off_rounded,
+        StatusColors.danger(theme.brightness),
+      ),
+      null => (
+        'حالة الاتصال غير مؤكدة',
+        Icons.wifi_find_rounded,
+        theme.colorScheme.onSurfaceVariant,
+      ),
+    };
+    return Card(
+      child: ListTile(
+        leading: Icon(icon, color: color),
+        title: Text(
+          label,
+          style: theme.textTheme.titleSmall?.copyWith(color: color),
+        ),
+      ),
+    );
+  }
+}
+
+class _UsageCard extends StatelessWidget {
+  const _UsageCard({required this.data});
+  final DashboardData? data;
+
+  @override
+  Widget build(BuildContext context) {
+    final usage = data;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          if (usage != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'هذا الشهر',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: StatBlock(
+                          label: 'التنزيل',
+                          value: formatBytes(usage.downloadBytes),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: StatBlock(
+                          label: 'رفع',
+                          value: formatBytes(usage.uploadBytes),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ListTile(
+            leading: const Icon(Icons.history_rounded),
+            title: const Text('سجل الاستهلاك'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => UsageHistoryScreen(overview: usage),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,46 @@
+name: RADIUS P0 & Security Fast Checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/src/lib/radius-quota.ts'
+      - 'backend/src/lib/isolation-session.ts'
+      - 'backend/src/app/api/pppoe/users/check-isolation/**'
+      - 'backend/src/server/services/notifications/isolation-template.service.ts'
+      - 'backend/src/server/services/notifications/isolation-notice.service.ts'
+      - 'frontend/src/app/isolated/**'
+      - 'frontend/src/app/customer/login/**'
+      - 'backend/src/lib/mikrotik-voucher-guard.ts'
+      - 'backend/src/app/api/radius/**'
+      - 'backend/src/server/services/radius/**'
+      - 'backend/src/server/services/mikrotik/**'
+      - 'backend/src/server/auth/**'
+      - 'backend/src/server/update-source.ts'
+      - 'backend/src/server/server-update-policy.ts'
+      - 'frontend/vps-install/safe-update/**'
+      - 'backend/freeradius-config/**'
+      - 'backend/tests/**'
+      - '.github/workflows/radius-p0-checks.yml'
+
+concurrency:
+  group: radius-p0-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  p0-hardening-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run P0 RADIUS, Guard & Security Unit Tests
+        run: node --test backend/tests/p0-hardening-suite.test.mjs backend/tests/p0-behavioral-radius-and-vouchers.test.mjs
+      - name: Run Update Source Policy Tests
+        run: node --test backend/tests/hadramout-update-source.test.mjs backend/tests/radius2-independence.test.mjs backend/tests/radius2-isolation-privacy.test.mjs

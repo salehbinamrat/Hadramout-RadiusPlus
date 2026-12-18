@@ -1,0 +1,315 @@
+'use client';
+
+import { useState } from 'react';
+import { showConfirm, showError, showSuccess } from '@/lib/sweetalert';
+import { RefreshCw } from 'lucide-react';
+import { formatWIB } from '@/lib/timezone';
+import { apiAdmin } from '@/lib/api';
+import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+
+interface AgentDepositItem {
+  id: string;
+  amount: number;
+  paymentGateway: string | null;
+  status: string;
+  targetBankName: string | null;
+  targetBankAccountNumber: string | null;
+  targetBankAccountName: string | null;
+  senderAccountName: string | null;
+  senderAccountNumber: string | null;
+  receiptImage: string | null;
+  note: string | null;
+  createdAt: string;
+  paidAt: string | null;
+  agent: {
+    id: string;
+    name: string;
+    phone: string;
+  };
+}
+
+type DepositFilter = 'ALL' | 'PENDING' | 'PAID' | 'CANCELLED';
+
+interface AgentDepositsListResponse {
+  success: boolean;
+  error?: string;
+  deposits?: AgentDepositItem[];
+}
+
+interface AgentDepositActionResponse {
+  success: boolean;
+  error?: string;
+}
+
+export default function AgentDepositsPage() {
+  const queryClient = useQueryClient();
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<DepositFilter>('ALL');
+
+  // ─── React Query: Deposits list (auto-refetches on filter change) ────────────
+  const depositsQueryKey = buildQueryKey('/api/admin/agent-deposits', { status: filter });
+  const { data: depositsData, isLoading: loading, refetch: refetchDeposits } = useApiQuery<AgentDepositsListResponse>('/api/admin/agent-deposits', {
+    params: { status: filter },
+  });
+  const deposits = depositsData?.deposits || [];
+
+  const handleFilter = (nextFilter: DepositFilter) => {
+    setFilter(nextFilter);
+  };
+
+  const handleAction = async (deposit: AgentDepositItem, action: 'approve' | 'reject') => {
+    const textAction = action === 'approve' ? 'اعتماد' : 'رفض';
+    const confirmed = await showConfirm(
+      `هل أنت متأكد من ${action === 'approve' ? 'اعتماد' : 'رفض'} إيداع الوكيل ${deposit.agent.name} بمبلغ ${Number(deposit.amount || 0).toLocaleString('en-US')} ر.ي؟`
+    );
+    if (!confirmed) return;
+
+    setActionLoadingId(deposit.id);
+    try {
+      const data = await apiAdmin<AgentDepositActionResponse>('/api/admin/agent-deposits', {
+        method: 'PATCH',
+        body: JSON.stringify({ depositId: deposit.id, action }),
+      });
+
+      if (!data.success) {
+        throw new Error(data.error || `تعذّر ${textAction} الإيداع`);
+      }
+
+      await showSuccess(action === 'approve' ? 'تمت الموافقة على الإيداع بنجاح' : 'تم رفض الإيداع');
+      queryClient.invalidateQueries({ queryKey: depositsQueryKey });
+    } catch (error: unknown) {
+      await showError((error instanceof Error ? error.message : String(error)) || `تعذّر ${textAction} الإيداع`);
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const formatDate = (value: string | null) => {
+    if (!value) return '-';
+    return formatWIB(value, 'dd MMM yyyy HH:mm');
+  };
+
+  const getStatusClass = (status: string) => {
+    if (status === 'PAID') return 'bg-green-500/20 text-green-600 dark:text-green-400 border border-green-500/30';
+    if (status === 'PENDING') return 'bg-amber-500/20 text-amber-300 border border-amber-500/30';
+    return 'bg-red-500/20 text-red-700 dark:text-red-300 border border-red-500/30';
+  };
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground tracking-tight">إيداعات الوكلاء</h1>
+        <p className="text-sm text-muted-foreground mt-1">مراجعة واعتماد إيداعات رصيد الوكلاء</p>
+      </div>
+
+      <div className="flex items-center gap-2 flex-wrap">
+        {(['ALL', 'PENDING', 'PAID', 'CANCELLED'] as DepositFilter[]).map((item) => (
+          <button
+            key={item}
+            onClick={() => handleFilter(item)}
+            className={`px-4 py-2 text-sm rounded-lg border transition ${
+              filter === item
+                ? 'bg-primary text-primary-foreground border-primary'
+                : 'bg-card text-foreground border-border hover:bg-muted'
+            }`}
+          >
+            {item === 'ALL' ? 'الكل' : item}
+          </button>
+        ))}
+
+        <button
+          onClick={() => refetchDeposits()}
+          className="ml-auto px-3 py-2 rounded-lg border border-border hover:bg-muted transition"
+          title="تحديث"
+        >
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+        </button>
+      </div>
+
+      <div className="ao-card overflow-hidden">
+        {/* Mobile Card View */}
+        <div className="block md:hidden divide-y divide-border">
+          {loading ? (
+            <div className="px-4 py-10 text-center text-sm text-muted-foreground">جاري تحميل البيانات...</div>
+          ) : deposits.length === 0 ? (
+            <div className="px-4 py-10 text-center text-sm text-muted-foreground">لا يوجد deposit</div>
+          ) : (
+            deposits.map((deposit) => (
+              <div key={deposit.id} className="p-3 space-y-2">
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">{deposit.agent.name}</p>
+                    <p className="text-[11px] text-muted-foreground">{deposit.agent.phone}</p>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded text-xs font-semibold flex-shrink-0 ${getStatusClass(deposit.status)}`}>
+                    {deposit.status}
+                  </span>
+                </div>
+                <div className="space-y-1 text-[11px]">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">المبلغ:</span>
+                    <span className="font-semibold">{Number(deposit.amount || 0).toLocaleString('en-US')} ر.ي</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Bank الوجهة</span>
+                    <span className="font-medium">{deposit.targetBankName || '-'}</span>
+                  </div>
+                  {deposit.targetBankAccountNumber && (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">No. Rek:</span>
+                      <span className="font-mono">{deposit.targetBankAccountNumber}</span>
+                    </div>
+                  )}
+                  {deposit.senderAccountName && (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Pengirim:</span>
+                      <span className="text-primary">{deposit.senderAccountName}{deposit.senderAccountNumber ? ` (${deposit.senderAccountNumber})` : ''}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">التاريخ:</span>
+                    <span>{formatDate(deposit.createdAt)}</span>
+                  </div>
+                  {deposit.note && (
+                    <p className="text-muted-foreground truncate">ملاحظة: {deposit.note}</p>
+                  )}
+                </div>
+                <div className="flex gap-2 pt-1">
+                  {deposit.receiptImage && (
+                    <a
+                      href={deposit.receiptImage}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex-1 text-center py-1.5 text-xs rounded border border-primary/40 text-primary hover:bg-primary/10"
+                    >
+                      عرض الإثبات
+                    </a>
+                  )}
+                  {deposit.status === 'PENDING' && (
+                    <>
+                      <button
+                        onClick={() => handleAction(deposit, 'approve')}
+                        disabled={actionLoadingId === deposit.id}
+                        className="flex-1 py-1.5 text-xs rounded bg-success text-success-foreground hover:bg-success/90 disabled:opacity-60"
+                      >
+                        اعتماد
+                      </button>
+                      <button
+                        onClick={() => handleAction(deposit, 'reject')}
+                        disabled={actionLoadingId === deposit.id}
+                        className="flex-1 py-1.5 text-xs rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-60"
+                      >
+                        رفض
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="overflow-x-auto hidden md:block">
+          <table className="ao-table w-full min-w-[760px]">
+            <thead className="bg-muted/70 border-b border-border">
+              <tr>
+                <th className="px-4 py-3 text-left text-xs font-semibold">الوكيل</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold">المبلغ</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold">الحساب المستلم</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold">Status</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold">التاريخ</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold">إثبات التحويل</th>
+                <th className="px-4 py-3 text-left text-xs font-semibold">الإجراء</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">جاري تحميل البيانات...</td>
+                </tr>
+              ) : deposits.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">لا يوجد deposit</td>
+                </tr>
+              ) : (
+                deposits.map((deposit) => (
+                  <tr key={deposit.id} className="border-t border-border hover:bg-muted/40">
+                    <td className="px-4 py-3 text-sm">
+                      <div className="font-medium">{deposit.agent.name}</div>
+                      <div className="text-xs text-muted-foreground">{deposit.agent.phone}</div>
+                    </td>
+                    <td className="px-4 py-3 text-sm font-semibold">{Number(deposit.amount || 0).toLocaleString('en-US')} ر.ي</td>
+                    <td className="px-4 py-3 text-xs">
+                      <div className="font-semibold">{deposit.targetBankName || '-'}</div>
+                      {deposit.targetBankAccountNumber && (
+                        <div className="text-muted-foreground font-mono">{deposit.targetBankAccountNumber}</div>
+                      )}
+                      {deposit.targetBankAccountName && (
+                        <div className="text-muted-foreground">a/n {deposit.targetBankAccountName}</div>
+                      )}
+                      {deposit.senderAccountName && (
+                        <div className="mt-1 text-[11px] text-primary">
+                          Pengirim: {deposit.senderAccountName}
+                          {deposit.senderAccountNumber ? ` (${deposit.senderAccountNumber})` : ''}
+                        </div>
+                      )}
+                      {deposit.note && (
+                        <div className="mt-1 text-[11px] text-muted-foreground">ملاحظة: {deposit.note}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      <span className={`px-2 py-1 rounded text-xs font-semibold ${getStatusClass(deposit.status)}`}>
+                        {deposit.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground">
+                      <div>Request: {formatDate(deposit.createdAt)}</div>
+                      {deposit.paidAt && <div>Paid: {formatDate(deposit.paidAt)}</div>}
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      {deposit.receiptImage ? (
+                        <a
+                          href={deposit.receiptImage}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-2.5 py-1.5 text-xs rounded border border-primary/40 text-primary hover:bg-primary/10"
+                        >
+                          عرض الإثبات
+                        </a>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">-</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      {deposit.status === 'PENDING' ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleAction(deposit, 'approve')}
+                            disabled={actionLoadingId === deposit.id}
+                            className="px-3 py-1.5 text-xs rounded bg-success text-success-foreground hover:bg-success/90 disabled:opacity-60"
+                          >
+                            اعتماد
+                          </button>
+                          <button
+                            onClick={() => handleAction(deposit, 'reject')}
+                            disabled={actionLoadingId === deposit.id}
+                            className="px-3 py-1.5 text-xs rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-60"
+                          >
+                            رفض
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">-</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

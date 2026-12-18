@@ -1,0 +1,233 @@
+[baseline]
+[Node]
+ℹ tests 218
+ℹ pass 218
+ℹ fail 0
+ℹ skipped 0
+[Branding]
+ℹ tests 115
+ℹ pass 115
+ℹ fail 0
+ℹ skipped 0
+[TypeScript]
+ℹ tests 32
+ℹ pass 32
+ℹ fail 0
+ℹ skipped 0
+[Vitest]
+ Test Files  7 passed (7)
+      Tests  228 passed (228)
+All local groups passed. External integration checks are separate.
+
+[recheck]
+[Node]
+ℹ tests 222
+ℹ pass 222
+ℹ fail 0
+ℹ skipped 0
+[Branding]
+ℹ tests 115
+ℹ pass 115
+ℹ fail 0
+ℹ skipped 0
+[TypeScript]
+ℹ tests 32
+ℹ pass 32
+ℹ fail 0
+ℹ skipped 0
+[Vitest]
+ Test Files  7 passed (7)
+      Tests  228 passed (228)
+All local groups passed. External integration checks are separate.
+
+[retypes]
+$ pnpm -r typecheck
+Scope: 3 of 4 workspace projects
+backend typecheck$ tsc --noEmit
+frontend typecheck$ tsc --noEmit
+backend typecheck: Done
+frontend typecheck: Done
+
+[rebuild-final]
+▲ Next.js 16.3.5 (Turbopack)
+✓ Compiled successfully in 97s
+  Finished TypeScript in 69s ...
+✓ Generating static pages using 1 worker (319/319) in 646ms
+Turbopack build encountered 36 warnings:
+
+[final-f]
+▲ Next.js 16.3.5 (Turbopack)
+✓ Compiled successfully in 32.2s
+  Finished TypeScript in 2.1min ...
+✓ Generating static pages using 1 worker (3/3) in 193ms
+
+[db]
+The schema at prisma/schema.prisma is valid 🚀
+9 migrations found in prisma/migrations
+Applying migration `0_init`
+Applying migration `20261213_p0_central_radius_and_templates`
+Applying migration `20261213120000_hadramout_p0_indexes`
+Applying migration `20261218_p0_historical_pricing`
+Applying migration `20261218_p1_radacct_nas_composite_index`
+Applying migration `20261218120000_drop_router_secret_default`
+Applying migration `20261218220000_v24_pricing_and_indexes`
+Applying migration `20261219001000_v24_radacct_counters`
+Applying migration `20261219002000_v24_company_timezone`
+All migrations have been successfully applied.
+9 migrations found in prisma/migrations
+No pending migrations to apply.
+-- This is an empty migration.
+
+[finance]
+12 concurrent claims, 1 winner, 2 ledger postings. Aden boundary and router filter verified.
+Recap, session pagination, NAS scope, 64-bit cumulative counters, late interim after stop verified.
+10 concurrent payment reservations, one winner, resumable payment, amount and provider conflicts verified.
+Invoice rollback, 8 concurrent settlements, one invoice and one receipt posting verified.
+Replay preserves original payment time, method and value.
+40 concurrent financial report reads and 40 isolated eligibility changes agree.
+✔ V24 MariaDB | concurrent first login, price snapshots, Aden, scope and plans (3172.965499ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4439.881513
+
+[rest2]
+username_only REST policy, rejection before use, immutability, 1 sale, accounting responses and expiry OK
+same REST policy, rejection before use, immutability, 1 sale, accounting responses and expiry OK
+different REST policy, rejection before use, immutability, 1 sale, accounting responses and expiry OK
+
+[smoke]
+Standalone backend 24.0.2 ok dbReady true
+username_only REST policy, rejection before use, immutability, 1 sale, accounting responses and expiry OK
+same REST policy, rejection before use, immutability, 1 sale, accounting responses and expiry OK
+different REST policy, rejection before use, immutability, 1 sale, accounting responses and expiry OK
+
+[wire]
+same UDP PAP/Access-Accept; SQL Start, Interim, Stop, duplicate Stop, late Interim, 64-bit OK
+different UDP PAP/Access-Accept; SQL Start, Interim, Stop, duplicate Stop, late Interim, 64-bit OK
+username_only UDP PAP/Access-Accept; SQL Start, Interim, Stop, duplicate Stop, late Interim, 64-bit OK
+pppoe UDP PAP/Access-Accept; SQL Start, Interim, Stop, duplicate Stop, late Interim, 64-bit OK
+
+[print-final]
+Verified a4 bytes 226065 RTL, embedded font, saved raster, local QR, original price.
+Verified 58 bytes 226041 RTL, embedded font, saved raster, local QR, original price.
+Verified 80 bytes 226041 RTL, embedded font, saved raster, local QR, original price.
+a4 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":0,"imbalance":612.59375,"overflow":0} Page size:       594.96 x 841.92 pts
+58 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":18.890625,"imbalance":0.015625,"overflow":0} Page size:       165.12 x 227.04 pts
+80 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":60.46875,"imbalance":0.015625,"overflow":0} Page size:       227.04 x 227.04 pts
+same a4 PDF at 203 dpi: decoded QR matches the original fixture
+same 58 PDF at 203 dpi: decoded QR matches the original fixture
+same 80 PDF at 203 dpi: decoded QR matches the original fixture
+Verified a4 bytes 225333 RTL, embedded font, saved raster, local QR, original price.
+Verified 58 bytes 225309 RTL, embedded font, saved raster, local QR, original price.
+Verified 80 bytes 225309 RTL, embedded font, saved raster, local QR, original price.
+a4 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":0,"imbalance":612.59375,"overflow":0} Page size:       594.96 x 841.92 pts
+58 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":18.890625,"imbalance":0.015625,"overflow":0} Page size:       165.12 x 227.04 pts
+80 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":60.46875,"imbalance":0.015625,"overflow":0} Page size:       227.04 x 227.04 pts
+username_only a4 PDF at 203 dpi: decoded QR matches the original fixture
+username_only 58 PDF at 203 dpi: decoded QR matches the original fixture
+username_only 80 PDF at 203 dpi: decoded QR matches the original fixture
+Verified a4 bytes 225681 RTL, embedded font, saved raster, local QR, original price.
+Verified 58 bytes 225657 RTL, embedded font, saved raster, local QR, original price.
+Verified 80 bytes 225657 RTL, embedded font, saved raster, local QR, original price.
+a4 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":0,"imbalance":612.59375,"overflow":0} Page size:       594.96 x 841.92 pts
+58 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":18.890625,"imbalance":0.015625,"overflow":0} Page size:       165.12 x 227.04 pts
+80 {"rtl":true,"font":true,"raster":true,"qr":240,"inBounds":true,"inset":60.46875,"imbalance":0.015625,"overflow":0} Page size:       227.04 x 227.04 pts
+different a4 PDF at 203 dpi: decoded QR matches the original fixture
+different 58 PDF at 203 dpi: decoded QR matches the original fixture
+different 80 PDF at 203 dpi: decoded QR matches the original fixture
+
+[layout]
+393 200 { lang: 'ar', dir: 'rtl', inputs: 2, overflow: 0 }
+1440 200 { lang: 'ar', dir: 'rtl', inputs: 2, overflow: 0 }
+
+[invoice-arabic-browser]
+PASS: actual invoice page with fixture API: 393 and 1440 RTL, month controls, installer filter, loading, empty, error/retry.
+
+[voucher-editor-browser]
+CHECK: image decoded; select accessible preview mode
+CHECK: export portable image design
+CHECK: malformed import preserves the current image and name
+CHECK: restore valid image design
+CHECK: reload a saved server background and export the same bytes
+CHECK: save locks edits and rejects an unrelated template response
+PASS: real Chromium image editor: local raster, width and mode, export, rejection preserving preview, import and password-field visibility.
+
+[update-panel-browser]
+PASS: actual Chromium panel: cancel, connection loss, ambiguous POST, reload, invalid completion, confirmed completion, rollback and malformed offer.
+
+[panel2]
+Healthy backend 24.0.1
+Synthetic login and authenticated standalone status OK
+Healthy backend 24.0.2
+Injected a failed final health gate
+Healthy backend 24.0.1
+Healthy backend 24.0.2
+PASS: real panel, two confirmations, refresh, local signed download, nine migrations checked, database dump, failed gate with recovery, retry and healthy new version.
+
+[gate3]
+PASS journal: replay, running, recovery guard, retry, redaction, deduplication and file permissions
+ملفات الهجرات مطابقة 9
+PASS: readiness layout checks, mismatched config, extra env, local uploads, and disk arithmetic.
+PASS: wrapper version probes preserve real stdout and exit code; install is not treated as a version probe.
+PASS: canonical qualification rejects PR, foreign repository, invalid SHA, and changed remote main.
+PASS: new boot identity requires two consecutive successful probes; transient SSH loss resets readiness; cloud-init read-only readiness is retried.
+PASS: actual scenario dispatch independent of KVM/TCG; recovery-only and unknown inputs cannot request upgrades.
+PASS: independent three-release chain, protected files, bundle and archive identity; no upgrade or production approval.
+PASS: bundle round-trip and six negative tests.
+Shell OK
+
+[flutter-version]
+Flutter 3.47.9 • channel stable • https://github.com/flutter/flutter.git
+Framework • revision c197ca5199 (7 weeks ago) • 2026-10-29 10:10:20 -0400
+Engine • hash 9e025265bef30b838c0c1b68cad19decf97048f2 (revision 89c39edfdf) (1 months ago) • 2026-10-27 19:51:20.000Z
+Tools • Dart 3.13.7 • DevTools 2.60.0
+
+[customerintegration]
+00:00 +0: real customer API: login, subscription, invoice, outage and recovery
+00:01 +1: All tests passed!
+
+[admin_app]
+   info • Unnecessary use of string interpolation. Try replacing the string literal with the variable name • lib/core/crud/lookups.dart:69:12 • unnecessary_string_interpolations
+   info • 'convertHtml' is deprecated and shouldn't be used. Please use another method to create your PDF document. Try replacing the use of the deprecated member with the replacement • lib/features/print/voucher_print.dart:178:44 • deprecated_member_use
+   info • 'convertHtml' is deprecated and shouldn't be used. Please use another method to create your PDF document. Try replacing the use of the deprecated member with the replacement • lib/features/print/voucher_print.dart:215:32 • deprecated_member_use
+3 issues found. (ran in 87.5s)
+02:29 +151: All tests passed!
+Running Gradle task 'assembleDebug'...                            560.2s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+
+[agent_app]
+   info • Unnecessary braces in a string interpolation. Try removing the braces • lib/core/formatters.dart:13:32 • unnecessary_brace_in_string_interps
+   info • Unnecessary braces in a string interpolation. Try removing the braces • lib/core/formatters.dart:14:29 • unnecessary_brace_in_string_interps
+   info • 'convertHtml' is deprecated and shouldn't be used. Please use another method to create your PDF document. Try replacing the use of the deprecated member with the replacement • lib/features/print/voucher_print.dart:176:44 • deprecated_member_use
+   info • 'convertHtml' is deprecated and shouldn't be used. Please use another method to create your PDF document. Try replacing the use of the deprecated member with the replacement • lib/features/print/voucher_print.dart:213:32 • deprecated_member_use
+4 issues found. (ran in 41.5s)
+00:08 +29: All tests passed!
+Running Gradle task 'assembleDebug'...                            328.9s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+
+[collector_app]
+   info • Unnecessary use of string interpolation. Try replacing the string literal with the variable name • lib/core/crud/lookups.dart:57:12 • unnecessary_string_interpolations
+1 issue found. (ran in 33.2s)
+00:06 +34: All tests passed!
+Running Gradle task 'assembleDebug'...                            549.9s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+
+[customer_app]
+   info • Statements in an if should be enclosed in a block. Try wrapping the statement in a block • lib/features/dashboard/usage_history_screen.dart:59:9 • curly_braces_in_flow_control_structures
+1 issue found. (ran in 31.7s)
+00:21 +81 ~1: All tests passed!
+Running Gradle task 'assembleDebug'...                            319.3s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+
+[technician_app]
+   info • The private field _c could be 'final'. Try making the field 'final' • lib/features/customers/customers_screen.dart:218:29 • prefer_final_fields
+1 issue found. (ran in 8.2s)
+00:09 +18: All tests passed!
+Running Gradle task 'assembleDebug'...                            218.6s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+

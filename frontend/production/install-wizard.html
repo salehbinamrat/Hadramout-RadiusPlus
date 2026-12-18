@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>حضرموت راديوس 2 | دليل التثبيت التجريبي</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#231e25;background:#f5f4f2;font:16px/1.85 Tahoma,Arial,sans-serif}
+header{background:#421625;color:#fff;border-bottom:4px solid #d7ab65}main,header>div{max-width:980px;margin:auto;padding:30px 22px}
+h1,h2,p{margin:0 0 10px}h1{font-size:clamp(25px,4vw,36px)}h2{font-size:20px;color:#811f3d}
+header p{color:#eededa}small{color:#f1cd90;font-weight:bold}main{display:grid;gap:18px;grid-template-columns:1fr 2.2fr;align-items:start}
+aside,section{border-radius:14px;border:1px solid #dfd9d4;background:white;padding:21px;min-width:0}
+article{min-width:0;display:grid;gap:16px}aside{position:sticky;top:12px}
+label{display:block;padding-block:6px;cursor:pointer}input{accent-color:#811f3d;width:18px;height:18px;vertical-align:middle;margin-inline-end:7px}
+select,button{font:inherit;padding:8px 12px;border-radius:8px;border:1px solid #c7bbb9;max-width:100%;cursor:pointer}
+button{background:#811f3d;color:white;border:0}select{width:100%;background:white}button:focus-visible,a:focus-visible,select:focus-visible{outline:3px solid #c6872b}
+code,pre{direction:ltr;unicode-bidi:isolate;font:14px/1.7 monospace;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;background:#221b22;color:#f2faf6;padding:13px;border-radius:8px;text-align:left;user-select:all}
+a{color:#811f3d}aside a{display:block;margin-top:10px}progress{accent-color:#811f3d;display:block;width:100%}
+#feedback{margin-inline-start:10px}#tip{font-size:14px;color:#594853}details{border-top:1px solid #e6dedb;padding:10px 0}summary{cursor:pointer;font-weight:bold}
+@media(max-width:720px){main{display:block}aside{position:static;margin-bottom:16px}aside a{display:inline-block;margin-inline-end:12px}}
+</style>
+</head>
+<body>
+<header><div><small>حضرموت راديوس 2　 •　 <bdi>24.0.3</bdi>　 •　 نسخة اختبار</small>
+<h1>تثبيت النظام على خادم تجريبي</h1>
+<p>يساعدك هذا الدليل على تجهيز أمر التثبيت ومراجعة النتيجة محليًا. لا يتصل بالخادم ولا يشغّل الأوامر.</p></div></header>
+<main>
+<aside><h2>تقدّم المراجعة</h2><label for="progress" id="count">لم تُراجع الخطوات بعد</label>
+<progress id="progress" value="0" max="8"></progress>
+<a href="#before">قبل التثبيت</a><a href="#install">إعداد الأمر</a><a href="#check">التحقق بعد التثبيت</a><a href="#help">حل المشكلات</a>
+<a href="../../INSTALLATION_GUIDE.md">دليل التثبيت</a><a href="../../UPGRADE_GUIDE.md">ترقية نظام قائم</a>
+</aside>
+<article>
+<section id="before"><h2>١. تجهيز بيئة منفصلة</h2>
+<p>هذا المسار للتثبيت النظيف على Debian 12 أو 13. لترقية نظام قائم، اتبع دليل الترقية واختبر الاستعادة أولًا.</p>
+<label><input type="checkbox">جهّزت خادمًا تجريبيًا خاليًا من بيانات التشغيل.</label>
+<label><input type="checkbox">أخذت لقطة للرجوع إليها ووفّرت وسيلة إدارة مستقلة في حال تغيّر الجدار الناري.</label>
+<label><input type="checkbox">تحققت من بصمة الحزمة، وفككتها، وفتحت مجلد المشروع الذي يحتوي على الملف <code>VERSION</code>.</label>
+</section>
+<section id="install"><h2>٢. اختيار البيئة</h2>
+<label for="env">نوع الخادم</label><select id="env"><option value="vm">آلة افتراضية</option><option value="vps">خادم افتراضي خاص</option><option value="lxc">حاوية LXC</option><option value="bare">خادم فعلي</option></select>
+<p id="tip"></p>
+<p>راجع خيارات المثبّت قبل التنفيذ. عند الحاجة إلى عنوان ثابت أضف الخيار <code>--ip</code> وعنوان الخادم الفعلي.</p>
+<pre>bash frontend/vps-install/vps-installer-debian.sh --help</pre>
+<pre id="command">sudo bash frontend/vps-install/vps-installer-debian.sh --env vm</pre>
+<button type="button" id="copy">نسخ أمر التثبيت</button><span role="status" id="feedback"></span>
+<label><input type="checkbox">راجعت الإعدادات وشغّلت المثبّت على الخادم التجريبي واكتمل دون أخطاء.</label>
+</section>
+<section id="check"><h2>٣. التحقق بعد التثبيت</h2>
+<p>من جذر المصدر افحص ملفات الهجرات وإعداد خدمة المصادقة وإعداد الوكيل العكسي. افتح سجل المثبّت للتحقق من نتيجة كل خطوة.</p>
+<pre>node deploy/check-migration-history.mjs files
+sudo freeradius -XC
+sudo nginx -t</pre>
+<label><input type="checkbox">تحققت من تطبيق الهجرات التسع في MariaDB ومن تشغيل الخدمات بالحسابات المخصصة.</label>
+<label><input type="checkbox">تحققت من حالة FreeRADIUS وNginx وRedis وعمليات PM2 وشهادة الخادم.</label>
+<label><input type="checkbox">فتحت لوحة الإدارة، وراجعت توقيت عدن والعملة اليمنية وخلو إعدادات الاتصال وقوالب الاستيراد من أرقام مسبقة.</label>
+<label><input type="checkbox">اختبرت النسخ والاستعادة في بيئة معزولة ووثّقت النتائج.</label>
+</section>
+<section id="help"><h2>٤. حل المشكلات</h2>
+<details><summary>توقف المثبّت عند فحص قاعدة البيانات</summary><p>تحقق من تطابق الإصدار وتاريخ الهجرات. عند وجود بيانات سابقة، احتفظ بها واستخدم مسار الترقية الموثّق. تجنب إعادة تهيئة القاعدة.</p></details>
+<details><summary>لا تصل لوحة الإدارة إلى الخادم</summary><p>راجع اسم النطاق وشهادة HTTPS وحالة Nginx وPM2 وتوجيه المنافذ، ثم طابق عنوان الخدمة في ملفات البيئة.</p></details>
+<details><summary>فشل اتصال الراوتر</summary><p>راجع العنوان المسجّل لجهاز NAS ومسار VPN ومنافذ المصادقة والمحاسبة. تأكد من توافق إعدادات الطرفين دون إدراج الأسرار في تقرير الدعم.</p></details>
+<details><summary>العودة إلى ما قبل الاختبار</summary><p>أوقف الاختبار، واحتفظ بالسجلات بعد حجب البيانات الخاصة. استخدم لقطة البيئة التجريبية أو <a href="../../DATA-PRESERVATION-REPORT.md">خطة استعادة البيانات</a>.</p></details>
+<p>تبقى علامات المراجعة في هذه الصفحة حتى إعادة تحميلها. اكتمالها لا يمنح اعتمادًا للإنتاج.</p>
+</section>
+</article>
+</main>
+<script>
+'use strict';
+const element=id=>document.getElementById(id);
+const hints={vm:'راجع توجيه الشبكة داخل الآلة والمضيف.',vps:'قيّد إدارة الخادم وراجع قواعد جدار الحماية لدى المستضيف.',lxc:'راجع إعدادات PPP وTUN والجدار الناري على مضيف الحاوية.',bare:'استخدم جهازًا مخصصًا للاختبار وخطة استعادة مستقلة.'};
+function updateCommand(){
+ const env=element('env').value;
+ element('tip').textContent=hints[env];
+ element('command').textContent='sudo bash frontend/vps-install/vps-installer-debian.sh --env '+env;
+ element('feedback').textContent='';
+}
+const checks=Array.from(document.querySelectorAll('input[type=checkbox]'));
+function updateProgress(){
+ const done=checks.filter(item=>item.checked).length;
+ element('count').textContent='تمت مراجعة '+done+' من '+checks.length;
+ element('progress').max=checks.length;
+ element('progress').value=done;
+}
+element('env').addEventListener('change',updateCommand);
+checks.forEach(c=>c.addEventListener('change',updateProgress));
+element('copy').addEventListener('click',async()=>{
+ try{await navigator.clipboard.writeText(element('command').textContent);element('feedback').textContent='تم نسخ الأمر.'}
+ catch{const r=document.createRange();r.selectNodeContents(element('command'));const s=window.getSelection();s.removeAllRanges();s.addRange(r);element('feedback').textContent='حُدد الأمر. استخدم أمر النسخ على جهازك.'}
+});
+updateCommand();
+updateProgress();
+</script>
+</body>
+</html>

@@ -1,0 +1,60 @@
+name: Canonical main qualification
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - 'packages/shared-types/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+      - '.github/workflows/canonical-main-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: radius2-canonical-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real-main-upgrade:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [canonical-full, canonical-current]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact canonical main and independent chain before VM
+        run: |
+          source frontend/vps-install/safe-update/lab-canonical-main.sh
+          canonical_main_identity "$GITHUB_WORKSPACE"
+          bash frontend/vps-install/safe-update/lab-canonical-main-test.sh
+          node --test frontend/scripts/verify-independent-upgrade-evidence.test.mjs
+          bash frontend/vps-install/safe-update/lab-independent-upgrade-chain.sh "$GITHUB_WORKSPACE" 3cb06bde855b81ae76a30c7da3f6f982a05fa25f 5c3ef5eb105c42550c0ebe1ade0d699f3c8413bc "$GITHUB_SHA" "$RUNNER_TEMP/canonical-preflight"
+      - name: Install isolated VM dependencies
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils acl
+      - name: Actual Debian upgrade with real HTTPS transport and isolated approval
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: bash frontend/vps-install/safe-update/debian-vm-reboot-test.sh "$SCENARIO"
+      - name: Verify real main evidence (never production approval)
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: node frontend/scripts/verify-independent-upgrade-evidence.mjs "$RUNNER_TEMP/hadramout-vm-evidence.json" "$RUNNER_TEMP/radius2-canonical-main-report.json" "$SCENARIO"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radius2-${{ matrix.scenario }}-evidence
+          path: |
+            ${{ runner.temp }}/hadramout-vm-evidence.json
+            ${{ runner.temp }}/radius2-canonical-main-report.json
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,36 @@
+{
+  "format": "radius2-historical-reference-lock-v1",
+  "repository": "salehbinamrat/Hadramout-RADUIS",
+  "references": [
+    {
+      "commit": "6a8104a611262669222a7cf8bb647d1cf0716038",
+      "path": "frontend/src/app/customer/wifi/page.tsx",
+      "blob": "7bae1a804c4066cbd875a1d738a33d842c23f6e5",
+      "policyBlob": null
+    },
+    {
+      "commit": "44e86965c5b95971086913b28f897bf9bc97226d",
+      "path": "frontend/vps-install/safe-update/debian-vm-service-guest.sh",
+      "blob": "7cbef9f5c651d47478cb6be3bdf30fff6d4b8e6f",
+      "policyBlob": "83893bec58012fba7661c613c0a2ab3cabd9bd20"
+    },
+    {
+      "commit": "2c24ca2490471ad76e6a59f80472c0f14aaafd84",
+      "path": "frontend/src/components/admin/ServerUpdatePanel.tsx",
+      "blob": "830d9317640c0c58251c2379ea1aa66cb3be31b6",
+      "policyBlob": "83893bec58012fba7661c613c0a2ab3cabd9bd20"
+    },
+    {
+      "commit": "c1c75d94aa2f25acd2f2414c9eb381040a3c5414",
+      "path": "frontend/src/components/invoices/InvoiceLoadFailure.tsx",
+      "blob": "9aaae0d3719c870ad48891cd65ab8133dcc7c13a",
+      "policyBlob": "83893bec58012fba7661c613c0a2ab3cabd9bd20"
+    },
+    {
+      "commit": "f60bb83f51360eeedb711c43bfbec4a3f885ae9f",
+      "path": "mobile/customer_app/lib/features/auth/auth_provider.dart",
+      "blob": "02b5fe0c416b4989fbd20dc0e471c7bf25ddea4c",
+      "policyBlob": "83893bec58012fba7661c613c0a2ab3cabd9bd20"
+    }
+  ]
+}

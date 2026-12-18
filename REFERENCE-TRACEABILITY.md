@@ -1,0 +1,33 @@
+# مكتبة المراجع وقرارات الإصدار 24.0.2
+
+يحفظ [الفهرس](docs/reference-v24.0.2/reference-register.csv) 213 عنوانًا مميزًا من التكليفين والمكتبة الهندسية والبحث المرتبط بالاختبارات. تتداخل المصادر. استُخرج 71 رابطًا عامًا للمشاريع من [المكتبة الهندسية](https://app.notion.com/p/4237d0c3ee9881749acae6b0020daf3e) بصلاحية القراءة. بقي نص الصفحة الخاص في مكانه. لم يُعدّل أي مستودع أو صفحة خارجية. [سجل البصمات](docs/reference-v24.0.2/source-lock.json) يربط البصمة بعنوان القراءة والمراجعة حين تتوافر. حفظ العنوان وحده لا يثبت صلاحيته أو ترخيصه. حُفظ النصّان الأصليان في المجلد نفسه كمتطلبات تاريخية. عند تعارضهما تُقدّم حدود العمل المحلي وسلامة البيانات.
+
+تتضمن حزمة المراجع المستقلة الأرشيف الأصلي دون تغيير وعينات من وثائقه الـ22 بالبصمات، ومنها الوثائق الاثنتا عشرة المطلوبة وسجل 24.0.1. رخصة المشروع MIT وحقوق s4lfanet محفوظة في LICENSE. لا تحمل الروابط تصريحًا لإعادة نشر مواد الأطراف الأخرى. استُفيد من مواصفات وسلوكيات محددة ولم تُستورد شفرات أو منصات مراقبة.
+
+## ما غيّر التنفيذ أو قيّد قبول النتائج
+
+| المرجع والجزء | المسألة والقرار | موضع التطبيق أو الاختبار | حدّ الدليل |
+|---|---|---|---|
+| RFC 2865 §§3–5 وRFC 5080 §2 | ربط العميل المُرسل بالراوتر، ومنع الخلط بين الكرت وحساب PPP | backend/freeradius-config/mods-available/rest وaccess-policy.ts وv242-nas.test.mjs | عنوان المصدر مع PAP في شبكة محلية. يتطلب NAT أو الوسيط المعتمد اختبار تعريف مستقل |
+| RFC 2866 §§4–5 وRFC 2869 §§5.1–5.2 | ثبات Stop ومنع تراجع عدادات 64 بت عند التأخير | v242-radius-wire.cjs وv24-mariadb-live.ts | تبادل UDP مع FreeRADIUS 3.2.7 وMariaDB |
+| RFC 5176 §§2–3، RouterOS RADIUS Client وIncoming | لا اعتماد لفصل جلسة دون ACK مطابق | اختبارات ACK في pnpm test | يلزم NAS حقيقي لكلا الإصدارين |
+| RFC 6614 §2 ومرجع توثيق FreeRADIUS 3.2.8 | حصر المصدر في شبكة خاصة، ومراجعة إعداد SQL وREST بحسب الإصدار | قوالب backend/freeradius-config | لم تُختبر RadSec ولا يُفترض تطابق 3.2.7 مع كل نسخة |
+| RFC 8032 §5.1، Node 24 crypto.verify وGit archive DESCRIPTION | مصادقة بيانات الإصدار وربط الشجرة والحجم والبصمة | server-update-policy.ts وsigned-release.test.mjs وv242-panel-lab.mjs | مفتاح مختبري مؤقت. لا تفويض للنشر |
+| Prisma Transactions، Idempotent APIs وIsolation level | تثبيت إيصال الدفع عند الإعادة ومعاملة متسقة | invoice-receipt.ts وv24-mariadb-live.ts | بيانات مصطنعة، بلا مزوّد مدفوعات |
+| MariaDB mariadb-dump، single-transaction | نسخة متّسقة للجداول المعاملاتية واستعادة موازية | db-backup-verify.sh وv242-restore.cjs | لم يشمل انقطاعًا كهربائيًا فعليًا |
+| LibreNMS عند `a830932fc5001f54375978f0c92f049e19c05c1c`، FD-ONU-MIB / onuLaserRxPower، CDATA-GPON-MIB / gponOnuOpticalRxPower | حقل الاستقبال الأول Integer32 في العمود 36 والثاني DisplayString في العمود 4. كلاهما للقراءة فقط. لا تعميم للوحدات | backend/src/lib/olt/profiles.ts وpon-snmp.ts | فُهرس V1600D. يشترط تحديد firmware ومقارنة قراءات الجهاز قبل الاعتماد. لم نعد توزيع ملفات المورّد |
+| starlink_exporter عند `d8363a4f84109f9c1f2382dc2011f2b92965916d`، README / Usage وFlags، GPL-3.0 | واجهة غير رسمية تختلف بتغيّر البرنامج. إبقاء التشخيص مقيدًا بعناوين خاصة يختارها المشغّل | starlink-inventory.ts وstarlink-diagnostics.test.ts | اختبار السياسات فقط، دون محطة أو إضافة Prometheus |
+
+## بصمات الشواهد التاريخية
+
+تطابقت بصمات الملفات الخمسة مع [قفل المشروع السابق](docs/radius2-historical-reference-lock.json). تقتصر الفائدة على مقارنة متطلبات ملكية Wi-Fi، واستعادة الخدمة، وتحديث اللوحة، وإظهار إخفاق الفاتورة، وجلسة العميل. لا يثبت أي منها قبول تنفيذ هذا الإصدار. أسماء المشروعين مختلفة وقناة التحديث الحالية محفوظة.
+
+| الملف | المراجعة | Git blob |
+|---|---|---|
+| frontend/src/app/customer/wifi/page.tsx | `6a8104a611262669222a7cf8bb647d1cf0716038` | `7bae1a804c4066cbd875a1d738a33d842c23f6e5` |
+| frontend/vps-install/safe-update/debian-vm-service-guest.sh | `44e86965c5b95971086913b28f897bf9bc97226d` | `7cbef9f5c651d47478cb6be3bdf30fff6d4b8e6f` |
+| frontend/src/components/admin/ServerUpdatePanel.tsx | `2c24ca2490471ad76e6a59f80472c0f14aaafd84` | `830d9317640c0c58251c2379ea1aa66cb3be31b6` |
+| frontend/src/components/invoices/InvoiceLoadFailure.tsx | `c1c75d94aa2f25acd2f2414c9eb381040a3c5414` | `9aaae0d3719c870ad48891cd65ab8133dcc7c13a` |
+| mobile/customer_app/lib/features/auth/auth_provider.dart | `f60bb83f51360eeedb711c43bfbec4a3f885ae9f` | `02b5fe0c416b4989fbd20dc0e471c7bf25ddea4c` |
+
+تسجّل [المصفوفة](MASTER-DEVELOPMENT-STATUS.md) القيود الوظيفية. تُراجع الرخصة والمراجعة المثبتة قبل أي إعادة استخدام جديدة. تخضع مواصفات RFC لإشعارات الحقوق بداخلها، وتُحفظ حقوق سائر التوثيق لأصحابه.

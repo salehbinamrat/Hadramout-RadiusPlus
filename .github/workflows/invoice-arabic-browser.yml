@@ -1,0 +1,36 @@
+name: AR20 invoice browser
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'frontend/src/app/admin/invoices/**'
+      - 'frontend/src/components/invoices/**'
+      - 'frontend/src/components/InstallerFilter.tsx'
+      - 'frontend/scripts/invoice-arabic-browser.mjs'
+      - '.github/workflows/invoice-arabic-browser.yml'
+permissions:
+  contents: read
+jobs:
+  invoice-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - run: pnpm --filter @salfanet/frontend... --filter @salfanet/shared-types... install --frozen-lockfile
+      - run: pnpm --filter @salfanet/shared-types build
+      - run: NEXTAUTH_SECRET="$(openssl rand -hex 32)" pnpm --filter @salfanet/frontend build
+      - name: Run actual invoice page in Chromium with synthetic API responses
+        run: |
+          set -Eeuo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          npm install --prefix "$tmp" --no-audit --no-fund --no-save --package-lock=false esbuild@0.25.12 playwright@1.58.2
+          "$tmp/node_modules/.bin/playwright" install --with-deps chromium
+          cp frontend/scripts/invoice-arabic-browser.mjs "$tmp/test.mjs"
+          node "$tmp/test.mjs" "$GITHUB_WORKSPACE"

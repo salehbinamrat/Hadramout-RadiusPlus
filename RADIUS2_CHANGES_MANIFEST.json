@@ -1,0 +1,216 @@
+{
+  "source_sha256": "9d7a8322ddd3ebae5a3242471f62e3a8eeaf46febf89fd4452c387a82b70bbab",
+  "manifest_excludes_itself": true,
+  "modified": 32,
+  "added": 9,
+  "deleted": 0,
+  "before_files": 2039,
+  "after_files_including_manifest": 2049,
+  "changes": [
+    {
+      "path": ".github/workflows/check-web.yml",
+      "before_sha256": "b4e137932ec4d0b8519c0c5be6a6cc32a1a13fa323c37fbe6256fc90446c4c49",
+      "after_sha256": "5133cd4b8f3116fa4bc37571dbd1de58c9053ebe6602e94ddd0f08d3eb7dc9e3"
+    },
+    {
+      "path": ".github/workflows/radius-p0-checks.yml",
+      "before_sha256": "8937a28a17ff4ac0908b8f84ce168fe439ae791f0d60feb7dcf27e75f2ecc569",
+      "after_sha256": "d0137f2d0b780409f76c6ed9286a799f3105e708413453f5eb78d1b9805b69cf"
+    },
+    {
+      "path": "RADIUS2_DEVELOPMENT_REPORT_AR.md",
+      "before_sha256": null,
+      "after_sha256": "8bf50432f9ea47c76d3c39cba0ec7b93b4060f0e8c90296b653b599048954c9a"
+    },
+    {
+      "path": "RADIUS2_REFERENCE_REPORT_AR.md",
+      "before_sha256": null,
+      "after_sha256": "1479ef32ebb518c77d61217da33dcb4f133b61e1106e9ae84e9be695547769a4"
+    },
+    {
+      "path": "README.md",
+      "before_sha256": "3a2c381f7563c17016b4c301447b3d3319b9aead7d1d940501c69f894484f3eb",
+      "after_sha256": "0469bc88fa1489664766aef010021b87f5ec460fe40801f35c65d568b49ecb2c"
+    },
+    {
+      "path": "backend/src/app/api/pppoe/users/check-isolation/route.ts",
+      "before_sha256": "f1d11b4dbeaf69da52d31234d2cbb18cc321eacc1282c80e1f7c0e2bd60228b9",
+      "after_sha256": "1c7ca3549b242b97a474e46f3860da79765864109a719c2363ff5defb1af9399"
+    },
+    {
+      "path": "backend/src/lib/isolation-session.ts",
+      "before_sha256": null,
+      "after_sha256": "1d6a260e04db8dffebcab933ea9a78be5164c496197aff74016f940681cf9b6c"
+    },
+    {
+      "path": "backend/src/lib/voucher-design-file.ts",
+      "before_sha256": "b67aa7b441ac4df501c9c94b48ac329aee7003a714f77eff62e33c7bb36ce7cb",
+      "after_sha256": "e7bec17db62256a393ec45c251df27cc2c3fc878acb1720523371a6ea2398683"
+    },
+    {
+      "path": "backend/src/lib/voucher-visual-layout.ts",
+      "before_sha256": "89db8be20893ce6144914a03a9e20ef16730e1a6d2b197d0fbb400d432c0c235",
+      "after_sha256": "886b873619531be49f32eccc47b474a3eeb1291dd11190b6e5562e3fb3c64bb3"
+    },
+    {
+      "path": "backend/src/proxy.ts",
+      "before_sha256": "a0a2fb9905de4bed2be38569ff984aa33d48ff14c2c7a0e82bb863697513e33e",
+      "after_sha256": "445bc0bb3fc8504b24f83410ec730402fb9df70d11e90b1ca4b126c145704223"
+    },
+    {
+      "path": "backend/src/server/server-update-policy.ts",
+      "before_sha256": "64a8d0ae3d01944ac50b956a2ac2e3273d18ef3a297d152ba0d0bd9b622065c5",
+      "after_sha256": "582c2ed673bfedd8c242e4b7cb9fd9e9bf7e4ee80a7cdc3fdf599325582a3e3a"
+    },
+    {
+      "path": "backend/src/server/services/notifications/isolation-notice.service.ts",
+      "before_sha256": "ef154e2ec3de90cad6a5349e588a2a6c1f4f958fa3385c3d7368f79ff83b9141",
+      "after_sha256": "feda1cc36151cb16959019df09b2c400edfffcdf60dba0a6c885ee77ea997d8f"
+    },
+    {
+      "path": "backend/src/server/services/notifications/isolation-template.service.ts",
+      "before_sha256": "38a46a13d451f77a616fc38955b3cefb8bf9edef61905250964402560a22295b",
+      "after_sha256": "da65592232d99b91ab38d5ae44c615baea16004fad0d29aebfebed312012695d"
+    },
+    {
+      "path": "backend/src/server/update-source.ts",
+      "before_sha256": "2f6475ed57a75500975638cdedcc4b1113821049db9304c96e3d9f15fb3ab9f3",
+      "after_sha256": "fb256499f6ddd3781dc028d0115bb3bba59b8ad03b69878f07eff2210d81299b"
+    },
+    {
+      "path": "backend/tests/radius2-independence.test.mjs",
+      "before_sha256": null,
+      "after_sha256": "59a34fcb9a12fcc28f056e49df6a36ace276938e828902b75af17bb0227383d6"
+    },
+    {
+      "path": "backend/tests/radius2-isolation-privacy.test.mjs",
+      "before_sha256": null,
+      "after_sha256": "4d274edc00ec7eb20a171a587b9bb58ec54c3c996889cfa6c3278f121e02b699"
+    },
+    {
+      "path": "docs/SAFE-SERVER-UPDATE.md",
+      "before_sha256": "039c9d3aeefbaaeab7888ee3bbd3e6f5e5a53e10935120a7b48cfb4137618a5b",
+      "after_sha256": "61213fabfea097af587fceb7b050fed5ab7911aa7f4a30c25bbf826532a19b1d"
+    },
+    {
+      "path": "docs/SAFE-UPDATE-HOST-READINESS.md",
+      "before_sha256": "ed762a07aa66ce9560dc1652d7a443b0bf43f84ff5185fc927c0f9005674fb44",
+      "after_sha256": "3435cecf9c853f297b52cace511ed7878e2839adbec3aa3472591bf04b915d51"
+    },
+    {
+      "path": "docs/radius2-evidence/RADIUS2_BRANDING.log",
+      "before_sha256": null,
+      "after_sha256": "be817dced4ae23182352576950958a5c4ae2ae57354e39f853f610855cdd52d5"
+    },
+    {
+      "path": "docs/radius2-evidence/RADIUS2_MOBILE_CONFIG.log",
+      "before_sha256": null,
+      "after_sha256": "a61058b61cdb412f99f796de65f6d422da588e6b542c0d785a7300d27da38029"
+    },
+    {
+      "path": "docs/radius2-evidence/RADIUS2_REGRESSION.log",
+      "before_sha256": null,
+      "after_sha256": "921fcc4f0a5e1185f38d1a84181b391900cfc2c1bf672ce07b388853dccfef48"
+    },
+    {
+      "path": "docs/radius2-evidence/independence-before.log",
+      "before_sha256": null,
+      "after_sha256": "c3de44f499b4bc28d31b1cbef440ce9b673dc35ddc3f7db73feb0a2fd82136c6"
+    },
+    {
+      "path": "frontend/scripts/check-hadramout-branding.mjs",
+      "before_sha256": "7d6c300f2bff105f47adcebcf5ff2d124985e7baebb1124ccf1417bd059c28be",
+      "after_sha256": "8ebdb2b6019b0a96dc1f8ca8c03d591ad11b15aadc172b4f4ffabd209e0a8da9"
+    },
+    {
+      "path": "frontend/scripts/verify-release-candidate-evidence.mjs",
+      "before_sha256": "f9283a1308d552365a11fd3aeadf9708ba1a2adee186b3cb048b4913dfb90d61",
+      "after_sha256": "93c2a2cdedd8150dfa3e5ed09fed4f48b5bc35a199beea035e299363313ca6e6"
+    },
+    {
+      "path": "frontend/scripts/voucher-design-file.test.mjs",
+      "before_sha256": "9c686892e9a4f363073ac913209e669922aa761b88b82b72fc0314afc75ae8e5",
+      "after_sha256": "9e4174788e049e2a2ed0012938557ad73e9a6d98774f9f51603a50c0554e6036"
+    },
+    {
+      "path": "frontend/src/app/admin/settings/isolation/templates/page.tsx",
+      "before_sha256": "c7b8d4b13d58f266dde1083f98338a9fdf9553e37d549f1a039c7df0a2c3c019",
+      "after_sha256": "3cb8f03a56a0a720f828f78b40aa1f0638884eda62e3edd06a144607bc88080d"
+    },
+    {
+      "path": "frontend/src/app/admin/system/page.tsx",
+      "before_sha256": "857cbc7b7948d953d8925e4da77f851384385713938a20b8b93c1653b5a308bf",
+      "after_sha256": "fccd56b3504954607295731b53f017ec2777536945623a2488faa2cac40ec406"
+    },
+    {
+      "path": "frontend/src/app/customer/login/page.tsx",
+      "before_sha256": "fc448850e25bc78ed37c31dd6582694f85f230e971b58d5a4ffb8561e5b8778f",
+      "after_sha256": "68769f0038c9a4894dcba242f361ab610f677b58204f0b2bb2140d44cfb10099"
+    },
+    {
+      "path": "frontend/src/app/docs/isolation/page.tsx",
+      "before_sha256": "d8d9fecde4b916d52b1b57c40a90be4848806a306bfe7b59becfbd573b6df189",
+      "after_sha256": "c9e2898dafe4474942d40c65d1035954a8052bf54a3d554029194f3649a83c55"
+    },
+    {
+      "path": "frontend/src/app/isolated/page.tsx",
+      "before_sha256": "69e476393769c850d9932a174226021f27e649c58ffb5a71a2b293ddba885156",
+      "after_sha256": "33daf200548dc67631739923febe50f8469f298aa8a57d6b890f32baa1dd53bb"
+    },
+    {
+      "path": "frontend/src/components/admin/ServerUpdatePanel.tsx",
+      "before_sha256": "fbcba32b8b791adae8507ba85dfa60c335e2f9a5f584e344afa0bffd31537b36",
+      "after_sha256": "6d6b0da03716e98e080d38e3ee67263827e30f8f6c7669442dde126316a703b4"
+    },
+    {
+      "path": "frontend/src/lib/voucher-design-file.ts",
+      "before_sha256": "fadcc1f5f8e03e6fd96c0edc77a65afc78ecd945770d2995ed60988bfac316cb",
+      "after_sha256": "e7bec17db62256a393ec45c251df27cc2c3fc878acb1720523371a6ea2398683"
+    },
+    {
+      "path": "frontend/vps-install/README.md",
+      "before_sha256": "be8b81f167e189e6556b125373a224427f31a8a9d1c9ed0e229c5719bf3528c0",
+      "after_sha256": "e2d5dd32af6e8a365269100f2fc8f70075407897d64510a19935474697fe3516"
+    },
+    {
+      "path": "frontend/vps-install/install-app.sh",
+      "before_sha256": "5ca74d2eda5047c3af58e47ff6d859e326808d65076b1605e8ed672136792d97",
+      "after_sha256": "ef4602665db0900859796c987a8a084fbc25c3afce79f24a4c18b45e900cef71"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/bootstrap.sh",
+      "before_sha256": "90e285733d2c14594205b19d667b0b9d8b738255e30b06a9cbc0c4e9a49dc1dc",
+      "after_sha256": "d5f473ec5d5da5f13021b5f99b51d92f0e460d298a4f48df9568560f9a9eb75e"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/check-origin.sh",
+      "before_sha256": "e4a039705c74beb4a08624e40aaf03cdf686ca1e7ed1f0d88e69dc57cdfd30e2",
+      "after_sha256": "28f2d4c199d66880984db55e0c7d8fbd7606537b127f29d4115839755a622421"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/debian-vm-full-worker-guest.sh",
+      "before_sha256": "6cd1ab579165f501f464a28c07a3fcfbeb7e4dc86a8c86e500b2fb60e97c9355",
+      "after_sha256": "a98792dc0f397fd1d6d97f2a31016ae118b75c45eb12dc869c8274121941236c"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/debian-vm-panel-update-guest.sh",
+      "before_sha256": "f7321fafe981bbe92b4c661fcbea4b07789e7ff181a4dd85b9d817417aeb179a",
+      "after_sha256": "18fbf9e9ce80c9f05527f7a0f0edefcbd7592038ee4f6f95c567ea525f3398f1"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/lab-bootstrap-approval.cjs",
+      "before_sha256": "7ba39c92df5116299edb8b4860ad9de176dbfc5e7511b06795a520c56a3627ae",
+      "after_sha256": "400c0bc959b9a9647845bbf50e4e38daf04b4a663c4f5f63298b3558b7617368"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/lab-panel-approval.cjs",
+      "before_sha256": "60f004935b53ced63664f78fb89a2de6992026f12add8ec867c1a26615a0b06b",
+      "after_sha256": "02cb5a054ef1c163609732a69ac3bfe682ad1ee4253cfba07448cee67b66feff"
+    },
+    {
+      "path": "frontend/vps-install/safe-update/worker.sh",
+      "before_sha256": "eaac33ec74b667b21087391a250b2dff2c587b29531bf2074e33b6c1fa9ec503",
+      "after_sha256": "77f75a421acf8f55f02f4f030edd8250ff10e6ff4df41c6bc13e4cf329bbd7ea"
+    }
+  ]
+}

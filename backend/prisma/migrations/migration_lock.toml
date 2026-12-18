@@ -1,0 +1,2 @@
+# Provider lock for the independent Radius2 migration chain.
+provider = "mysql"

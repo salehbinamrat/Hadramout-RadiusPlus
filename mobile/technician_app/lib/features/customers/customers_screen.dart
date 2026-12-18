@@ -1,0 +1,304 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+import '../../core/api/api_client.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/azure.dart';
+import '../../core/ui/helpers.dart';
+import '../../core/widgets/state_views.dart';
+
+const _statusLabel = {
+  'active': 'نشط',
+  'isolated': 'معزول',
+  'suspended': 'موقوف',
+  'stopped': 'متوقف',
+};
+
+Color _payColor(String s) => s == 'overdue' ? Colors.red : (s == 'unpaid' ? Colors.orange : Colors.green);
+String _payLabel(String s) => s == 'overdue' ? 'متأخر عن السداد' : (s == 'unpaid' ? 'غير مدفوعة' : 'مدفوع');
+
+/// All customers, searchable, with a status filter.
+class CustomersScreen extends StatefulWidget {
+  const CustomersScreen({super.key});
+
+  @override
+  State<CustomersScreen> createState() => _CustomersScreenState();
+}
+
+class _CustomersScreenState extends State<CustomersScreen> {
+  final _search = TextEditingController();
+  List<Map<String, dynamic>> _rows = [];
+  String? _error;
+  bool _loading = true;
+  bool _more = false;
+  int _page = 1;
+  int _pages = 1;
+  String _status = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load(reset: true);
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    if (reset) {
+      _page = 1;
+      setState(() => _loading = true);
+    }
+    try {
+      final res = await ApiClient.instance.get('/api/technician/customers', query: {
+        'page': _page,
+        'limit': 30,
+        if (_status.isNotEmpty) 'status': _status,
+        if (_search.text.trim().isNotEmpty) 'search': _search.text.trim(),
+      });
+      final list = maps(res is Map ? res['users'] : null);
+      if (!mounted) return;
+      setState(() {
+        _rows = reset ? list : [..._rows, ...list];
+        _pages = (res is Map ? int.tryParse('${res['pages']}') : null) ?? 1;
+        _error = null;
+        _loading = false;
+        _more = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.message;
+        _loading = false;
+        _more = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(Gap.page, Gap.page, Gap.page, Gap.sm),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('المشترك', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+              const SizedBox(height: Gap.sm),
+              TextField(
+                controller: _search,
+                textInputAction: TextInputAction.search,
+                decoration: const InputDecoration(hintText: 'بحث في اسم, username, HP, عنوان', prefixIcon: Icon(Icons.search)),
+                onSubmitted: (_) => _load(reset: true),
+              ),
+              const SizedBox(height: Gap.sm),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final e in {'': 'الكل', ..._statusLabel}.entries)
+                      Padding(
+                        padding: const EdgeInsets.only(right: Gap.sm),
+                        child: ChoiceChip(
+                          label: Text(e.value),
+                          selected: _status == e.key,
+                          onSelected: (_) {
+                            _status = e.key;
+                            _load(reset: true);
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: DataStateView(
+            loading: _loading,
+            error: _error,
+            isEmpty: _rows.isEmpty,
+            emptyIcon: Icons.people_outline,
+            emptyMessage: 'المشترك غير موجود.',
+            onRetry: () => _load(reset: true),
+            child: RefreshIndicator(
+              onRefresh: () => _load(reset: true),
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: Gap.page),
+                itemCount: _rows.length + (_page < _pages ? 1 : 0),
+                separatorBuilder: (_, __) => const SizedBox(height: Gap.sm),
+                itemBuilder: (context, i) {
+                  if (i == _rows.length) {
+                    return Padding(
+                      padding: const EdgeInsets.all(Gap.md),
+                      child: Center(
+                        child: _more
+                            ? const CircularProgressIndicator()
+                            : OutlinedButton(
+                                onPressed: () {
+                                  setState(() {
+                                    _more = true;
+                                    _page++;
+                                  });
+                                  _load();
+                                },
+                                child: const Text('تحميل المزيد'),
+                              ),
+                      ),
+                    );
+                  }
+                  return CustomerTile(_rows[i]);
+                },
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One customer row; opens the detail page.
+class CustomerTile extends StatelessWidget {
+  const CustomerTile(this.c, {super.key});
+  final Map<String, dynamic> c;
+
+  @override
+  Widget build(BuildContext context) {
+    final pay = str(c['paymentStatus'], '');
+    final name = str(c['name'], str(c['username']));
+    final status = str(c['status'], '');
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => CustomerDetailScreen(customer: c))),
+        child: Padding(
+          padding: const EdgeInsets.all(Gap.md),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            CircleAvatar(
+              radius: 22,
+              backgroundColor: context.tone(Tone.primary).withValues(alpha: 0.12),
+              child: Text(name.isEmpty ? '?' : name.substring(0, 1).toUpperCase(), style: TextStyle(fontWeight: FontWeight.w800, color: context.tone(Tone.primary))),
+            ),
+            const SizedBox(width: Gap.md),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 2),
+                Text('${str(c['username'])} · ${str((c['profile'] as Map?)?['name'])}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: context.colors.onSurfaceVariant)),
+                Text(str(c['address']), maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: context.colors.onSurfaceVariant)),
+              ]),
+            ),
+            const SizedBox(width: Gap.sm),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              StatusBadge(status, label: _statusLabel[status] ?? str(c['status'])),
+              if (pay.isNotEmpty) ...[const SizedBox(height: 4), Pill(_payLabel(pay), color: _payColor(pay))],
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class CustomerDetailScreen extends StatefulWidget {
+  const CustomerDetailScreen({super.key, required this.customer});
+  final Map<String, dynamic> customer;
+
+  @override
+  State<CustomerDetailScreen> createState() => _CustomerDetailScreenState();
+}
+
+class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
+  late Map<String, dynamic> _c = Map<String, dynamic>.from(widget.customer);
+
+  double? get _lat => double.tryParse('${_c['latitude']}');
+  double? get _lng => double.tryParse('${_c['longitude']}');
+  bool get _hasPoint => _lat != null && _lng != null && !(_lat == 0 && _lng == 0);
+
+  @override
+  Widget build(BuildContext context) {
+    final phone = str(_c['phone'], '');
+    final profile = _c['profile'] as Map?;
+    final exp = DateTime.tryParse('${_c['expiredAt']}');
+    return Scaffold(
+      appBar: AppBar(title: Text(str(_c['name'], str(_c['username'])))),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(Gap.page),
+          children: [
+            Row(children: [
+              Expanded(child: _ContactAction(icon: Icons.call_rounded, label: 'الهاتف', enabled: phone.isNotEmpty, onTap: () => openLink(context, Uri(scheme: 'tel', path: phone)))),
+              const SizedBox(width: Gap.sm),
+              Expanded(child: _ContactAction(icon: Icons.chat_rounded, label: 'WhatsApp', tone: Tone.success, enabled: waNumber(phone).isNotEmpty, onTap: () => openLink(context, Uri.parse('https://wa.me/${waNumber(phone)}')))),
+              const SizedBox(width: Gap.sm),
+              Expanded(child: _ContactAction(icon: Icons.navigation_rounded, label: 'الاتجاهات', tone: Tone.accent, enabled: _hasPoint, onTap: () => openLink(context, Uri.parse('https://www.google.com/maps/dir/?api=1&destination=$_lat,$_lng')))),
+            ]),
+            const SizedBox(height: Gap.md),
+            if (str(_c['status'], '') == 'blocked') ...[
+              const NoticeBox(
+                icon: Icons.lock_outline_rounded,
+                tone: Tone.danger,
+                message: 'هذا المشترك محظور. لا يمكن السداد وإعادة التفعيل إلا عبر الإدارة.',
+              ),
+              const SizedBox(height: Gap.md),
+            ],
+            SectionCard(
+              title: 'المشترك',
+              trailing: StatusBadge(str(_c['status'], ''), label: _statusLabel[str(_c['status'], '')] ?? str(_c['status'])),
+              children: [
+                InfoRow('ID مشترك', str(_c['customerId'])),
+                InfoRow('Username', str(_c['username'])),
+                if (str(_c['paymentStatus'], '').isNotEmpty) InfoRow('الدفع', _payLabel(str(_c['paymentStatus']))),
+                InfoRow('HP', str(_c['phone'])),
+                InfoRow('العنوان', str(_c['address'])),
+              ],
+            ),
+            const SizedBox(height: Gap.md),
+            SectionCard(title: 'الخدمة', children: [
+              InfoRow('الباقة', profile == null ? '-' : '${str(profile['name'])} (${str(profile['downloadSpeed'])}/${str(profile['uploadSpeed'])})'),
+              InfoRow('Area', str((_c['area'] as Map?)?['name'])),
+              InfoRow('Router', str((_c['router'] as Map?)?['name'])),
+              InfoRow('تاريخ الاستحقاق', exp == null ? '-' : DateFormat('d MMM yyyy', 'ar').format(exp.toLocal())),
+              InfoRow('الإحداثيات', _hasPoint ? '${_lat!.toStringAsFixed(6)}, ${_lng!.toStringAsFixed(6)}' : 'لا يوجد'),
+            ]),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Tombol aksi kontak: ikon di atas label, lebar sama untuk ketiganya.
+class _ContactAction extends StatelessWidget {
+  const _ContactAction({required this.icon, required this.label, required this.onTap, this.enabled = true, this.tone = Tone.primary});
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool enabled;
+  final Tone tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = enabled ? context.tone(tone) : context.colors.onSurface.withValues(alpha: 0.38);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Gap.md),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, color: c, size: 22),
+            const SizedBox(height: 4),
+            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c)),
+          ]),
+        ),
+      ),
+    );
+  }
+}

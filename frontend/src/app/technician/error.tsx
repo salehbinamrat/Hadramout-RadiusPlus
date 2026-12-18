@@ -1,0 +1,53 @@
+'use client';
+
+/**
+ * Technician portal error boundary.
+ */
+import { useEffect } from 'react';
+import { AlertTriangle, RefreshCw, LogOut } from 'lucide-react';
+import Link from 'next/link';
+
+export default function TechnicianError({
+  error,
+  reset,
+}: {
+  error: Error & { digest?: string };
+  reset: () => void;
+}) {
+  useEffect(() => {
+    console.error('[Technician Error Boundary]', error);
+  }, [error]);
+
+  return (
+    <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center">
+      <div className="w-16 h-16 rounded-full bg-red-500/10 flex items-center justify-center mb-4">
+        <AlertTriangle className="w-8 h-8 text-red-500" />
+      </div>
+      <h2 className="text-xl font-semibold mb-2">حدث خطأ</h2>
+      <p className="text-sm text-muted-foreground mb-1 max-w-md">
+        حدث خطأ في بوابة الفنيين.
+      </p>
+      {error.digest && (
+        <p className="text-xs text-muted-foreground/60 mb-4">
+          معرف الخطأ: {error.digest}
+        </p>
+      )}
+      <div className="flex gap-3 mt-2">
+        <button
+          onClick={reset}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl ao-gradient-primary text-white text-sm font-medium hover:brightness-110 transition-colors"
+        >
+          <RefreshCw className="w-4 h-4" />
+          إعادة المحاولة
+        </button>
+        <Link
+          href="/technician/login"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-border text-sm font-medium hover:bg-muted transition-colors"
+        >
+          <LogOut className="w-4 h-4" />
+          إعادة تسجيل الدخول
+        </Link>
+      </div>
+    </div>
+  );
+}

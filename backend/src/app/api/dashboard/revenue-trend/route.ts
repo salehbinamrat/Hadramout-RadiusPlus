@@ -1,0 +1,96 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/server/db/client';
+import { requirePermission } from '@/server/middleware/api-auth';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere, intersectRouterScope } from '@/server/auth/tenant-scope';
+import { ADEN_TIMEZONE } from '@/server/finance/aden-period';
+import { readRevenueSeries } from '@/server/finance/revenue-series';
+import { startOfAdenDayUtc } from '@/server/finance/aden-period';
+import { formatInTimeZone } from 'date-fns-tz';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
+const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const DAY_MS = 86_400_000;
+
+/**
+ * GET /api/dashboard/revenue-trend?days=7|30|90&routerId=...
+ *
+ * - Global SUPER_ADMIN (no routerId): reads daily income/expense from the company ledger.
+ * - Scoped operator or specific routerId: aggregates strictly scoped hotspot voucher sales +
+ *   scoped paid broadband invoices without exposing global company transactions/expenses.
+ */
+export async function GET(request: NextRequest) {
+  const authCheck = await requirePermission('dashboard.view');
+  if (!authCheck.authorized) return authCheck.response;
+
+  const operatorScope = await resolveSessionOperatorScope(authCheck.session);
+  if (operatorScope.isDenied) {
+    return NextResponse.json(
+      { success: false, error: 'ليس لديك صلاحية عرض اتجاه الإيرادات.' },
+      { status: 403 },
+    );
+  }
+
+  try {
+    const { searchParams } = new URL(request.url);
+    const raw = Number(searchParams.get('days') || 30);
+    const days = [7, 30, 90].includes(raw) ? raw : 30;
+    const requestedRouterId = searchParams.get('routerId');
+    const cleanRouterId = requestedRouterId && requestedRouterId !== 'all' ? requestedRouterId.trim() : null;
+
+    const now = new Date();
+    const dayKey = (d: Date) => formatInTimeZone(d, ADEN_TIMEZONE, 'yyyy-MM-dd');
+    const keys: string[] = [];
+    for (let i = days - 1; i >= 0; i--) keys.push(dayKey(new Date(now.getTime() - i * DAY_MS)));
+
+    const from = new Date(startOfAdenDayUtc(now).getTime() - (2 * days - 1) * DAY_MS);
+    const routerScope = intersectRouterScope(operatorScope, cleanRouterId, 'routerId');
+    const pppoeScope = buildPppoeScopeWhere(operatorScope, cleanRouterId);
+    if (!routerScope.allowed && !pppoeScope.allowed) {
+      return NextResponse.json({ success: false, error: 'ليس لديك صلاحية عرض الإيرادات.' }, { status: 403 });
+    }
+    const groups = await readRevenueSeries(prisma, operatorScope, cleanRouterId, from, new Date(now.getTime() + 1), 'day');
+    const income = new Map<string, number>();
+    const expense = new Map<string, number>();
+    let historicalSnapshots = 0, unestablishedCount = 0;
+    for (const [date, row] of groups) {
+      income.set(date, row.income);
+      expense.set(date, row.expense);
+      if (date >= keys[0]) {
+        historicalSnapshots += row.historicalSnapshots;
+        unestablishedCount += row.unestablishedCount;
+      }
+    }
+
+    const series = keys.map((k) => {
+      const [, mm, dd] = k.split('-').map(Number);
+      return {
+        date: k,
+        label: `${dd} ${MONTHS[mm - 1]}`,
+        income: income.get(k) || 0,
+        expense: expense.get(k) || 0,
+      };
+    });
+
+    const prevKeys = new Set<string>();
+    for (let i = 2 * days - 1; i >= days; i--) prevKeys.add(dayKey(new Date(now.getTime() - i * DAY_MS)));
+    let prevIncome = 0;
+    for (const [k, v] of income) if (prevKeys.has(k)) prevIncome += v;
+
+    const totalIncome = series.reduce((s, d) => s + d.income, 0);
+    const totalExpense = series.reduce((s, d) => s + d.expense, 0);
+
+    return NextResponse.json({
+      success: true,
+      days,
+      series,
+      totals: { income: totalIncome, expense: totalExpense, previousIncome: prevIncome },
+      pricingSource: { historicalSnapshots, profileFallbacks: 0, unestablishedCount },
+    });
+  } catch (error) {
+    console.error('[revenue-trend] error:', error);
+    return NextResponse.json({ success: false, error: 'تعذر تحميل اتجاه الإيرادات.' }, { status: 500 });
+  }
+}

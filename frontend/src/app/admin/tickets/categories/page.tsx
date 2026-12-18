@@ -1,0 +1,320 @@
+'use client';
+
+import { useState } from 'react';
+import { useTranslation } from '@/hooks/useTranslation';
+import { showSuccess, showError, showConfirm, showWarning } from '@/lib/sweetalert';
+import { Plus, Edit2, Trash2, Check } from 'lucide-react';
+import { apiAdmin } from '@/lib/api';
+import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+import {
+  SimpleModal,
+  ModalHeader,
+  ModalTitle,
+  ModalBody,
+  ModalFooter,
+  ModalInput,
+  ModalTextarea,
+  ModalLabel,
+  ModalButton,
+} from '@/components/cyberpunk';
+import { TICKET_CATEGORIES } from '@/lib/ticketCategories';
+
+interface Category {
+  id: string;
+  name: string;
+  description: string | null;
+  color: string;
+  isActive: boolean;
+  _count: {
+    tickets: number;
+  };
+}
+
+// Default categories used when API returns no data or errors
+const defaultCategories: Category[] = TICKET_CATEGORIES.map(cat => ({
+  id: cat.id,
+  name: cat.name,
+  description: cat.description,
+  color: cat.color,
+  isActive: true,
+  _count: { tickets: 0 }
+}));
+
+export default function TicketCategoriesPage() {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [showModal, setShowModal] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<Category | null>(null);
+  const [formData, setFormData] = useState({
+    name: '',
+    description: '',
+    color: '#3B82F6',
+    isActive: true,
+  });
+
+  const categoriesQueryKey = buildQueryKey('/api/tickets/categories');
+
+  // ─── React Query: Ticket categories ───────────────────────────────────────────
+  const { data: categoriesData, isLoading: loading, error: categoriesError } = useApiQuery<Category[]>('/api/tickets/categories', {
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // If no data from DB or error, use default categories
+  const categories = (!categoriesData || categoriesData.length === 0 || categoriesError)
+    ? defaultCategories
+    : categoriesData;
+
+  const calculateStats = () => {
+    const total = categories.length;
+    // Count by category name patterns
+    const network = categories.filter(cat =>
+      cat.name.includes('الشبكة') || cat.name.includes('بطيء') ||
+      cat.name.includes('منقطع') || cat.name.includes('Ping') ||
+      cat.name.includes('Network') || cat.name.includes('Slow') ||
+      cat.name.includes('Intermittent') || cat.name.includes('Latency')
+    ).length;
+
+    const technical = categories.filter(cat =>
+      cat.name.includes('تركيب') || cat.name.includes('التوصيل') ||
+      cat.name.includes('نقل') || cat.name.includes('الأجهزة') ||
+      cat.name.includes('Installation') || cat.name.includes('Relocation') ||
+      cat.name.includes('Equipment')
+    ).length;
+
+    const billing = total - network - technical;
+
+    return { total, network, technical, billing };
+  };
+
+  const stats = calculateStats();
+
+  const handleOpenModal = (category?: Category) => {
+    if (category) {
+      setEditingCategory(category);
+      setFormData({
+        name: category.name,
+        description: category.description || '',
+        color: category.color,
+        isActive: category.isActive,
+      });
+    } else {
+      setEditingCategory(null);
+      setFormData({
+        name: '',
+        description: '',
+        color: '#3B82F6',
+        isActive: true,
+      });
+    }
+    setShowModal(true);
+  };
+
+  const handleCloseModal = () => {
+    setShowModal(false);
+    setEditingCategory(null);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const url = '/api/tickets/categories';
+    const method = editingCategory ? 'PUT' : 'POST';
+    const body = editingCategory
+      ? { id: editingCategory.id, ...formData }
+      : formData;
+
+    try {
+      await apiAdmin(url, {
+        method,
+        body: JSON.stringify(body),
+      });
+
+      queryClient.invalidateQueries({ queryKey: categoriesQueryKey });
+      handleCloseModal();
+      await showSuccess(editingCategory ? t('ticket.categoryUpdated') : t('ticket.categoryCreated'));
+    } catch (error: unknown) {
+      console.error('Failed to save category:', error);
+      await showError((error instanceof Error ? error.message : String(error)) || t('ticket.saveFailed'));
+    }
+  };
+
+  const handleDelete = async (category: Category) => {
+    if (category._count.tickets > 0) {
+      await showWarning(t('ticket.cannotDeleteCategoryWithTickets').replace('{count}', category._count.tickets.toString()));
+      return;
+    }
+
+    const confirmed = await showConfirm(t('ticket.confirmDeleteCategory'));
+    if (!confirmed) return;
+
+    try {
+      await apiAdmin(`/api/tickets/categories?id=${category.id}`, {
+        method: 'DELETE',
+      });
+
+      queryClient.invalidateQueries({ queryKey: categoriesQueryKey });
+      await showSuccess(t('ticket.categoryDeleted') || 'Category deleted');
+    } catch (error: unknown) {
+      console.error('Failed to delete category:', error);
+      await showError((error instanceof Error ? error.message : String(error)) || t('ticket.deleteFailed'));
+    }
+  };
+
+  const colorOptions = [
+    { name: 'Blue', value: '#3B82F6' },
+    { name: 'Green', value: '#10B981' },
+    { name: 'Red', value: '#EF4444' },
+    { name: 'Yellow', value: '#F59E0B' },
+    { name: 'Purple', value: '#8B5CF6' },
+    { name: 'Pink', value: '#EC4899' },
+    { name: 'Indigo', value: '#6366F1' },
+    { name: 'Gray', value: '#6B7280' },
+  ];
+
+  return (
+    <div className="bg-background relative">
+      <div className="relative z-10 space-y-6">
+        {/* Header */}
+        <div className="flex justify-between items-center mb-6">
+          <div>
+            <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground tracking-tight">
+              {t('ticket.ticketCategories')}
+            </h1>
+            <p className="text-xs sm:text-sm text-muted-foreground mt-1">
+              {t('ticket.manageCategoriesDescription')}
+            </p>
+          </div>
+          <button
+            onClick={() => handleOpenModal()}
+            className="flex items-center gap-2 ao-gradient-primary text-white px-4 py-2 rounded-xl hover:brightness-110 transition-colors"
+          >
+            <Plus size={20} />
+            {t('ticket.addCategory')}
+          </button>
+        </div>
+
+        {/* Categories Grid */}
+        {loading ? (
+          <div className="flex items-center justify-center min-h-[60vh]">
+            <div className="animate-spin rounded-full h-8 w-8 sm:h-12 sm:w-12 border-b-2 border-brand-500 dark:border-brand-500 dark:drop- relative z-10"></div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {categories.map((category) => (
+              <div
+                key={category.id}
+                className="bg-card backdrop-blur-sm border border-border dark:border-border rounded-lg p-2.5 sm:p-4 hover:border-primary/30 dark:hover:border-brand-500/50 transition dark:hover:"
+              >
+                <div className="flex items-start justify-between mb-3 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="w-4 h-4 rounded-full "
+                      style={{ backgroundColor: category.color }}
+                    />
+                    <h3 className="font-semibold text-foreground">
+                      {category.name}
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => handleOpenModal(category)}
+                      className="text-muted-foreground hover:text-brand-500 transition-colors"
+                      title="تعديل الفئة"
+                    >
+                      <Edit2 size={16} />
+                    </button>
+                    <button
+                      onClick={() => handleDelete(category)}
+                      className="text-muted-foreground hover:text-pink-500 transition-colors"
+                      disabled={category._count.tickets > 0}
+                      title="حذف الفئة"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                </div>
+
+                {category.description && (
+                  <p className="text-muted-foreground text-sm mb-3">
+                    {category.description}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">
+                    {category._count.tickets} {t('ticket.tickets').toLowerCase()}
+                  </span>
+                  <span className={`px-2 py-1 rounded-full text-xs font-medium ${category.isActive
+                      ? 'bg-brand-500/20 text-brand-500 border border-brand-500/30'
+                      : 'bg-gray-500/20 text-gray-400 border border-gray-500/30'
+                    }`}>
+                    {category.isActive ? t('ticket.active') : t('ticket.inactive')}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Stats Footer */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6">
+          <div className="bg-card backdrop-blur-sm border border-border dark:border-border rounded-lg p-2.5 sm:p-4 hover:border-primary/30 dark:hover:border-brand-500/50 transition">
+            <p className="text-xs text-muted-foreground mb-1">{t('ticket.categoriesPage.totalCategories')}</p>
+            <p className="text-lg sm:text-2xl font-bold text-foreground">{stats.total}</p>
+          </div>
+          <div className="bg-card backdrop-blur-sm border border-border dark:border-border rounded-lg p-2.5 sm:p-4 hover:border-red-400/50 transition">
+            <p className="text-xs text-muted-foreground mb-1">{t('ticket.categoriesPage.networkConnection')}</p>
+            <p className="text-lg sm:text-2xl font-bold text-red-500 dark:text-red-400 dark:drop-shadow-md ">{stats.network}</p>
+          </div>
+          <div className="bg-card backdrop-blur-sm border border-border dark:border-border rounded-lg p-2.5 sm:p-4 hover:border-green-500/50 transition">
+            <p className="text-xs text-muted-foreground mb-1">{t('ticket.categoriesPage.installationTechnical')}</p>
+            <p className="text-lg sm:text-2xl font-bold text-green-600 dark:text-green-400 dark:drop-">{stats.technical}</p>
+          </div>
+          <div className="bg-card backdrop-blur-sm border border-border dark:border-border rounded-lg p-2.5 sm:p-4 hover:border-cyan-500/50 transition">
+            <p className="text-xs text-muted-foreground mb-1">{t('ticket.categoriesPage.billingSupport')}</p>
+            <p className="text-lg sm:text-2xl font-bold text-brand-500 dark:text-cyan-400 dark:drop-">{stats.billing}</p>
+          </div>
+        </div>
+
+        {/* Modal */}
+        <SimpleModal isOpen={showModal} onClose={handleCloseModal} size="md">
+          <ModalHeader>
+            <ModalTitle>{editingCategory ? t('ticket.editCategory') : t('ticket.addCategory')}</ModalTitle>
+          </ModalHeader>
+          <form onSubmit={handleSubmit}>
+            <ModalBody className="space-y-4">
+              <div>
+                <ModalLabel required>{t('ticket.categoryName')}</ModalLabel>
+                <ModalInput type="text" value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} required />
+              </div>
+              <div>
+                <ModalLabel>{t('ticket.description')}</ModalLabel>
+                <ModalTextarea value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} rows={3} />
+              </div>
+              <div>
+                <ModalLabel>{t('ticket.color')}</ModalLabel>
+                <div className="grid grid-cols-4 gap-2 mt-2">
+                  {colorOptions.map((color) => (
+                    <button key={color.value} type="button" onClick={() => setFormData({ ...formData, color: color.value })} className={`w-full h-10 rounded-lg border-2 transition ${formData.color === color.value ? 'border-white  scale-110' : 'border-border hover:border-brand-500/50'}`} style={{ backgroundColor: color.value }}>
+                      {formData.color === color.value && <Check className="mx-auto text-white " size={20} />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer">
+                  <input type="checkbox" checked={formData.isActive} onChange={(e) => setFormData({ ...formData, isActive: e.target.checked })} className="rounded border-border bg-background dark:bg-card accent-brand-500 dark:accent-brand-500 w-4 h-4" />
+                  <span>{t('ticket.active')}</span>
+                </label>
+              </div>
+            </ModalBody>
+            <ModalFooter>
+              <ModalButton type="button" variant="secondary" onClick={handleCloseModal}>{t('ticket.cancel')}</ModalButton>
+              <ModalButton type="submit" variant="primary">{t('ticket.save')}</ModalButton>
+            </ModalFooter>
+          </form>
+        </SimpleModal>
+      </div>
+    </div>
+  );
+}

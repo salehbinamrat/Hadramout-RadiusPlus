@@ -1,0 +1,258 @@
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
+import { resolveSubscriptionMonthlyPrice } from '@/server/finance/historical-pricing';
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/server/db/client';
+import { randomBytes, randomUUID } from 'crypto';
+import { requirePermission } from '@/server/middleware/api-auth';
+import { toUTC, nowWIB, getCurrentTimezone } from '@/lib/timezone';
+import { generateInvoiceNumber } from '@/server/services/billing/invoice.service';
+import { pushInvoiceCreated } from '@/server/services/notifications/push-templates.service';
+
+function generatePaymentToken(): string {
+  return randomBytes(32).toString('hex');
+}
+
+function formatBankAccountsForWA(bankAccounts: any): string {
+  if (!bankAccounts) return '';
+  let accounts: Array<{ bankName?: string; bank?: string; accountNumber?: string; accountName?: string }> = [];
+  try {
+    accounts = Array.isArray(bankAccounts) ? bankAccounts : JSON.parse(String(bankAccounts));
+  } catch { return ''; }
+  if (!accounts.length) return '';
+  const lines = accounts.map((a) =>
+    `🏦 ${a.bankName || a.bank || '-'}\n   📋 رقم الحساب ${a.accountNumber || '-'}\n   👤 الاسم ${a.accountName || '-'}`
+  );
+  return `━━━━━━━━━━━━━━━━━━━━━━\n🏦 *التحويل اليدوي إلى الحساب*\n${lines.join('\n\n')}`;
+}
+
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const auth = await requirePermission('customers.edit');
+    if (!auth.authorized) return auth.response;
+    const { id: userId } = await params;
+
+    const customerScope = buildPppoeScopeWhere(await resolveSessionOperatorScope(auth.session));
+    if (!customerScope.allowed) return NextResponse.json({ error: 'ليس لديك صلاحية التجديد' }, { status: 403 });
+    const user = await prisma.pppoeUser.findFirst({
+      where: { ...customerScope.where, id: userId },
+      include: { profile: true, area: { select: { name: true } } },
+    });
+
+    if (!user) {
+      return NextResponse.json(
+        { success: false, error: 'User not found' },
+        { status: 404 }
+      );
+    }
+
+    // Admin can force renewal even with unpaid invoice
+    // No validation needed - admin decision
+
+    if (!user.profile) {
+      return NextResponse.json(
+        { success: false, error: 'Profile not found' },
+        { status: 400 }
+      );
+    }
+
+    const monthly = resolveSubscriptionMonthlyPrice(user);
+    if (monthly === null) return NextResponse.json({ error: 'سعر الاشتراك غير مثبت. راجع العقد قبل التجديد.' }, { status: 409 });
+    const basePrice = Math.max(0, monthly - (user.discount || 0));
+
+    let amount = basePrice;
+    let renewalTaxRate: number | null = null;
+    if (user.profile.ppnActive && user.profile.ppnRate > 0) {
+      renewalTaxRate = user.profile.ppnRate;
+      amount = Math.round(basePrice + (basePrice * renewalTaxRate / 100));
+    }
+
+    const now = nowWIB();
+    const expiredAt = user.expiredAt ? new Date(user.expiredAt) : null;
+
+    // Calculate new expired date (30 days from now or from current expiredAt if not yet expired)
+    let newExpiredDate: Date;
+    if (expiredAt && expiredAt > now) {
+      // Not yet expired, add 30 days to current expiredAt
+      newExpiredDate = new Date(expiredAt);
+      newExpiredDate.setDate(newExpiredDate.getDate() + 30);
+    } else {
+      // Already expired, add 30 days from now
+      newExpiredDate = new Date(now);
+      newExpiredDate.setDate(newExpiredDate.getDate() + 30);
+    }
+
+    const company = await prisma.company.findFirst();
+    const baseUrl = company?.baseUrl || 'http://localhost:3000';
+
+    let invoiceNumber = generateInvoiceNumber();
+
+    // Generate payment token and link
+    const paymentToken = generatePaymentToken();
+    const paymentLink = `${baseUrl}/pay/${paymentToken}`;
+
+    let invoice;
+    let retries = 0;
+    const maxRetries = 5;
+    
+    while (retries < maxRetries) {
+      try {
+        invoice = await prisma.invoice.create({
+          data: {
+            id: randomUUID(),
+            invoiceNumber,
+            userId: user.id,
+            customerName: user.name,
+            customerPhone: user.phone,
+            customerUsername: user.username,
+            customerEmail: user.email,
+            amount,
+            baseAmount: basePrice,
+            ...(renewalTaxRate !== null && { taxRate: renewalTaxRate }),
+            dueDate: toUTC(newExpiredDate),
+            status: 'PENDING',
+            paymentToken,
+            paymentLink,
+          },
+        });
+        break; // Success, exit loop
+      } catch (createError: any) {
+        if (createError.code === 'P2002' && retries < maxRetries - 1) {
+          // Duplicate key, generate a fresh number and retry
+          retries++;
+          invoiceNumber = generateInvoiceNumber();
+          console.log(`⚠️ Invoice number collision, retrying with: ${invoiceNumber}`);
+          continue;
+        }
+        throw createError; // Other error or max retries reached
+      }
+    }
+    
+    if (!invoice) {
+      throw new Error('Failed to create invoice after retries');
+    }
+
+    pushInvoiceCreated(user.id, { invoiceNumber, amount, dueDate: invoice.dueDate });
+
+    console.log(`✅ Admin created renewal invoice ${invoiceNumber} for ${user.username} - ${amount}`);
+
+    try {
+      const whatsappTemplate = await prisma.whatsapp_templates.findFirst({
+        where: { type: 'invoice-created' },
+      });
+
+      if (whatsappTemplate && whatsappTemplate.isActive) {
+        let message = whatsappTemplate.message
+          .replace(/{{customerName}}/g, user.name)
+          .replace(/{{customerId}}/g, user.customerId || '-')
+          .replace(/{{username}}/g, user.username)
+          .replace(/{{profileName}}/g, user.profile?.name || '-')
+          .replace(/{{area}}/g, (user as any).area?.name || '-')
+          .replace(/{{address}}/g, user.address || '-')
+          .replace(/{{invoiceNumber}}/g, invoiceNumber)
+          .replace(/{{amount}}/g, amount.toLocaleString('en-US'))
+          .replace(/{{dueDate}}/g, newExpiredDate.toLocaleDateString('ar-u-nu-latn', { timeZone: getCurrentTimezone() }))
+          .replace(/{{paymentLink}}/g, paymentLink)
+          .replace(/{{bankAccounts}}/g, formatBankAccountsForWA(company?.bankAccounts))
+          .replace(/{{companyName}}/g, company?.name || 'Billing System')
+          .replace(/{{companyPhone}}/g, company?.phone || '');
+
+        // Straight to the WhatsApp service: the old internal POST to
+        // /api/whatsapp/send carried no session and sent `to` instead of
+        // `phone`, so it never delivered.
+        if (user.phone) {
+          const { WhatsAppService } = await import('@/server/services/notifications/whatsapp.service');
+          await WhatsAppService.sendMessage({ phone: user.phone, message });
+        }
+
+        console.log(`✅ WhatsApp notification sent to ${user.phone}`);
+      }
+    } catch (notifError) {
+      console.error('Failed to send WhatsApp notification:', notifError);
+      // Don't fail the request if notification fails
+    }
+
+    if (user.email) {
+      try {
+        const { EmailService } = await import('@/server/services/notifications/email.service');
+        const emailSettings = await EmailService.getSettings();
+
+        if (emailSettings?.enabled && emailSettings.notifyInvoice) {
+          const emailTemplate = await prisma.emailTemplate.findFirst({
+            where: { type: 'invoice-created', isActive: true },
+          });
+
+          if (emailTemplate) {
+            const variables = {
+              customerName: user.name,
+              customerId: user.customerId || user.username,
+              username: user.username,
+              profileName: user.profile?.name || '-',
+              area: (user as any).area?.name || '-',
+              address: user.address || '-',
+              invoiceNumber: invoiceNumber,
+              amount: `${amount.toLocaleString('en-US')}`,
+              dueDate: newExpiredDate.toLocaleDateString('ar-u-nu-latn', { day: 'numeric', month: 'long', year: 'numeric', timeZone: getCurrentTimezone() }),
+              paymentLink: paymentLink,
+              paymentToken: paymentToken,
+              baseUrl: baseUrl,
+              companyName: company?.name || 'Billing System',
+              companyPhone: company?.phone || '',
+              companyEmail: company?.email || '',
+              companyAddress: company?.address || '',
+            };
+
+            let subject = emailTemplate.subject;
+            let htmlBody = emailTemplate.htmlBody;
+
+            Object.entries(variables).forEach(([key, value]) => {
+              const placeholder = `{{${key}}}`;
+              subject = subject.replace(new RegExp(placeholder.replace(/[{}]/g, '\\$&'), 'g'), String(value));
+              htmlBody = htmlBody.replace(new RegExp(placeholder.replace(/[{}]/g, '\\$&'), 'g'), String(value));
+            });
+
+            await EmailService.send({
+              to: user.email,
+              toName: user.name,
+              subject,
+              html: htmlBody,
+            });
+
+            console.log(`✅ Email notification sent to ${user.email}`);
+          }
+        }
+      } catch (emailError) {
+        console.error('Failed to send email notification:', emailError);
+        // Don't fail the request if notification fails
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: 'تم إنشاء فاتورة التجديد بنجاح',
+      invoice: {
+        id: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        amount: invoice.amount,
+        dueDate: invoice.dueDate,
+        paymentLink: invoice.paymentLink,
+        newExpiredDate: newExpiredDate,
+      },
+    });
+  } catch (error) {
+    console.error('❌ Admin renewal error:', error);
+    console.error('❌ Error stack:', (error as Error).stack);
+    return NextResponse.json(
+      { 
+        success: false, 
+        error: 'Failed to create renewal invoice', 
+        details: (error as Error).message,
+        stack: process.env.NODE_ENV === 'development' ? (error as Error).stack : undefined
+      },
+      { status: 500 }
+    );
+  }
+}

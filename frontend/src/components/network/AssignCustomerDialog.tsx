@@ -1,0 +1,425 @@
+'use client';
+
+import { useState, useEffect } from 'react';
+import { X, Search, Wifi, MapPin, Users } from 'lucide-react';
+import { apiAdmin, ApiError } from '@/lib/api';
+
+interface Customer {
+  id: string;
+  name: string;
+  username: string;
+  customerId?: string;
+  phone: string;
+  address?: string;
+  latitude?: number;
+  longitude?: number;
+  status: string;
+  profile?: {
+    name: string;
+  };
+}
+
+interface ODP {
+  id: string;
+  name: string;
+  distance: number;
+  availablePorts: number[];
+  assignedCount: number;
+  portCount: number;
+  ponPort: number;
+  latitude: number;
+  longitude: number;
+  odc?: {
+    name: string;
+  };
+  olt: {
+    name: string;
+  };
+}
+
+interface AssignCustomerDialogProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onSuccess: () => void;
+}
+
+export default function AssignCustomerDialog({
+  isOpen,
+  onClose,
+  onSuccess,
+}: AssignCustomerDialogProps) {
+  const [step, setStep] = useState<'customer' | 'odp'>('customer');
+  const [searchCustomer, setSearchCustomer] = useState('');
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [nearestODPs, setNearestODPs] = useState<ODP[]>([]);
+  const [selectedODP, setSelectedODP] = useState<ODP | null>(null);
+  const [selectedPort, setSelectedPort] = useState<number | null>(null);
+  const [notes, setNotes] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [loadingODPs, setLoadingODPs] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (isOpen && step === 'customer') {
+      fetchUnassignedCustomers();
+    }
+  }, [isOpen, step]);
+
+  const fetchUnassignedCustomers = async () => {
+    try {
+      setLoading(true);
+      const customersData = await apiAdmin<{ users?: Customer[] }>('/api/pppoe/users');
+      const allCustomers = customersData.users || [];
+
+      const assignments = await apiAdmin<{ customerId: string }[]>('/api/network/customers/assign');
+
+      // Filter out assigned customers and those without GPS
+      const assignedCustomerIds = assignments.map((a: { customerId: string }) => a.customerId);
+      const unassigned = allCustomers.filter(
+        (c: Customer) =>
+          !assignedCustomerIds.includes(c.id) &&
+          c.latitude != null &&
+          c.longitude != null
+      );
+
+      setCustomers(unassigned);
+    } catch (err) {
+      console.error('Error fetching customers:', err);
+      setError('Failed to load customers');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchNearestODPs = async (customerId: string) => {
+    try {
+      setLoadingODPs(true);
+      const odps = await apiAdmin<ODP[]>(
+        `/api/network/customers/assign?customerId=${customerId}`
+      );
+      setNearestODPs(odps);
+    } catch (err) {
+      console.error('Error fetching ODPs:', err);
+      setError('Failed to load ODPs');
+    } finally {
+      setLoadingODPs(false);
+    }
+  };
+
+  const handleCustomerSelect = async (customer: Customer) => {
+    setSelectedCustomer(customer);
+    setSelectedODP(null);
+    setSelectedPort(null);
+    setStep('odp');
+    await fetchNearestODPs(customer.id);
+  };
+
+  const handleAssign = async () => {
+    if (!selectedCustomer || !selectedODP || !selectedPort) {
+      setError('Please select customer, ODP, and port');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      await apiAdmin('/api/network/customers/assign', {
+        method: 'POST',
+        body: JSON.stringify({
+          customerId: selectedCustomer.id,
+          odpId: selectedODP.id,
+          portNumber: selectedPort,
+          notes,
+        }),
+      });
+
+      onSuccess();
+      handleClose();
+    } catch (err: unknown) {
+      const msg = err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err);
+      setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClose = () => {
+    setStep('customer');
+    setSearchCustomer('');
+    setSelectedCustomer(null);
+    setNearestODPs([]);
+    setSelectedODP(null);
+    setSelectedPort(null);
+    setNotes('');
+    setError('');
+    onClose();
+  };
+
+  const filteredCustomers = customers.filter(
+    (c) =>
+      c.name.toLowerCase().includes(searchCustomer.toLowerCase()) ||
+      c.username.toLowerCase().includes(searchCustomer.toLowerCase()) ||
+      c.address?.toLowerCase().includes(searchCustomer.toLowerCase())
+  );
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div className="bg-card rounded-[20px] shadow-lg w-full max-w-4xl max-h-[90vh] flex flex-col border border-border">
+        {/* Header */}
+        <div className="flex items-center justify-between p-6 border-b border-border">
+          <div className="flex items-center gap-3">
+            <Users className="w-6 h-6 text-blue-600" />
+            <div>
+              <h2 className="text-xl font-bold text-foreground">
+                Assign Customer to ODP
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Connect customer to available ODP port
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={handleClose}
+            className="p-2 hover:bg-muted rounded-lg transition-colors"
+           aria-label="إغلاق">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Content */}
+        <div className="flex-1 overflow-y-auto p-6">
+          {error && (
+            <div className="mb-4 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-600 dark:text-red-400">
+              {error}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-6">
+            {/* Left: Customer Selection */}
+            <div className="transition-opacity">
+              <div className="flex items-center gap-2 mb-4">
+                <Users className="w-5 h-5 text-muted-foreground" />
+                <h3 className="font-semibold text-foreground">
+                  Select Customer ({filteredCustomers.length})
+                </h3>
+              </div>
+
+              {/* Search */}
+              <div className="relative mb-4">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                <input
+                  type="text"
+                  placeholder="Search by name, username, or address..."
+                  value={searchCustomer}
+                  onChange={(e) => setSearchCustomer(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2 bg-gray-50 dark:bg-gray-700 border border-border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                />
+              </div>
+
+              {/* Customer List */}
+              <div className="space-y-2 max-h-96 overflow-y-auto">
+                {loading ? (
+                  <div className="text-center py-8 text-gray-500">
+                    Loading customers...
+                  </div>
+                ) : filteredCustomers.length === 0 ? (
+                  <div className="text-center py-8">
+                    <Users className="w-12 h-12 mx-auto text-gray-400 mb-2" />
+                    <p className="text-muted-foreground">
+                      No unassigned customers found
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      All customers with GPS are already assigned to ODPs
+                    </p>
+                  </div>
+                ) : (
+                  filteredCustomers.map((customer) => (
+                    <button
+                      key={customer.id}
+                      onClick={() => handleCustomerSelect(customer)}
+                      className={`w-full text-left p-4 rounded-lg border-2 transition ${
+                        selectedCustomer?.id === customer.id
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
+                          : 'border-border hover:border-blue-300 hover:bg-muted'
+                      }`}
+                    >
+                      <div className="font-medium text-foreground">
+                        {customer.name}
+                      </div>
+                      <div className="text-sm text-muted-foreground">
+                        {customer.username} {customer.customerId && (
+                          <span className="ml-2 text-xs text-gray-400">ID: {customer.customerId}</span>
+                        )}
+                      </div>
+                      {customer.address && (
+                        <div className="text-xs text-gray-500 mt-1 flex items-start gap-1">
+                          <MapPin className="w-3 h-3 mt-0.5 flex-shrink-0" />
+                          <span className="line-clamp-2">{customer.address}</span>
+                        </div>
+                      )}
+                      <div className="flex gap-2 mt-2">
+                        <span className="text-xs px-2 py-1 bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300 rounded">
+                          {customer.profile?.name}
+                        </span>
+                        <span
+                          className={`text-xs px-2 py-1 rounded ${
+                            customer.status === 'active'
+                              ? 'bg-green-100 dark:bg-green-900 text-green-700 dark:text-green-300'
+                              : 'bg-gray-100 dark:bg-gray-700 text-muted-foreground'
+                          }`}
+                        >
+                          {customer.status}
+                        </span>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Right: ODP Selection */}
+            <div
+              className={`${
+                step === 'odp' ? 'opacity-100' : 'opacity-50'
+              } transition-opacity`}
+            >
+              <div className="flex items-center gap-2 mb-4">
+                <Wifi className="w-5 h-5 text-muted-foreground" />
+                <h3 className="font-semibold text-foreground">
+                  Select ODP ({nearestODPs.length > 0 ? nearestODPs.length : 0})
+                </h3>
+              </div>
+
+              {step === 'customer' ? (
+                <div className="text-center py-12 text-gray-500">
+                  Select a customer first
+                </div>
+              ) : loadingODPs ? (
+                <div className="text-center py-12 text-gray-500">
+                  Loading nearest ODPs...
+                </div>
+              ) : nearestODPs.length === 0 ? (
+                <div className="text-center py-12">
+                  <Wifi className="w-12 h-12 mx-auto text-gray-400 mb-2" />
+                  <p className="text-muted-foreground">
+                    No ODPs available
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-96 overflow-y-auto">
+                  {nearestODPs.map((odp) => (
+                    <button
+                      key={odp.id}
+                      onClick={() => {
+                        setSelectedODP(odp);
+                        setSelectedPort(null);
+                      }}
+                      disabled={odp.availablePorts.length === 0}
+                      className={`w-full text-left p-4 rounded-lg border-2 transition ${
+                        selectedODP?.id === odp.id
+                          ? 'border-green-500 bg-green-50 dark:bg-green-900/20'
+                          : odp.availablePorts.length === 0
+                          ? 'border-border opacity-50 cursor-not-allowed'
+                          : 'border-border hover:border-green-300 hover:bg-muted'
+                      }`}
+                    >
+                      <div className="flex justify-between items-start mb-2">
+                        <div className="font-medium text-foreground">
+                          {odp.name}
+                        </div>
+                        <div className="text-sm font-semibold text-blue-600 dark:text-blue-400">
+                          {odp.distance} km
+                        </div>
+                      </div>
+                      <div className="text-xs text-muted-foreground space-y-1">
+                        <div>OLT: {odp.olt.name} - PON {odp.ponPort}</div>
+                        {odp.odc && <div>ODC: {odp.odc.name}</div>}
+                        <div className="flex items-center gap-2 mt-2">
+                          <span
+                            className={`px-2 py-1 rounded ${
+                              odp.availablePorts.length > 0
+                                ? 'bg-green-100 dark:bg-green-900 text-green-700 dark:text-green-300'
+                                : 'bg-red-100 dark:bg-red-900 text-red-700 dark:text-red-300'
+                            }`}
+                          >
+                            {odp.availablePorts.length}/{odp.portCount} ports available
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Port Selection */}
+              {selectedODP && selectedODP.availablePorts.length > 0 && (
+                <div className="mt-4 p-4 bg-gray-50 dark:bg-gray-700/50 rounded-lg">
+                  <label className="block text-sm font-medium text-muted-foreground mb-2">
+                    Select Port
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {selectedODP.availablePorts.map((port) => (
+                      <button
+                        key={port}
+                        onClick={() => setSelectedPort(port)}
+                        className={`p-2 rounded-lg border-2 font-medium transition ${
+                          selectedPort === port
+                            ? 'border-green-500 bg-green-100 dark:bg-green-900 text-green-700 dark:text-green-300'
+                            : 'border-border hover:border-green-300'
+                        }`}
+                      >
+                        Port {port}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Notes */}
+              {selectedODP && selectedPort && (
+                <div className="mt-4">
+                  <label className="block text-sm font-medium text-muted-foreground mb-2">
+                    Notes (Optional)
+                  </label>
+                  <textarea
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Add any notes about this assignment..."
+                    rows={3}
+                    className="w-full px-4 py-2 bg-card border border-border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between p-6 border-t border-border bg-muted">
+          <button
+            onClick={handleClose}
+            className="px-6 py-2 text-muted-foreground hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={handleAssign}
+            disabled={!selectedCustomer || !selectedODP || !selectedPort || loading}
+            className="px-6 py-2 ao-gradient-primary text-white hover:brightness-110 disabled:bg-muted disabled:text-muted-foreground rounded-xl transition-colors disabled:cursor-not-allowed flex items-center gap-2"
+          >
+            {loading ? (
+              <>
+                <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                Assigning...
+              </>
+            ) : (
+              'Assign Customer'
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

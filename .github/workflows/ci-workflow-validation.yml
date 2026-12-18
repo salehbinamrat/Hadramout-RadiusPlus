@@ -1,0 +1,63 @@
+name: CI workflow validation
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Reject invalid independent VM acceptance evidence
+        run: node --test frontend/scripts/verify-independent-upgrade-evidence.test.mjs
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Install pinned workflow validator
+        env:
+          GOBIN: ${{ runner.temp }}/radius2-ci-bin
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+      - name: Validate workflow syntax, expressions and contexts
+        run: |
+          "$RUNNER_TEMP/radius2-ci-bin/actionlint" -color -shellcheck="" -pyflakes="" .github/workflows/check-web.yml .github/workflows/ci-workflow-validation.yml .github/workflows/canonical-main-qualification.yml
+      - name: Check Debian fixture shell syntax
+        run: |
+          bash -n frontend/vps-install/safe-update/independent-schema-lab.sh
+          bash -n frontend/vps-install/safe-update/debian-runtime-test.sh
+          bash -n frontend/vps-install/safe-update/check-independent-lab-history.sh
+          bash -n frontend/vps-install/safe-update/schema-compat-fixture.sh
+          bash -n frontend/vps-install/safe-update/legacy-switch-test.sh
+          bash -n frontend/vps-install/safe-update/debian-vm-reboot-test.sh
+          bash -n frontend/vps-install/safe-update/lab-canonical-main.sh
+          bash frontend/vps-install/safe-update/lab-canonical-main-test.sh
+          bash -n frontend/vps-install/safe-update/debian-vm-service-guest.sh
+          bash frontend/vps-install/safe-update/lab-guest-readiness-test.sh
+          bash -n frontend/vps-install/safe-update/lab-install-git-transport.sh
+          bash -n frontend/vps-install/safe-update/lab-import-historical-reference.sh
+          bash frontend/vps-install/safe-update/lab-git-transport-test.sh
+          sudo -n bash frontend/vps-install/safe-update/lab-git-transport-test.sh --root-owned
+          node --check frontend/vps-install/safe-update/lab-panel-client.mjs
+
+      - name: Test independent upgrade-chain refusal and bundle identity
+        run: |
+          bash frontend/vps-install/safe-update/lab-independent-upgrade-chain-test.sh
+          bash frontend/vps-install/safe-update/lab-independent-upgrade-chain.sh "$GITHUB_WORKSPACE" 3cb06bde855b81ae76a30c7da3f6f982a05fa25f 5c3ef5eb105c42550c0ebe1ade0d699f3c8413bc "$GITHUB_SHA" "$RUNNER_TEMP/radius2-upgrade-chain"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radius2-upgrade-chain-preflight
+          path: ${{ runner.temp }}/radius2-upgrade-chain/chain.json
+          if-no-files-found: error
+          retention-days: 14

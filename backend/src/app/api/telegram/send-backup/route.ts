@@ -1,0 +1,85 @@
+﻿import { NextRequest, NextResponse } from 'next/server';
+import { requirePermission } from '@/server/middleware/api-auth';
+import { prisma } from '@/server/db/client';
+import { sendBackupToTelegram } from '@/server/services/notifications/telegram.service';
+import * as fs from 'fs/promises';
+
+// POST - Send backup to Telegram manually
+export async function POST(request: NextRequest) {
+  try {
+    const authCheck = await requirePermission('settings.edit');
+    if (!authCheck.authorized) return authCheck.response;
+
+    const { backupId } = await request.json();
+
+    if (!backupId) {
+      return NextResponse.json(
+        { error: 'Backup ID is required' },
+        { status: 400 }
+      );
+    }
+
+    const settings = await prisma.telegramBackupSettings.findFirst({
+      where: { enabled: true },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!settings) {
+      return NextResponse.json(
+        { error: 'Telegram backup is not enabled or configured' },
+        { status: 400 }
+      );
+    }
+
+    const backup = await prisma.backupHistory.findUnique({
+      where: { id: backupId },
+    });
+
+    if (!backup) {
+      return NextResponse.json(
+        { error: 'Backup not found' },
+        { status: 404 }
+      );
+    }
+
+    try {
+      if (!backup.filepath) {
+        throw new Error('No filepath');
+      }
+      await fs.access(backup.filepath);
+    } catch {
+      return NextResponse.json(
+        { error: 'Backup file not found on disk' },
+        { status: 404 }
+      );
+    }
+
+    const result = await sendBackupToTelegram(
+      {
+        botToken: settings.botToken,
+        chatId: settings.chatId,
+        topicId: settings.backupTopicId || undefined,
+      },
+      backup.filepath!,
+      Number(backup.filesize)
+    );
+
+    if (!result.success) {
+      return NextResponse.json(
+        { error: result.error || 'Failed to send backup to Telegram' },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: 'Backup sent to Telegram successfully!',
+    });
+  } catch (error: any) {
+    console.error('[Telegram Send Backup] Error:', error);
+    return NextResponse.json(
+      { error: error.message || 'Failed to send backup' },
+      { status: 500 }
+    );
+  }
+}

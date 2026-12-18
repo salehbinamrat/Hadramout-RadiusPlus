@@ -1,0 +1,409 @@
+name: Check Web Frontend
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - 'package.json'
+      - 'scripts/test-local.mjs'
+      - 'deploy/**'
+      - 'mobile/scripts/**'
+      - 'VERSION'
+      - 'LICENSE'
+      - 'docs/HADRAMOUT-DEVELOPMENT.md'
+      - 'packages/shared-types/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/workflows/check-web.yml'
+
+concurrency:
+  group: check-web-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  historical-reference-import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fetch and verify five exact historical reference commits
+        run: bash frontend/vps-install/safe-update/lab-import-historical-reference.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/radius2-historical-reference"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radius2-historical-reference-evidence
+          path: ${{ runner.temp }}/radius2-historical-reference/reference-evidence.json
+          if-no-files-found: error
+          retention-days: 14
+  update-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test independent update policies
+        run: node --test backend/tests/hadramout-update-source.test.mjs backend/tests/radius2-independence.test.mjs backend/tests/radius2-isolation-privacy.test.mjs
+      - name: Test settlement date and response integrity before build
+        run: node --test frontend/scripts/collector-settlements.test.mjs
+      - name: Test isolated VM SSH readiness before starting the VM
+        run: bash frontend/vps-install/safe-update/lab-guest-readiness-test.sh
+      - name: Validate read-only host readiness checks
+        run: bash frontend/vps-install/safe-update/host-readiness-test.sh
+  debian-update-lab:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 15
+    steps:
+      - name: Install isolated fixture dependencies
+        run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates mariadb-server mariadb-client util-linux nginx curl nodejs
+      - uses: actions/checkout@v4
+      - name: Verify backup restore and rollback on synthetic Debian fixture
+        run: bash frontend/vps-install/safe-update/debian-fixture-test.sh
+      - name: Verify actual Nginx proxy and fail-closed health checks
+        run: bash frontend/vps-install/safe-update/nginx-fixture-test.sh
+  debian-runtime-lab:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 55
+    steps:
+      - name: Install disposable Debian service dependencies
+        run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates mariadb-server mariadb-client nginx curl openssl freeradius freeradius-utils
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - name: Verify qualified independent baseline before build
+        run: bash frontend/vps-install/safe-update/check-independent-lab-history.sh independent-runtime
+      - name: Install pinned PM2 for isolated runtime
+        run: npm install --global pm2@6.0.8 --no-audit --no-fund
+      - name: Build exact independent releases and prove switch, rollback and reapply
+        run: bash frontend/vps-install/safe-update/debian-runtime-test.sh independent-switch
+
+  debian-independent-runtime-lab:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 55
+    steps:
+      - name: Install disposable Debian service dependencies
+        run: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git ca-certificates mariadb-server mariadb-client nginx curl openssl freeradius freeradius-utils
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - name: Install pinned PM2 for isolated runtime
+        run: npm install --global pm2@6.0.8 --no-audit --no-fund
+      - name: Build and exercise exact independent candidate (fresh install; no upgrade claim)
+        run: bash frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
+  systemd-request-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise real systemd request and pre-switch interruption
+        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" bash frontend/vps-install/safe-update/systemd-request-test.sh
+  # Preserve the required reboot/full-worker gate; verify the actual independent
+  # VM result rather than allocating a duplicate VM using foreign history.
+  debian-vm-reboot-lab:
+    needs: [debian-independent-full-upgrade-lab]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: radius2-independent-full-upgrade-evidence
+          path: evidence
+      - name: Reverify complete independent reboot, worker and panel evidence
+        run: node frontend/scripts/verify-independent-upgrade-evidence.mjs evidence/hadramout-vm-evidence.json evidence/release-candidate-report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hadramout-vm-evidence
+          path: evidence/hadramout-vm-evidence.json
+          if-no-files-found: error
+          retention-days: 14
+  debian-independent-reboot-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify independently qualified baseline
+        run: bash frontend/vps-install/safe-update/check-independent-lab-history.sh independent-reboot
+      - name: Install isolated virtual machine tools
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils acl
+      - name: Prove real runtime and business-data recovery after three VM reboots
+        run: bash frontend/vps-install/safe-update/debian-vm-reboot-test.sh independent-reboot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radius2-independent-reboot-evidence
+          path: ${{ runner.temp }}/radius2-independent-reboot.json
+          if-no-files-found: error
+          retention-days: 14
+  debian-independent-full-upgrade-lab:
+    needs: [historical-reference-import]
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify independent chain and fast regressions before allocating VM
+        run: |
+          bash frontend/vps-install/safe-update/lab-independent-upgrade-chain.sh "$GITHUB_WORKSPACE" 3cb06bde855b81ae76a30c7da3f6f982a05fa25f 5c3ef5eb105c42550c0ebe1ade0d699f3c8413bc "$GITHUB_SHA" "$RUNNER_TEMP/independent-full-preflight"
+          bash frontend/vps-install/safe-update/lab-guest-readiness-test.sh
+          sudo -n bash frontend/vps-install/safe-update/lab-git-transport-test.sh --root-owned
+          node --test frontend/scripts/verify-independent-upgrade-evidence.test.mjs
+          node --check frontend/vps-install/safe-update/lab-panel-client.mjs
+      - name: Install isolated VM tools
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils acl
+      - name: Exercise actual worker and authenticated admin API with independent releases
+        run: bash frontend/vps-install/safe-update/debian-vm-reboot-test.sh independent-full
+      - name: Independently verify VM evidence against exact CI archive (not production approval)
+        run: node frontend/scripts/verify-independent-upgrade-evidence.mjs "$RUNNER_TEMP/hadramout-vm-evidence.json" "$RUNNER_TEMP/radius2-isolated-vm-acceptance.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radius2-independent-full-upgrade-evidence
+          path: |
+            ${{ runner.temp }}/hadramout-vm-evidence.json
+            ${{ runner.temp }}/radius2-isolated-vm-acceptance.json
+          if-no-files-found: error
+          retention-days: 14
+
+  debian-current-host-panel-lab:
+    needs: [historical-reference-import]
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify independent release chain and transport before allocating VM
+        run: |
+          bash frontend/vps-install/safe-update/lab-independent-upgrade-chain.sh "$GITHUB_WORKSPACE" 3cb06bde855b81ae76a30c7da3f6f982a05fa25f 5c3ef5eb105c42550c0ebe1ade0d699f3c8413bc "$GITHUB_SHA" "$RUNNER_TEMP/independent-current-preflight"
+          bash frontend/vps-install/safe-update/lab-guest-readiness-test.sh
+          sudo -n bash frontend/vps-install/safe-update/lab-git-transport-test.sh --root-owned
+          node --test frontend/scripts/verify-independent-upgrade-evidence.test.mjs
+      - name: Install isolated virtual machine tools
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils acl
+      - name: Qualify independent Node22 host via real authenticated panel without valid terminal update
+        run: bash frontend/vps-install/safe-update/debian-vm-reboot-test.sh independent-current
+      - name: Verify exact independent panel-only evidence
+        run: node frontend/scripts/verify-independent-upgrade-evidence.mjs "$RUNNER_TEMP/hadramout-vm-evidence.json" "$RUNNER_TEMP/radius2-current-host-acceptance.json" independent-current
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hadramout-current-host-vm-evidence
+          path: |
+            ${{ runner.temp }}/hadramout-vm-evidence.json
+            ${{ runner.temp }}/radius2-current-host-acceptance.json
+          if-no-files-found: error
+          retention-days: 14
+  update-panel-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test actual update panel in Chromium with isolated API responses
+        run: bash frontend/scripts/test-update-panel-browser.sh
+  local-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @salfanet/backend exec prisma generate
+      - run: node deploy/check-migration-history.mjs files
+      - run: pnpm test
+  build:
+    needs: [local-regressions, update-source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Check display branding and portable voucher design validation
+        run: node --test frontend/scripts/check-hadramout-branding.mjs frontend/scripts/voucher-design-file.test.mjs
+      - name: Install frontend and shared types dependencies
+        run: pnpm --filter @salfanet/frontend... --filter @salfanet/shared-types... install --frozen-lockfile
+      - name: Parse frontend TS and TSX before production build
+        run: node frontend/scripts/check-source-syntax.mjs
+      - run: pnpm --filter @salfanet/shared-types build
+      - name: Typecheck frontend
+        run: pnpm --filter @salfanet/frontend typecheck
+      - name: Build frontend
+        run: NEXTAUTH_SECRET="$(openssl rand -hex 32)" pnpm --filter @salfanet/frontend build
+  backend-build:
+    needs: [local-regressions, update-source, security-contracts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: mysql://ci:ci@127.0.0.1:3306/hadramout_ci
+      NEXTAUTH_SECRET: ci-only-placeholder-not-for-production
+      CRON_SECRET: ci-only-placeholder-not-for-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - name: Install backend dependencies
+        run: pnpm --filter @salfanet/backend... install --frozen-lockfile
+      - name: Generate Prisma client
+        run: pnpm --filter @salfanet/backend exec prisma generate
+      - name: Test Starlink diagnostics and voucher JSON contracts
+        run: pnpm --filter @salfanet/backend exec tsx --test tests/starlink-diagnostics.test.ts tests/voucher-list-row.test.ts tests/voucher-design-validation.test.ts tests/radtest-response.test.ts tests/session-export-policy.test.ts tests/timezone.test.ts
+      - name: Run central RADIUS security and behavioral regressions from repository root
+        run: node --test backend/tests/p0-hardening-suite.test.mjs backend/tests/p0-behavioral-radius-and-vouchers.test.mjs backend/tests/p1-hardening-suite.test.mjs backend/tests/p2-hardening-suite.test.mjs backend/tests/p3-arabic-and-latin-inputs.test.mjs backend/tests/p4-mobile-fiber-and-portal-cookies.test.mjs backend/tests/p0-stabilization.test.mjs backend/tests/mobile-connection-security.test.mjs backend/tests/coa-safety.test.mjs
+      - name: Typecheck backend
+        run: pnpm --filter @salfanet/backend typecheck
+      - name: Build backend
+        run: pnpm --filter @salfanet/backend build
+
+  security-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - name: Install reviewed test dependencies
+        run: pnpm --filter @salfanet/backend... install --frozen-lockfile
+      - name: Run existing static security contract suites
+        run: pnpm --filter @salfanet/backend exec vitest run tests/cron-timezone-hardening.test.ts tests/phase7-database-hardening.test.ts tests/phase8-production-hardening.test.ts tests/pppoe-external-integrity.test.ts tests/radius-integrity.test.ts tests/security-hardening.test.ts tests/invoice-reminder-claim.test.ts
+
+  schema-baseline-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: fixture-root
+          MARIADB_DATABASE: hadramout_schema_lab
+          MARIADB_USER: fixture
+          MARIADB_PASSWORD: fixture
+        ports:
+          - 3306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=12
+    env:
+      DATABASE_URL: mysql://fixture:fixture@127.0.0.1:3306/hadramout_schema_lab
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Install locked dependencies
+        run: pnpm --filter @salfanet/backend... install --frozen-lockfile
+      - name: Prove fresh schema and additive migration replay on disposable MariaDB
+        env:
+          SCHEMA_LAB_CONTAINER: ${{ job.services.mariadb.id }}
+        run: bash frontend/vps-install/safe-update/independent-schema-lab.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: radius2-independent-schema-evidence
+          path: ${{ runner.temp }}/radius2-schema-lab/
+          if-no-files-found: error
+          retention-days: 14
+
+  release-candidate-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [historical-reference-import, update-source, debian-update-lab, debian-runtime-lab, debian-independent-runtime-lab, schema-baseline-lab, systemd-request-lab, debian-vm-reboot-lab, debian-independent-reboot-lab, debian-independent-full-upgrade-lab, debian-current-host-panel-lab, update-panel-browser, build, backend-build, security-contracts]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: hadramout-vm-evidence
+          path: evidence
+      - name: Verify exact isolated candidate and produce non-approval report
+        run: node frontend/scripts/verify-independent-upgrade-evidence.mjs evidence/hadramout-vm-evidence.json evidence/release-candidate-report.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: hadramout-current-host-vm-evidence
+          path: current-evidence
+      - name: Verify independent Node22 baseline and exact candidate
+        run: node frontend/scripts/verify-independent-upgrade-evidence.mjs current-evidence/hadramout-vm-evidence.json evidence/current-host-report.json independent-current
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hadramout-release-candidate-report
+          path: |
+            evidence/release-candidate-report.json
+            evidence/current-host-report.json
+          if-no-files-found: error
+          retention-days: 30

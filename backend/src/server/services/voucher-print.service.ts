@@ -1,0 +1,239 @@
+import 'server-only';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { NextResponse } from 'next/server';
+import { prisma } from '@/server/db/client';
+import { renderVoucherTemplate, getPrintableHtml } from '@/lib/utils/templateRenderer';
+import QRCode from 'qrcode';
+import {
+  assertPrintHtmlBudget,
+  buildVisualA4PrintStyle,
+  chooseVoucherTemplate,
+  createVoucherBackgroundRegistry,
+  escapeHtml,
+  estimatePrintHtmlBytes,
+  fillVisualVoucher,
+  inspectRasterDataUrlDimensions,
+  resolveVoucherPrintPassword,
+  safeVoucherBackgroundDataUrl,
+} from '@/lib/voucher-print-policy';
+import { formatQuotaBytes } from '@/lib/radius-quota';
+import { intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
+
+
+// Embedded once per document. Thermal rendering and mobile PDF conversion can run offline.
+let fontCss:Promise<string>|undefined;
+async function localPrintFont() {
+  return fontCss ??= (async()=>{
+    try {
+      const font = await readFile(path.join(process.cwd(), 'public/fonts/Cairo-Regular.ttf'))
+        .catch(() => readFile(path.join(process.cwd(), 'backend/public/fonts/Cairo-Regular.ttf')));
+      return `<style>@font-face{font-family:Cairo;src:url(data:font/ttf;base64,${font.toString('base64')}) format('truetype');font-display:block}body{font-family:Cairo,Arial,sans-serif}</style>`;
+    } catch {
+      return '';
+    }
+  })();
+}
+
+/** Server-side print rendering, scoped to the caller's agent ID when present. */
+export async function printVoucherHtml(body: any, agentId?: string, operatorScope?: OperatorScope | null) {
+  try {
+    const codes: string[] = Array.isArray(body.codes)
+      ? [...new Set<string>(body.codes.filter((c: unknown): c is string => typeof c === 'string' && c.length > 0 && c.length <= 255))]
+      : [];
+    const paper: string = ['a4', '58', '80'].includes(body.paper) ? body.paper : 'a4';
+    if (!codes.length || codes.length > 500) {
+      return NextResponse.json({ error: 'اختر من 1 إلى 500 كرت للطباعة في الطلب الواحد' }, { status: 400 });
+    }
+
+    const scopeCheck = operatorScope && !operatorScope.isGlobal
+      ? intersectRouterScope(operatorScope, null, 'routerId')
+      : { allowed: true, where: {} };
+    if (operatorScope && !operatorScope.isGlobal && !scopeCheck.allowed) {
+      return NextResponse.json({ error: 'ليس لديك صلاحية طباعة هذه الكروت' }, { status: 403 });
+    }
+
+    const vouchers = await prisma.hotspotVoucher.findMany({
+      where: { code: { in: codes }, ...(agentId ? { agentId } : {}), ...(scopeCheck.where as Record<string, unknown>) },
+      include: {
+        profile: {
+          include: {
+            voucherTemplate: true,
+          },
+        },
+        router: { select: { name: true, shortname: true } },
+      },
+    });
+    if (vouchers.length !== codes.length) {
+      return NextResponse.json({ error: 'لم يتم العثور على الكروت المطلوبة' }, { status: 404 });
+    }
+
+    const order = new Map(codes.map((c, i) => [c, i]));
+    vouchers.sort((a, b) => (order.get(a.code) ?? 0) - (order.get(b.code) ?? 0));
+
+    // Resolve each card independently: explicit override > its profile > fallback.
+    const explicit = body.templateId ? await prisma.voucherTemplate.findFirst({
+      where: { id: String(body.templateId), isActive: true },
+    }) : null;
+    if (body.templateId && !explicit) {
+      return NextResponse.json({ error: 'القالب المحدد غير متاح' }, { status: 404 });
+    }
+    const fallback = explicit ? null : (await prisma.voucherTemplate.findFirst({
+      where: { isActive: true, isDefault: true }, orderBy: { id: 'asc' },
+    })) ?? (await prisma.voucherTemplate.findFirst({ where: { isActive: true }, orderBy: { createdAt: 'desc' } }));
+    const company = await prisma.company.findFirst({ select: { name: true } });
+    const unitAr: Record<string, string> = { MINUTES: 'دقيقة', HOURS: 'ساعة', DAYS: 'يوم', MONTHS: 'شهر' };
+    const usedTemplates = new Map<string, { id: string; name: string }>();
+    const resolved = vouchers.map((v, idx) => {
+      const template = chooseVoucherTemplate(explicit, v.profile.voucherTemplate, fallback);
+      const cred = resolveVoucherPrintPassword(v.voucherType, v.code, v.password);
+      return { v, idx, template, cred };
+    });
+    if (resolved.some((item) => !item.template)) {
+      return NextResponse.json({ error: 'لا يوجد قالب نشط لإحدى الباقات' }, { status: 404 });
+    }
+    const invalidCred = resolved.find((item) => !item.cred.valid);
+    if (invalidCred) {
+      return NextResponse.json(
+        { error: `الكرت ${invalidCred.v.code} بياناته لا تتطابق مع نمط الدخول — تعذرت الطباعة لمنع طباعة بيانات خاطئة.` },
+        { status: 409 },
+      );
+    }
+
+    // Validate & deduplicate unique raster backgrounds once per print document.
+    const bgRegistry = createVoucherBackgroundRegistry();
+    const templateBgClass = new Map<string, string | null>();
+    for (const item of resolved) {
+      const tpl = item.template!;
+      usedTemplates.set(tpl.id, { id: tpl.id, name: tpl.name });
+      if (!templateBgClass.has(tpl.id)) {
+        const rawBg = tpl.backgroundImage;
+        if (typeof rawBg === 'string' && rawBg.length > 0) {
+          const safeBg = safeVoucherBackgroundDataUrl(rawBg);
+          if (safeBg) {
+            const dim = inspectRasterDataUrlDimensions(safeBg);
+            if (!dim.ok) {
+              return NextResponse.json(
+                { error: `صورة خلفية القالب "${tpl.name}" غير صالحة أو تتجاوز الأبعاد المسموحة للطباعة.` },
+                { status: 400 },
+              );
+            }
+            templateBgClass.set(tpl.id, bgRegistry.register(safeBg));
+          } else {
+            templateBgClass.set(tpl.id, null);
+          }
+        } else {
+          templateBgClass.set(tpl.id, null);
+        }
+      }
+    }
+
+    // Pre-assembly memory budget check: reject oversized jobs BEFORE generating QR codes or allocating full HTML.
+    const utf8Len = (str: string) => (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(str).byteLength : str.length * 2);
+    const uniqueBackgroundBytes = utf8Len(bgRegistry.buildStyleTag());
+    const maxTemplateHtmlBytes = resolved.reduce(
+      (max, item) => Math.max(max, utf8Len(item.template!.htmlTemplate)),
+      0,
+    );
+    const includeQr = resolved.some((item) => item.template!.htmlTemplate.includes('{{qr}}'));
+    const preBudget = estimatePrintHtmlBytes({
+      voucherCount: resolved.length,
+      uniqueBackgroundBytes,
+      maxTemplateHtmlBytes,
+      includeQr,
+    });
+    if (!preBudget.ok) {
+      return NextResponse.json(
+        { error: 'حجم دفعة الطباعة التقديري يتجاوز الحد الآمن للذاكرة (24 ميجابايت). يرجى تقليل عدد الكروت في الدفعة الواحدة أو تصغير صورة الخلفية.' },
+        { status: 413 },
+      );
+    }
+
+    // Bounded parallel rendering (20 per batch) accelerates local QR generation without unbounded memory.
+    const QR_BATCH_SIZE = 20;
+    const parts: string[] = new Array(resolved.length);
+    for (let offset = 0; offset < resolved.length; offset += QR_BATCH_SIZE) {
+      const slice = resolved.slice(offset, offset + QR_BATCH_SIZE);
+      const renderedSlice = await Promise.all(slice.map(async ({ v, idx, template: tpl, cred }) => {
+        const template = tpl!;
+        const networkName = v.router?.name || company?.name || 'حضرموت راديوس';
+        const isUserOnly = cred.mode === 'username_only';
+        const passwordDisplay = cred.passwordDisplay;
+        if (template.htmlTemplate.includes('class="hr-voucher-card"')) {
+          const qrData = isUserOnly ? v.code : `${v.code}:${passwordDisplay}`;
+          // Local QR generation; credentials never leave this server.
+          const qrImage = template.htmlTemplate.includes('{{qr}}')
+            ? `<img src="${await QRCode.toDataURL(qrData, { width: 240, margin: 2, errorCorrectionLevel: 'M' })}" alt="QR" style="display:block;width:100%;height:100%;object-fit:contain;" />` : '';
+          return fillVisualVoucher(template.htmlTemplate, {
+            username: v.code, password: passwordDisplay, profile: v.profile.name,
+            price: v.snapshotSellingPrice == null ? 'غير مثبت' : String(v.snapshotSellingPrice), quota: formatQuotaBytes(v.profile.usageQuota),
+            duration: v.profile.usageDuration ? `${v.profile.usageDuration} ${unitAr[v.profile.usageDurationUnit] || v.profile.usageDurationUnit}` : 'غير محدود',
+            validity: `${v.profile.validityValue} ${unitAr[v.profile.validityUnit] || v.profile.validityUnit}`,
+            serial: `${v.batchCode || 'HR'}-${String(idx + 1).padStart(4, '0')}`, network: networkName,
+          }, qrImage, template.backgroundImage, {
+            backgroundClassName: templateBgClass.get(template.id) ?? null,
+          });
+        }
+        return renderVoucherTemplate(template.htmlTemplate, [{
+          code: escapeHtml(v.code), secret: escapeHtml(passwordDisplay), total: v.snapshotSellingPrice ?? null,
+          profile: { name: escapeHtml(v.profile.name), validityValue: v.profile.validityValue,
+            validityUnit: v.profile.validityUnit, usageQuota: v.profile.usageQuota == null ? null : Number(v.profile.usageQuota),
+            usageDuration: v.profile.usageDuration ?? undefined },
+          router: v.router ? { name: escapeHtml(v.router.name), shortname: escapeHtml((v.router as { shortname?: string }).shortname || '') } : undefined,
+        }], { currencyCode: 'YER', companyName: escapeHtml(networkName) });
+      }));
+      for (let i = 0; i < renderedSlice.length; i++) {
+        parts[offset + i] = renderedSlice[i];
+      }
+    }
+    const rendered = parts.join('\n');
+    const sharedBgStyle = bgRegistry.buildStyleTag();
+
+    let html = getPrintableHtml(rendered).replace('<head>', `<head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">${await localPrintFont()}${sharedBgStyle ? `\n${sharedBgStyle}` : ''}`);
+    if (paper === 'a4') {
+      const primaryTemplate = resolved[0]?.template;
+      const a4Style = primaryTemplate
+        ? buildVisualA4PrintStyle((primaryTemplate as { visualConfig?: unknown }).visualConfig, primaryTemplate.htmlTemplate)
+        : '';
+      if (a4Style) {
+        html = html.replace('</head>', `${a4Style}
+</head>`);
+      }
+    } else {
+      const mm = paper === '58' ? 58 : 80;
+      html = html.replace(
+        '</head>',
+        `<style>
+  @page { size: auto; margin: 0; }
+  html, body { width: ${mm}mm !important; height: auto !important; margin: 0 !important; padding: 0 !important; }
+  .voucher-container { display: block !important; min-height: 0 !important; width: ${mm}mm !important; }
+  .voucher-container > .hr-voucher-card { margin-inline: auto !important; break-inside: avoid; }
+  .voucher-container > *:not(:last-child) { page-break-after: always; break-after: page; }
+  .voucher-container > *:last-child { page-break-after: auto; break-after: auto; }
+</style>
+</head>`,
+      );
+    }
+
+    const budget = assertPrintHtmlBudget(html);
+    if (!budget.ok) {
+      return NextResponse.json(
+        { error: 'حجم صفحة الطباعة تجاوز الحد الآمن (24 ميجابايت). يرجى تقسيم الطباعة إلى دفعات أصغر أو ضغط صورة الخلفية.' },
+        { status: 413 },
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      html,
+      template: usedTemplates.size === 1 ? [...usedTemplates.values()][0] : null,
+      templates: [...usedTemplates.values()],
+      count: vouchers.length,
+    }, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (error) {
+    console.error('تعذر تجهيز الكروت للطباعة');
+    return NextResponse.json({ error: 'تعذر تجهيز صفحة الطباعة' }, { status: 500 });
+  }
+}

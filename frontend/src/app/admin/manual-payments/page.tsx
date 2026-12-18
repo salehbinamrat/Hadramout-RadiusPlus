@@ -1,0 +1,748 @@
+'use client';
+
+import { useState, useMemo } from 'react';
+import { useSession } from 'next-auth/react';
+import { useTranslation } from '@/hooks/useTranslation';
+import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { CheckCircle, XCircle, Eye, Trash2, Clock, RefreshCw, ChevronLeft, ChevronRight, ReceiptText } from 'lucide-react';
+import { PageHeader, StatCard, ActionButton, SearchField, SkeletonRows, EmptyState } from '@/components/ao';
+import { apiAdmin } from '@/lib/api';
+import { formatWIB, nowWIB } from '@/lib/timezone';
+import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+
+interface ManualPayment {
+  id: string;
+  userId: string;
+  invoiceId: string;
+  amount: number;
+  paymentDate: string;
+  bankName: string;
+  accountNumber: string | null;
+  accountName: string;
+  receiptImage: string | null;
+  notes: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  approvedBy: string | null;
+  approvedAt: string | null;
+  rejectionReason: string | null;
+  createdAt: string;
+  user: {
+    id: string;
+    name: string;
+    username: string;
+    phone: string;
+    email: string | null;
+  };
+  invoice: {
+    id: string;
+    invoiceNumber: string;
+    amount: number;
+    dueDate: string;
+    status: string;
+  };
+}
+
+export default function ManualPaymentsPage() {
+  const { data: session } = useSession();
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedPayment, setSelectedPayment] = useState<ManualPayment | null>(null);
+  const [showDetailDialog, setShowDetailDialog] = useState(false);
+  const [showApproveDialog, setShowApproveDialog] = useState(false);
+  const [showRejectDialog, setShowRejectDialog] = useState(false);
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [processing, setProcessing] = useState(false);
+  const [paymentMonth, setPaymentMonth] = useState<string>(''); // '' = all-time, 'YYYY-MM' = filtered
+
+  const MONTH_NAMES_ID = ['يناير','فبراير','مارس','April','مايو','يونيو','يوليو','أغسطس','September','أكتوبر','November','ديسمبر'];
+  const getMonthLabel = (ym: string) => {
+    if (!ym) return 'الكل';
+    const [y, m] = ym.split('-').map(Number);
+    return `${MONTH_NAMES_ID[m - 1]} ${y}`;
+  };
+  const shiftPaymentMonth = (delta: number) => {
+    const base = paymentMonth || formatWIB(nowWIB(), 'yyyy-MM');
+    const [y, m] = base.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+    setPaymentMonth(`${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}`);
+  };
+
+  // ─── React Query: Manual payments (month filter) ─────────────────────────────
+  const { data: paymentsData, isLoading: paymentsLoading, refetch: refetchPayments } = useApiQuery<{ data: ManualPayment[] }>(
+    '/api/manual-payments',
+    { params: paymentMonth ? { month: paymentMonth } : undefined, staleTime: 30000 }
+  );
+  const payments = useMemo(() => paymentsData?.data || [], [paymentsData?.data]);
+  const loading = paymentsLoading;
+
+  // ─── Client-side filtering (status + search) ─────────────────────────────────
+  const filteredPayments = useMemo(() => {
+    let filtered = [...payments];
+
+    // Filter by status
+    if (statusFilter !== 'all') {
+      filtered = filtered.filter((p) => p.status === statusFilter);
+    }
+
+    // Search filter
+    if (searchQuery) {
+      const query = searchQuery.toLowerCase();
+      filtered = filtered.filter(
+        (p) =>
+          p.user.name.toLowerCase().includes(query) ||
+          p.user.username.toLowerCase().includes(query) ||
+          p.invoice.invoiceNumber.toLowerCase().includes(query) ||
+          p.accountName.toLowerCase().includes(query) ||
+          p.bankName.toLowerCase().includes(query)
+      );
+    }
+
+    return filtered;
+  }, [payments, statusFilter, searchQuery]);
+
+  const handleApprove = async () => {
+    if (!selectedPayment) return;
+
+    try {
+      setProcessing(true);
+      await apiAdmin(`/api/manual-payments/${selectedPayment.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          action: 'approve',
+          approvedBy: session?.user?.email || 'admin',
+        }),
+      });
+
+      showSuccess(t('manualPayment.approveSuccess'));
+      setShowApproveDialog(false);
+      setSelectedPayment(null);
+      queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/manual-payments') });
+    } catch (error: unknown) {
+      console.error('Error approving payment:', error);
+      showError((error instanceof Error ? error.message : String(error)) || t('manualPayment.failedApprove'));
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleReject = async () => {
+    if (!selectedPayment || !rejectionReason) {
+      showError(t('manualPayment.rejectionReasonRequired'));
+      return;
+    }
+
+    try {
+      setProcessing(true);
+      await apiAdmin(`/api/manual-payments/${selectedPayment.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          action: 'reject',
+          approvedBy: session?.user?.email || 'admin',
+          rejectionReason,
+        }),
+      });
+
+      showSuccess(t('manualPayment.rejectSuccess'));
+      setShowRejectDialog(false);
+      setSelectedPayment(null);
+      setRejectionReason('');
+      queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/manual-payments') });
+    } catch (error: unknown) {
+      console.error('Error rejecting payment:', error);
+      showError((error instanceof Error ? error.message : String(error)) || t('manualPayment.failedReject'));
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    const confirmed = await showConfirm(t('manualPayments.deleteConfirm'));
+    if (!confirmed) return;
+
+    try {
+      await apiAdmin(`/api/manual-payments/${id}`, {
+        method: 'DELETE',
+      });
+
+      showSuccess(t('manualPayment.deleteSuccess'));
+      queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/manual-payments') });
+    } catch (error: unknown) {
+      console.error('Error deleting payment:', error);
+      showError(t('manualPayment.failedDelete'));
+    }
+  };
+
+  const getStatusBadge = (status: string) => {
+    switch (status) {
+      case 'PENDING':
+        return <Badge variant="outline" className="bg-warning/10 text-warning border-warning/30">{t('manualPayment.pending')}</Badge>;
+      case 'APPROVED':
+        return <Badge variant="outline" className="bg-success/10 text-success border-success/30">{t('manualPayment.approved')}</Badge>;
+      case 'REJECTED':
+        return <Badge variant="outline" className="bg-destructive/10 text-destructive border-destructive/30">{t('manualPayment.rejected')}</Badge>;
+      default:
+        return <Badge variant="outline">{status}</Badge>;
+    }
+  };
+
+  const formatCurrency = (amount: number) => {
+    return `${Math.round(Number(amount) || 0).toLocaleString('en-US')} ر.ي`;
+  };
+
+  const stats = {
+    pending: payments.filter((p) => p.status === 'PENDING').length,
+    approved: payments.filter((p) => p.status === 'APPROVED').length,
+    rejected: payments.filter((p) => p.status === 'REJECTED').length,
+    total: payments.length,
+  };
+
+  return (
+    <div>
+      <div className="space-y-5 sm:space-y-6">
+      <PageHeader icon={<ReceiptText />} title={t('manualPayment.title')} description={t('manualPayment.description')} />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-4">
+        <StatCard title={t('manualPayment.pendingVerification')} value={stats.pending} icon={<Clock />} tone="amber" />
+        <StatCard title={t('manualPayment.approved')} value={stats.approved} icon={<CheckCircle />} tone="emerald" />
+        <StatCard title={t('manualPayment.rejected')} value={stats.rejected} icon={<XCircle />} tone="red" />
+        <StatCard title={t('manualPayments.totalLabel')} value={stats.total} icon={<ReceiptText />} tone="blue" />
+      </div>
+
+      {/* Daftar pembayaran */}
+      <Card>
+        <CardHeader className="px-5 pt-5 pb-3">
+          <CardTitle className="leading-snug">{t('manualPayment.paymentList')}</CardTitle>
+          <CardDescription>
+            {filteredPayments.length} {t('manualPayment.paymentsFound')}
+          </CardDescription>
+          <div className="flex flex-col gap-2 pt-2 md:flex-row md:items-center">
+            <SearchField value={searchQuery} onChange={setSearchQuery} placeholder={t('manualPayment.searchPlaceholder')} />
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className="h-9 w-full rounded-xl md:w-[200px]">
+                <SelectValue placeholder={t('manualPayment.filterStatus')} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('manualPayment.allStatus')}</SelectItem>
+                <SelectItem value="PENDING">{t('manualPayment.pending')}</SelectItem>
+                <SelectItem value="APPROVED">{t('manualPayment.approved')}</SelectItem>
+                <SelectItem value="REJECTED">{t('manualPayment.rejected')}</SelectItem>
+              </SelectContent>
+            </Select>
+            <div className="flex items-center gap-2">
+              <div className="flex h-9 shrink-0 items-center rounded-xl border border-border bg-card">
+                <button onClick={() => shiftPaymentMonth(-1)} aria-label="الشهر السابق" className="flex h-full w-8 items-center justify-center rounded-l-xl text-muted-foreground hover:bg-muted hover:text-foreground">
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button onClick={() => setPaymentMonth('')} title="انقر لإعادة التعيين إلى الكل" className="min-w-[96px] px-1 text-center text-xs font-semibold text-foreground hover:text-primary">
+                  {getMonthLabel(paymentMonth)}
+                </button>
+                <button onClick={() => shiftPaymentMonth(1)} aria-label="الشهر التالي" className="flex h-full w-8 items-center justify-center rounded-r-xl text-muted-foreground hover:bg-muted hover:text-foreground">
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+              <ActionButton icon={<RefreshCw />} onClick={() => refetchPayments()} aria-label="إعادة تحميل" />
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="px-5 pt-0 pb-5">
+          {loading ? (
+            <SkeletonRows rows={5} />
+          ) : filteredPayments.length === 0 ? (
+            <EmptyState compact icon={<ReceiptText />} title={t('manualPayment.noData')} />
+          ) : (
+            <>
+            {/* Mobile Card View */}
+            <div className="block md:hidden space-y-3">
+              {filteredPayments.map((payment) => (
+                <div
+                  key={payment.id}
+                  className="bg-card rounded-xl border border-border p-3 space-y-2"
+                >
+                  {/* Header: Customer + Status */}
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-sm text-foreground truncate">{payment.user.name}</div>
+                      <div className="text-xs text-muted-foreground">{payment.user.username}</div>
+                    </div>
+                    {getStatusBadge(payment.status)}
+                  </div>
+
+                  {/* Details Grid */}
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                    <div>
+                      <span className="text-muted-foreground">{t('common.date')}</span>
+                      <div className="font-medium text-foreground">
+                        {formatWIB(payment.paymentDate, 'dd MMM yyyy')}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">{t('common.invoice')}</span>
+                      <div className="font-mono font-medium text-foreground truncate">{payment.invoice.invoiceNumber}</div>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">{t('manualPayment.bank')}</span>
+                      <div className="font-medium text-foreground">{payment.bankName}</div>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">{t('manualPayment.sender')}</span>
+                      <div className="font-medium text-foreground truncate">{payment.accountName}</div>
+                    </div>
+                  </div>
+
+                  {/* Amount */}
+                  <div className="text-right">
+                    <span className="text-sm font-bold text-brand-500">
+                      {formatCurrency(Number(payment.amount))}
+                    </span>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex items-center justify-end gap-2 pt-1 border-t border-border">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="p-2 h-auto"
+                      title="عرض التفاصيل"
+                      onClick={() => {
+                        setSelectedPayment(payment);
+                        setShowDetailDialog(true);
+                      }}
+                    >
+                      <Eye className="h-4 w-4" />
+                    </Button>
+                    {payment.status === 'PENDING' && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="p-2 h-auto text-success hover:bg-success/10"
+                          title="موافقة"
+                          onClick={() => {
+                            setSelectedPayment(payment);
+                            setShowApproveDialog(true);
+                          }}
+                        >
+                          <CheckCircle className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="p-2 h-auto text-destructive hover:bg-destructive/10"
+                          title="رفض"
+                          onClick={() => {
+                            setSelectedPayment(payment);
+                            setShowRejectDialog(true);
+                          }}
+                        >
+                          <XCircle className="h-4 w-4" />
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="p-2 h-auto text-destructive hover:bg-destructive/10"
+                      title="حذف"
+                      onClick={() => handleDelete(payment.id)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('common.date')}</TableHead>
+                    <TableHead>{t('manualPayment.customer')}</TableHead>
+                    <TableHead>{t('common.invoice')}</TableHead>
+                    <TableHead>{t('manualPayment.bank')}</TableHead>
+                    <TableHead>{t('manualPayment.sender')}</TableHead>
+                    <TableHead className="text-right">{t('common.amount')}</TableHead>
+                    <TableHead>{t('common.status')}</TableHead>
+                    <TableHead className="text-center">{t('common.action')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredPayments.map((payment) => (
+                    <TableRow key={payment.id}>
+                      <TableCell className="whitespace-nowrap">
+                        {formatWIB(payment.paymentDate, 'dd MMM yyyy')}
+                      </TableCell>
+                      <TableCell>
+                        <div>
+                          <div className="font-medium">{payment.user.name}</div>
+                          <div className="text-sm text-muted-foreground">
+                            {payment.user.username}
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-mono text-sm">
+                          {payment.invoice.invoiceNumber}
+                        </div>
+                      </TableCell>
+                      <TableCell>{payment.bankName}</TableCell>
+                      <TableCell>{payment.accountName}</TableCell>
+                      <TableCell className="text-right font-medium">
+                        {formatCurrency(Number(payment.amount))}
+                      </TableCell>
+                      <TableCell>{getStatusBadge(payment.status)}</TableCell>
+                      <TableCell>
+                        <div className="flex justify-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            title="عرض التفاصيل"
+                            onClick={() => {
+                              setSelectedPayment(payment);
+                              setShowDetailDialog(true);
+                            }}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </Button>
+                          {payment.status === 'PENDING' && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-success hover:bg-success/10"
+                                title="موافقة"
+                                onClick={() => {
+                                  setSelectedPayment(payment);
+                                  setShowApproveDialog(true);
+                                }}
+                              >
+                                <CheckCircle className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="text-destructive hover:bg-destructive/10"
+                                title="رفض"
+                                onClick={() => {
+                                  setSelectedPayment(payment);
+                                  setShowRejectDialog(true);
+                                }}
+                              >
+                                <XCircle className="h-4 w-4" />
+                              </Button>
+                            </>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-destructive hover:bg-destructive/10"
+                            title="حذف"
+                            onClick={() => handleDelete(payment.id)}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Detail Dialog */}
+      <Dialog open={showDetailDialog} onOpenChange={setShowDetailDialog}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t('manualPayment.paymentDetail')}</DialogTitle>
+            <DialogDescription>
+              {t('manualPayment.paymentDetailDesc')}
+            </DialogDescription>
+          </DialogHeader>
+          {selectedPayment && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <Label className="text-[13px] font-semibold text-foreground">{t('manualPayments.statusLabel')}</Label>
+                  <div className="mt-2">{getStatusBadge(selectedPayment.status)}</div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[13px] font-semibold text-foreground">{t('manualPayment.paymentDate')}</Label>
+                  <div className="mt-2 text-sm font-medium text-foreground">
+                    {formatWIB(selectedPayment.paymentDate, 'dd MMMM yyyy HH:mm')}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t-2 border-primary/20 pt-4">
+                <h4 className="font-bold text-primary mb-3 text-sm">{t('manualPayment.customerInfo')}</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <Label className="text-[13px] font-semibold text-foreground">{t('common.name')}</Label>
+                    <div className="mt-2 text-sm font-medium text-foreground">{selectedPayment.user.name}</div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[13px] font-semibold text-foreground">{t('auth.username')}</Label>
+                    <div className="mt-2 text-sm font-medium text-foreground">{selectedPayment.user.username}</div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[13px] font-semibold text-foreground">{t('common.phone')}</Label>
+                    <div className="mt-2 text-sm font-medium text-foreground">{selectedPayment.user.phone}</div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[13px] font-semibold text-foreground">{t('common.email')}</Label>
+                    <div className="mt-2 text-sm font-medium text-foreground">{selectedPayment.user.email || '-'}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t pt-4">
+                <h4 className="font-semibold mb-3">{t('manualPayment.invoiceInfo')}</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <Label className="text-muted-foreground">{t('manualPayment.invoiceNumber')}</Label>
+                    <div className="mt-1 font-mono">{selectedPayment.invoice.invoiceNumber}</div>
+                  </div>
+                  <div>
+                    <Label className="text-muted-foreground">{t('manualPayment.invoiceAmount')}</Label>
+                    <div className="mt-1 font-medium">
+                      {formatCurrency(selectedPayment.invoice.amount)}
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-muted-foreground">{t('manualPayment.dueDate')}</Label>
+                    <div className="mt-1">
+                      {formatWIB(selectedPayment.invoice.dueDate, 'dd MMM yyyy')}
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-muted-foreground">{t('manualPayment.invoiceStatus')}</Label>
+                    <div className="mt-1">{selectedPayment.invoice.status}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t pt-4">
+                <h4 className="font-semibold mb-3">{t('manualPayment.transferDetail')}</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <Label className="text-muted-foreground">{t('manualPayment.bank')}</Label>
+                    <div className="mt-1 font-medium">{selectedPayment.bankName}</div>
+                  </div>
+                  {selectedPayment.accountNumber && (
+                    <div>
+                      <Label className="text-muted-foreground">{t('manualPayments.accountNumber')}</Label>
+                      <div className="mt-1 font-mono">{selectedPayment.accountNumber}</div>
+                    </div>
+                  )}
+                  <div>
+                    <Label className="text-muted-foreground">{t('manualPayment.senderName')}</Label>
+                    <div className="mt-1 font-medium">{selectedPayment.accountName}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <Label className="text-muted-foreground">{t('manualPayment.transferAmount')}</Label>
+                    <div className="mt-1 text-lg font-bold">
+                      {formatCurrency(Number(selectedPayment.amount))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {selectedPayment.notes && (
+                <div className="border-t-2 border-primary/20 pt-4">
+                  <Label className="text-[13px] font-semibold text-foreground">{t('common.notes')}</Label>
+                  <div className="mt-2 p-3 bg-card rounded-lg border border-primary/20 text-sm text-foreground">{selectedPayment.notes}</div>
+                </div>
+              )}
+
+              {selectedPayment.receiptImage && (
+                <div className="border-t-2 border-primary/20 pt-4">
+                  <Label className="text-[13px] font-semibold text-foreground">{t('manualPayment.transferReceipt')}</Label>
+                  <div className="mt-3">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={selectedPayment.receiptImage}
+                      alt={t('manualPayment.transferReceipt')}
+                      className="max-w-full h-auto rounded-lg border border-accent/30 "
+                      loading="lazy"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {selectedPayment.status === 'APPROVED' && selectedPayment.approvedAt && (
+                <div className="border-t-2 border-success/30 pt-4 bg-success/10 p-4 rounded-lg border border-success/30">
+                  <h4 className="font-bold text-success mb-3 text-sm">{t('manualPayment.approvalInfo')}</h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <span className="text-xs text-success/80 font-bold">{t('manualPayment.approvedBy')}:</span>
+                      <div className="text-sm font-medium text-foreground">{selectedPayment.approvedBy}</div>
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-xs text-success/80 font-bold">{t('common.date')}:</span>
+                      <div className="text-sm font-medium text-foreground">
+                        {formatWIB(selectedPayment.approvedAt, 'dd MMM yyyy HH:mm')}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {selectedPayment.status === 'REJECTED' && (
+                <div className="border-t pt-4 bg-destructive/10 p-4 rounded-lg">
+                  <h4 className="font-semibold text-destructive mb-2">{t('manualPayment.rejectionInfo')}</h4>
+                  <div className="space-y-2 text-sm">
+                    <div>
+                      <span className="text-muted-foreground">{t('manualPayment.rejectedBy')}:</span>
+                      <div className="font-medium">{selectedPayment.approvedBy}</div>
+                    </div>
+                    {selectedPayment.approvedAt && (
+                      <div>
+                        <span className="text-muted-foreground">{t('common.date')}:</span>
+                        <div className="font-medium">
+                          {formatWIB(selectedPayment.approvedAt, 'dd MMM yyyy HH:mm')}
+                        </div>
+                      </div>
+                    )}
+                    {selectedPayment.rejectionReason && (
+                      <div>
+                        <span className="text-muted-foreground">{t('manualPayment.reason')}:</span>
+                        <div className="mt-1 p-2 bg-card rounded border border-destructive/30">
+                          {selectedPayment.rejectionReason}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Approve Dialog */}
+      <Dialog open={showApproveDialog} onOpenChange={setShowApproveDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('manualPayment.approvePaymentTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('manualPayment.approvePaymentDesc')}
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="list-disc list-inside space-y-1 text-sm">
+            <li>{t('manualPayment.approveAction1')}</li>
+            <li>{t('manualPayment.approveAction2')}</li>
+            <li>{t('manualPayment.approveAction3')}</li>
+            <li>{t('manualPayment.approveAction4')}</li>
+          </ul>
+          {selectedPayment && (
+            <div className="bg-muted p-4 rounded-lg space-y-2">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t('manualPayment.customer')}:</span>
+                <span className="font-medium">{selectedPayment.user.name}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t('common.amount')}:</span>
+                <span className="font-bold">{formatCurrency(Number(selectedPayment.amount))}</span>
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowApproveDialog(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button onClick={handleApprove} disabled={processing}>
+              {processing ? t('manualPayment.processing') : t('topup.approve')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Reject Dialog */}
+      <Dialog open={showRejectDialog} onOpenChange={setShowRejectDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('manualPayment.rejectPaymentTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('manualPayment.rejectPaymentDesc')}
+            </DialogDescription>
+          </DialogHeader>
+          {selectedPayment && (
+            <div className="space-y-4">
+              <div className="bg-muted p-4 rounded-lg space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{t('manualPayment.customer')}:</span>
+                  <span className="font-medium">{selectedPayment.user.name}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{t('common.amount')}:</span>
+                  <span className="font-bold">
+                    {formatCurrency(Number(selectedPayment.amount))}
+                  </span>
+                </div>
+              </div>
+              <div>
+                <Label htmlFor="rejectionReason">{t('manualPayment.rejectionReasonLabel')}</Label>
+                <Textarea
+                  id="rejectionReason"
+                  placeholder={t('manualPayment.rejectionReasonPlaceholder')}
+                  value={rejectionReason}
+                  onChange={(e) => setRejectionReason(e.target.value)}
+                  className="mt-2"
+                  rows={4}
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowRejectDialog(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleReject}
+              disabled={processing || !rejectionReason}
+            >
+              {processing ? t('manualPayment.processing') : t('manualPayment.rejectPaymentButton')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      </div>
+    </div>
+  );
+}

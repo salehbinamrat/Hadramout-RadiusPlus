@@ -1,0 +1,67 @@
+[
+  {
+    "file": "Hadramout-admin-24.0.2-debug.apk",
+    "applicationId": "id.my.salfa.admin_app",
+    "version": "24.0.2",
+    "code": 68,
+    "minSDK": 24,
+    "targetSDK": 36,
+    "bytes": 189575046,
+    "sha256": "4441ff11abb9c14de90567774a19d5565e71b329bca6ad18289fa97df719505f",
+    "signer": "Android Debug",
+    "verified": true,
+    "deviceTest": false
+  },
+  {
+    "file": "Hadramout-agent-24.0.2-debug.apk",
+    "applicationId": "id.my.salfa.agent_app",
+    "version": "24.0.2",
+    "code": 24,
+    "minSDK": 24,
+    "targetSDK": 36,
+    "bytes": 187807512,
+    "sha256": "b42388e7f04f43566829651c69878df9f7f9590ab7fe8c8f0abea9d39e3c3a6f",
+    "signer": "Android Debug",
+    "verified": true,
+    "deviceTest": false
+  },
+  {
+    "file": "Hadramout-collector-24.0.2-debug.apk",
+    "applicationId": "id.my.salfa.collector_app",
+    "version": "24.0.2",
+    "code": 33,
+    "minSDK": 24,
+    "targetSDK": 36,
+    "bytes": 185363110,
+    "sha256": "7b1535e752dcf8193e7a81f313936e9333c15d9b0a6861dfdfdf41ec101639bf",
+    "signer": "Android Debug",
+    "verified": true,
+    "deviceTest": false
+  },
+  {
+    "file": "Hadramout-customer-24.0.2-debug.apk",
+    "applicationId": "id.my.salfa.customer_app",
+    "version": "24.0.2",
+    "code": 38,
+    "minSDK": 24,
+    "targetSDK": 36,
+    "bytes": 186675667,
+    "sha256": "397494cd21eee272f5df15769c5ec663fbedf0170bf9fea8410982babad2627a",
+    "signer": "Android Debug",
+    "verified": true,
+    "deviceTest": false
+  },
+  {
+    "file": "Hadramout-technician-24.0.2-debug.apk",
+    "applicationId": "id.my.salfa.technician_app",
+    "version": "24.0.2",
+    "code": 23,
+    "minSDK": 24,
+    "targetSDK": 36,
+    "bytes": 181389462,
+    "sha256": "e1a87ab3577a0c649d372866f3e25588d999e62a1150583cef181103d1e4b05a",
+    "signer": "Android Debug",
+    "verified": true,
+    "deviceTest": false
+  }
+]

@@ -1,0 +1,19 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {inventory} from './api-contracts.mjs';
+
+for (const {app,paths,files,missing} of inventory()) {
+  const read=file=>readFileSync(new URL('../'+app+'_app/'+file,import.meta.url),'utf8');
+  test(app+' | '+files+' Dart files, '+paths+' distinct API path patterns, server isolation and release',()=>{
+    assert.deepEqual(missing,[]);
+    const api=read('lib/core/api/api_client.dart');
+    assert.match(api,/API_BASE_URL/);
+    assert.match(api,/setBaseUrl[\s\S]*await (?:clearSession|SecureStorage.instance.clearToken)\(\)/);
+    assert.match(api,/hadramoutTransportAllowed/);
+    assert.match(api,['agent','customer'].includes(app)?/Bearer \$(?:t|token)'/:/PersistCookieJar/);
+    assert.match(read('pubspec.yaml'),/version:\s*24\.0\.3\+\d+/);
+    assert.match(read('lib/core/formatters.dart'),/Duration\(hours: 3\)/);
+    assert.match(read('lib/core/formatters.dart'),/ر\.ي/);
+  });
+}

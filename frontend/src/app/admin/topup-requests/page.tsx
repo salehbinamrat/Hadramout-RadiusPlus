@@ -1,0 +1,286 @@
+'use client';
+
+import { useState } from 'react';
+import { Check, X, Eye, Loader2, AlertCircle, Clock, CheckCircle2, XCircle } from 'lucide-react';
+import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
+import { formatWIB } from '@/lib/timezone';
+import { useTranslation } from '@/hooks/useTranslation';
+import { apiAdmin } from '@/lib/api';
+import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+
+interface TopUpRequest {
+  id: string;
+  amount: number;
+  paymentMethod: string;
+  description: string;
+  status: 'PENDING' | 'SUCCESS' | 'FAILED';
+  createdAt: string;
+  metadata: { note?: string; proofPath?: string } | null;
+  user: {
+    id: string;
+    username: string;
+    name: string;
+    phone: string;
+  };
+}
+
+export default function TopUpRequestsPage() {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [processing, setProcessing] = useState<string | null>(null);
+  const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'SUCCESS' | 'FAILED'>('PENDING');
+  const [selectedImage, setSelectedImage] = useState<string | null>(null);
+
+  // ─── React Query: Top-up requests ────────────────────────────────────────────
+  const { data: topupData, isLoading: loading } = useApiQuery<{ requests?: TopUpRequest[] }>('/api/admin/topup-requests', { staleTime: 30000 });
+  const requests = topupData?.requests || [];
+
+  const invalidateRequests = () => {
+    queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/admin/topup-requests') });
+  };
+
+  const handleApprove = async (requestId: string) => {
+    const confirmed = await showConfirm(
+      t('topup.approveConfirmTitle'),
+      t('topup.approveConfirmDesc'),
+      t('topup.approveConfirmButton')
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setProcessing(requestId);
+      await apiAdmin(`/api/admin/topup-requests/${requestId}/approve`, {
+        method: 'POST',
+      });
+
+      showSuccess(t('topup.approveSuccess'));
+      invalidateRequests();
+    } catch (error: unknown) {
+      showError((error instanceof Error ? error.message : String(error)) || t('topup.failedProcess'));
+    } finally {
+      setProcessing(null);
+    }
+  };
+
+  const handleReject = async (requestId: string) => {
+    const confirmed = await showConfirm(
+      t('topup.rejectConfirmTitle'),
+      t('topup.rejectConfirmDesc'),
+      t('topup.rejectConfirmButton'),
+      t('common.cancel')
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setProcessing(requestId);
+      await apiAdmin(`/api/admin/topup-requests/${requestId}/reject`, {
+        method: 'POST',
+      });
+
+      showSuccess(t('topup.rejectSuccess'));
+      invalidateRequests();
+    } catch (error: unknown) {
+      showError((error instanceof Error ? error.message : String(error)) || t('topup.failedProcess'));
+    } finally {
+      setProcessing(null);
+    }
+  };
+
+  const filteredRequests = requests.filter(req => 
+    filter === 'ALL' || req.status === filter
+  );
+
+  const pendingCount = requests.filter(r => r.status === 'PENDING').length;
+  const approvedCount = requests.filter(r => r.status === 'SUCCESS').length;
+  const rejectedCount = requests.filter(r => r.status === 'FAILED').length;
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <Loader2 className="w-12 h-12 animate-spin text-brand-500 dark:text-brand-500 dark:drop- relative z-10" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-background relative">
+      <div className="relative z-10 space-y-6">
+      {/* Header */}
+      <div className="mb-6">
+        <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground mb-2 tracking-tight">{t('topup.requestsTitle')}</h1>
+        <p className="text-xs sm:text-sm text-muted-foreground">
+          {t('topup.requestsDesc')}
+        </p>
+      </div>
+
+      {/* Stats */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+        <button
+          onClick={() => setFilter('PENDING')}
+          className={`bg-card border-2 rounded-lg p-4 transition ${
+            filter === 'PENDING' ? 'border-warning' : 'border-border hover:border-warning/50'
+          }`}
+        >
+          <div className="flex items-center justify-between mb-2 min-w-0">
+            <p className="text-xs text-muted-foreground">{t('topup.pending')}</p>
+            <Clock className="w-5 h-5 text-warning" />
+          </div>
+          <p className="text-lg sm:text-2xl font-bold text-warning">{pendingCount}</p>
+        </button>
+
+        <button
+          onClick={() => setFilter('SUCCESS')}
+          className={`bg-card border-2 rounded-lg p-4 transition ${
+            filter === 'SUCCESS' ? 'border-success' : 'border-border hover:border-success/50'
+          }`}
+        >
+          <div className="flex items-center justify-between mb-2 min-w-0">
+            <p className="text-xs text-muted-foreground">{t('topup.approved')}</p>
+            <CheckCircle2 className="w-5 h-5 text-success" />
+          </div>
+          <p className="text-lg sm:text-2xl font-bold text-success">{approvedCount}</p>
+        </button>
+
+        <button
+          onClick={() => setFilter('FAILED')}
+          className={`bg-card border-2 rounded-lg p-4 transition ${
+            filter === 'FAILED' ? 'border-destructive' : 'border-border hover:border-destructive/50'
+          }`}
+        >
+          <div className="flex items-center justify-between mb-2 min-w-0">
+            <p className="text-xs text-muted-foreground">{t('topup.rejected')}</p>
+            <XCircle className="w-5 h-5 text-destructive" />
+          </div>
+          <p className="text-lg sm:text-2xl font-bold text-destructive">{rejectedCount}</p>
+        </button>
+
+        <button
+          onClick={() => setFilter('ALL')}
+          className={`bg-card border-2 rounded-lg p-4 transition ${
+            filter === 'ALL' ? 'border-primary' : 'border-border hover:border-primary/50'
+          }`}
+        >
+          <div className="flex items-center justify-between mb-2 min-w-0">
+            <p className="text-xs text-muted-foreground">{t('common.total')}</p>
+            <AlertCircle className="w-5 h-5 text-primary" />
+          </div>
+          <p className="text-lg sm:text-2xl font-bold text-primary">{requests.length}</p>
+        </button>
+      </div>
+
+      {/* Requests List */}
+      <div className="bg-card border border-border rounded-lg overflow-hidden">
+        {filteredRequests.length === 0 ? (
+          <div className="p-4 sm:p-8 text-center text-muted-foreground">
+            <AlertCircle className="w-12 h-12 mx-auto mb-3 opacity-50" />
+            <p>{t('topup.noRequests')} {filter !== 'ALL' && filter.toLowerCase()}</p>
+          </div>
+        ) : (
+          <div className="divide-y divide-border">
+            {filteredRequests.map((req) => (
+              <div key={req.id} className="p-4 hover:bg-muted/50 transition-colors">
+                <div className="flex items-start justify-between gap-4">
+                  {/* User Info */}
+                  <div className="flex-1">
+                    <div className="flex items-center gap-2 mb-2">
+                      <h3 className="font-semibold">{req.user.name}</h3>
+                      <span className={`px-2 py-0.5 rounded text-xs font-medium ${
+                        req.status === 'PENDING' ? 'bg-warning/20 text-warning' :
+                        req.status === 'SUCCESS' ? 'bg-success/20 text-success' :
+                        'bg-destructive/20 text-destructive'
+                      }`}>
+                        {req.status === 'PENDING' ? t('topup.pending') :
+                         req.status === 'SUCCESS' ? t('topup.approved') : t('topup.rejected')}
+                      </span>
+                    </div>
+                    <div className="text-sm text-muted-foreground space-y-1">
+                      <p>Username: <span className="text-foreground font-medium">{req.user.username}</span></p>
+                      <p>{t('common.phone')}: <span className="text-foreground font-medium">{req.user.phone}</span></p>
+                      <p>{t('topup.amount')}: <span className="text-primary font-bold text-lg">
+                        {req.amount.toLocaleString('en-US')} ر.ي
+                      </span></p>
+                      <p>{t('topup.method')}: <span className="text-foreground">{req.paymentMethod}</span></p>
+                      <p>{t('topup.time')}: <span className="text-foreground">{formatWIB(req.createdAt)}</span></p>
+                      {req.metadata?.note && (
+                        <p className="text-xs bg-muted p-2 rounded mt-2">
+                          <span className="font-medium">{t('topup.note')}:</span> {req.metadata.note}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="flex flex-col gap-2">
+                    {/* Proof Image */}
+                    {req.metadata?.proofPath && (
+                      <button
+                        onClick={() => setSelectedImage(req.metadata?.proofPath ?? null)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-muted hover:bg-muted/80 text-sm rounded transition-colors"
+                      >
+                        <Eye className="w-4 h-4" />
+                        {t('topup.viewProof')}
+                      </button>
+                    )}
+
+                    {/* Approve/Reject */}
+                    {req.status === 'PENDING' && (
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => handleApprove(req.id)}
+                          disabled={processing === req.id}
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-success hover:bg-success/90 text-white text-sm rounded transition-colors disabled:opacity-50"
+                        >
+                          {processing === req.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Check className="w-4 h-4" />
+                          )}
+                          {t('topup.approve')}
+                        </button>
+                        <button
+                          onClick={() => handleReject(req.id)}
+                          disabled={processing === req.id}
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-destructive hover:bg-destructive/90 text-white text-sm rounded transition-colors disabled:opacity-50"
+                        >
+                          <X className="w-4 h-4" />
+                          {t('topup.reject')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Image Modal */}
+      {selectedImage && (
+        <div
+          className="fixed inset-0 bg-slate-950/45 dark:bg-black/60 flex items-center justify-center z-50 p-4"
+          onClick={() => setSelectedImage(null)}
+        >
+          <div className="relative max-w-4xl max-h-[90vh] bg-card rounded-lg overflow-hidden">
+            <button
+              onClick={() => setSelectedImage(null)}
+              className="absolute top-2 right-2 p-2 bg-destructive text-white rounded-full hover:bg-destructive/90 z-10"
+             aria-label="إغلاق">
+              <X className="w-5 h-5" />
+            </button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={selectedImage}
+              alt={t('topup.paymentProof')}
+              className="max-w-full max-h-[90vh] object-contain"
+              loading="lazy"
+            />
+          </div>
+        </div>
+      )}
+      </div>
+    </div>
+  );
+}

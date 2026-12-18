@@ -1,0 +1,10 @@
+[Unit]
+Description=Recover failed Hadramout update outside its cgroup
+After=hadramout-update.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/lib/hadramout-update/failure-recover.sh
+TimeoutStartSec=15min
+StandardOutput=null
+StandardError=null

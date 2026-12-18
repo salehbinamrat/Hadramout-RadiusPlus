@@ -1,0 +1,178 @@
+'use client';
+
+import { useEffect, useState, Suspense } from 'react';
+import { useSearchParams, useRouter } from 'next/navigation';
+import { Clock, RefreshCw, ExternalLink, Loader2, Info, AlertCircle } from 'lucide-react';
+import { formatCurrency } from '@/lib/utils';
+
+interface Invoice { id: string; invoiceNumber: string; amount: number; status: string; paymentLink: string | null; }
+
+function PaymentPendingContent() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const token = searchParams.get('token');
+  const orderId = searchParams.get('order_id');
+  const [loading, setLoading] = useState(true);
+  const [checking, setChecking] = useState(false);
+  const [invoice, setInvoice] = useState<Invoice | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [autoRefresh, _setAutoRefresh] = useState(true);
+
+  useEffect(() => {
+    if (token || orderId) fetchInvoiceStatus();
+    else {
+      setError('Token/order_id غير موجود');
+      setLoading(false);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, orderId]);
+
+  useEffect(() => {
+    if (!autoRefresh || (!token && !orderId)) return;
+    const interval = setInterval(() => fetchInvoiceStatus(true), 5000);
+    return () => clearInterval(interval);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRefresh, token, orderId]);
+
+  const fetchInvoiceStatus = async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const endpoint = token
+        ? `/api/invoices/check?token=${encodeURIComponent(token)}`
+        : `/api/payment/check-order?orderId=${encodeURIComponent(orderId || '')}`;
+
+      const res = await fetch(endpoint);
+      const data = await res.json();
+
+      if (res.ok && data.invoice) {
+        setInvoice(data.invoice);
+        const normalized = (data.status || '').toLowerCase();
+
+        if (data.invoice.status === 'PAID' || normalized === 'settlement') {
+          if (token) router.push(`/payment/success?token=${encodeURIComponent(token)}`);
+          else router.push(`/payment/success?order_id=${encodeURIComponent(orderId || '')}`);
+          return;
+        }
+
+        if (data.invoice.status === 'CANCELLED' || ['cancel', 'deny', 'expire', 'failed'].includes(normalized)) {
+          const qp = token
+            ? `token=${encodeURIComponent(token)}`
+            : `order_id=${encodeURIComponent(orderId || '')}`;
+          router.push(`/payment/failed?${qp}&reason=${encodeURIComponent(normalized || 'cancel')}`);
+          return;
+        }
+      } else {
+        setError(data.error || 'Invoice غير موجود');
+      }
+    } catch { if (!silent) setError('تعذر التحقق من الحالة'); } finally { setLoading(false); setChecking(false); }
+  };
+
+  if (loading) return (
+    <div className="min-h-dvh bg-muted relative overflow-hidden flex items-center justify-center p-4">
+      <div className="text-center relative z-10">
+        <Loader2 className="w-10 h-10 animate-spin mx-auto text-brand-500 mb-3" />
+        <p className="text-xs text-muted-foreground/70">جارٍ التحقق من الحالة…</p>
+      </div>
+    </div>
+  );
+
+  if (error || !invoice) return (
+    <div className="min-h-dvh bg-muted relative overflow-hidden flex items-center justify-center p-4">
+      <div className="relative z-10 max-w-sm w-full bg-muted/80 rounded-2xl border border-red-500/50 p-6 text-center ">
+        <div className="w-12 h-12 bg-red-500/20 rounded-full flex items-center justify-center mx-auto mb-3 border border-red-500/50">
+          <AlertCircle className="w-6 h-6 text-red-500" aria-hidden="true" />
+        </div>
+        <h1 className="text-base font-bold text-white mb-1">تعذر تحميل بيانات الدفع</h1>
+        <p className="text-xs text-muted-foreground/70 mb-4">{error}</p>
+        <button onClick={() => router.push('/')} className="px-6 py-2.5 text-xs font-bold bg-primary text-white rounded-xl">رجوع</button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-dvh bg-muted relative py-6 px-4">
+      <div className="max-w-md mx-auto space-y-4 relative z-10">
+        <div className="text-center">
+          <div className="inline-block relative mb-4">
+            <div className="absolute inset-0 bg-pink-500/30 rounded-full animate-pulse"></div>
+            <div className="relative w-20 h-20 bg-primary rounded-full flex items-center justify-center mx-auto ">
+              <Clock className="w-10 h-10 text-white " />
+            </div>
+          </div>
+          <h1 className="text-xl font-bold text-pink-500 mb-1">بانتظار الدفع</h1>
+          <p className="text-xs text-muted-foreground/70">جاري معالجة الدفعة</p>
+        </div>
+
+        <div className="bg-muted/80 rounded-2xl border border-pink-500/50 overflow-hidden ">
+          <div className="bg-primary px-4 py-3">
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[11px] text-white/80">Invoice</span>
+              <span className="px-2 py-0.5 bg-white/20 rounded-full text-[11px] font-bold text-white">PENDING</span>
+            </div>
+            <p className="text-sm font-bold text-white">#{invoice.invoiceNumber}</p>
+          </div>
+          <div className="p-5 space-y-4">
+            <div className="text-center py-5 bg-primary/10 rounded-xl border border-pink-500/20">
+              <p className="text-[11px] text-muted-foreground/60 mb-1">إجمالي المبلغ</p>
+              <p className="text-3xl font-bold text-brand-500">{formatCurrency(invoice.amount)}</p>
+            </div>
+
+            <div className="bg-pink-500/10 border border-pink-500/30 rounded-xl p-4">
+              <div className="flex items-start gap-3">
+                <Info className="w-5 h-5 text-pink-500 mt-0.5 flex-shrink-0" />
+                <div className="text-xs text-muted-foreground/80 space-y-1.5">
+                  <p className="font-bold text-pink-500">الخطوات التالية:</p>
+                  <ol className="list-decimal list-inside space-y-1 ml-1">
+                    <li>أكمل عملية الدفع</li>
+                    <li>لا تغلق هذه الصفحة</li>
+                    <li>سيتم تحديث الحالة تلقائيًا</li>
+                  </ol>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 text-[11px] text-muted-foreground/60">
+              <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse "></div>
+              <span>تحديث تلقائي كل 5 ثوانٍ</span>
+            </div>
+
+            {invoice.paymentLink && (
+              <a href={invoice.paymentLink} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-2 w-full px-4 py-3 text-sm font-bold text-white bg-primary rounded-xl transition">
+                <ExternalLink className="w-4 h-4" />فتح صفحة الدفع
+              </a>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <button onClick={() => { setChecking(true); fetchInvoiceStatus(); }} disabled={checking} className="w-full flex items-center justify-center gap-2 px-4 py-3 text-xs font-medium bg-card text-white rounded-xl border border-border hover:border-brand-500 disabled:opacity-50">
+            <RefreshCw className={`w-4 h-4 text-brand-500 ${checking ? 'animate-spin' : ''}`} />{checking ? 'جارٍ التحقق…' : 'فحص الحالة'}
+          </button>
+          <button
+            onClick={() => {
+              if (token) router.push(`/pay/${token}`);
+              else router.push('/customer');
+            }}
+            className="w-full px-4 py-3 text-xs font-medium text-muted-foreground/70 hover:text-white"
+          >
+            العودة إلى الفاتورة
+          </button>
+        </div>
+
+        <p className="text-center text-[11px] text-muted-foreground/50">سيتم تحويلك تلقائيًا فور نجاح الدفع</p>
+      </div>
+    </div>
+  );
+}
+
+export default function PaymentPendingPage() {
+  return (
+    <Suspense fallback={
+      <div className="min-h-dvh bg-muted flex items-center justify-center">
+        <Loader2 className="w-10 h-10 animate-spin text-brand-500" />
+      </div>
+    }>
+      <PaymentPendingContent />
+    </Suspense>
+  );
+}

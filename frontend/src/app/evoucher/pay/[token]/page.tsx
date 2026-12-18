@@ -1,0 +1,160 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import { Loader2, AlertCircle, CheckCircle, Wifi, CreditCard } from 'lucide-react';
+import { showError } from '@/lib/sweetalert';
+import { formatCurrency } from '@/lib/utils';
+
+interface VoucherOrder {
+  id: string;
+  orderNumber: string;
+  customerName: string;
+  customerPhone: string;
+  totalAmount: number;
+  status: string;
+  quantity: number;
+  profile: { name: string; speed: string; validityValue: number; validityUnit: string; };
+  vouchers: Array<{ code: string; status: string; }>;
+}
+
+export default function EVoucherPaymentPage() {
+  const params = useParams();
+  const router = useRouter();
+  const token = params.token as string;
+  const [loading, setLoading] = useState(true);
+  const [order, setOrder] = useState<VoucherOrder | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [processing, setProcessing] = useState(false);
+  const [paymentGateways, setPaymentGateways] = useState<any[]>([]);
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { loadOrder(); }, [token]);
+
+  const loadOrder = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch(`/api/evoucher/order/${token}`);
+      const data = await res.json();
+      if (!res.ok) { setError(data.error || 'Failed to load order'); return; }
+      setOrder(data.order);
+      setPaymentGateways(data.paymentGateways || []);
+    } catch { setError('Failed to load order'); } finally { setLoading(false); }
+  };
+
+  const handlePayment = async (gateway: string) => {
+    if (!order) return;
+    setProcessing(true);
+    try {
+      const res = await fetch('/api/payment/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orderNumber: order.orderNumber, orderId: order.id, amount: order.totalAmount, gateway, type: 'voucher', paymentToken: token }) });
+      const data = await res.json();
+      if (!res.ok) { await showError(data.error || 'فشل'); return; }
+      
+      // Check if qrString is available (for Duitku QRIS)
+      if (data.qrString && gateway === 'duitku') {
+        // If QR string available, redirect to payment page which will display QR
+        if (data.paymentUrl) window.location.href = data.paymentUrl;
+        else await showError('رابط الدفع غير متاح');
+      } else if (data.paymentUrl) {
+        window.location.href = data.paymentUrl;
+      } else {
+        await showError('رابط الدفع غير متاح');
+      }
+    } catch { await showError('تعذر معالجة دفعة'); } finally { setProcessing(false); }
+  };
+
+  if (loading) return (
+    <div className="min-h-dvh bg-gray-50 flex items-center justify-center">
+      <div className="text-center"><Loader2 className="w-8 h-8 animate-spin mx-auto text-teal-600 mb-2" /><p className="text-xs text-muted-foreground">Loading...</p></div>
+    </div>
+  );
+
+  if (error || !order) return (
+    <div className="min-h-dvh bg-gray-50 flex items-center justify-center p-4">
+      <div className="bg-card rounded-xl shadow-lg p-6 max-w-sm w-full text-center">
+        <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-3" />
+        <h2 className="text-base font-bold text-foreground mb-1">لم يتم العثور على الطلب</h2>
+        <p className="text-xs text-muted-foreground">{error || 'Link دفعة غير صالح.'}</p>
+      </div>
+    </div>
+  );
+
+  if (order.status === 'EXPIRED' || order.status === 'CANCELLED') return (
+    <div className="min-h-dvh bg-gray-50 flex items-center justify-center p-4">
+      <div className="bg-card rounded-xl shadow-lg p-6 max-w-sm w-full text-center">
+        <AlertCircle className="w-12 h-12 text-amber-500 mx-auto mb-3" />
+        <h2 className="text-base font-bold text-foreground mb-1">
+          {order.status === 'EXPIRED' ? 'رابط الدفع منتهي الصلاحية' : 'تم إلغاء الطلب'}
+        </h2>
+        <p className="text-xs text-muted-foreground mb-4">
+          {order.status === 'EXPIRED'
+            ? `لم يتم سداد الطلب ${order.orderNumber} خلال 24 ساعة. أنشئ طلبًا جديدًا لشراء الكرت.`
+            : `تم إلغاء الطلب ${order.orderNumber}. أنشئ طلبًا جديدًا لشراء الكرت.`}
+        </p>
+        <button onClick={() => router.push('/evoucher')} className="w-full px-4 py-2.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg">إنشاء طلب جديد</button>
+      </div>
+    </div>
+  );
+
+  if (order.status === 'PAID' && order.vouchers.length > 0) return (
+    <div className="min-h-dvh bg-green-50 p-4">
+      <div className="max-w-md mx-auto py-6">
+        <div className="bg-card rounded-xl shadow-lg p-5">
+          <div className="text-center mb-5">
+            <div className="w-14 h-14 bg-green-100 dark:bg-green-900/30 rounded-full flex items-center justify-center mx-auto mb-3"><CheckCircle className="w-8 h-8 text-green-600 dark:text-green-400" /></div>
+            <h1 className="text-lg font-bold text-foreground mb-1">تم السداد بنجاح!</h1>
+            <p className="text-xs text-muted-foreground">كرت الواي فاي الخاص بك جاهز الآن</p>
+          </div>
+          <div className="space-y-2 mb-4">
+            {order.vouchers.map((voucher, idx) => (
+              <div key={idx} className="bg-teal-50 dark:bg-teal-900/20 rounded-lg p-3 text-center">
+                <p className="text-[11px] text-gray-500 mb-1">رمز الكرت #{idx + 1}</p>
+                <p className="text-xl font-bold font-mono text-teal-600 dark:text-teal-400 tracking-wider">{voucher.code}</p>
+              </div>
+            ))}
+          </div>
+          <div className="bg-muted rounded-lg p-3 mb-4">
+            <p className="text-xs font-semibold text-foreground mb-2">Cara Menggunakan:</p>
+            <div className="space-y-1.5 text-[11px] text-muted-foreground">
+              <div className="flex items-center gap-1.5"><CheckCircle className="w-3 h-3 text-green-500 flex-shrink-0" /><span>الاتصال بالشبكة اللاسلكية</span></div>
+              <div className="flex items-center gap-1.5"><CheckCircle className="w-3 h-3 text-green-500 flex-shrink-0" /><span>افتح المتصفح وأدخل رمز الكرت</span></div>
+              <div className="flex items-center gap-1.5"><CheckCircle className="w-3 h-3 text-green-500 flex-shrink-0" /><span>اضغط تسجيل الدخول واستمتع بالإنترنت!</span></div>
+            </div>
+          </div>
+          <button onClick={() => router.push('/evoucher')} className="w-full px-4 py-2 text-xs font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-lg">شراء كرت آخر</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-dvh bg-gray-50 py-6 px-4">
+      <div className="max-w-md mx-auto space-y-4">
+        <div className="text-center">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-teal-600 rounded-full mb-2"><Wifi className="w-4 h-4 text-white" /><span className="text-xs font-medium text-white">دفع قيمة الكرت</span></div>
+        </div>
+        <div className="bg-card rounded-xl shadow-lg p-4">
+          <h2 className="text-sm font-semibold text-foreground mb-3">تفاصيل الطلب</h2>
+          <div className="space-y-2">
+            <div className="flex justify-between text-xs"><span className="text-gray-500">رقم الطلب</span><span className="font-mono font-medium text-foreground">{order.orderNumber}</span></div>
+            <div className="flex justify-between text-xs"><span className="text-gray-500">الباقة</span><span className="font-medium text-foreground">{order.profile.name}</span></div>
+            <div className="flex justify-between text-xs"><span className="text-gray-500">المبلغ</span><span className="font-medium text-foreground">{order.quantity}x</span></div>
+            <div className="flex justify-between pt-2 border-t border-border"><span className="text-xs font-semibold text-foreground">الإجمالي المستحق</span><span className="text-lg font-bold text-teal-600 dark:text-teal-400">{formatCurrency(order.totalAmount)}</span></div>
+          </div>
+        </div>
+        <div className="bg-card rounded-xl shadow-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-border"><h2 className="text-sm font-semibold text-foreground flex items-center gap-2"><CreditCard className="w-4 h-4 text-teal-600" />طريقة الدفع</h2></div>
+          <div className="p-4">
+            {paymentGateways.length === 0 ? <div className="text-center py-6"><Wifi className="w-10 h-10 text-gray-400 mx-auto mb-2" /><p className="text-xs text-gray-500">غير متاح</p></div> : (
+              <div className="space-y-2">{paymentGateways.map((gateway) => (
+                <button key={gateway.id} onClick={() => handlePayment(gateway.provider)} disabled={processing} className="w-full flex items-center justify-between p-3 border border-border rounded-lg hover:border-teal-500 dark:hover:border-teal-500 hover:bg-muted transition disabled:opacity-50">
+                  <div className="flex items-center gap-2.5"><div className="w-8 h-8 bg-teal-500 rounded-lg flex items-center justify-center"><CreditCard className="w-4 h-4 text-white" /></div><span className="text-xs font-semibold text-foreground">{gateway.name}</span></div>
+                  {processing ? <Loader2 className="w-4 h-4 animate-spin text-gray-400" /> : <span className="text-[11px] text-gray-500">ادفع ←</span>}
+                </button>
+              ))}</div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

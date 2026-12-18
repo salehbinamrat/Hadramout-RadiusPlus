@@ -1,0 +1,8 @@
+# R01–R05-A — تثبيت خط أساس قاعدة البيانات
+- المرجع c40120041a94ca1c1873b3bdbe47b292d66c243f، تشغيل 49104905143. نجح schema-baseline-lab 151051174779 وdebian-independent-runtime-lab 151051174773 وCI workflow validation 49104905242.
+- artifact 16672062537: SHA256 b48767b5b62c895f021c80c73b93adb6d6b4e794099ae78631d1e8038814b39c. SQL 138527 bytes، 149 جدولًا، SHA256 93a0d761b966b7ef0c40b0faedc1bd01edb8592908f5feccd3794a3afbb46b1c، Git blob ef9e5f6c4857c3365c7c7d5d1218cda436b3ebf1. تمت مطابقة الأرشيف محليًا مع سجلات SQL المرمزة وblob المرفوع. المرشح المختبر في checkout لطلب الدمج a96e6a35f9b2648fa2b9f8d35dfc3c0221511fd8؛ ليس main منشورًا.
+- تثبيت 0_init الفعلي وmigration_lock.toml (mysql)، والإبقاء على الترحيل الإضافي القديم دون تغيير. اختبار البصمة وعدد الجداول والترتيب يسمح بترحيلات لاحقة صحيحة؛ ليس مجرد تغيير توقعات لإظهار نجاح.
+- تقوية مختبر MariaDB: migrate deploy ثم status ثم تحقق من سجل الترحيل، وإعادة deploy مع البيانات، والإبقاء على إعادة SQL الإضافي مرتين وdb push غير المتلف وschema diff. هذه الاختبارات الجديدة لم تنفذ بعد.
+- المختبر السابق أثبت توافق البنية الجديدة مع إعادة الترحيل الإضافي على قاعدة أنشئت من Prisma، لا تحويل قاعدة قديمة unsigned إلى signed. لا تطبيق على قاعدة موجودة، ولا migration resolve، ولا تغيير updater أو مسار التثبيت الإنتاجي.
+- مختبر التشغيل المستقل أثبت PM2/Nginx/MariaDB outage recovery وAPI auth وFreeRADIUS accept/reject. ثلاثة مختبرات الترقية التاريخية ما زالت محجوبة. لا ادعاء ترقية Debian أو قبول R01–R05 أو دمج.
+- الأدلة: https://github.com/salehbinamrat/Hadramout-Radius2/actions/runs/49104905143 . المرجعية المباشرة SQL الفعلي وPrisma والمختبر، دون مراجعة upstream جديدة.

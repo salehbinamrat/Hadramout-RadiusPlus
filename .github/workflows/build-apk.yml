@@ -1,0 +1,276 @@
+name: Build Native APKs
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['mobile/**', '.github/workflows/build-apk.yml']
+  push:
+    branches: [main]
+    paths: ['mobile/**']
+    tags: ["apk-v*"]
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'API base URL baked into the APKs'
+        required: false
+        default: ''
+      release:
+        description: 'Publish APKs to the "apk-latest" GitHub Release'
+        type: boolean
+        default: false
+      update_goldens:
+        description: 'Hanya buat ulang baseline golden shared_ui (tanpa build APK)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    outputs:
+      server_url: ${{ steps.policy.outputs.server_url }}
+      publish: ${{ steps.policy.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test server and publication policy
+        run: node --test mobile/scripts/server-config.test.mjs
+      - name: Validate build configuration
+        id: policy
+        env:
+          REQUESTED_SERVER_URL: ${{ inputs.server_url || '' }}
+          REQUESTED_RELEASE: ${{ inputs.release || false }}
+        run: node mobile/scripts/server-config.mjs
+  shared_ui:
+    needs: config
+    permissions:
+      contents: write
+    # Kualitas paket UI bersama: wajib lulus sebelum APK dibuild.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Pub get
+        working-directory: mobile/shared_ui
+        run: flutter pub get
+      - name: Analyze
+        working-directory: mobile/shared_ui
+        run: flutter analyze
+      - name: Test
+        if: ${{ inputs.update_goldens != true }}
+        working-directory: mobile/shared_ui
+        run: flutter test
+      - name: Perbarui baseline golden
+        if: ${{ inputs.update_goldens == true }}
+        working-directory: mobile/shared_ui
+        run: flutter test --update-goldens
+      - name: Commit baseline golden ke branch
+        if: ${{ inputs.update_goldens == true }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mobile/shared_ui/test/goldens
+          if git diff --cached --quiet; then
+            echo "Baseline golden tidak berubah"
+          else
+            git commit -m "test(shared_ui): perbarui baseline golden"
+            git push
+          fi
+
+  build:
+    needs: [config, shared_ui]
+    if: ${{ inputs.update_goldens != true }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app_dir: mobile/admin_app
+            artifact: salfanet-admin
+          - app_dir: mobile/customer_app
+            artifact: salfanet-customer
+          - app_dir: mobile/collector_app
+            artifact: salfanet-collector
+          - app_dir: mobile/agent_app
+            artifact: salfanet-agent
+          - app_dir: mobile/technician_app
+            artifact: salfanet-technician
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare release keystore
+        if: ${{ needs.config.outputs.publish == 'true' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Release keystore is required}"
+          : "${KEYSTORE_PASSWORD:?Release store password is required}"
+          : "${KEY_ALIAS:?Release key alias is required}"
+          : "${KEY_PASSWORD:?Release key password is required}"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${{ matrix.app_dir }}/android/release.keystore"
+          printf 'storeFile=../release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > "${{ matrix.app_dir }}/android/key.properties"
+          keytool -exportcert -keystore "${{ matrix.app_dir }}/android/release.keystore" -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d ' ' -f 1 > "$RUNNER_TEMP/release-cert.sha256"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # Pinned to the stable that built all three apps on 2026-11-09. The unpinned channel moved to
+          # 3.50.0 on 2026-11-11, and the next run failed in the build step of all three apps. Raise this
+          # on purpose once the 3.50 build is known to work.
+          flutter-version: '3.47.9'
+          cache: true
+
+      - name: Pub get
+        working-directory: ${{ matrix.app_dir }}
+        run: flutter pub get
+
+      # Baseline quality gates: informational only (do not block the APK build).
+      # Error wajib 0; info/warning lama (deprecation) belum memblokir.
+      - name: Analyze (error blocking)
+        working-directory: ${{ matrix.app_dir }}
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Test
+        working-directory: ${{ matrix.app_dir }}
+        run: |
+          if [ -d test ]; then flutter test --exclude-tags textscale; else echo "no tests"; fi
+
+      - name: Text scale 1.5x/2.0x (informational)
+        working-directory: ${{ matrix.app_dir }}
+        continue-on-error: true
+        run: |
+          if [ -d test ]; then flutter test --tags textscale || true; fi
+
+      - name: Cache Gradle (kurangi unduhan Maven, hindari HTTP 429)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ matrix.artifact }}-${{ hashFiles(format('{0}/pubspec.lock', matrix.app_dir), format('{0}/android/**/*.gradle*', matrix.app_dir), format('{0}/android/gradle/wrapper/gradle-wrapper.properties', matrix.app_dir)) }}
+          restore-keys: |
+            gradle-${{ matrix.artifact }}-
+
+      - name: Build release APK
+        working-directory: ${{ matrix.app_dir }}
+        env:
+          API_BASE_URL: ${{ needs.config.outputs.server_url }}
+        # Gradle's own distribution is downloaded from GitHub releases; when
+        # that returns 5xx the build fails for no code reason, so retry.
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if flutter build apk --release --split-per-abi --android-skip-build-dependency-validation --dart-define="API_BASE_URL=$API_BASE_URL"; then
+              exit 0
+            fi
+            echo "Build attempt $attempt failed; retrying in 150s"
+            sleep 150
+          done
+          exit 1
+
+      - name: Rename APK
+        run: |
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            cp "${{ matrix.app_dir }}/build/app/outputs/flutter-apk/app-$abi-release.apk" "${{ matrix.artifact }}-$abi.apk"
+          done
+
+      # Read by the server's GitHub update source (Download APK page): the
+      # version from pubspec and each ABI's file. flutter's --split-per-abi
+      # adds 1000 x the ABI index to the version code (v7a 1, arm64 2, x86_64 4).
+      - name: Write update manifest
+        env:
+          APP_DIR: ${{ matrix.app_dir }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          export APP_VERSION="$(grep -m1 '^version:' "$APP_DIR/pubspec.yaml" | sed 's/^version: *//' | tr -d '[:space:]')"
+          node -e '
+            const fs = require("fs");
+            const [name, build] = process.env.APP_VERSION.split("+");
+            const offsets = { "armeabi-v7a": 1000, "arm64-v8a": 2000, "x86_64": 4000 };
+            const files = {};
+            for (const [abi, off] of Object.entries(offsets)) {
+              const file = process.env.ARTIFACT + "-" + abi + ".apk";
+              files[abi] = { name: file, size: fs.statSync(file).size, versionCode: Number(build) + off };
+            }
+            fs.writeFileSync(process.env.ARTIFACT + "-manifest.json", JSON.stringify({ versionName: name, builtAt: new Date().toISOString(), files }, null, 2));
+          '
+          cat "$ARTIFACT-manifest.json"
+
+      - name: Verify release signatures
+        if: ${{ needs.config.outputs.publish == 'true' }}
+        run: |
+          set -euo pipefail
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          test -n "$signer"
+          expected=$(cat "$RUNNER_TEMP/release-cert.sha256")
+          for apk in ${{ matrix.artifact }}-*.apk; do
+            actual=$("$signer" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            test "$actual" = "$expected"
+          done
+      - name: Hash build artifacts
+        run: sha256sum ${{ matrix.artifact }}-*.apk ${{ matrix.artifact }}-manifest.json > ${{ matrix.artifact }}-SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}-*.apk
+            ${{ matrix.artifact }}-manifest.json
+            ${{ matrix.artifact }}-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    needs: [config, build]
+    if: ${{ needs.config.outputs.publish == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: salfanet-*
+          merge-multiple: true
+          path: release-apks
+      - name: Verify complete release set
+        working-directory: release-apks
+        run: |
+          set -euo pipefail
+          for role in admin customer agent collector technician; do
+            for abi in armeabi-v7a arm64-v8a x86_64; do
+              test -s "salfanet-$role-$abi.apk"
+            done
+            test -s "salfanet-$role-manifest.json"
+            sha256sum -c "salfanet-$role-SHA256SUMS.txt"
+          done
+          cat salfanet-*-SHA256SUMS.txt > SHA256SUMS.txt
+      - name: Publish to apk-latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: APK Builds
+          files: |
+            release-apks/*.apk
+            release-apks/*-manifest.json
+            release-apks/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+          prerelease: true

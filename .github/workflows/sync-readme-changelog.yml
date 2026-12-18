@@ -1,0 +1,36 @@
+name: Sync README Changelog
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - README.md
+      - CHANGELOG.md
+      - scripts/sync-readme-changelog.mjs
+      - scripts/sync-readme-changelog.test.mjs
+      - .github/workflows/sync-readme-changelog.yml
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - CHANGELOG.md
+      - scripts/sync-readme-changelog.mjs
+      - scripts/sync-readme-changelog.test.mjs
+      - .github/workflows/sync-readme-changelog.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sync-readme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test changelog extraction and marker validation
+        run: node --test scripts/sync-readme-changelog.test.mjs
+      - name: Verify synchronized README without modifying main
+        run: node scripts/sync-readme-changelog.mjs --check

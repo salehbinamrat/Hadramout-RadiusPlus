@@ -1,0 +1,239 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
+import { nowWIB } from '@/lib/timezone';
+import { prisma } from '@/server/db/client';
+import { aggregateVoucherRevenueFromDb } from '@/server/finance/historical-pricing';
+import { parseAdenMonthRange, startOfAdenDayUtc } from '@/server/finance/aden-period';
+import { requireAgentAuth } from '@/server/middleware/agent-auth';
+import { qrisOwnOption } from '@/server/services/payment/qris-own.service';
+
+// GET - Get agent dashboard data
+export async function GET(request: NextRequest) {
+  try {
+    const auth = await requireAgentAuth(request);
+    if (!auth.authorized) return auth.response;
+    const { agentId } = auth;
+
+    const { searchParams } = new URL(request.url);
+    // Pagination & filter params (V23 C05: bounded limits)
+    const page = Math.min(100000, Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1));
+    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '20', 10) || 20));
+    const status = searchParams.get('status') || '';
+    const search = searchParams.get('search') || '';
+    const profileId = searchParams.get('profileId') || '';
+
+    const agent = await prisma.agent.update({
+      where: { id: agentId },
+      data: { lastLogin: nowWIB() },
+    });
+
+    if (!agent) {
+      return NextResponse.json({ error: 'Agent not found' }, { status: 404 });
+    }
+
+    const voucherWhere: Prisma.hotspotVoucherWhereInput = {
+      agentId: agentId,
+      ...(agent.routerId ? { routerId: agent.routerId } : {}),
+    };
+    
+    if (status && status !== 'ALL') {
+      if (status !== 'WAITING' && status !== 'ACTIVE' && status !== 'EXPIRED' && status !== 'SOLD') {
+        return NextResponse.json({ error: 'حالة الكرت غير صالحة' }, { status: 400 });
+      }
+      voucherWhere.status = status;
+    }
+    
+    if (search) {
+      voucherWhere.code = { contains: search };
+    }
+    
+    if (profileId) {
+      voucherWhere.profileId = profileId;
+    }
+
+    const totalVouchers = await prisma.hotspotVoucher.count({
+      where: voucherWhere,
+    });
+
+    const allVouchers = await prisma.hotspotVoucher.findMany({
+      where: voucherWhere,
+      include: {
+        profile: true,
+        router: { select: { name: true } },
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      skip: (page - 1) * limit,
+      take: limit,
+    });
+    
+    // V23 B09/B10/B11 + C01/C03: Database-side grouped aggregation using immutable
+    // historical price snapshots (missing amounts are reported separately) instead of loading all vouchers into RAM.
+    const now = new Date();
+    const month = parseAdenMonthRange(null, now);
+    if (!month.valid) throw new Error(month.error);
+    const { startUtc: startOfMonth, endExclusiveUtc: startOfNextMonth } = month;
+    const startOfToday = startOfAdenDayUtc(now);
+    const soldStatuses = ['SOLD', 'ACTIVE', 'EXPIRED'] as const;
+
+    const [statusGroups, allTimeSummary, currentMonthSummary, todaySummary] = await Promise.all([
+      prisma.hotspotVoucher.groupBy({
+        by: ['status'],
+        where: { agentId, ...(agent.routerId ? { routerId: agent.routerId } : {}) },
+        _count: { _all: true },
+      }),
+      aggregateVoucherRevenueFromDb(prisma, {
+        agentId, ...(agent.routerId ? { routerId: agent.routerId } : {}),
+        status: { in: [...soldStatuses] },
+      }),
+      aggregateVoucherRevenueFromDb(prisma, {
+        agentId, ...(agent.routerId ? { routerId: agent.routerId } : {}),
+        status: { in: [...soldStatuses] },
+        firstLoginAt: { gte: startOfMonth, lt: startOfNextMonth },
+      }),
+      aggregateVoucherRevenueFromDb(prisma, {
+        agentId, ...(agent.routerId ? { routerId: agent.routerId } : {}),
+        status: { in: [...soldStatuses] },
+        firstLoginAt: { gte: startOfToday },
+      }),
+    ]);
+
+    let generatedCount = 0;
+    let waitingCount = 0;
+    let soldCount = 0;
+    let usedCount = 0;
+    for (const row of statusGroups) {
+      const cnt = Number(row._count?._all ?? 0);
+      generatedCount += cnt;
+      if (row.status === 'WAITING') waitingCount += cnt;
+      if (row.status === 'SOLD' || row.status === 'ACTIVE' || row.status === 'EXPIRED') soldCount += cnt;
+      if (row.status === 'ACTIVE' || row.status === 'EXPIRED') usedCount += cnt;
+    }
+
+    const stats = {
+      currentMonth: {
+        total: currentMonthSummary.totalResellerFee,
+        count: currentMonthSummary.count,
+        unestablishedCount: currentMonthSummary.unestablishedCount,
+        income: currentMonthSummary.totalSellingPrice,
+      },
+      allTime: {
+        total: allTimeSummary.totalResellerFee,
+        count: allTimeSummary.count,
+        unestablishedCount: allTimeSummary.unestablishedCount,
+        income: allTimeSummary.totalSellingPrice,
+      },
+      today: {
+        total: todaySummary.totalResellerFee,
+        count: todaySummary.count,
+        unestablishedCount: todaySummary.unestablishedCount,
+        income: todaySummary.totalSellingPrice,
+      },
+      generated: generatedCount,
+      waiting: waitingCount,
+      sold: soldCount,
+      used: usedCount,
+    };
+
+    const profiles = await prisma.hotspotProfile.findMany({
+      where: {
+        agentAccess: true,
+        isActive: true,
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    const deposits = await prisma.agentDeposit.findMany({
+      where: { agentId },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+    });
+
+    const qris = await qrisOwnOption();
+    const paymentGateways = await prisma.paymentGateway.findMany({
+      where: { isActive: true },
+      select: {
+        provider: true,
+        name: true,
+      },
+    });
+
+    // Parse speed string (e.g. "10M/5M") to downloadSpeed / uploadSpeed numbers
+    const parseSpeed = (speed: string | null) => {
+      if (!speed) return { downloadSpeed: 0, uploadSpeed: 0 };
+      const part = speed.split(' ')[0]; // take first segment before space
+      const [dl, ul] = part.split('/');
+      const parse = (s: string | undefined) => {
+        if (!s) return 0;
+        const n = parseInt(s.replace(/[^0-9]/g, '')) || 0;
+        return s.toLowerCase().includes('k') ? Math.ceil(n / 1000) : n;
+      };
+      return { downloadSpeed: parse(dl), uploadSpeed: parse(ul) };
+    };
+
+    return NextResponse.json({
+      agent: {
+        id: agent.id,
+        name: agent.name,
+        phone: agent.phone,
+        email: agent.email,
+        balance: agent.balance,
+        minBalance: agent.minBalance,
+        lastLogin: agent.lastLogin,
+        voucherStock: stats.waiting,
+      },
+      stats,
+      profiles: profiles.map((p) => ({ ...p, ...parseSpeed(p.speed) })),
+      deposits: deposits.map((d) => ({
+        id: d.id,
+        amount: d.amount,
+        status: d.status,
+        paymentGateway: d.paymentGateway,
+        paymentUrl: d.paymentUrl,
+        targetBankName: d.targetBankName,
+        targetBankAccountNumber: d.targetBankAccountNumber,
+        targetBankAccountName: d.targetBankAccountName,
+        senderAccountName: d.senderAccountName,
+        senderAccountNumber: d.senderAccountNumber,
+        receiptImage: d.receiptImage,
+        note: d.note,
+        paidAt: d.paidAt,
+        expiredAt: d.expiredAt,
+        createdAt: d.createdAt,
+      })),
+      paymentGateways: [
+        ...paymentGateways.map((g) => ({ provider: g.provider, name: g.name })),
+        ...(qris ? [{ provider: qris.provider, name: qris.name }] : []),
+      ],
+      vouchers: allVouchers.map((v) => ({
+        id: v.id,
+        code: v.code,
+        batchCode: v.batchCode,
+        status: v.status,
+        profileName: v.profile?.name || 'Unknown',
+        sellingPrice: v.snapshotSellingPrice,
+        resellerFee: v.snapshotResellerFee,
+        routerName: v.router?.name || null,
+        password: ['username_only', 'username-only'].includes(v.voucherType) ? '' : v.voucherType === 'different' ? v.password : v.code,
+        voucherType: v.voucherType,
+        validity: v.profile ? `${v.profile.validityValue} ${v.profile.validityUnit}` : null,
+        speed: v.profile?.speed ?? null,
+        usageQuota: v.profile?.usageQuota != null ? Number(v.profile.usageQuota) : null,
+        usageDuration: v.profile?.usageDuration ?? null,
+        firstLoginAt: v.firstLoginAt ? v.firstLoginAt.toISOString() : null,
+        expiresAt: v.expiresAt ? v.expiresAt.toISOString() : null,
+        createdAt: v.createdAt.toISOString(),
+      })),
+      pagination: {
+        page,
+        limit,
+        total: totalVouchers,
+        totalPages: Math.ceil(totalVouchers / limit),
+      },
+    });
+  } catch (error) {
+    console.error('Get agent dashboard error:', error);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}
