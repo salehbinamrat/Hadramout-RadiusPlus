@@ -1,13 +1,10 @@
-import { snapshotVoucherPrices } from '@/server/finance/historical-pricing';
-import { workloadGuard } from '@/server/runtime/workload-guard';
+import { ImportFormatError, importVoucherCsv } from '@/server/services/radius/voucher-import';
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { intersectRouterScope, canAccessRouter, sanitizeCsvCell } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 import { syncVoucherToRadius } from '@/server/services/radius/hotspot-sync.service';
-import { normalizeVoucherCreationMode } from '@/lib/voucher-creation-mode';
-import { normalizeVoucherUsername } from '@/lib/voucher-login-policy';
 
 export async function GET(request: NextRequest) {
   const authCheck = await requirePermission('vouchers.view');
@@ -108,9 +105,9 @@ export async function POST(request: NextRequest) {
       }
     }
     const defaultVoucherTypeRaw = (formData.get('voucherType') as string | null) || 'same';
-    const defaultVoucherType = normalizeVoucherCreationMode(defaultVoucherTypeRaw) || 'same';
 
-    if (!file || !profileId) {
+
+    if (!file || typeof file.text !== 'function' || !profileId) {
       return NextResponse.json(
         { error: 'الملف والباقة مطلوبان' },
         { status: 400 }
@@ -129,157 +126,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).filter(line => line.trim());
-
-    if (lines.length < 2) {
-      return NextResponse.json(
-        { error: 'ملف CSV فارغ أو غير صالح' },
-        { status: 400 }
-      );
-    }
-
-    const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
-
-    // Required column
-    if (!headers.includes('code')) {
-      return NextResponse.json(
-        { error: 'العمود المطلوب code غير موجود في ملف CSV' },
-        { status: 400 }
-      );
-    }
-
-    // Process data rows
-    const results = {
-      success: 0,
-      failed: 0,
-      errors: [] as any[],
-    };
-
-    // Generate batch code if not provided
-    const finalBatchCode = batchCode || `IMPORT-${Date.now()}`;
-
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-
-      try {
-        // Parse CSV line (handle quoted values and empty middle columns)
-        const values: string[] = [];
-        let current = '';
-        let inQuotes = false;
-        for (let c = 0; c < line.length; c++) {
-          const ch = line[c];
-          if (ch === '"') {
-            if (inQuotes && line[c + 1] === '"') {
-              current += '"';
-              c++;
-            } else {
-              inQuotes = !inQuotes;
-            }
-          } else if (ch === ',' && !inQuotes) {
-            values.push(current.trim());
-            current = '';
-          } else {
-            current += ch;
-          }
-        }
-        values.push(current.trim());
-
-        const rowData: Record<string, string> = {};
-        headers.forEach((header, index) => {
-          rowData[header] = values[index] ?? '';
-        });
-
-        const code = normalizeVoucherUsername(rowData.code || '');
-        if (!code) {
-          results.failed++;
-          results.errors.push({
-            line: i + 1,
-            code: 'unknown',
-            error: 'رمز الكرت مفقود',
-          });
-          continue;
-        }
-
-        const existingVoucher = await prisma.hotspotVoucher.findUnique({
-          where: { code },
-        });
-
-        if (existingVoucher) {
-          results.failed++;
-          results.errors.push({
-            line: i + 1,
-            code,
-            error: 'رمز الكرت موجود مسبقاً',
-          });
-          continue;
-        }
-
-        const rawRowType = rowData.vouchertype || rowData.voucher_type || rowData.loginmode || '';
-        const rawPassword = rowData.password ?? '';
-        let resolvedType = rawRowType
-          ? normalizeVoucherCreationMode(rawRowType)
-          : null;
-
-        if (!resolvedType) {
-          if (rawPassword && rawPassword !== code) {
-            resolvedType = 'different';
-          } else {
-            resolvedType = defaultVoucherType;
-          }
-        }
-
-        const storedPassword =
-          resolvedType === 'different'
-            ? (rawPassword || code)
-            : null;
-
-        const newVoucher = await prisma.hotspotVoucher.create({
-          data: {
-            id: crypto.randomUUID(),
-            code,
-            password: storedPassword,
-            voucherType: resolvedType,
-            batchCode: finalBatchCode,
-            profileId: profileId,
-            routerId: routerId || null,
-            status: 'WAITING',
-            ...snapshotVoucherPrices(profile),
-          },
-        });
-
-        // Sync to RADIUS (central source of truth)
-        try {
-          await syncVoucherToRadius(newVoucher.id);
-        } catch (radiusError) {
-          console.error(`RADIUS sync error for ${newVoucher.code}:`, radiusError);
-        }
-
-        // Central RADIUS Policy (P0): Imported vouchers are managed centrally by FreeRADIUS (never written to MikroTik /ip/hotspot/user).
-
-        results.success++;
-      } catch (error: any) {
-        console.error(`Error processing line ${i + 1}:`, error);
-        results.failed++;
-        results.errors.push({
-          line: i + 1,
-          code: line.split(',')[0] || 'unknown',
-          error: error.message || 'Unknown error',
-        });
-      }
-    }
-
-    return NextResponse.json({
-      success: true,
-      batchCode: finalBatchCode,
-      results,
-    });
+    const finalBatchCode = batchCode?.trim() || 'IMPORT-' + crypto.randomUUID();
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(finalBatchCode))
+      return NextResponse.json({ error: 'رمز الدفعة غير صالح.' }, { status: 400 });
+    const results = await importVoucherCsv(prisma,
+      (id, tx) => syncVoucherToRadius(id, undefined, undefined, undefined, tx),
+      await file.text(), { batchCode: finalBatchCode, profileId, routerId }, defaultVoucherTypeRaw);
+    return NextResponse.json({ success: results.failed === 0, batchCode: finalBatchCode, results });
   } catch (error) {
-    console.error('Import error:', error);
-    return NextResponse.json(
-      { error: 'تعذر استيراد الكروت' },
-      { status: 500 }
-    );
+    if (error instanceof ImportFormatError) return NextResponse.json({ error: error.message }, { status: 400 });
+    return NextResponse.json({ error: 'تعذّر إكمال استيراد الكروت. راجع الدفعة قبل إعادة المحاولة.' }, { status: 500 });
   }
 }

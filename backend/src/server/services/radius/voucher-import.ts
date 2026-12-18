@@ -1,0 +1,88 @@
+import type { Prisma, PrismaClient } from '@prisma/client';
+import Papa from 'papaparse';
+import { normalizeVoucherCreationMode } from '../../../lib/voucher-creation-mode.ts';
+import { normalizeVoucherUsername } from '../../../lib/voucher-login-policy.ts';
+import { snapshotVoucherPrices } from '../../finance/historical-pricing.ts';
+
+export class ImportFormatError extends Error {}
+
+type Batch = { batchCode: string; profileId: string; routerId: string | null };
+type Sync = (id: string, tx: Prisma.TransactionClient) => Promise<{ success: boolean }>;
+const conflict = 'رمز الكرت موجود مسبقًا ولا يطابق صفًا قابلًا لإعادة المزامنة في هذه الدفعة.';
+const retry = 'لم تتأكد مزامنة الكرت. أعد المحاولة بنفس الملف ورمز الدفعة.';
+
+export async function importVoucherCsv(
+  db: Pick<PrismaClient, '$transaction'>, sync: Sync,
+  csv: string, batch: Batch, defaultMode = 'same'
+) {
+  const file = Papa.parse<string[]>(csv, { delimiter: ',', skipEmptyLines: true });
+  if (file.errors.length) throw new ImportFormatError('تعذّرت قراءة بنية CSV. راجع الفواصل وعلامات الاقتباس.');
+  const [rawHeaders, ...rows] = file.data;
+  const headers = rawHeaders?.map(value => value.trim().toLowerCase()) ?? [];
+  if (!headers.includes('code') || !rows.length) throw new ImportFormatError('يلزم عمود code وصف بيانات واحد على الأقل.');
+  const modes = ['vouchertype','voucher_type','loginmode'];
+  if (new Set(headers).size !== headers.length || headers.filter(k => modes.includes(k)).length > 1)
+    throw new ImportFormatError('أسماء أعمدة الملف مكررة أو متعارضة.');
+  const fallback = normalizeVoucherCreationMode(defaultMode);
+  if (!fallback) throw new ImportFormatError('نمط الكروت الافتراضي غير صالح.');
+  const modeIndex = headers.findIndex(k => modes.includes(k));
+  const codeIndex = headers.indexOf('code');
+  const passIndex = headers.indexOf('password');
+  const results = { success: 0, imported: 0, reconciled: 0, failed: 0, errors: [] as { line: number; error: string }[] };
+  const seen = new Set<string>();
+  for (const [i, row] of rows.entries()) {
+    function reject(error: string) {
+      results.failed++;
+      results.errors.push({ line: i + 2, error });
+    }
+    if (row.length !== headers.length) { reject('عدد الحقول لا يطابق الأعمدة.'); continue; }
+    const code = normalizeVoucherUsername(row[codeIndex]);
+    if (!code) { reject('رمز الكرت مفقود.'); continue; }
+    if (seen.has(code)) { reject('رمز الكرت مكرر في الملف.'); continue; }
+    const raw = row[passIndex] ?? '';
+    const explicit = row[modeIndex]?.trim();
+    const voucherType = explicit ? normalizeVoucherCreationMode(explicit)
+      : raw && raw !== code ? 'different' : fallback;
+    if (!voucherType) { reject('نمط دخول الكرت غير صالح.'); continue; }
+    if (voucherType === 'different' && (!raw.trim() || raw === code)) {
+      reject('أدخل كلمة مرور مستقلة تختلف عن رمز الكرت.'); continue;
+    }
+    if ((voucherType === 'same' && raw && raw !== code) || (voucherType === 'username_only' && raw)) {
+      reject('كلمة المرور لا تطابق نمط الدخول المحدد.'); continue;
+    }
+    const password = voucherType === 'different' ? raw : null;
+    seen.add(code);
+    try {
+      // One commit per CSV row. RADIUS uses the same MariaDB transaction as the voucher.
+      const outcome = await db.$transaction(async tx => {
+        const existing = await tx.hotspotVoucher.findUnique({ where: { code } });
+        if (existing) {
+          // Reconcile only an exact, unused import. Never reissue or reprice a sold card.
+          if (existing.code !== code || existing.batchCode !== batch.batchCode ||
+              existing.routerId !== batch.routerId || existing.profileId !== batch.profileId ||
+              existing.status !== 'WAITING' || existing.firstLoginAt || existing.expiresAt ||
+              existing.lastUsedBy || existing.agentId || existing.orderId ||
+              existing.voucherType !== voucherType || existing.password !== password) return 'conflict';
+          if (!(await sync(existing.id, tx)).success) throw new Error('sync');
+          return 'reconciled';
+        }
+        const profile = await tx.hotspotProfile.findUniqueOrThrow({ where: { id: batch.profileId },
+          select: { costPrice: true, sellingPrice: true, resellerFee: true } });
+        const saved = await tx.hotspotVoucher.create({
+          data: { ...batch, id: crypto.randomUUID(), code, password, voucherType, status: 'WAITING',
+            ...snapshotVoucherPrices(profile) },
+          select: { id: true },
+        });
+        if (!(await sync(saved.id, tx)).success) throw new Error('sync');
+        return 'imported';
+      }, { isolationLevel: 'Serializable', timeout: 15000 });
+      if (outcome === 'conflict') { reject(conflict); continue; }
+      results[outcome]++;
+      results.success++;
+    } catch {
+      // Never send SQL diagnostics or credential fields back to the importer.
+      reject(retry);
+    }
+  }
+  return results;
+}

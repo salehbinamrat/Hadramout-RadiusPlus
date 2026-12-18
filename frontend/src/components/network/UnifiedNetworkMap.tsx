@@ -1,5 +1,7 @@
 'use client';
 
+import { SUWAYRI_CENTER, SUWAYRI_ZOOM } from '@/lib/tracking-default-map';
+
 import React, { useState, useEffect, useMemo } from 'react';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { MapContainer, TileLayer, Marker, Popup, Polyline, ZoomControl, useMapEvents, useMap } from 'react-leaflet';
@@ -369,8 +371,8 @@ export default function UnifiedNetworkMap({
   const [pinDragging, setPinDragging] = useState(false);
 
   // Default center - will be overridden by map settings from API
-  const [mapCenter, setMapCenter] = useState<[number, number]>([14.5425, 49.1242]);
-  const [mapZoom, setMapZoom] = useState(13);
+  const [mapCenter, setMapCenter] = useState<[number, number]>(SUWAYRI_CENTER);
+  const [mapZoom, setMapZoom] = useState(SUWAYRI_ZOOM);
   const [reloadTick, setReloadTick] = useState(0);
 
   // Fetch map settings (center + zoom) from admin settings
