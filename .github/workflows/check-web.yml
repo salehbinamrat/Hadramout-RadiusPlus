@@ -313,8 +313,9 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
-      - name: Install backend dependencies
-        run: pnpm --filter @salfanet/backend... install --frozen-lockfile
+      # The v24 runtime test imports the actual frontend proxy for type checking.
+      - name: Install backend and frontend test dependencies
+        run: pnpm install --frozen-lockfile
       - name: Generate Prisma client
         run: pnpm --filter @salfanet/backend exec prisma generate
       - name: Test Starlink diagnostics and voucher JSON contracts

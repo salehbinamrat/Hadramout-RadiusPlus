@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Ikon dalam kotak berwarna lembut. Warna dikirim pemanggil sehingga tiap
-/// role tetap memakai palet merek masing-masing.
+/// أيقونة بخلفية خفيفة تستمد لونها من هوية التطبيق.
 class RoleIconTile extends StatelessWidget {
   const RoleIconTile({super.key, required this.icon, required this.color, this.size = 42});
   final IconData icon;

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// العنوان bagian dengan aksi opsional di kanan, dipakai di atas kelompok
-/// konten pada dashboard dan layar detail.
+/// عنوان قسم مع إجراء اختياري في طرف الصف المقابل للعنوان.
 class SectionHeader extends StatelessWidget {
   const SectionHeader(this.title, {super.key, this.action, this.onAction});
   final String title;

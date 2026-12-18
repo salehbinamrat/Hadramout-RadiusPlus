@@ -25,7 +25,16 @@ const required = [
   'frontend/package.json', 'frontend/.env.example', 'frontend/src/app/layout.tsx', 'frontend/src/app/globals.css',
   'frontend/scripts/postbuild.js', 'frontend/src/lib/hotspot-login-template.ts',
   'frontend/src/lib/invoice-print.ts', 'frontend/src/lib/voucher-print.ts', 'frontend/src/lib/bluetooth-printer.ts',
+  'mobile/shared_ui/test/golden_test.dart', 'mobile/shared_ui/test/shared_ui_test.dart',
+  'mobile/shared_ui/test/goldens/arabic_light.png', 'mobile/shared_ui/test/goldens/arabic_dark.png',
   'mobile/shared_ui/pubspec.yaml', 'mobile/shared_ui/lib/salfanet_shared_ui.dart',
+  ...['bootstrap.sh', 'request.sh', 'journal.mjs', 'verify-deployment.sh', 'verify-recovery.sh',
+    'verify-approval.mjs', 'verify-bootstrap.mjs', 'failure-recover.sh', 'http-health.sh',
+    'db-backup-verify.sh', 'swap-dirs.sh', 'copy-install-config.sh', 'check-install-tree.sh',
+    'hadramout-update.service', 'hadramout-update-failure-recover.service',
+    'hadramout-update-recover.service', 'hadramout-update-verify@.service',
+    'systemd-request-test.sh', 'systemd-boot-swap-test.sh']
+    .map(name => 'frontend/vps-install/safe-update/' + name),
   ...['vps-installer-debian', 'vps-installer', 'common', 'install-nodejs', 'install-app', 'install-pm2',
     'install-freeradius', 'install-nginx', 'install-redis', 'debian/install-system',
     'debian/install-mariadb', 'debian/install-security', 'safe-update/worker', 'safe-update/check-origin']

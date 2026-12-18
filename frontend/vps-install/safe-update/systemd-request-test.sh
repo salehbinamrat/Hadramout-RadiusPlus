@@ -42,6 +42,9 @@ app_user=$(stat -c %U "$ROOT")
 app_home=$(getent passwd "$app_user" | cut -d: -f6)
 [ -d "$app_home" ]
 printf '%s\n' "$app_user" >"$CONFIG/app-user"
+# Use the same journal, policy and recovery helpers that bootstrap installs.
+install -m 755 "$tool/journal.mjs" "$tool/verify-deployment.sh" "$LIB/"
+install -m 644 "$ROOT/backend/src/server/server-update-policy.ts" "$LIB/server-update-policy.ts"
 install -m 755 "$tool/request.sh" "$REQUEST"
 install -m 755 "$tool/worker.sh" "$LIB/actual-worker.sh"
 install -m 755 "$tool/http-health.sh" "$LIB/http-health.sh"
@@ -122,6 +125,15 @@ assert_status error "$b" interrupted
 # An old failure callback must not touch a newly running update or terminal state.
 systemctl start hadramout-update-failure-recover.service
 assert_status error "$b" interrupted
+# Both interrupted operations must have distinct, completed history entries.
+python3 - "$STATE/history.json" "$b" "$a" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    rows = json.load(stream)
+assert [row['targetCommit'] for row in rows] == sys.argv[2:]
+assert len({row['operationId'] for row in rows}) == 2
+assert all(row['phase'] == 'error' and 'actor' not in row for row in rows)
+PY
 # Durable journal must block requests even when the update service is inactive.
 touch "$PRIVATE/swap.journal"
 if "$REQUEST" "$a" "$digest"; then exit 1;fi
