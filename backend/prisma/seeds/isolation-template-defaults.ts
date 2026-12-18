@@ -133,7 +133,7 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
  * Creates missing default templates and upgrades the ones still identical to
  * the old built-in text. A template an admin edited is never touched.
  */
-export async function syncIsolationTemplateDefaults(prisma: PrismaClient): Promise<void> {
+export async function syncIsolationTemplateDefaults(prisma: Pick<PrismaClient, 'isolationTemplate'>): Promise<void> {
   for (const d of ISOLATION_DEFAULTS) {
     const existing = await prisma.isolationTemplate.findUnique({ where: { id: d.id } });
     if (!existing) {

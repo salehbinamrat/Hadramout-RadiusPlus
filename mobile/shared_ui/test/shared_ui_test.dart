@@ -10,18 +10,18 @@ Widget _app(Widget child, {double width = 400, bool reduced = false}) => Materia
     );
 
 void main() {
-  test('WindowSize memetakan breakpoint 600 dan 840', () {
+  test('تتغير فئة عرض النافذة عند 600 و840', () {
     expect(WindowSize.fromWidth(599), WindowSize.compact);
     expect(WindowSize.fromWidth(600), WindowSize.medium);
     expect(WindowSize.fromWidth(839), WindowSize.medium);
     expect(WindowSize.fromWidth(840), WindowSize.expanded);
   });
 
-  testWidgets('adaptiveNavScaffold: NavigationBar di ponsel, NavigationRail di tablet', (tester) async {
+  testWidgets('يتبدل شريط التنقل عند الانتقال من الهاتف إلى اللوحي', (tester) async {
     Widget build() => Builder(
           builder: (context) => adaptiveNavScaffold(
             context: context,
-            body: const Text('isi'),
+            body: const Text('المحتوى'),
             index: 0,
             onSelected: (_) {},
             destinations: const [
@@ -38,56 +38,56 @@ void main() {
     expect(find.byType(NavigationBar), findsNothing);
   });
 
-  testWidgets('ListDetailLayout: satu panel di ponsel, dua panel di tablet', (tester) async {
-    const layout = ListDetailLayout(master: Text('daftar'), detail: Text('detail'));
+  testWidgets('تظهر القائمة وحدها على الهاتف وبجوارها التفاصيل على اللوحي', (tester) async {
+    const layout = ListDetailLayout(master: Text('القائمة'), detail: Text('التفاصيل'));
     await tester.pumpWidget(_app(layout, width: 400));
-    expect(find.text('daftar'), findsOneWidget);
-    expect(find.text('detail'), findsNothing);
+    expect(find.text('القائمة'), findsOneWidget);
+    expect(find.text('التفاصيل'), findsNothing);
     await tester.pumpWidget(_app(layout, width: 1000));
-    expect(find.text('daftar'), findsOneWidget);
-    expect(find.text('detail'), findsOneWidget);
+    expect(find.text('القائمة'), findsOneWidget);
+    expect(find.text('التفاصيل'), findsOneWidget);
   });
 
-  testWidgets('SkeletonList berhenti beranimasi saat reduced motion', (tester) async {
+  testWidgets('تتوقف حركة مؤشّر التحميل عند تفضيل تقليل الحركة', (tester) async {
     await tester.pumpWidget(_app(const SkeletonList(), reduced: true));
     await tester.pumpAndSettle();
     expect(find.byType(SkeletonList), findsOneWidget);
   });
 
-  testWidgets('ResponsiveContainer membatasi lebar', (tester) async {
+  testWidgets('تلتزم الحاوية بالعرض الأقصى', (tester) async {
     await tester.pumpWidget(_app(const ResponsiveContainer(maxWidth: 300, child: SizedBox(key: Key('c'), width: 1000, height: 10)), width: 1000));
     expect(tester.getSize(find.byKey(const Key('c'))).width, 300);
   });
 
-  testWidgets('LazyIndexedStack membangun tab saat pertama dibuka dan menjaganya tetap hidup', (tester) async {
+  testWidgets('تبنى علامة التبويب عند فتحها أول مرة وتحتفظ بحالتها', (tester) async {
     var built = 0;
     Widget stack(int i) => _app(
           LazyIndexedStack(index: i, children: [
-            const Text('satu'),
+            const Text('الأول'),
             Builder(builder: (_) {
               built++;
-              return const Text('dua');
+              return const Text('الثاني');
             }),
           ]),
         );
     await tester.pumpWidget(stack(0));
     expect(built, 0);
-    expect(find.text('satu'), findsOneWidget);
+    expect(find.text('الأول'), findsOneWidget);
     await tester.pumpWidget(stack(1));
     expect(built, greaterThan(0));
-    expect(find.text('dua'), findsOneWidget);
+    expect(find.text('الثاني'), findsOneWidget);
     await tester.pumpWidget(stack(0));
-    // Tab kedua tetap ada di tree (offstage) setelah ditinggalkan.
-    expect(find.text('dua', skipOffstage: false), findsOneWidget);
+    // تبقى علامة التبويب الثانية في شجرة المكونات بعد مغادرتها.
+    expect(find.text('الثاني', skipOffstage: false), findsOneWidget);
   });
 
-  testWidgets('PermissionGuideSheet menampilkan izin dan memintanya', (tester) async {
+  testWidgets('يعرض دليل الأذونات إذن الإشعارات ويطلبه مرة واحدة', (tester) async {
     var granted = false;
     var requested = 0;
     final items = [
       PermissionItem(
         icon: Icons.notifications_outlined,
-        title: 'Notifikasi',
+        title: 'الإشعارات',
         reason: 'معلومات الفواتير والتذاكر',
         isGranted: () async => granted,
         request: () async {
@@ -99,9 +99,9 @@ void main() {
     ];
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: PermissionGuideSheet(items: items, openSettings: () async {}))));
     await tester.pumpAndSettle();
-    expect(find.text('Notifikasi'), findsOneWidget);
-    expect(find.text('Izinkan sekarang'), findsOneWidget);
-    await tester.tap(find.text('Izinkan sekarang'));
+    expect(find.text('الإشعارات'), findsOneWidget);
+    expect(find.text('السماح الآن'), findsOneWidget);
+    await tester.tap(find.text('السماح الآن'));
     await tester.pumpAndSettle();
     expect(requested, 1);
   });

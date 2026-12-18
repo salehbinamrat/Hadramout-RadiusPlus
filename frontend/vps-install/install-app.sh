@@ -22,7 +22,7 @@ copy_application_files() {
     SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)" || return 1
     [ -f "$SOURCE_DIR/pnpm-lock.yaml" ] && [ -f "$SOURCE_DIR/pnpm-workspace.yaml" ] &&
         [ "$(cat "$SOURCE_DIR/VERSION")" = 24.0.3 ] &&
-        node "$SOURCE_DIR/deploy/check-migration-history.mjs" files || {
+        node "$SOURCE_DIR/scripts/check-source.mjs" || {
             print_error "تعذر التحقق من ملفات نسخة التثبيت المحلية والهجرات."
             return 1
         }
@@ -339,170 +339,37 @@ setup_prisma() {
 }
 
 seed_database() {
-    print_step "Seeding database with initial data"
-    
-    cd ${APP_DIR} || return 1
-
+    print_step "تهيئة الحساب الإداري والصلاحيات والقوالب"
+    local tsx="$APP_DIR/backend/node_modules/.bin/tsx"
+    local seed="$APP_DIR/backend/prisma/seeds/seed-all.ts"
+    if [ ! -x "$tsx" ] || [ ! -s "$seed" ]; then
+        print_error "لم تكتمل ملفات التهيئة أو لم تُثبّت أداة tsx."
+        return 1
+    fi
     ensure_mysql_ready_for_app_setup || return 1
-    
-    print_info "Creating admin user, permissions, profiles, categories, and templates..."
-    
-    # Determine seed directory (backend/prisma/ for monorepo, prisma/ for legacy)
-    local SEED_DIR=""
-    if [ -f "backend/prisma/seeds/seed-all.ts" ]; then
-        SEED_DIR="backend/prisma"
-    elif [ -f "prisma/seeds/seed-all.ts" ]; then
-        SEED_DIR="prisma"
-    elif [ -f "prisma/seed.ts" ]; then
-        SEED_DIR="prisma"
-    fi
-
-    # Determine tsx binary location (pnpm workspace puts it in backend/node_modules)
-    local TSX_BIN=""
-    for candidate in "backend/node_modules/.bin/tsx" "node_modules/.bin/tsx" "node_modules/.pnpm/node_modules/.bin/tsx"; do
-        if [ -f "$candidate" ]; then
-            TSX_BIN="$candidate"
-            break
-        fi
-    done
-    if [ -z "$TSX_BIN" ]; then
-        print_warning "tsx binary not found, skipping seeds"
-        return 0
-    fi
-
-    # Try comprehensive seed first
-    # Note: pipe to tee masks exit code — use PIPESTATUS to get tsx's real exit code
-    if [ -n "$SEED_DIR" ] && [ -f "${SEED_DIR}/seeds/seed-all.ts" ]; then
-        print_info "Running comprehensive seed from ${SEED_DIR}/seeds/..."
-        set +e
-        if [ -z "${ADMIN_BOOTSTRAP_PASSWORD:-}" ] && [ -t 0 ]; then
-            read -r -s -p "كلمة مرور المدير الأول (12 حرفًا على الأقل) " ADMIN_BOOTSTRAP_PASSWORD || return 1
-            echo
-        fi
-        export ADMIN_BOOTSTRAP_PASSWORD
-        $TSX_BIN ${SEED_DIR}/seeds/seed-all.ts 2>&1 | tee /tmp/seed.log
-        local seed_exit=${PIPESTATUS[0]}
-        set -e
-        if [ "$seed_exit" -eq 0 ]; then
-            print_success "Comprehensive seed completed"
-        else
-            print_warning "Comprehensive seed had issues (exit $seed_exit), trying individual seeds..."
-            run_individual_seeds
-        fi
-    elif [ -n "$SEED_DIR" ] && [ -f "${SEED_DIR}/seed.ts" ]; then
-        print_info "Running default seed from ${SEED_DIR}/..."
-        set +e
-        $TSX_BIN ${SEED_DIR}/seed.ts 2>&1 | tee /tmp/seed.log
-        local seed_exit=${PIPESTATUS[0]}
-        set -e
-        if [ "$seed_exit" -eq 0 ]; then
-            print_success "Default seed completed"
-        else
-            print_warning "Default seed had issues (exit $seed_exit), trying individual seeds..."
-            run_individual_seeds
-        fi
-    else
-        print_warning "No seed file found, trying individual seeds..."
-        run_individual_seeds
-    fi
-    
-    # Seed additional templates
-    seed_additional_templates
-    
-    # Verify admin user
+    # Limit the bootstrap credential to the seed process. No shared log file.
+    (
+        cd "$APP_DIR/backend" || exit 1
+        ADMIN_BOOTSTRAP_PASSWORD="${ADMIN_BOOTSTRAP_PASSWORD:-}" "$tsx" "$seed"
+    ) || {
+        print_error "فشلت تهيئة قاعدة البيانات. توقّف التثبيت قبل تشغيل الخدمات."
+        return 1
+    }
     verify_admin_user
 }
 
-run_individual_seeds() {
-    # Determine seed directory (backend/prisma/ for monorepo, prisma/ for legacy)
-    local SD=""
-    if [ -d "backend/prisma/seeds" ]; then
-        SD="backend/prisma"
-    elif [ -d "prisma/seeds" ]; then
-        SD="prisma"
-    fi
-
-    if [ -z "$SD" ]; then
-        print_warning "No seeds directory found"
-        return 0
-    fi
-
-    # Determine tsx binary (pnpm workspace puts it in backend/node_modules)
-    local TSX_BIN=""
-    for candidate in "backend/node_modules/.bin/tsx" "node_modules/.bin/tsx" "node_modules/.pnpm/node_modules/.bin/tsx"; do
-        if [ -f "$candidate" ]; then
-            TSX_BIN="$candidate"
-            break
-        fi
-    done
-    [ -z "$TSX_BIN" ] && { print_warning "tsx binary not found"; return 0; }
-
-    # Seed permissions
-    if [ -f "${SD}/seeds/permissions.ts" ]; then
-        print_info "Seeding permissions..."
-        $TSX_BIN ${SD}/seeds/permissions.ts || print_warning "Permissions seed failed"
-    fi
-    
-    # Seed financial categories
-    if [ -f "${SD}/seeds/keuangan-categories.ts" ]; then
-        print_info "Seeding financial categories..."
-        $TSX_BIN ${SD}/seeds/keuangan-categories.ts || print_warning "Categories seed failed"
-    fi
-    
-    # Seed admin user
-    if [ -f "${SD}/seeds/seed-admin.ts" ]; then
-        print_info "Seeding admin user..."
-        $TSX_BIN ${SD}/seeds/seed-admin.ts || print_warning "Admin seed failed"
-    fi
-    
-    # Seed isolation templates
-    if [ -f "${SD}/seeds/isolation-templates.ts" ]; then
-        print_info "Seeding isolation templates..."
-        $TSX_BIN ${SD}/seeds/isolation-templates.ts || print_warning "Isolation templates seed failed"
-    fi
-}
-
-seed_additional_templates() {
-    # Determine seed directory (backend/prisma/ for monorepo, prisma/ for legacy)
-    local SD=""
-    if [ -d "backend/prisma/seeds" ]; then
-        SD="backend/prisma"
-    elif [ -d "prisma/seeds" ]; then
-        SD="prisma"
-    fi
-
-    [ -z "$SD" ] && return 0
-
-    # Seed notification templates
-    if [ -f "${SD}/seeds/seed-templates.js" ]; then
-        print_info "Seeding notification templates..."
-        node ${SD}/seeds/seed-templates.js || true
-    fi
-    
-    # Seed voucher templates
-    if [ -f "${SD}/seeds/seed-voucher.js" ]; then
-        print_info "Seeding voucher templates..."
-        node ${SD}/seeds/seed-voucher.js || true
-    fi
-    
-    # Fix emoji encoding
-    if [ -f "${SD}/seeds/fix-emoji.js" ]; then
-        print_info "Fixing emoji encoding..."
-        node ${SD}/seeds/fix-emoji.js || true
-    fi
-}
-
 verify_admin_user() {
-    print_info "Verifying admin user..."
-    
-    local ADMIN_CHECK=$(mysql -u ${DB_USER} -p${DB_PASSWORD} ${DB_NAME} -se "SELECT COUNT(*) FROM admin_users WHERE role='SUPER_ADMIN';" 2>/dev/null || echo "0")
-    
-    if [ "$ADMIN_CHECK" -ge "1" ]; then
-        print_success "Admin user verified ($ADMIN_CHECK user(s) found)"
-    else
-        print_warning "Admin user not found in database. You may need to seed manually."
-        print_info "You can seed later with: cd ${APP_DIR} && backend/node_modules/.bin/tsx backend/prisma/seeds/seed-all.ts"
+    local active
+    active=$(MYSQL_PWD="$DB_PASSWORD" mysql -h 127.0.0.1 -u "$DB_USER" -BN "$DB_NAME" \
+        -e "SELECT COUNT(*) FROM admin_users WHERE role='SUPER_ADMIN' AND isActive=1;") || {
+        print_error "تعذّر التحقق من حساب الإدارة في قاعدة البيانات."
+        return 1
+    }
+    if [[ ! "$active" =~ ^[1-9][0-9]*$ ]]; then
+        print_error "لم يُعثر على مدير رئيسي نشط."
+        return 1
     fi
+    print_success "تم التحقق من حساب الإدارة."
 }
 
 create_app_user() {
@@ -635,7 +502,8 @@ install_app() {
     install_dependencies || return 1
     generate_vapid_keys || true
     setup_prisma || return 1
-    seed_database || true
+    seed_database || { unset ADMIN_BOOTSTRAP_PASSWORD; return 1; }
+    unset ADMIN_BOOTSTRAP_PASSWORD
     fix_permissions || true
     
     print_success "Application setup completed"

@@ -4,11 +4,13 @@
 
 > الإصدار المحلي **24.0.3**، مرشّح اختبار لم يحصل على اعتماد النشر. الواجهة عربية باتجاه RTL، والتوقيت `Asia/Aden`، والعملة ر.ي.
 >
+> [خطة الإغلاق ونتائج فحص RadiusPlus](docs/RADIUSPLUS-FINAL-PLAN-AR.md)
+>
 > [تقرير 24.0.3 ونتائج الاختبارات](V24.0.3-REPORT-AR.md)
 >
 > تقارير 24.0.2 السابقة · [الحالة](MASTER-DEVELOPMENT-STATUS.md) · [التطوير](DEVELOPMENT-REPORT.md) · [التحقق](VERIFICATION-REPORT.md) · [المتبقي](REMAINING-ISSUES.md)
 >
-> تقارير V23 وV24 السابقة تصف إصداراتها الأصلية فقط. يظل المصدر المحلي منفصلًا عن أي فرع بعيد.
+> تقارير V23 وV24 السابقة تصف إصداراتها الأصلية فقط. المستودع الحالي هو `salehbinamrat/Hadramout-RadiusPlus`.
 
 احتفظ بإعدادات المستودع القائم وافصل بيئة الاختبار عنه. تعتمد الخدمات مسارات داخلية مشتركة، لذلك استخدم مضيفًا مستقلًا للمختبر.
 
@@ -21,6 +23,8 @@
 - **واجهة منظّفة بدون خيارات الألياف الضوئية:** مخصصة لبيئة شبكات الهوتسبوت وMikroTik وStarlink.
 
 ## التثبيت والترقية على Debian
+
+افحص المصدر قبل التثبيت بالأمر `node scripts/check-source.mjs` من جذر المشروع، أو `pnpm check:source --tracked` داخل نسخة Git. يطلب المثبّت كلمة مرور المدير الأول دون إظهارها. للتثبيت غير التفاعلي مرّر `ADMIN_BOOTSTRAP_PASSWORD` عبر بيئة آمنة قبل البدء. يلزم 12 حرفًا على الأقل وبحد أقصى 72 بايت. لا تضعها في ملفات المستودع.
 
 1. راجع [قائمة التحقق](REMAINING-ISSUES.md) أولًا. يتطلب التثبيت إعداد قاعدة MariaDB محلية وحسابًا للخدمة وملفات البيئة الخاصة بها.
 2. للتثبيت النظيف على خادم اختبار اتبع برنامج التثبيت في `frontend/vps-install/`. تستخدم هذه النسخة `prisma migrate deploy` مع تهيئة التصنيفات المحاسبية.
@@ -46,6 +50,7 @@ node frontend/scripts/check-hadramout-branding.mjs
 
 ### [24.0.3] — مرشّح محلي
 
+- [أعمال الإغلاق في RadiusPlus](docs/RADIUSPLUS-FINAL-PLAN-AR.md) تشمل التهيئة الذرّية وصيانة تخصيصات المدير وفحص اكتمال المصدر وتصحيح هوية التحديث.
 إزالة أرقام الاتصال ومعرّفات المشتركين التجريبية، وتوحيد تنسيق الموبايل اليمني، وتعريب مسارات التشغيل، وإصلاح استيراد المشتركين والتحقق من التكرار وجلب الإشعارات.
 
 ### [24.0.2] — مرشّح محلي
@@ -70,32 +75,5 @@ node frontend/scripts/check-hadramout-branding.mjs
 - قراءة الأرصدة والأرشيف بشكل متسق، تعليق حذف سجلات المحاسبة، وتحديد NAS والجلسة لطلب الفصل.
 - إغلاق واجهة حالة الكرت غير المصرح بها، QR محلي وقوالب لكل باقة، وإصلاح مراجع الألياف المفقودة.
 - إضافة اختبارات الانحدار وتحسين فحص CI. حالة الاختبارات والقيود في STABILIZATION_REPORT_AR.md.
-
-### [1.1.0] - 2026-12-13
-
-### الإصلاحات الحرجة (P0 — مركزية RADIUS والمصادقة والأرصدة والمحاسبة)
-- **مركزية RADIUS الكاملة ومنع نسخ الكروت إلى MikroTik**:
-  - إنشاء السياسة المركزية الموحدة `evaluateCentralAccountWritePolicy` في `backend/src/lib/mikrotik-voucher-guard.ts` وتطبيقها في `hotspot-voucher.service.ts` و`arp-hotspot.service.ts` و`ppp-secret.service.ts` (منع `/ip/hotspot/user` و`/ppp/secret` وUser Manager لأي حساب RADIUS أو غير محدد الملكية).
-  - إزالة جميع استدعاءات `syncVoucherToAssignedRouter` من مسارات إنشاء الكروت الخمسة: لوحة الإدارة (`hotspot.service.ts`)، الوكلاء (`agent/generate-voucher/route.ts`)، استيراد CSV (`hotspot/voucher/bulk/route.ts`)، الدفع الإلكتروني (`order-settlement.service.ts`)، وإعادة المزامنة (`hotspot/voucher/resync/route.ts`).
-  - فصل تشخيص اتصالات MikroTik API وRADIUS Auth وAccounting وCoA عبر `backend/src/app/api/radius/connection-status/route.ts` وواجهة `RadiusConnectionStatusPanel.tsx`.
-- **المصادقة Fail-Closed وأنماط الدخول الثلاثة**:
-  - تعديل `backend/src/app/api/radius/authorize/route.ts` و`backend/freeradius-config/sites-available/default` (`fail = reject`) لمنع إرجاع `HTTP 204` عند الأخطاء أو فقدان اسم المستخدم.
-  - إصلاح `voucher-creation-mode.ts` و`voucher-login-policy.ts` ومخططات Zod (`features/hotspot/schemas.ts` و`features/agents/schemas.ts`) و`hotspot.service.ts` و`hotspot-sync.service.ts` و`bulk/route.ts` لحفظ ودعم الأنماط الثلاثة فعليًا (`username_only`، `same`، `different`) دون تحويل `username-only` إلى `same` ودون فرض كلمة مرور غير معلنة.
-  - إضافة قالب صفحة دخول MikroTik RouterOS v6/v7 (`deploy/mikrotik-hotspot-login/login.html`).
-- **الأرصدة 64-bit والأرشفة قبل حذف `radacct` وCoA**:
-  - تعزيز `backend/src/lib/radius-quota.ts` لحسابات `BigInt` الدقيقة حتى `1 TB+`، وحراسة منع تحوّل الكرت المحدود إلى غير محدود عند تلف الحصة، ودعم السرعات المفتوحة.
-  - إضافة جدول `radacct_usage_archive` مع ترحيل إضافي غير مدمر (`20261213_p0_central_radius_and_templates/migration.sql`) وتحديث `radacct-retention.ts` للترحيل الذري قبل الحذف وربطه بـ `authorize` و`accounting`.
-  - تحصين `coa.service.ts` باستخدام `execFile` بدل استدعاء الصدفة مع إعادة محاولة مضبوطة.
-- **الأمان وتسجيل الخروج**:
-  - تصحيح ترتيب معاملات `extractPortalToken('customer', request.headers)` في `backend/src/app/api/customer/auth/logout/route.ts` وتوحيد `rate-limit.ts` على `extractTrustedClientIp`.
-
-### التطويرات والتعريب وإزالة الألياف (P1–P2)
-- **مصمم الكروت وربط القوالب بالباقات**: إضافة `visualConfig` و`backgroundImage` و`hotspotProfile.voucherTemplateId` وربطها بالطباعة الجماعية `print-html/route.ts` والمحرر المرئي `VoucherVisualEditor.tsx`.
-- **التحديث اليدوي الآمن**: التحقق من منظومة `ServerUpdatePanel.tsx` و`changelog/route.ts` و`updater.sh` وتحديث `update-source.ts` لقبول حزم `hadramout-*.apk` و`salfanet-*.apk`.
-- **إزالة الألياف الضوئية بالكامل**: حذف 18 مسار API و4 صفحات إدارية و5 مجلدات مكونات ومهام جدولة (`olt_poll`, `acs_alert`, `cron/acs-alert`) وقوائم ONT من تطبيقات Flutter دون حذف الجداول التاريخية.
-- **تطبيق المشترك والهوية والتعريب**: إضافة `api/customer/voucher-status/route.ts` و`voucher_status_service.dart`، وتوحيد الإصدار `1.1.0`، وإحداثيات السويري بحضرموت (`15.979722, 49.020000`)، و`arabic-digits.ts`.
-
-### الاختبارات المنفذة
-- تنفيذ 29 اختبارًا آليًا عبر `node --test` (بما فيها حزمة الاختبارات السلوكية الجديدة `p0-behavioral-radius-and-vouchers.test.mjs`): **29/29 ناجحة**، مع توثيق الاختبارات الميدانية غير المنفذة في `TEST_RESULTS.md`.
 
 <!-- AUTO-CHANGELOG:END -->

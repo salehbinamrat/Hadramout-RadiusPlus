@@ -4,6 +4,12 @@ on:
     branches: [main]
     paths:
       - 'frontend/**'
+      - 'mobile/**'
+      - 'scripts/**'
+      - 'deploy/**'
+      - 'VERSION'
+      - 'README.md'
+      - 'CHANGELOG.md'
       - 'backend/**'
       - 'packages/shared-types/**'
       - 'pnpm-lock.yaml'
@@ -17,8 +23,25 @@ concurrency:
   group: radius2-canonical-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  radiusplus-main:
+    if: github.ref == 'refs/heads/main' && github.repository == 'salehbinamrat/Hadramout-RadiusPlus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact main source (no historical upgrade claim)
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/check-source.mjs --tracked
+          node scripts/sync-readme-changelog.mjs --check
+          node --test scripts/source-completeness.test.mjs backend/tests/radius2-independence.test.mjs
   real-main-upgrade:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.repository == 'salehbinamrat/Hadramout-Radius2'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:

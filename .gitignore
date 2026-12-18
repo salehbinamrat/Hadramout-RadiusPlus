@@ -1,5 +1,5 @@
 # Mobile app (Flutter) - tidak perlu di-push ke GitHub
-mobile-app/
+/mobile-app/
 
 # Reference repo (FreeRADIUS source — not part of this project)
 home.pmynet.id-main/
@@ -105,6 +105,7 @@ temp/
 *.tmp
 *.sql
 !backend/prisma/migrations/**/*.sql
+!backend/prisma/migrate-radius-enhancements.sql
 !deploy/freeradius/fr_allocate_sp.sql
 !deploy/freeradius/*.sql
 !frontend/prisma/**/*.sql
@@ -157,7 +158,7 @@ deploy/test-cwd.js
 deploy/test-wrapper.js
 scripts/check-baileys.js
 backend/scripts/test-login.sh
-globals.css
+/globals.css
 
 # Debug/temp files dari investigasi (jangan di-commit)
 .check-*
@@ -210,3 +211,9 @@ skills-lock.json
 
 # Gradle/Kotlin run state generated locally
 mobile/*/android/.kotlin/
+
+# Local Flutter test and package cache
+mobile/*/.dart_tool/
+mobile/*/.flutter-plugins-dependencies
+mobile/*/test/failures/
+mobile/shared_ui/pubspec.lock

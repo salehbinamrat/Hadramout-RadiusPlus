@@ -51,15 +51,15 @@ select_environment() {
     echo "اختر بيئة التشغيل المناسبة"
     echo ""
     echo -e "  ${WHITE}1)${NC} Public VPS / Cloud Server"
-    echo -e "     ${YELLOW}DigitalOcean, Vultr, Hetzner, Google Cloud, AWS, dll${NC}"
+    echo -e "     ${YELLOW}DigitalOcean, Vultr, Hetzner, Google Cloud, AWS وغيرها${NC}"
     echo -e "عنوان عام مع UFW نشط وإتاحة الوصول من الإنترنت"
     echo ""
     echo -e "  ${WHITE}2)${NC} Proxmox LXC Container"
-    echo -e "     ${YELLOW}Container lokal di Proxmox, IP private / VLAN${NC}"
+    echo -e "     ${YELLOW}حاوية محلية على Proxmox بعنوان خاص أو شبكة VLAN${NC}"
     echo -e "تم تجاوز UFW مع الوصول من الشبكة المحلية"
     echo ""
     echo -e "  ${WHITE}3)${NC} Proxmox VM / KVM / VirtualBox"
-    echo -e "     ${YELLOW}Virtual machine lokal, IP private${NC}"
+    echo -e "     ${YELLOW}آلة افتراضية محلية بعنوان خاص${NC}"
     echo -e "جدار UFW نشط مع الوصول من الشبكة المحلية"
     echo ""
     echo -e "${WHITE}4)${NC} خادم محلي فعلي"
@@ -93,9 +93,9 @@ select_environment() {
 
     if [ "$IS_CONTAINER" = "true" ]; then
         echo ""
-        print_info "LXC Container terdeteksi:"
+        print_info "اكتُشفت حاوية LXC"
         print_info "تم تجاوز UFW ويُضبط الجدار الناري على مضيف Proxmox"
-        print_info "  - Firewall Proxmox: tambahkan rules di datacenter firewall"
+        print_info "  - أضف القواعد إلى جدار الحماية الخاص بمركز البيانات في Proxmox"
         print_info "المنافذ المطلوبة 80 و443 و1812/udp و1813/udp و3799/udp"
     fi
     echo ""
@@ -144,17 +144,17 @@ initialize_installer() {
         read -p "أدخل عنوان IP " MANUAL_IP </dev/tty
         if [[ $MANUAL_IP =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             export VPS_IP="$MANUAL_IP"
-            print_success "Menggunakan IP manual: $VPS_IP"
+            print_success "سيُستخدم العنوان المُدخل يدويًا $VPS_IP"
         else
             print_error "الصيغة غير صالحة. سيُستخدم العنوان المكتشف $DETECTED_IP"
             export VPS_IP="$DETECTED_IP"
         fi
     elif [[ "$IP_CONFIRM" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         export VPS_IP="$IP_CONFIRM"
-        print_success "Menggunakan IP custom: $VPS_IP"
+        print_success "سيُستخدم العنوان المخصّص $VPS_IP"
     else
         export VPS_IP="$DETECTED_IP"
-        print_success "Menggunakan IP: $VPS_IP"
+        print_success "سيُستخدم العنوان $VPS_IP"
     fi
 
     # Untuk LXC / VM: info tambahan akses
@@ -308,7 +308,7 @@ run_installation() {
     print_info "Running Step 8: Security Setup (fail2ban, UFW, cleanup cron)..."
     source "$SCRIPT_DIR/install-security.sh"
     install_security || {
-        print_warning "Security setup partial — lanjutkan manual: bash frontend/vps-install/install-security.sh"
+        print_warning "اكتمل جزء من إعدادات الحماية. لإكمالها يدويًا شغّل bash frontend/vps-install/install-security.sh"
     }
 
     # Step 9: Auth Self-Heal (legacy-safe; ensures active SUPER_ADMIN exists)
@@ -380,6 +380,7 @@ main() {
     # Konfirmasi sebelum mulai
     confirm_installation
 
+    prepare_initial_admin || exit 1
     # Run installation
     run_installation
 
@@ -396,9 +397,9 @@ main() {
     print_info "Installation log: $INSTALL_LOG"
 }
 
-# vps-installer-debian.sh men-source file ini, jadi main hanya jalan bila dieksekusi
+# يستورد مثبّت Debian هذا الملف ويستدعي الوظيفة الرئيسية بعد إعداد خطواته.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-    # Langkah MySQL di installer ini gagal di Debian, jadi berhenti sebelum mulai
+    # يحتاج Debian إلى مثبّت MariaDB المخصّص له.
     if grep -q '^ID=debian$' /etc/os-release 2>/dev/null; then
         print_error "يعمل الخادم بنظام Debian. شغّل bash frontend/vps-install/vps-installer-debian.sh"
         exit 1

@@ -10,6 +10,6 @@ export default function SystemPage(){
     {isLoading&&<p>جارٍ تحميل معلومات النظام…</p>}{isError&&<p role="alert" className="text-destructive">تعذر تحميل معلومات النظام.</p>}
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{items.map(([label,value])=><div key={label} className="ao-card p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="break-words font-semibold"><bdi>{value}</bdi></p></div>)}</div>
     <ServerUpdatePanel/>
-    <div className="ao-card p-4 text-sm space-y-2"><h2 className="font-bold">الترقية الأولى من الطرفية</h2><p>لا تستخدم أمر SSH القديم أو التحديث دون نسخة احتياطية. اتبع دليل الترقية الآمنة في المستودع بعد اعتماد مختبر Debian.</p><a href="https://github.com/salehbinamrat/Hadramout-Radius2/blob/main/docs/SAFE-SERVER-UPDATE.md" target="_blank" rel="noopener noreferrer" className="text-primary underline">دليل الترقية والاستعادة</a></div>
+    <div className="ao-card p-4 text-sm space-y-2"><h2 className="font-bold">الترقية الأولى من الطرفية</h2><p>لا تستخدم أمر SSH القديم أو التحديث دون نسخة احتياطية. اتبع دليل الترقية الآمنة في المستودع بعد اعتماد مختبر Debian.</p><a href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/SAFE-SERVER-UPDATE.md" target="_blank" rel="noopener noreferrer" className="text-primary underline">دليل الترقية والاستعادة</a></div>
   </main>;
 }

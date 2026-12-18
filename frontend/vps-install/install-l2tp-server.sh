@@ -91,7 +91,7 @@ print_info "[1/6] Install strongswan + xl2tpd..."
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
   strongswan strongswan-pki libcharon-extra-plugins \
-  xl2tpd ppp iptables || { print_error "apt-get install gagal"; exit 1; }
+  xl2tpd ppp iptables || { print_error "تعذر تثبيت الحزم"; exit 1; }
 
 for bin in xl2tpd ipsec; do
   if ! command -v "$bin" &>/dev/null; then
@@ -145,7 +145,7 @@ cat > /etc/ipsec.secrets << SECREOF
 SECREOF
 chmod 600 /etc/ipsec.secrets
 
-print_ok "strongSwan dikonfigurasi (PSK: ${L2TP_PSK:0:8}...)"
+print_ok "اكتمل إعداد strongSwan"
 
 # ── [3] xl2tpd server config ───────────────────────────────────────────────
 print_info "[3/6] إعداد خادم xl2tpd"
@@ -187,10 +187,10 @@ lcp-echo-interval 30
 lcp-echo-failure 4
 PPPEOF
 
-print_ok "xl2tpd server dikonfigurasi"
+print_ok "اكتمل إعداد خادم xl2tpd"
 
 # ── [4] IP forwarding + iptables ──────────────────────────────────────────
-print_info "[4/6] Aktifkan IP forwarding + firewall rules..."
+print_info "[4/6] تفعيل إعادة توجيه IP وإعداد الجدار الناري"
 sysctl -w net.ipv4.ip_forward=1 > /dev/null
 
 SYSCTL_FILE="/etc/sysctl.d/99-l2tp-forward.conf"
@@ -203,13 +203,13 @@ if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow 500/udp  comment "IPsec IKE"     > /dev/null 2>&1 || true
   ufw allow 4500/udp comment "IPsec NAT-T"   > /dev/null 2>&1 || true
   ufw allow 1701/udp comment "L2TP"          > /dev/null 2>&1 || true
-  print_ok "UFW: 500/4500/1701 udp dibuka"
+  print_ok "UFW: فُتحت منافذ UDP رقم 500 و4500 و1701"
 else
   for port in 500 4500 1701; do
     iptables -C INPUT -p udp --dport "${port}" -j ACCEPT 2>/dev/null || \
       iptables -I INPUT -p udp --dport "${port}" -j ACCEPT
   done
-  print_ok "iptables: 500/4500/1701 udp dibuka"
+  print_ok "iptables: فُتحت منافذ UDP رقم 500 و4500 و1701"
 fi
 
 # RADIUS dari L2TP pool
@@ -290,7 +290,7 @@ case "${CMD}" in
     chmod 600 "${CHAP_FILE}"
     # Restart xl2tpd agar baca chap-secrets baru
     systemctl reload xl2tpd 2>/dev/null || systemctl restart xl2tpd 2>/dev/null || true
-    echo "OK: peer ${USER} ditambahkan"
+    echo "أُضيف النظير ${USER}"
     ;;
   remove)
     USER="$2"
@@ -299,13 +299,14 @@ case "${CMD}" in
     mv "${CHAP_TMP}" "${CHAP_FILE}" 2>/dev/null || true
     chmod 600 "${CHAP_FILE}"
     systemctl reload xl2tpd 2>/dev/null || true
-    echo "OK: peer ${USER} dihapus"
+    echo "حُذف النظير ${USER}"
     ;;
   list)
-    echo "=== L2TP NAS Peers ==="
-    cat "${CHAP_FILE}" 2>/dev/null || echo "(kosong)"
+    echo "نظراء L2TP المسجّلون"
+    # Show only the account name. Passwords must stay in the protected file.
+    awk '/^[[:space:]]*"/ {print $1; n++} END {if (!n) print "لا يوجد نظراء"}' "${CHAP_FILE}"
     ;;
-  *) echo "Usage: $0 add|remove|list"; exit 1 ;;
+  *) echo "طريقة الاستخدام $0 add|remove|list"; exit 1 ;;
 esac
 PEEREOF
 chmod +x /usr/local/bin/salfanet-l2tp-peer
@@ -314,16 +315,14 @@ print_ok "تم إنشاء أداة /usr/local/bin/salfanet-l2tp-peer"
 # ── Summary ────────────────────────────────────────────────────────────────
 echo ""
 echo "╔══════════════════════════════════════════════════════════╗"
-echo "║          L2TP/IPsec Server INSTALLED ✅                   ║"
+echo "║          اكتمل تثبيت خادم L2TP/IPsec ✅                   ║"
 echo "╠══════════════════════════════════════════════════════════╣"
 printf "║  Public IP   : %-41s ║\n" "${PUBLIC_IP}"
 printf "║  VPS local IP: %-41s ║\n" "${L2TP_LOCAL_IP}"
 printf "║  Pool        : %-41s ║\n" "${L2TP_POOL_START} – ${L2TP_POOL_END}"
-printf "║  IPsec PSK   : %-41s ║\n" "${L2TP_PSK}"
 echo "╠══════════════════════════════════════════════════════════╣"
 echo "║  MikroTik setup (RouterOS):                              ║"
 printf "║  server: %-47s ║\n" "${PUBLIC_IP}"
-printf "║  ipsec-secret: %-41s ║\n" "${L2TP_PSK}"
-echo "استخدم الأوامر التلقائية من لوحة الإدارة"
+echo "استخدم الأوامر التلقائية من لوحة الإدارة. حُفظ المفتاح في ${L2TP_CONF_DIR}/ipsec.psk"
 echo "╚══════════════════════════════════════════════════════════╝"
 echo ""

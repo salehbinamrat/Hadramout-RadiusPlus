@@ -139,9 +139,9 @@ start_vpn() {
 
     if [ -z "${SERVER}" ] || [ -z "${USER}" ] || [ -z "${PASS}" ]; then
         echo "لم تُضبط بيانات الدخول إلى VPN بعد"
-        echo "  Cara 1: vpn-connect start <SERVER> <USER> <PASS> [SUBNET]"
+        echo "  الطريقة الأولى عبر الأمر vpn-connect start <SERVER> <USER> <PASS> [SUBNET]"
         echo "SUBNET = شبكة MikroTik الفرعية الاختيارية، مثل 10.20.30.0/24"
-        echo "  Cara 2: set VPN_SERVER/VPN_USER/VPN_PASS/VPN_SUBNET di ${CONF_FILE}"
+        echo "  الطريقة الثانية عبر ضبط VPN_SERVER/VPN_USER/VPN_PASS/VPN_SUBNET في ${CONF_FILE}"
         return 1
     fi
 
@@ -318,13 +318,13 @@ SVCEOF
     echo "إعداد الاتصال"
     echo "1. أنشئ عميل VPN في لوحة الإدارة ضمن /admin/network/vpn-client"
     echo "2. اختر نوع SSTP وانسخ بيانات الاتصال المعروضة"
-    echo "    3. Edit /etc/vpn/vpn.conf:"
+    echo "3. عدّل ملف /etc/vpn/vpn.conf"
     echo "         VPN_SERVER=<IP MikroTik>"
     echo "         VPN_USER=<username>"
     echo "         VPN_PASS=<password>"
     echo "VPN_SUBNET=<شبكة VPN الفرعية، مثل 10.20.30.0/24>"
     echo ""
-    echo "    4. Jalankan: vpn-connect start"
+    echo "4. شغّل vpn-connect start"
     echo "أو شغّل systemctl start sstp-vpn && systemctl enable sstp-vpn"
     echo ""
 }

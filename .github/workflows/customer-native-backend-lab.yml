@@ -47,7 +47,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.9'
-      - run: pnpm --filter @salfanet/backend... install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @salfanet/backend exec prisma generate
       - run: pnpm --filter @salfanet/backend exec prisma db push --skip-generate
       - run: node backend/tests/customer-app-lab-seed.mjs

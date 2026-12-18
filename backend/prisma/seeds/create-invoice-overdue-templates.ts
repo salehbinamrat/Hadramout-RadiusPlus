@@ -1,8 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
-export async function seedInvoiceOverdueTemplates() {
+export async function seedInvoiceOverdueTemplates(force = false, tx: Prisma.TransactionClient = prisma) {
   console.log('🌱 Seeding invoice overdue templates...');
 
   const waMessage = `⚠️ *إشعار تأخر سداد فاتورة*
@@ -60,15 +60,15 @@ _{{companyName}}_`;
 </body>
 </html>`;
 
-  await prisma.whatsapp_templates.upsert({
+  await tx.whatsapp_templates.upsert({
     where: { type: 'invoice-overdue' },
-    update: { name: 'تذكير بفاتورة متأخرة', message: waMessage, isActive: true, updatedAt: new Date() },
+    update: !force ? {} : { name: 'تذكير بفاتورة متأخرة', message: waMessage, isActive: true, updatedAt: new Date() },
     create: { id: 'wa-invoice-overdue', type: 'invoice-overdue', name: 'تذكير بفاتورة متأخرة', message: waMessage, isActive: true, createdAt: new Date(), updatedAt: new Date() },
   });
 
-  await prisma.emailTemplate.upsert({
+  await tx.emailTemplate.upsert({
     where: { type: 'invoice-overdue' },
-    update: { name: 'تذكير بفاتورة متأخرة', subject: '⚠️ فاتورة متأخرة السداد {{invoiceNumber}} - {{companyName}}', htmlBody: emailHtml, isActive: true, updatedAt: new Date() },
+    update: !force ? {} : { name: 'تذكير بفاتورة متأخرة', subject: '⚠️ فاتورة متأخرة السداد {{invoiceNumber}} - {{companyName}}', htmlBody: emailHtml, isActive: true, updatedAt: new Date() },
     create: { id: 'email-invoice-overdue', type: 'invoice-overdue', name: 'تذكير بفاتورة متأخرة', subject: '⚠️ فاتورة متأخرة السداد {{invoiceNumber}} - {{companyName}}', htmlBody: emailHtml, isActive: true, createdAt: new Date(), updatedAt: new Date() },
   });
 

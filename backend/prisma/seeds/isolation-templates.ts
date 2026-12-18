@@ -1,30 +1,23 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 import { syncIsolationTemplateDefaults } from './isolation-template-defaults';
 
 const prisma = new PrismaClient();
 
-export async function seedIsolationTemplates() {
+export async function seedIsolationTemplates(tx: Prisma.TransactionClient = prisma) {
   console.log('🌱 Seeding isolation templates...');
 
   // Create or upgrade the built-in templates (admin-edited ones are kept).
-  await syncIsolationTemplateDefaults(prisma);
+  await syncIsolationTemplateDefaults(tx);
 
-  // Update company to use default templates
-  await prisma.company.updateMany({
-    where: {
-      OR: [
-        { isolationWhatsappTemplateId: null },
-        { isolationEmailTemplateId: null },
-        { isolationHtmlTemplateId: null }
-      ]
-    },
-    data: {
-      isolationWhatsappTemplateId: 'isolation-wa-default',
-      isolationEmailTemplateId: 'isolation-email-default',
-      isolationHtmlTemplateId: 'isolation-html-default'
-    }
-  });
+  // A missing channel must never replace a custom choice for another channel.
+  for (const [field, id] of [
+    ['isolationWhatsappTemplateId', 'isolation-wa-default'],
+    ['isolationEmailTemplateId', 'isolation-email-default'],
+    ['isolationHtmlTemplateId', 'isolation-html-default'],
+  ] as const) {
+    await tx.company.updateMany({ where: { [field]: null }, data: { [field]: id } });
+  }
 
   console.log('✅ Isolation templates seeded successfully!');
 }

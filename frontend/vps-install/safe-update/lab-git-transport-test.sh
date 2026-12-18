@@ -7,7 +7,7 @@ git init --quiet -b main "$d/src"
 git -C "$d/src" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm init
 git clone --quiet --bare "$d/src" "$d/mirror.git"
 git config --file "$d/transport.gitconfig" --add safe.directory "$d/mirror.git"
-canonical=https://github.com/salehbinamrat/Hadramout-Radius2.git
+canonical=https://github.com/salehbinamrat/Hadramout-RadiusPlus.git
 g(){ lab_git_dispatch "$real" "$d/mirror.git" "$@"; }
 g -c http.followRedirects=false -c fetch.fsckObjects=true clone --no-checkout --single-branch --branch main "$canonical" "$d/clone"
 [ "$(g -C "$d/clone" remote get-url --all origin)" = "$canonical" ]

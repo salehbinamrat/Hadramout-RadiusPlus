@@ -1,9 +1,9 @@
 # تحديث حضرموت راديوس الآمن — AR13a
 
-**مقبول مختبريًا لإصدار محدد، غير معتمد للإنتاج بعد.** لا تبدأ الترقية على خادم المشتركين قبل فحص توافق المضيف الفعلي واعتماد المالك ونشر الموافقة الرسمية. راجع AR13a.30 أدناه.
+**تحتاج قناة RadiusPlus إلى اعتماد مستقل. نتائج AR13a تخصّ السجل السابق.** لا تبدأ الترقية على خادم المشتركين قبل فحص توافق المضيف الفعلي واعتماد المالك ونشر الموافقة الرسمية. راجع AR13a.30 أدناه.
 
 ## المصدر والإصدار
-- المستودع salehbinamrat/Hadramout-Radius2، وفرع main فقط. إصدار GitHub باسم server-approved غير تجريبي، يحتوي أصل hadramout-server-update.json ببصمة SHA-256 من GitHub. لا يُنشر هذا الإصدار آليًا من CI.
+- المستودع salehbinamrat/Hadramout-RadiusPlus، وفرع main فقط. إصدار GitHub باسم server-approved غير تجريبي، يحتوي أصل hadramout-server-update.json ببصمة SHA-256 من GitHub. لا يُنشر هذا الإصدار آليًا من CI.
 - يحتوي البيان repository وbranch وcommit (40 خانة) وtree (40 خانة) وarchiveSha256 (64 خانة من git archive --format=tar COMMIT) وschemaPolicy: unchanged وlabAccepted: true. اعتماد المختبر مسؤولية المالك؛ لا يُنشأ بيان أثناء هذا الطلب.
 - رفض الترقية عند اختلاف المصدر أو التاريخ أو البصمة أو وجود تغيير Prisma/FreeRADIUS أو انحراف المخطط الفعلي. لا تنفيذ DDL ولا إعادة استيراد قاعدة الإنتاج تلقائيًا.
 
@@ -131,7 +131,7 @@
 
 
 ### AR13a.30 — تسليم القبول الفني وفحص المضيف الفعلي
-بتاريخ 2026-12-07 نجحت المسارات التسعة في [التشغيل 47850121977](https://github.com/salehbinamrat/Hadramout-Radius2/actions/runs/47850121977)، ودُمج [#67](https://github.com/salehbinamrat/Hadramout-Radius2/pull/67) في main عند c5626e1d175ab5e537e64cdab1fe533d1968eb17. راجعنا السجلات الفعلية ونزّلنا [تقرير القبول](https://github.com/salehbinamrat/Hadramout-Radius2/actions/runs/47850121977/artifacts/16080268649) وتحققنا من SHA-256 لملف ZIP مقابل بيانات GitHub (544e13e420ff9ae6dd3a03b150e5609dee434cc5f0d155174eca2400252d74f1).
+بتاريخ 2026-12-07 نجحت المسارات التسعة في [التشغيل 47850121977](https://github.com/salehbinamrat/Hadramout-Radius2/actions/runs/47850121977)، ودُمج [#67](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/67) في main عند c5626e1d175ab5e537e64cdab1fe533d1968eb17. راجعنا السجلات الفعلية ونزّلنا [تقرير القبول](https://github.com/salehbinamrat/Hadramout-Radius2/actions/runs/47850121977/artifacts/16080268649) وتحققنا من SHA-256 لملف ZIP مقابل بيانات GitHub (544e13e420ff9ae6dd3a03b150e5609dee434cc5f0d155174eca2400252d74f1).
 
 | الهوية | القيمة |
 |---|---|

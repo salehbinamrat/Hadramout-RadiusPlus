@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -91,14 +91,14 @@ const emailTemplate = {
   isActive: true,
 };
 
-export async function seedManualExtensionTemplates() {
+export async function seedManualExtensionTemplates(force = false, tx: Prisma.TransactionClient = prisma) {
   console.log('🌱 Seeding Manual Extension templates...');
   
   // WhatsApp template
-  await prisma.whatsapp_templates.upsert({
+  await tx.whatsapp_templates.upsert({
     where: { type: whatsappTemplate.type },
     create: whatsappTemplate,
-    update: {
+    update: !force ? {} : {
       name: whatsappTemplate.name,
       message: whatsappTemplate.message,
       isActive: whatsappTemplate.isActive,
@@ -107,10 +107,10 @@ export async function seedManualExtensionTemplates() {
   console.log('   ✅ WhatsApp: تمديد الاشتراك اليدوي');
   
   // Email template
-  await prisma.emailTemplate.upsert({
+  await tx.emailTemplate.upsert({
     where: { type: emailTemplate.type },
     create: emailTemplate,
-    update: {
+    update: !force ? {} : {
       name: emailTemplate.name,
       subject: emailTemplate.subject,
       htmlBody: emailTemplate.htmlBody,

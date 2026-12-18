@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -405,14 +405,14 @@ _{{companyName}}_`,
   },
 ];
 
-export async function seedWhatsAppTemplates(_force = false) {
-  console.log(`🌱 Seeding WhatsApp templates (always updates message content)...`);
+export async function seedWhatsAppTemplates(force = false, tx: Prisma.TransactionClient = prisma) {
+  console.log(`🌱 Seeding WhatsApp templates...`);
 
   for (const template of whatsappTemplates) {
-    await prisma.whatsapp_templates.upsert({
+    await tx.whatsapp_templates.upsert({
       where: { type: template.type },
       create: template,
-      update: { name: template.name, message: template.message, isActive: template.isActive },
+      update: !force ? {} : { name: template.name, message: template.message, isActive: template.isActive },
     });
     console.log(`   ✅ Template: ${template.name}`);
   }

@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -414,37 +414,14 @@ const deviceDetailConfigs = [
   }
 ];
 
-export async function seedParameterDisplayConfig() {
+export async function seedParameterDisplayConfig(tx: Prisma.TransactionClient = prisma) {
   console.log('🌱 Seeding parameter display configurations...');
 
-  try {
-    // Clear existing configurations
-    await prisma.parameterDisplayConfig.deleteMany({});
-    console.log('✨ Cleared existing configurations');
-
-    // Seed DEVICE_LIST configurations
-    console.log('📋 Seeding DEVICE_LIST configurations...');
-    for (const config of deviceListConfigs) {
-      await prisma.parameterDisplayConfig.create({
-        data: config as any
-      });
-    }
-    console.log(`✅ Seeded ${deviceListConfigs.length} DEVICE_LIST configurations`);
-
-    // Seed DEVICE_DETAIL configurations
-    console.log('📋 Seeding DEVICE_DETAIL configurations...');
-    for (const config of deviceDetailConfigs) {
-      await prisma.parameterDisplayConfig.create({
-        data: config as any
-      });
-    }
-    console.log(`✅ Seeded ${deviceDetailConfigs.length} DEVICE_DETAIL configurations`);
-
-    console.log('🎉 Seeding completed successfully!');
-  } catch (error) {
-    console.error('❌ Error seeding parameter display configurations:', error);
-    throw error;
-  }
+  // An existing layout (including hidden fields) belongs to the operator.
+  if (await tx.parameterDisplayConfig.count() !== 0) return;
+  await tx.parameterDisplayConfig.createMany({
+    data: [...deviceListConfigs, ...deviceDetailConfigs] as Prisma.parameterDisplayConfigCreateManyInput[],
+  });
 }
 
 // Run if called directly

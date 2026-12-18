@@ -5,6 +5,6 @@ set -euo pipefail
 reject() { echo 'Hadramout update refused: Git origin is missing or not approved' >&2; exit 1; }
 origin=$(git -C "$1" remote get-url --all origin 2>/dev/null) || reject
 case "$origin" in
-  https://github.com/salehbinamrat/Hadramout-Radius2|https://github.com/salehbinamrat/Hadramout-Radius2.git|git@github.com:salehbinamrat/Hadramout-Radius2|git@github.com:salehbinamrat/Hadramout-Radius2.git|ssh://git@github.com/salehbinamrat/Hadramout-Radius2|ssh://git@github.com/salehbinamrat/Hadramout-Radius2.git) ;;
+  https://github.com/salehbinamrat/Hadramout-RadiusPlus|https://github.com/salehbinamrat/Hadramout-RadiusPlus.git|git@github.com:salehbinamrat/Hadramout-RadiusPlus|git@github.com:salehbinamrat/Hadramout-RadiusPlus.git|ssh://git@github.com/salehbinamrat/Hadramout-RadiusPlus|ssh://git@github.com/salehbinamrat/Hadramout-RadiusPlus.git) ;;
   *) reject;;
 esac

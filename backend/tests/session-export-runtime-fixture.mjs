@@ -1,5 +1,6 @@
 // Synthetic data and real authenticated API, isolated Debian CI only.
 import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
 const {PrismaClient}=require('@prisma/client');
@@ -11,7 +12,7 @@ assert.equal(process.env.DATABASE_URL,'mysql://fixture:fixture@127.0.0.1:3306/ha
 const prisma=new PrismaClient(),admin='ci-session-export-admin',profile='ci-session-export-profile',router='ci-session-export-router',code='ci-session-export-card',unknown='ci-session-export-unregistered';
 try{
  await prisma.adminUser.create({data:{id:admin,username:admin,name:admin,password:'fixture-no-login',role:'SUPER_ADMIN',isActive:true}});
- await prisma.router.create({data:{id:router,name:router,nasname:'192.0.2.11',ipAddress:'192.0.2.12',shortname:router,isActive:false}});
+ await prisma.router.create({data:{id:router,name:router,nasname:'192.0.2.11',ipAddress:'192.0.2.12',shortname:router,secret:randomBytes(24).toString('hex'),isActive:false}});
  await prisma.hotspotProfile.create({data:{id:profile,name:profile,costPrice:1,sellingPrice:2,speed:'',validityValue:1,validityUnit:'DAYS'}});
  await prisma.hotspotVoucher.create({data:{id:code,code,profileId:profile,routerId:router,status:'WAITING',voucherType:'same',codeType:'numeric'}});
  const row=(username,id,ip,start,upload)=>({username,acctuniqueid:id,acctsessionid:id,nasipaddress:ip,acctstarttime:new Date(start),acctsessiontime:60,acctinputoctets:upload,acctoutputoctets:BigInt(1),calledstationid:'',callingstationid:'CI-MAC',acctterminatecause:'',framedipaddress:'192.0.2.20'});

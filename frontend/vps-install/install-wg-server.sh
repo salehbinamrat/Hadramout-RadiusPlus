@@ -70,7 +70,7 @@ fi
 print_header
 
 # ── [1] Install WireGuard ──────────────────────────────────────────────────
-print_info "[1/7] Install wireguard..."
+print_info "[1/7] تثبيت WireGuard"
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard wireguard-tools iproute2 iptables 2>&1 | \
   grep -E 'install|already|upgrade' || true
@@ -82,7 +82,7 @@ fi
 print_ok "WireGuard: $(wg --version)"
 
 # ── [2] Generate server keypair (idempotent) ───────────────────────────────
-print_info "[2/7] Generate server keypair..."
+print_info "[2/7] إنشاء زوج مفاتيح الخادم"
 mkdir -p "${WG_KEYS_DIR}"
 chmod 700 "${WG_KEYS_DIR}"
 
@@ -145,7 +145,7 @@ else
 fi
 
 # ── [4] Aktifkan IP forwarding ─────────────────────────────────────────────
-print_info "[4/7] Aktifkan IP forwarding..."
+print_info "[4/7] تفعيل إعادة توجيه IP"
 sysctl -w net.ipv4.ip_forward=1 > /dev/null
 
 # Persist di /etc/sysctl.d/
@@ -160,11 +160,11 @@ print_info "[5/7] إعداد منفذ UDP رقم ${WG_PORT} في الجدار ا
 
 if command -v ufw &>/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow "${WG_PORT}/udp" comment "WireGuard VPN Server" > /dev/null 2>&1 || true
-  print_ok "UFW rule ditambahkan: ${WG_PORT}/udp"
+  print_ok "أُضيفت قاعدة UFW للمنفذ ${WG_PORT}/udp"
 else
   iptables -C INPUT -p udp --dport "${WG_PORT}" -j ACCEPT 2>/dev/null || \
     iptables -I INPUT -p udp --dport "${WG_PORT}" -j ACCEPT
-  print_ok "iptables rule ditambahkan: ${WG_PORT}/udp"
+  print_ok "أُضيفت قاعدة iptables للمنفذ ${WG_PORT}/udp"
 fi
 
 # Juga buka RADIUS ports dari WG subnet
@@ -177,7 +177,7 @@ iptables -C INPUT -s "${WG_SUBNET}" -p udp --dport 3799 -j ACCEPT 2>/dev/null ||
 print_ok "منافذ RADIUS ‏1812 و1813 و3799 متاحة لشبكة WireGuard"
 
 # ── [6] Start / reload WireGuard ──────────────────────────────────────────
-print_info "[6/7] Start / reload WireGuard..."
+print_info "[6/7] تشغيل WireGuard أو إعادة تحميله"
 systemctl enable "wg-quick@${WG_IFACE}" > /dev/null 2>&1 || true
 
 if ${WG_RUNNING}; then
@@ -188,7 +188,7 @@ if ${WG_RUNNING}; then
   print_ok "أُعيد تحميل ${WG_IFACE} دون إنهاء الاتصالات النشطة"
 else
   systemctl start "wg-quick@${WG_IFACE}" 2>/dev/null || wg-quick up "${WG_IFACE}"
-  print_ok "${WG_IFACE} dimulai"
+  print_ok "شُغّلت الواجهة ${WG_IFACE}"
 fi
 
 # Tunggu sebentar lalu cek
@@ -226,7 +226,7 @@ print_ok "حُفظت المعلومات في ${INFO_FILE}"
 # ── Summary ────────────────────────────────────────────────────────────────
 echo ""
 echo "╔══════════════════════════════════════════════════════════╗"
-echo "║          WireGuard Server INSTALLED ✅                    ║"
+echo "║          اكتمل تثبيت خادم WireGuard ✅                    ║"
 echo "╠══════════════════════════════════════════════════════════╣"
 printf "║  Public IP     : %-39s ║\n" "${PUBLIC_IP}"
 printf "║  Interface     : %-39s ║\n" "${WG_IFACE}"

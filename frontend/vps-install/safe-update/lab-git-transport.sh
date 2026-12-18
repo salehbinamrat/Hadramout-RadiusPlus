@@ -3,7 +3,7 @@
 lab_git_dispatch() {
   local real=$1 mirror=$2
   shift 2
-  local canonical=https://github.com/salehbinamrat/Hadramout-Radius2.git
+  local canonical=https://github.com/salehbinamrat/Hadramout-RadiusPlus.git
   local -a prefix=() original=("$@")
   while [ "$#" -ge 2 ]; do
     case "$1" in -C|-c) prefix+=("$1" "$2");shift 2;; *) break;; esac
