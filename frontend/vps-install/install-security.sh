@@ -116,7 +116,7 @@ configure_ufw() {
             print_success "أُضيفت القواعد إلى جدار UFW النشط"
             ufw status | head -10
         else
-            print_info "Skipping UFW (LXC container mode — gunakan Proxmox host firewall)"
+            print_info "تجاوز UFW في حاوية LXC. استخدم جدار الحماية على مضيف Proxmox"
         fi
         return 0
     fi
@@ -281,7 +281,7 @@ CLEANUPSCRIPT
       echo "0 2 * * * /usr/local/bin/salfanet-cleanup.sh"
     ) | crontab -
 
-    print_success "Cleanup script terpasang di /usr/local/bin/salfanet-cleanup.sh"
+    print_success "ثُبّت برنامج التنظيف في /usr/local/bin/salfanet-cleanup.sh"
     print_success "المهمة المجدولة يوميًا عند الثانية صباحًا بتوقيت الخادم"
     print_info "Log: /var/log/salfanet-cleanup.log"
 }

@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       update_goldens:
-        description: 'Hanya buat ulang baseline golden shared_ui (tanpa build APK)'
+        description: 'تحديث الصور المرجعية لمكتبة shared_ui فقط دون بناء ملفات APK'
         type: boolean
         default: false
 

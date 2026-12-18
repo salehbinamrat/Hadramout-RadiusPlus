@@ -1,8 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
-export async function seedTicketCategories() {
+export async function seedTicketCategories(tx: Prisma.TransactionClient = prisma) {
   console.log('🎫 Seeding ticket categories...');
 
   const categories = [
@@ -150,24 +150,7 @@ export async function seedTicketCategories() {
     },
   ];
 
-  let created = 0;
-  let skipped = 0;
-
-  for (const category of categories) {
-    try {
-      await prisma.ticketCategory.upsert({
-        where: { id: category.id },
-        update: category,
-        create: category,
-      });
-      created++;
-    } catch (error) {
-      console.error(`Failed to seed category ${category.id}:`, error);
-      skipped++;
-    }
-  }
-
-  console.log(`✅ Ticket categories seeded: ${created} created/updated, ${skipped} skipped`);
+  await tx.ticketCategory.createMany({ data: categories, skipDuplicates: true });
 }
 
 // Run if called directly

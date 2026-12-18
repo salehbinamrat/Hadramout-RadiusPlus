@@ -1,8 +1,8 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
-export async function createInvoiceTemplates() {
+export async function createInvoiceTemplates(force = false, tx: Prisma.TransactionClient = prisma) {
   console.log('Creating invoice notification templates...');
 
   const waCreatedMsg = `🔔 *إشعار فاتورة جديدة*
@@ -109,24 +109,24 @@ _{{companyName}}_
 </body>
 </html>`;
 
-  await prisma.whatsapp_templates.upsert({
+  await tx.whatsapp_templates.upsert({
     where: { type: 'invoice-created' },
-    update: { name: 'إشعار فاتورة جديدة', message: waCreatedMsg, isActive: true },
+    update: !force ? {} : { name: 'إشعار فاتورة جديدة', message: waCreatedMsg, isActive: true },
     create: { id: 'wa-invoice-created', type: 'invoice-created', name: 'إشعار فاتورة جديدة', message: waCreatedMsg, isActive: true },
   });
-  await prisma.whatsapp_templates.upsert({
+  await tx.whatsapp_templates.upsert({
     where: { type: 'invoice-reminder' },
-    update: { name: 'تذكير بفاتورة مستحقة', message: waReminderMsg, isActive: true },
+    update: !force ? {} : { name: 'تذكير بفاتورة مستحقة', message: waReminderMsg, isActive: true },
     create: { id: 'wa-invoice-reminder', type: 'invoice-reminder', name: 'تذكير بفاتورة مستحقة', message: waReminderMsg, isActive: true },
   });
-  await prisma.emailTemplate.upsert({
+  await tx.emailTemplate.upsert({
     where: { type: 'invoice-created' },
-    update: { name: 'إشعار فاتورة جديدة', subject: 'فاتورة جديدة رقم {{invoiceNumber}} - {{companyName}}', htmlBody: emailCreatedHtml, isActive: true },
+    update: !force ? {} : { name: 'إشعار فاتورة جديدة', subject: 'فاتورة جديدة رقم {{invoiceNumber}} - {{companyName}}', htmlBody: emailCreatedHtml, isActive: true },
     create: { id: 'email-invoice-created', type: 'invoice-created', name: 'إشعار فاتورة جديدة', subject: 'فاتورة جديدة رقم {{invoiceNumber}} - {{companyName}}', htmlBody: emailCreatedHtml, isActive: true },
   });
-  await prisma.emailTemplate.upsert({
+  await tx.emailTemplate.upsert({
     where: { type: 'invoice-reminder' },
-    update: { name: 'تذكير بفاتورة مستحقة', subject: '⏰ تذكير بسداد الفاتورة {{invoiceNumber}} - {{companyName}}', htmlBody: emailReminderHtml, isActive: true },
+    update: !force ? {} : { name: 'تذكير بفاتورة مستحقة', subject: '⏰ تذكير بسداد الفاتورة {{invoiceNumber}} - {{companyName}}', htmlBody: emailReminderHtml, isActive: true },
     create: { id: 'email-invoice-reminder', type: 'invoice-reminder', name: 'تذكير بفاتورة مستحقة', subject: '⏰ تذكير بسداد الفاتورة {{invoiceNumber}} - {{companyName}}', htmlBody: emailReminderHtml, isActive: true },
   });
 

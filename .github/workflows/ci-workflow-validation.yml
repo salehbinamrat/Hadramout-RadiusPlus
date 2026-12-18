@@ -54,8 +54,14 @@ jobs:
       - name: Test independent upgrade-chain refusal and bundle identity
         run: |
           bash frontend/vps-install/safe-update/lab-independent-upgrade-chain-test.sh
+      - name: Check application source and migration integrity
+        run: node scripts/check-source.mjs --tracked
+      - name: Check the historical bundle only in its originating repository
+        if: github.repository == 'salehbinamrat/Hadramout-Radius2'
+        run: |
           bash frontend/vps-install/safe-update/lab-independent-upgrade-chain.sh "$GITHUB_WORKSPACE" 3cb06bde855b81ae76a30c7da3f6f982a05fa25f 5c3ef5eb105c42550c0ebe1ade0d699f3c8413bc "$GITHUB_SHA" "$RUNNER_TEMP/radius2-upgrade-chain"
       - uses: actions/upload-artifact@v4
+        if: github.repository == 'salehbinamrat/Hadramout-Radius2'
         with:
           name: radius2-upgrade-chain-preflight
           path: ${{ runner.temp }}/radius2-upgrade-chain/chain.json

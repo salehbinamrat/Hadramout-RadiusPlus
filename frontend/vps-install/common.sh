@@ -161,7 +161,7 @@ check_systemd() {
 # Deteksi environment secara otomatis
 detect_environment() {
     if [ -n "$DEPLOY_ENV" ]; then
-        # Sudah di-set manual, validasi saja
+        # التحقق من الخيار المحدد يدويًا
         apply_environment_settings
         return 0
     fi
@@ -193,7 +193,7 @@ apply_environment_settings() {
         lxc)
             export DEPLOY_ENV_LABEL="Proxmox LXC Container"
             export IS_CONTAINER=true
-            export SKIP_UFW=true        # UFW tidak support di LXC unprivileged
+            export SKIP_UFW=true        # حاوية LXC بلا امتيازات
             check_systemd || true       # LXC bisa jalan tanpa full systemd
             ;;
         vm)
@@ -290,6 +290,23 @@ check_root() {
 }
 
 export -f check_root
+
+# Clean installation only. Validate before database creation and package setup.
+prepare_initial_admin() {
+    if [ -z "${ADMIN_BOOTSTRAP_PASSWORD:-}" ] && [ -t 0 ]; then
+        read -r -s -p "كلمة مرور المدير الأول (12 حرفًا على الأقل) " ADMIN_BOOTSTRAP_PASSWORD || return 1
+        printf '\n'
+    fi
+    export -n ADMIN_BOOTSTRAP_PASSWORD
+    local value="${ADMIN_BOOTSTRAP_PASSWORD:-}" bytes
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    bytes=$(printf '%s' "${ADMIN_BOOTSTRAP_PASSWORD:-}" | wc -c) || return 1
+    if [ "${#value}" -lt 12 ] || [ "$bytes" -gt 72 ]; then
+        print_error "اضبط ADMIN_BOOTSTRAP_PASSWORD للمدير الأول. يلزم 12 حرفًا على الأقل وبحد أقصى 72 بايت."
+        return 1
+    fi
+}
 
 check_directory() {
     if [ ! -f pnpm-workspace.yaml ] || [ ! -f backend/prisma/schema.prisma ] || [ ! -f frontend/package.json ]; then

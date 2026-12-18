@@ -116,6 +116,6 @@ export function ServerUpdatePanel() {
       </li>)}</ol></details>}
     {confirmed&&<div className="rounded-xl border border-border p-3 space-y-2 text-sm"><p>تأكيد الإصدار <bdi dir="ltr">{short(confirmed.commit)}</bdi> فقط. سيجري فحص الحزمة والنسخ والاستعادة قبل التبديل؛ قد تتوقف الخدمات مؤقتًا.</p><div className="flex gap-2"><button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={start}>نعم، حدّث الآن</button><button type="button" className={button} disabled={busy} onClick={()=>setConfirmed(null)}>إلغاء</button></div></div>}
     {!confirmed&&<button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={()=>setConfirmed(offer?.approval||null)}>تحديث الآن</button>}
-    {offer&&!offer.ready&&<p className="text-xs text-muted-foreground">يتطلب تشغيل التحديث من اللوحة تجهيز مشرف التحديث مرة واحدة. <a className="underline" href="https://github.com/salehbinamrat/Hadramout-Radius2/blob/main/docs/SAFE-UPDATE-HOST-READINESS.md" target="_blank" rel="noreferrer">دليل فحص جاهزية الخادم</a>؛ لا تستخدم أمر التحديث القديم.</p>}
+    {offer&&!offer.ready&&<p className="text-xs text-muted-foreground">يتطلب تشغيل التحديث من اللوحة تجهيز مشرف التحديث مرة واحدة. <a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/SAFE-UPDATE-HOST-READINESS.md" target="_blank" rel="noreferrer">دليل فحص جاهزية الخادم</a>؛ لا تستخدم أمر التحديث القديم.</p>}
   </section>;
 }

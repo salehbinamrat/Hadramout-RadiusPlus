@@ -1,6 +1,6 @@
-import { PrismaClient, AdminRole } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 import bcrypt from 'bcryptjs';
-import { PERMISSIONS, ROLE_TEMPLATES } from './permissions';
+import { installPermissionDefaults } from './permissions';
 import { seedParameterDisplayConfig } from './parameter-display-config';
 import { createInvoiceTemplates } from './create-invoice-templates';
 import { seedInvoiceOverdueTemplates } from './create-invoice-overdue-templates';
@@ -13,12 +13,12 @@ import { seedTicketCategories } from './ticket-categories';
 const prisma = new PrismaClient();
 
 /**
- * Complete seed file based on actual production database
- * Run with: npx prisma db seed
+ * Initialize a fresh database or add missing defaults without resetting custom data.
+ * Run from the workspace root with pnpm db:seed
  */
 
 // =============================================
-// TRANSACTION CATEGORIES (Keuangan)
+// TRANSACTION CATEGORIES
 // =============================================
 const transactionCategories = [
   // INCOME
@@ -51,8 +51,8 @@ const adminUser = {
   id: 'admin-superadmin',
   username: 'superadmin',
   email: 'admin@example.com',
-  name: 'Super Administrator',
-  role: 'SUPER_ADMIN',
+  name: 'المدير الرئيسي',
+  role: 'SUPER_ADMIN' as const,
   isActive: true,
 };
 
@@ -64,265 +64,77 @@ const adminUser = {
 // =============================================
 // MAIN SEED FUNCTION
 // =============================================
-export async function seedAll(forceTemplates = false) {
-  console.log('🌱 Starting complete database seed...\n');
-  if (forceTemplates) {
-    console.log('⚠️  Force mode: templates will be reset to defaults\n');
-  }
-
-  // 1. Seed Transaction Categories
-  console.log('📊 Seeding Transaction Categories...');
-  let catCount = 0;
-  for (const cat of transactionCategories) {
-    try {
-      const existing = await prisma.transactionCategory.findUnique({
-        where: { id: cat.id },
-      });
-      
-      if (existing) {
-        await prisma.transactionCategory.update({
-          where: { id: cat.id },
-          data: { description: cat.description },
-        });
-        catCount++;
-      } else {
-        await prisma.transactionCategory.create({
-          data: { ...cat, type: cat.type as any, isActive: true },
-        });
-        catCount++;
-      }
-    } catch (error: any) {
-      // Skip if already exists (duplicate name or id)
-      if (error.code === 'P2002') {
-        console.log(`   ⊙ Category exists: ${cat.name}`);
-      } else {
-        throw error;
-      }
-    }
-  }
-  console.log(`   ✅ ${catCount} categories seeded\n`);
-
-  // 2. Seed Permissions
-  console.log('🔐 Seeding Permissions...');
-  for (const perm of PERMISSIONS) {
-    await prisma.permission.upsert({
-      where: { key: perm.key },
-      update: { name: perm.name, category: perm.category, description: perm.description },
-      create: {
-        id: crypto.randomUUID(),
-        key: perm.key,
-        name: perm.name,
-        category: perm.category,
-        description: perm.description,
-        isActive: true,
-      },
-    });
-  }
-  console.log(`   ✅ ${PERMISSIONS.length} permissions seeded\n`);
-
-  // 2.5 Seed Role Permission Templates
-  console.log('👥 Seeding Role Permission Templates...');
-  for (const [role, permissionKeys] of Object.entries(ROLE_TEMPLATES)) {
-    // Delete existing role permissions
-    await prisma.rolePermission.deleteMany({
-      where: { role: role as AdminRole },
-    });
-
-    // Create new role permissions
-    let count = 0;
-    for (const key of permissionKeys) {
-      const permission = await prisma.permission.findUnique({
-        where: { key },
-      });
-
-      if (permission) {
-        await prisma.rolePermission.create({
-          data: {
-            id: crypto.randomUUID(),
-            role: role as AdminRole,
-            permissionId: permission.id,
-          },
-        });
-        count++;
-      }
-    }
-    console.log(`   ✅ Role ${role}: ${count} permissions`);
-  }
-  console.log('');
-
-  // 3. Seed Admin User
-  console.log('👤 Seeding Admin User...');
-  const existingAdmin = await prisma.adminUser.findFirst({
-    where: { role: 'SUPER_ADMIN' },
+async function ensureCompany(tx: Prisma.TransactionClient) {
+  const existing = await tx.company.findFirst({select: {id: true, isolationRateLimit: true}});
+  if (existing) return existing;
+  return tx.company.create({
+    data: {
+      id: crypto.randomUUID(), name: 'حضرموت راديوس', address: '', phone: '', email: '',
+      timezone: 'Asia/Aden', baseUrl: process.env.NEXT_PUBLIC_APP_URL || '',
+      poweredBy: 'حضرموت راديوس', invoiceGenerateDays: 7, gracePeriodDays: 0,
+      isolationEnabled: true, isolationIpPool: '192.168.200.0/24', isolationRateLimit: '64k/64k',
+      isolationAllowDns: true, isolationAllowPayment: true, isolationNotifyWhatsapp: true,
+      isolationNotifyEmail: false, bankAccounts: [],
+    },
+    select: {id: true, isolationRateLimit: true},
   });
-  
-  if (!existingAdmin) {
-    const bootstrapPassword = process.env.ADMIN_BOOTSTRAP_PASSWORD;
-    if (!bootstrapPassword || bootstrapPassword.length < 12) {
-      throw new Error('Set ADMIN_BOOTSTRAP_PASSWORD to at least 12 characters before creating the first administrator.');
-    }
-    const hashedPassword = await bcrypt.hash(bootstrapPassword, 12);
-    await prisma.adminUser.create({
-      data: {
-        id: adminUser.id,
-        username: adminUser.username,
-        email: adminUser.email,
-        password: hashedPassword,
-        name: adminUser.name,
-        role: adminUser.role as any,
-        isActive: adminUser.isActive,
-      },
-    });
-    console.log('   ✅ Admin user created.');
-  } else {
-    console.log(`   ⊙ Admin user already exists: ${existingAdmin.username}\n`);
-  }
-
-  // 4. Hotspot Profiles — not seeded; created by admin via UI
-  console.log('📶 Hotspot Profiles: skipped (create via admin panel)\n');
-
-  // 4.5 Seed Company (default row required by /api/company/info and isolir setup)
-  console.log('🏢 Seeding Company...');
-  const existingCompany = await prisma.company.findFirst();
-  if (existingCompany) {
-    console.log(`   ⊙ Company already exists: ${existingCompany.name}\n`);
-  } else {
-    await prisma.company.create({
-      data: {
-        id: crypto.randomUUID(),
-        name: 'حضرموت رايدوس',
-        address: '',
-        phone: '',
-        email: '',
-        timezone: 'Asia/Aden',
-        baseUrl: process.env.NEXT_PUBLIC_APP_URL || '',
-        poweredBy: 'حضرموت رايدوس',
-        invoiceGenerateDays: 7,
-        gracePeriodDays: 0,
-        isolationEnabled: true,
-        isolationIpPool: '192.168.200.0/24',
-        isolationRateLimit: '64k/64k',
-        isolationRedirectUrl: null,
-        isolationMessage: null,
-        isolationAllowDns: true,
-        isolationAllowPayment: true,
-        isolationNotifyWhatsapp: true,
-        isolationNotifyEmail: false,
-        bankAccounts: [],
-      },
-    });
-    console.log('   ✅ Default company created\n');
-  }
-
-  // 5. Seed WhatsApp Templates (Using imported function)
-  console.log('💬 Seeding WhatsApp Templates...');
-  try {
-    await seedWhatsAppTemplates(forceTemplates);
-  } catch (error) {
-    console.error('   ⚠️ Warning: Failed to seed WhatsApp templates:', error);
-  }
-  console.log('');
-
-  // 6. Setup RADIUS isolir group with dynamic settings
-  console.log('🔧 Setting up RADIUS isolir group...');
-  
-  // Get isolation settings from company
-  const company = await prisma.company.findFirst({
-    select: {
-      isolationRateLimit: true,
-    }
-  });
-  
-  const rateLimit = company?.isolationRateLimit || '128k/128k 256k/256k 64k/64k 8 8';
-  
-  await prisma.$executeRaw`DELETE FROM radgroupreply WHERE groupname = 'isolir'`;
-  await prisma.$executeRaw`
-    INSERT INTO radgroupreply (groupname, attribute, op, value) VALUES
-    ('isolir', 'Mikrotik-Group', ':=', 'isolir'),
-    ('isolir', 'Mikrotik-Rate-Limit', ':=', ${rateLimit}),
-    ('isolir', 'Session-Timeout', ':=', '86400'),
-    ('isolir', 'Framed-Pool', ':=', 'pool-isolir')
-  `;
-  console.log(`   ✅ Isolir group configured with rate limit: ${rateLimit}\n`);
-
-  // 7. Seed GenieACS Parameter Display Config
-  console.log('⚙️ Seeding GenieACS Parameter Display Config...');
-  try {
-    await seedParameterDisplayConfig();
-  } catch (error) {
-    console.error('   ⚠️ Warning: Failed to seed parameter display config:', error);
-  }
-  console.log('');
-
-  // 8. Seed Invoice Templates
-  console.log('📧 Seeding Invoice Templates...');
-  try {
-    await createInvoiceTemplates();
-  } catch (error) {
-    console.error('   ⚠️ Warning: Failed to seed invoice templates:', error);
-  }
-  console.log('');
-
-  // 9. Seed Invoice Overdue Templates
-  console.log('⏰ Seeding Invoice Overdue Templates...');
-  try {
-    await seedInvoiceOverdueTemplates();
-  } catch (error) {
-    console.error('   ⚠️ Warning: Failed to seed invoice overdue templates:', error);
-  }
-  console.log('');
-
-  // 10. Seed Isolation Templates (WhatsApp, Email, HTML)
-  console.log('🔒 Seeding Isolation Templates...');
-  try {
-    await seedIsolationTemplates();
-  } catch (error) {
-    console.error('   ⚠️ Warning: Failed to seed isolation templates:', error);
-  }
-  console.log('');
-
-  // 11. Seed Email Templates (All notification templates)
-  console.log('📧 Seeding Email Templates...');
-  try {
-    await seedEmailTemplates(forceTemplates);
-  } catch (error) {
-    console.error('   ⚠️ Warning: Failed to seed email templates:', error);
-  }
-  console.log('');
-
-  // 12. Seed Manual Extension Templates (WhatsApp & Email)
-  console.log('🔄 Seeding Manual Extension Templates...');
-  try {
-    await seedManualExtensionTemplates();
-  } catch (error) {
-    console.error('   ⚠️ Warning: Failed to seed manual extension templates:', error);
-  }
-  console.log('');
-
-  // 13. Seed Ticket Categories
-  console.log('🎫 Seeding Ticket Categories...');
-  try {
-    await seedTicketCategories();
-  } catch (error) {
-    console.error('   ⚠️ Warning: Failed to seed ticket categories:', error);
-  }
-  console.log('');
-
-  console.log('🎉 Database seeding completed!\n');
-  console.log('================================');
-  console.log('Administrator account configured.');
-  console.log('================================\n');
 }
 
-// Run if called directly
-if (require.main === module) {
-  const forceTemplates = process.argv.includes('--force-templates');
-  seedAll(forceTemplates)
-    .catch((e) => {
-      console.error('❌ Seeding error:', e);
-      process.exit(1);
-    })
-    .finally(async () => {
-      await prisma.$disconnect();
+export async function seedAll(forceTemplates = false) {
+  // Hash outside the transaction. Do not create an account over an existing
+  // installation whose administrators have been deliberately disabled.
+  const activeAdmin = await prisma.adminUser.findFirst({
+    where: { role: 'SUPER_ADMIN', isActive: true }, select: { id: true },
+  });
+  let hash: string | undefined;
+  if (!activeAdmin) {
+    if (await prisma.adminUser.count() !== 0) {
+      throw new Error('لا يوجد مدير رئيسي نشط. راجع الحسابات القائمة قبل إعادة التهيئة.');
+    }
+    const password = process.env.ADMIN_BOOTSTRAP_PASSWORD;
+    if (!password || password.trim().length < 12 || Buffer.byteLength(password) > 72) {
+      throw new Error('ADMIN_BOOTSTRAP_PASSWORD مطلوب عند الإنشاء الأول، من 12 حرفًا إلى 72 بايت.');
+    }
+    hash = await bcrypt.hash(password, 12);
+  }
+
+  await prisma.$transaction(async tx => {
+    await tx.transactionCategory.createMany({
+      data: transactionCategories.map(c => ({ ...c, type: c.type as 'INCOME' | 'EXPENSE' })),
+      skipDuplicates: true,
     });
+    await installPermissionDefaults(tx, Boolean(hash));
+    if (hash) await tx.adminUser.create({data: {...adminUser, password: hash}});
+    const company = await ensureCompany(tx);
+    if (await tx.radgroupreply.count({where: {groupname: 'isolir'}}) === 0) {
+      const attrs = [
+        ['Mikrotik-Group', 'isolir'],
+        ['Mikrotik-Rate-Limit', company.isolationRateLimit || '64k/64k'],
+        ['Session-Timeout', '86400'],
+        ['Framed-Pool', 'pool-isolir'],
+      ];
+      await tx.radgroupreply.createMany({
+        data: attrs.map(([attribute, value]) => ({ groupname: 'isolir', attribute, op: ':=', value })),
+      });
+    }
+    await seedWhatsAppTemplates(forceTemplates, tx);
+    await seedParameterDisplayConfig(tx);
+    await createInvoiceTemplates(forceTemplates, tx);
+    await seedInvoiceOverdueTemplates(forceTemplates, tx);
+    await seedIsolationTemplates(tx);
+    await seedEmailTemplates(forceTemplates, tx);
+    await seedManualExtensionTemplates(forceTemplates, tx);
+    await seedTicketCategories(tx);
+  }, {timeout: 60_000, isolationLevel: 'Serializable'});
+
+  console.log('اكتملت تهيئة قاعدة البيانات وتحقق حساب المدير.');
+}
+
+if (require.main === module) {
+  seedAll(process.argv.includes('--force-templates'))
+    .catch((error: unknown) => {
+      console.error('تعذّرت التهيئة', error instanceof Error ? error.message : 'خطأ غير متوقع');
+      process.exitCode = 1;
+    })
+    .finally(() => prisma.$disconnect());
 }

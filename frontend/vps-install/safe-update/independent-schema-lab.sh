@@ -2,7 +2,7 @@
 # CI-only, exact candidate; never connect to an operator database.
 set -Eeuo pipefail
 umask 077
-[ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_REPOSITORY:-}" = salehbinamrat/Hadramout-Radius2 ] || exit 2
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_REPOSITORY:-}" = salehbinamrat/Hadramout-RadiusPlus ] || exit 2
 [ "${DATABASE_URL:-}" = mysql://fixture:fixture@127.0.0.1:3306/hadramout_schema_lab ] || exit 2
 [[ "${SCHEMA_LAB_CONTAINER:-}" =~ ^[a-f0-9]{64}$ ]] || exit 2
 [ "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}" ] || exit 2

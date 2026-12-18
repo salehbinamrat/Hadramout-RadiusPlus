@@ -1,7 +1,7 @@
 import { lstatSync,readFileSync } from 'node:fs';
 import { createHash,createPublicKey,verify } from 'node:crypto';
 
-export const SERVER_REPOSITORY = 'salehbinamrat/Hadramout-Radius2';
+export const SERVER_REPOSITORY = 'salehbinamrat/Hadramout-RadiusPlus';
 export const SERVER_ORIGIN = 'https://github.com/' + SERVER_REPOSITORY + '.git';
 export const APPROVAL_TAG = 'server-approved';
 export const MANIFEST_NAME = 'hadramout-server-update.json';

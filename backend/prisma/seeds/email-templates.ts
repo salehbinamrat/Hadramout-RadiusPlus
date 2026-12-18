@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -177,17 +177,17 @@ export const emailTemplates = [
   },
 ];
 
-export async function seedEmailTemplates(_force = false) {
-  console.log(`🌱 Seeding Email templates (always updates template content)...`);
+export async function seedEmailTemplates(force = false, tx: Prisma.TransactionClient = prisma) {
+  console.log(`🌱 Seeding Email templates...`);
 
   for (const template of emailTemplates) {
-    await prisma.emailTemplate.upsert({
+    await tx.emailTemplate.upsert({
       where: { type: template.type },
       create: {
         id: `template-${template.type}`,
         ...template,
       },
-      update: { name: template.name, subject: template.subject, htmlBody: template.htmlBody, isActive: template.isActive },
+      update: !force ? {} : { name: template.name, subject: template.subject, htmlBody: template.htmlBody, isActive: template.isActive },
     });
     console.log(`   ✅ Template: ${template.name}`);
   }

@@ -13,6 +13,44 @@ source "$SCRIPT_DIR/common.sh"
 # UTILITY FUNCTIONS
 # ============================================================================
 
+# Only the two loopback entries in the packaged template share the local key.
+configure_local_radius_clients() {
+    python3 - "$1" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+key = os.environ.get('RADIUS_LOCAL_SECRET', '')
+if not re.fullmatch(r'[A-Za-z0-9_-]{16,128}', key):
+    sys.exit('تعذر التحقق من إعداد RADIUS المحلي.')
+expected = {'localhost': ('ipaddr', '127.0.0.1'), 'localhost_ipv6': ('ipv6addr', '::1')}
+lines = path.read_text(encoding='utf-8-sig').splitlines(keepends=True)
+seen = set()
+client = None
+for i, line in enumerate(lines):
+    fields = line.partition('#')[0].split()
+    if not fields:
+        continue
+    if fields[0] == 'client':
+        client = fields[1]
+        local = False
+    elif fields[0] in ('ipaddr', 'ipv4addr', 'ipv6addr'):
+        local = len(fields) == 3 and fields[1] == '=' and (fields[0], fields[2]) == expected.get(client)
+    elif fields == ['secret', '=', 'LOCAL_RADIUS_SECRET_PLACEHOLDER']:
+        if client not in expected or not local or client in seen:
+            sys.exit('موضع غير صالح لمفتاح RADIUS المحلي.')
+        lines[i] = line.replace('LOCAL_RADIUS_SECRET_PLACEHOLDER', key, 1)
+        seen.add(client)
+    elif fields == ['}']:
+        client = None
+if seen != set(expected):
+    sys.exit('تعذّر تجهيز عميلَي RADIUS المحليين.')
+path.write_text(''.join(lines), encoding='utf-8')
+PY
+}
+
 # Detect FreeRADIUS config directory
 detect_freeradius_path() {
     if [ -d "/etc/freeradius/3.0" ]; then
@@ -118,8 +156,11 @@ restore_from_backup() {
     if [ -f "$FR_BACKUP_DIR/clients.conf" ]; then
         cp "$FR_BACKUP_DIR/clients.conf" ${FR_CONFIG_DIR}/clients.conf || return 1
         remove_bom ${FR_CONFIG_DIR}/clients.conf
-        sed -i "/^[[:space:]]*secret[[:space:]]*=/s/LOCAL_RADIUS_SECRET_PLACEHOLDER/${RADIUS_LOCAL_SECRET}/g" "${FR_CONFIG_DIR}/clients.conf" || return 1
-        print_success "Clients config restored"
+        configure_local_radius_clients "${FR_CONFIG_DIR}/clients.conf" || return 1
+        print_success "تم إعداد عملاء RADIUS المحليين."
+    else
+        print_error "ملف إعداد عملاء RADIUS مفقود."
+        return 1
     fi
     
     # Restore policy.d/filter for PPPoE support
@@ -308,8 +349,9 @@ EOF
     # Add vps_self client entry so radtest/health-checks via LAN IP work.
     # FreeRADIUS only listens on known clients — without this, any radtest
     # sent to the VPS LAN IP (not 127.0.0.1) returns "unknown client" and
-    # is silently dropped. Must be added BEFORE $INCLUDE clients.d/ line.
-    if [ -n "${VPS_IP:-}" ] && ! grep -q "vps_self" ${FR_CONFIG_DIR}/clients.conf; then
+    # is silently dropped. Only use a verified address of this host.
+    if [ -n "${VPS_IP:-}" ] && ip -o -4 addr show scope global | awk '{split($4,a,"/"); print a[1]}' | grep -Fxq -- "$VPS_IP" &&
+        ! grep -Eq "^[[:space:]]*client[[:space:]]+vps_self[[:space:]]*[{]" ${FR_CONFIG_DIR}/clients.conf; then
         cat >> ${FR_CONFIG_DIR}/clients.conf <<EOF
 
 # VPS self — used by local radtest and app health-check
@@ -454,9 +496,7 @@ configure_pppoe_support() {
 
 configure_firewall() {
     if [ "${SKIP_UFW:-false}" = "true" ]; then
-        # Best-effort: kalau UFW ternyata sudah aktif di container ini, tambahkan
-        # rules supaya RADIUS/L2TP tidak diam-diam terkunci. Kalau UFW memang tidak
-        # aktif/tidak ada (unprivileged LXC tanpa UFW), skip seperti biasa.
+        # إضافة قواعد RADIUS وL2TP فقط عند تفعيل UFW في الحاوية.
         if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
             print_warning "يعمل UFW في بيئة ${DEPLOY_ENV_LABEL:-LXC/Container}. إضافة قواعد RADIUS وL2TP"
             ufw allow 1812/udp comment 'RADIUS Authentication' 2>/dev/null || true

@@ -62,7 +62,7 @@ run_installation() {
         }
     run_step "Step 1: System Setup"        debian/install-system.sh  install_system
     run_step "Step 2: Node.js"             install-nodejs.sh         install_nodejs
-    node "$source_root/deploy/check-migration-history.mjs" files || exit 1
+    node "$source_root/scripts/check-source.mjs" || exit 1
     run_step "Step 3: MariaDB"             debian/install-mariadb.sh install_mariadb
     run_step "Step 4: Application Setup"   install-app.sh            install_app
 
@@ -80,7 +80,7 @@ run_installation() {
     print_info "Running Step 8: Security Setup..."
     source "$BASE_DIR/debian/install-security.sh"
     install_security_debian || {
-        print_warning "Security setup partial — lanjutkan manual: bash frontend/vps-install/debian/install-security.sh"
+        print_warning "اكتمل جزء من إعدادات الحماية. لإكمالها يدويًا شغّل bash frontend/vps-install/debian/install-security.sh"
     }
 
     print_info "Running Step 9: Auth Self-Heal..."

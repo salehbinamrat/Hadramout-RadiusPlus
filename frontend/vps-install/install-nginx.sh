@@ -681,7 +681,7 @@ verify_external_web_access() {
         print_success "Internal frontend check OK: http://127.0.0.1:3000"
     else
         print_warning "Internal frontend check failed: http://127.0.0.1:3000"
-        print_info "  Cek PM2: pm2 status && pm2 logs salfanet-frontend --lines 60"
+        print_info "  للتأكد من حالة PM2 شغّل pm2 status && pm2 logs salfanet-frontend --lines 60"
     fi
 
     # 1b) Internal app check (backend: API + Prisma on port 3001)
@@ -689,7 +689,7 @@ verify_external_web_access() {
         print_success "Internal backend check OK: http://127.0.0.1:3001/api/health"
     else
         print_warning "Internal backend check failed: http://127.0.0.1:3001/api/health"
-        print_info "  Cek PM2: pm2 status && pm2 logs salfanet-backend --lines 60"
+        print_info "  للتأكد من حالة PM2 شغّل pm2 status && pm2 logs salfanet-backend --lines 60"
     fi
 
     # 2) Internal Nginx check (HTTP)
@@ -697,7 +697,7 @@ verify_external_web_access() {
         print_success "Internal Nginx check OK: http://127.0.0.1"
     else
         print_warning "Internal Nginx check failed: http://127.0.0.1"
-        print_info "  Cek Nginx: nginx -t && systemctl status nginx --no-pager"
+        print_info "  للتأكد من حالة Nginx شغّل nginx -t && systemctl status nginx --no-pager"
     fi
 
     # 3) Public check by detected IP (best-effort)
@@ -708,7 +708,7 @@ verify_external_web_access() {
             print_warning "Public HTTP not reachable: http://${PUBLIC_IP}"
             print_info "عند استخدام NAT تحقق من توجيه منفذي 80 و443 إلى الخادم الافتراضي"
             print_info "تحقق من قواعد TCP للمنفذين 80 و443 في جدار الحماية السحابي"
-            print_info "  Cek host NAT rule: iptables -t nat -L -n -v | grep -E 'dpt:(80|443)'"
+            print_info "  لفحص قاعدة NAT على المضيف شغّل iptables -t nat -L -n -v | grep -E 'dpt:(80|443)'"
         fi
 
         # HTTPS optional check (might fail on self-signed cert without -k)

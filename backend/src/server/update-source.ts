@@ -1,5 +1,5 @@
 // Pure policies for the independent Hadramout deployment.
-export const HADRAMOUT_REPO = 'salehbinamrat/Hadramout-Radius2';
+export const HADRAMOUT_REPO = 'salehbinamrat/Hadramout-RadiusPlus';
 const https = 'https://github.com/' + HADRAMOUT_REPO;
 const ssh = 'git@github.com:' + HADRAMOUT_REPO;
 const sshUrl = 'ssh://git@github.com/' + HADRAMOUT_REPO;

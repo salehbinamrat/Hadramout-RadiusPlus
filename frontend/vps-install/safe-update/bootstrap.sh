@@ -22,7 +22,7 @@ commit=$(git -C "$ROOT" rev-parse HEAD)
 git -C "$ROOT" diff --quiet HEAD --
 git -C "$ROOT" diff --cached --quiet
 origin=$(git -C "$ROOT" remote get-url --all origin)
-[ "$origin" = https://github.com/salehbinamrat/Hadramout-Radius2.git ] || exit 1
+[ "$origin" = https://github.com/salehbinamrat/Hadramout-RadiusPlus.git ] || exit 1
 git -C "$ROOT" fetch --quiet origin refs/heads/main:refs/remotes/origin/main
 git -C "$ROOT" merge-base --is-ancestor "$commit" refs/remotes/origin/main
 digest=$(git -C "$ROOT" archive --format=tar "$commit" | sha256sum | cut -d' ' -f1)

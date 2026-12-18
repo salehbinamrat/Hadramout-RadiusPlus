@@ -1,0 +1,86 @@
+// Read-only. Runs before installing dependencies and also on extracted source archives.
+import {execFileSync} from 'node:child_process';
+import {lstatSync, readFileSync} from 'node:fs';
+import {dirname, join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const here = fileURLToPath(import.meta.url);
+const root = resolve(dirname(here), '..');
+const apps = ['admin', 'agent', 'collector', 'customer', 'technician'];
+const required = [
+  'VERSION', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
+  'README.md', 'INSTALLATION_GUIDE.md', 'UPGRADE_GUIDE.md', 'ROLLBACK_GUIDE.md',
+  'packages/shared-types/package.json', 'packages/shared-types/src/index.ts',
+  'deploy/migrations-v24.json', 'deploy/check-migration-history.mjs', 'deploy/ecosystem.config.js',
+  'deploy/mikrotik-hotspot-login/login.html', 'scripts/test-local.mjs', 'scripts/sync-readme-changelog.mjs',
+  'scripts/check-source.mjs', 'scripts/source-completeness.test.mjs', 'CHANGELOG.md',
+  'backend/prisma/seeds/isolation-template-defaults.ts', 'backend/prisma/seeds/README.md',
+  'backend/src/server/update-source.ts', 'backend/src/server/server-update-policy.ts',
+  'backend/package.json', 'backend/.env.example', 'backend/src/app/api/health/route.ts',
+  'backend/cron-runner.ts', 'backend/wa-service.js', 'backend/scripts/postbuild.js',
+  'backend/prisma/schema.prisma', 'backend/prisma/seeds/seed-all.ts', 'backend/prisma/seeds/permissions.ts',
+  'backend/freeradius-config/clients.conf', 'backend/freeradius-config/sites-enabled/default',
+  'backend/freeradius-config/mods-available/sql', 'backend/freeradius-config/mods-available/rest',
+  'backend/tests/v243-subscribers.test.mjs', 'backend/tests/bootstrap-mariadb.lab.ts',
+  'frontend/package.json', 'frontend/.env.example', 'frontend/src/app/layout.tsx', 'frontend/src/app/globals.css',
+  'frontend/scripts/postbuild.js', 'frontend/src/lib/hotspot-login-template.ts',
+  'frontend/src/lib/invoice-print.ts', 'frontend/src/lib/voucher-print.ts', 'frontend/src/lib/bluetooth-printer.ts',
+  'mobile/shared_ui/pubspec.yaml', 'mobile/shared_ui/lib/salfanet_shared_ui.dart',
+  ...['vps-installer-debian', 'vps-installer', 'common', 'install-nodejs', 'install-app', 'install-pm2',
+    'install-freeradius', 'install-nginx', 'install-redis', 'debian/install-system',
+    'debian/install-mariadb', 'debian/install-security', 'safe-update/worker', 'safe-update/check-origin']
+    .map(name => 'frontend/vps-install/' + name + '.sh'),
+];
+export function inspectSource(base = root, tracked = null) {
+  const problems = [];
+  const files = new Set(required);
+  function read(file) {
+    files.add(file);
+    try { return readFileSync(join(base, file), 'utf8').replace(/^\uFEFF/, ''); }
+    catch { return ''; }
+  }
+  function json(file) {
+    try { return JSON.parse(read(file)); }
+    catch { problems.push('تعذّر قراءة ' + file); return {}; }
+  }
+  const version = read('VERSION').trim();
+  if (!/^\d+\.\d+\.\d+$/.test(version)) problems.push('رقم الإصدار غير صالح');
+  for (const path of ['package.json','backend/package.json','frontend/package.json','packages/shared-types/package.json']) {
+    if (json(path)?.version !== version) problems.push('اختلاف الإصدار في ' + path);
+  }
+  for (const name of Object.keys(json('deploy/migrations-v24.json') ?? {})) {
+    files.add('backend/prisma/migrations/' + name + '/migration.sql');
+  }
+  for (const match of read('backend/prisma/seeds/seed-all.ts').matchAll(/from ['"]\.\/(\w[\w-]*)['"]/g)) {
+    files.add('backend/prisma/seeds/' + match[1] + '.ts');
+  }
+  for (const app of apps) {
+    const dir = 'mobile/' + app + '_app/';
+    const spec = read(dir + 'pubspec.yaml');
+    if (spec.match(/^version:\s*([\d.]+)\+\d+\s*$/m)?.[1] !== version) problems.push('اختلاف إصدار ' + dir);
+    if (!/^\s*path:\s*\.\.\/shared_ui\s*$/m.test(spec)) problems.push('الربط بالمكتبة المشتركة مفقود في ' + dir);
+    for (const file of ['pubspec.lock','lib/main.dart','android/app/build.gradle.kts',
+      'android/app/src/main/AndroidManifest.xml','android/gradle/wrapper/gradle-wrapper.properties',
+      'assets/fonts/OFL-Cairo.txt','assets/fonts/Cairo-Regular.ttf','assets/fonts/Cairo-Bold.ttf']) files.add(dir + file);
+    for (const m of spec.matchAll(/^\s*-\s+(?:asset:\s*)?(assets\/[\w./-]+\.[\w]+)\s*$/gm)) files.add(dir + m[1]);
+  }
+  for (const file of files) {
+    const stat = lstatSync(join(base, file), {throwIfNoEntry:false});
+    if (!stat?.isFile() || !stat.size) problems.push('الملف مفقود أو فارغ ' + file);
+    else if (tracked && !tracked.has(file)) problems.push('ملف غير متتبّع ' + file);
+  }
+  return {version, count:files.size, problems};
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === here) {
+  const tracked = process.argv.includes('--tracked')
+    ? new Set(execFileSync('git', ['ls-files', '--cached', '-z'], {cwd:root,encoding:'utf8'}).split('\0')) : null;
+  const {version, count, problems} = inspectSource(root, tracked);
+  if (problems.length) {
+    console.error(problems.join('\n'));
+    process.exitCode = 1;
+  } else {
+    execFileSync(process.execPath, [join(root, 'deploy/check-migration-history.mjs'), 'files'], {cwd: root, stdio:'inherit'});
+    console.log('اكتمل فحص ' + count + ' ملفًا أساسيًا للإصدار ' + version + ' وتطبيقات الجوال الخمسة.');
+  }
+}

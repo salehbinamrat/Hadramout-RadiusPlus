@@ -1,4 +1,4 @@
-import { PrismaClient, AdminRole } from '@prisma/client';
+import { PrismaClient, AdminRole, type Prisma } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -191,62 +191,31 @@ export const ROLE_TEMPLATES: Record<AdminRole, string[]> = {
   COLLECTOR: [],
 };
 
-/**
- * Seed permissions and role templates
- * Can be run standalone: npx tsx prisma/seeds/permissions.ts
- */
+/** Install only missing definitions. Do not reactivate disabled permissions or
+ * reconstruct a role matrix which may have been edited by the operator. */
+export async function installPermissionDefaults(tx: Prisma.TransactionClient, initializeRoles: boolean) {
+  await tx.permission.createMany({
+    data: PERMISSIONS.map(p => ({ ...p, id: crypto.randomUUID(), isActive: true })),
+    skipDuplicates: true,
+  });
+  if (!initializeRoles || await tx.rolePermission.count() !== 0) return;
+
+  const rows = await tx.permission.findMany({select: {id: true, key: true}});
+  const index = new Map(rows.map(p => [p.key, p.id]));
+  const grants = Object.entries(ROLE_TEMPLATES).flatMap(([role, keys]) =>
+    keys.map(key => {
+      const permissionId = index.get(key);
+      if (!permissionId) throw new Error('Unknown permission in role template: ' + key);
+      return { id: crypto.randomUUID(), role: role as AdminRole, permissionId };
+    }),
+  );
+  await tx.rolePermission.createMany({ data: grants });
+}
+
 export async function seedPermissions() {
-  console.log('🔐 Seeding permissions...');
-
-  // 1. Create all permissions
-  for (const perm of PERMISSIONS) {
-    await prisma.permission.upsert({
-      where: { key: perm.key },
-      update: {
-        name: perm.name,
-        description: perm.description,
-        category: perm.category,
-        isActive: true,
-      },
-      create: {
-        id: crypto.randomUUID(),
-        key: perm.key,
-        name: perm.name,
-        description: perm.description,
-        category: perm.category,
-        isActive: true,
-      },
-    });
-  }
-  console.log(`  ✅ Created ${PERMISSIONS.length} permissions`);
-
-  // 2. Create role permission templates
-  for (const [role, permissionKeys] of Object.entries(ROLE_TEMPLATES)) {
-    // Delete existing role permissions
-    await prisma.rolePermission.deleteMany({
-      where: { role: role as AdminRole },
-    });
-
-    // Create new role permissions
-    for (const key of permissionKeys) {
-      const permission = await prisma.permission.findUnique({
-        where: { key },
-      });
-
-      if (permission) {
-        await prisma.rolePermission.create({
-          data: {
-            id: crypto.randomUUID(),
-            role: role as AdminRole,
-            permissionId: permission.id,
-          },
-        });
-      }
-    }
-    console.log(`  ✅ Role template: ${role} (${permissionKeys.length} permissions)`);
-  }
-
-  console.log('✅ Permissions seeded successfully!');
+  await prisma.$transaction(async tx => {
+    await installPermissionDefaults(tx, await tx.adminUser.count() === 0);
+  });
 }
 
 // Run if called directly

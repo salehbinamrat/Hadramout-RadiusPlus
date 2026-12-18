@@ -8,9 +8,11 @@ on:
       - 'frontend/**'
       - 'backend/**'
       - 'package.json'
-      - 'scripts/test-local.mjs'
+      - 'scripts/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
       - 'deploy/**'
-      - 'mobile/scripts/**'
+      - 'mobile/**'
       - 'VERSION'
       - 'LICENSE'
       - 'docs/HADRAMOUT-DEVELOPMENT.md'
@@ -28,6 +30,8 @@ permissions:
 
 jobs:
   historical-reference-import:
+    # This fixture requires commits exclusive to the original history.
+    if: github.repository == 'salehbinamrat/Hadramout-Radius2'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -74,6 +78,8 @@ jobs:
       - name: Verify actual Nginx proxy and fail-closed health checks
         run: bash frontend/vps-install/safe-update/nginx-fixture-test.sh
   debian-runtime-lab:
+    # This fixture requires commits exclusive to the original history.
+    if: github.repository == 'salehbinamrat/Hadramout-Radius2'
     runs-on: ubuntu-latest
     container: debian:bookworm
     timeout-minutes: 55
@@ -152,6 +158,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   debian-independent-reboot-lab:
+    # This fixture requires commits exclusive to the original history.
+    if: github.repository == 'salehbinamrat/Hadramout-Radius2'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -264,7 +272,8 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @salfanet/backend exec prisma generate
-      - run: node deploy/check-migration-history.mjs files
+      - run: node scripts/check-source.mjs --tracked
+      - run: node scripts/sync-readme-changelog.mjs --check
       - run: pnpm test
   build:
     needs: [local-regressions, update-source]
@@ -367,6 +376,9 @@ jobs:
         env:
           SCHEMA_LAB_CONTAINER: ${{ job.services.mariadb.id }}
         run: bash frontend/vps-install/safe-update/independent-schema-lab.sh
+      - run: pnpm --filter @salfanet/backend exec prisma generate
+      - name: Exercise rollback and repeat setup on the disposable database
+        run: RADIUSPLUS_SEED_LAB=1 pnpm --filter @salfanet/backend exec tsx tests/bootstrap-mariadb.lab.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:

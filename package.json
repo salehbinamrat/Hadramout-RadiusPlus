@@ -21,7 +21,8 @@
     "db:seed": "pnpm --filter backend db:seed",
     "db:push": "pnpm --filter backend db:push",
     "db:migrate": "pnpm --filter backend db:migrate",
-    "sync:readme-changelog": "pnpm --filter frontend sync:readme-changelog"
+    "check:source": "node scripts/check-source.mjs",
+    "sync:readme-changelog": "node scripts/sync-readme-changelog.mjs"
   },
   "engines": {
     "node": ">=22.0.0",

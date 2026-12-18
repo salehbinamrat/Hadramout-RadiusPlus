@@ -272,11 +272,11 @@ build_apk() {
 
     if [ -z "$APK_SOURCE" ]; then
         print_error "لم يُعثر على ملف APK"
-        print_info "Cek folder: $MOBILE_APP_DIR/android/app/build/outputs/apk/"
+        print_info "تحقق من مجلد البناء $MOBILE_APP_DIR/android/app/build/outputs/apk/"
         return 1
     fi
 
-    print_success "APK ditemukan: $APK_SOURCE"
+    print_success "عُثر على الحزمة $APK_SOURCE"
     print_info "Ukuran: $(du -h "$APK_SOURCE" | cut -f1)"
 }
 
@@ -360,7 +360,7 @@ configure_nginx_download() {
         local _APKURL
         _APKURL=$([ -n "${VPS_DOMAIN:-}" ] && echo "https://${VPS_DOMAIN}" || echo "http://${VPS_IP}")
         print_info "الحزمة متاحة في ${APP_DIR}/public/downloads/${APK_NAME}"
-        print_info "Akses via app: ${_APKURL}/downloads/${APK_NAME}"
+        print_info "رابط التطبيق ${_APKURL}/downloads/${APK_NAME}"
         return 0
     fi
 
@@ -417,22 +417,22 @@ show_apk_status() {
         echo -e "${CYAN}📱 Download URL:${NC}"
         echo "  ${APK_BASE_URL}/downloads/${APK_NAME}"
         echo ""
-        echo -e "${CYAN}📋 Info File:${NC}"
+        echo -e "${CYAN}📋 معلومات الملف${NC}"
         if [ -f "$APK_OUTPUT_DIR/apk-info.json" ]; then
             cat "$APK_OUTPUT_DIR/apk-info.json"
         fi
         echo ""
-        echo -e "${YELLOW}💡 Cara install di HP Android:${NC}"
+        echo -e "${YELLOW}💡 طريقة التثبيت على هاتف أندرويد${NC}"
         echo "1. افتح ${APK_BASE_URL}/downloads/${APK_NAME} في متصفح الهاتف"
-        echo "  2. Download APK"
+        echo "2. نزّل ملف APK"
         echo "3. تحقق من مصدر الحزمة وتوقيعها قبل السماح بالتثبيت"
-        echo "  4. Install APK"
+        echo "4. ثبّت التطبيق"
         echo ""
         echo -e "${YELLOW}رابط تنزيل تطبيق المشترك${NC}"
         echo "  ${APK_BASE_URL}/downloads/${APK_NAME}"
     else
         echo -e "${RED}لم تُبنَ الحزمة بعد${NC}"
-        echo "  Jalankan: bash vps-install/install-apk.sh"
+        echo "  شغّل bash frontend/vps-install/install-apk.sh من جذر المشروع"
     fi
     echo ""
 }
