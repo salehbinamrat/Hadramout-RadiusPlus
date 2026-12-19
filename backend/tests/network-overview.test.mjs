@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { changeHttpPort, tunnelOrigin, withAuthOrigin, updateAuthOrigins } from '../src/server/network/tunnel-settings.ts';
 import { currentConnections, listenPort, readConnections, systemdStatus, tunnelStatus } from '../src/server/network/tunnel-status.ts';
-import { matchRouters, vpnDirectory, vpnClientDetail } from '../src/server/network/vpn-directory.ts';
+import { matchRouters, vpnDirectory, vpnClientDetail, vpnProtocolPatch } from '../src/server/network/vpn-directory.ts';
 import { vpnStatistics,builtinNeeds } from '../../frontend/src/lib/vpn-overview.ts';
 
 test('systemd unit state is distinct from package availability and startup mode',() => {
@@ -129,4 +129,12 @@ test('VPN status counts include configured WireGuard and OpenVPN, excluding disa
   assert.deepEqual(builtinNeeds([],false,true,'wireguard'),{wg:true,l2tp:false});
   assert.deepEqual(builtinNeeds([{vpnServerId:'__vps_l2tp_server__'}],false,false,''),{wg:false,l2tp:true});
   assert.deepEqual(builtinNeeds([],true,false,''),{wg:true,l2tp:true});
+});
+
+test('editing a VPN server preserves every omitted protocol and port',()=>{
+  assert.deepEqual(vpnProtocolPatch({name:'site'}),{});
+  assert.deepEqual(vpnProtocolPatch({apiPort:'8729',pptpEnabled:false}),{apiPort:8729,pptpEnabled:false});
+  assert.deepEqual(vpnProtocolPatch({wgEnabled:true,wgPort:51820}),{wgEnabled:true,wgPort:51820});
+  for (const bad of [{wgPort:65536},{apiPort:0},{apiPort:'8728x'},{wgEnabled:'false'},{wgPort:[]}])
+    assert.equal(vpnProtocolPatch(bad),null);
 });

@@ -583,7 +583,7 @@ export async function DELETE(request: Request) {
       where: { id: client.vpnServerId },
     })
 
-    // ── VPS WireGuard built-in: hapus peer dari wg.conf di VPS ──
+    // حذف نظير WireGuard المدمج من ملف إعداد الخادم.
     if (client.vpnServerId === '__vps_wg_server__') {
       if (client.clientPublicKey) {
         try {
@@ -596,7 +596,7 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ success: true })
     }
 
-    // ── VPS L2TP built-in: tidak ada conf file peer, cukup hapus dari DB ──
+    // يُحذف عميل L2TP المدمج من قاعدة البيانات فقط.
     if (client.vpnServerId === '__vps_l2tp_server__') {
       await prisma.vpnClient.delete({ where: { id } })
       return NextResponse.json({ success: true })

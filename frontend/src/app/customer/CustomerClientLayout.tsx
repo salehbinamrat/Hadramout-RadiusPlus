@@ -13,7 +13,7 @@ import { registerGlobalToast, registerGlobalConfirm } from '@/lib/sweetalert';
 import { formatWIB } from '@/lib/timezone';
 import { formatInTimeZone } from 'date-fns-tz';
 import { getCurrentTimezone } from '@/lib/timezone';
-import { id as localeId } from 'date-fns/locale';
+import { ar as arabicLocale } from 'date-fns/locale';
 import { ThemeSwitcher } from '@/components/ao';
 import SidebarPushToggle from '@/components/push/SidebarPushToggle';
 import { useQueryClient } from '@tanstack/react-query';
@@ -401,7 +401,7 @@ function CustomerLayoutInner({ children }: { children: React.ReactNode }) {
             <Clock className="w-4 h-4 text-muted-foreground" />
             <span className="text-xs text-muted-foreground">
               {now
-                ? formatInTimeZone(now, getCurrentTimezone(), 'EEEE, d MMMM yyyy  HH:mm:ss', { locale: localeId })
+                ? formatInTimeZone(now, getCurrentTimezone(), 'EEEE, d MMMM yyyy  HH:mm:ss', { locale: arabicLocale })
                 : ''}
             </span>
             {/* Bell */}

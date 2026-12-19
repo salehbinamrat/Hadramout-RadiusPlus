@@ -80,3 +80,23 @@ export async function vpnDirectory(db:Database,view:'summary'|'l2tp'|'full') {
   const radiusServerIp = clients.find(c => c.isActive && c.isRadiusServer)?.vpnIp ?? null;
   return {clients,vpnServers,radiusServerIp};
 }
+
+// Settings forms and the WireGuard confirmation update different subsets of this record.
+export function vpnProtocolPatch(input: Record<string,unknown>) {
+  const names = ['l2tpEnabled','sstpEnabled','pptpEnabled','openVpnEnabled','wgEnabled'] as const;
+  const update: Partial<Record<typeof names[number],boolean> & {apiPort:number; wgPort:number}> = {};
+  for (const name of names) {
+    const value = input[name];
+    if (value === undefined) continue;
+    if (typeof value !== 'boolean') return null;
+    update[name] = value;
+  }
+  for (const name of ['apiPort','wgPort'] as const) {
+    const value = input[name];
+    if (value === undefined) continue;
+    if ((typeof value !== 'number' && typeof value !== 'string') ||
+        !/^\d{1,5}$/.test(String(value)) || Number(value) < 1 || Number(value) > 65535) return null;
+    update[name] = Number(value);
+  }
+  return update;
+}

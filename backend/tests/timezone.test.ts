@@ -68,6 +68,8 @@ async function testFormatWIB() {
   // Format a known date
   const d = new Date('2026-01-15T10:30:00.000Z'); // WIB values in UTC
   const formatted = formatWIB(d, 'yyyy-MM-dd HH:mm');
+  assert(formatWIB(d, 'EEEE d MMMM yyyy HH:mm') === 'الخميس 15 يناير 2026 13:30', 'Arabic month and weekday in Aden');
+  assert(formatWIB('2026-01-31T21:00:00Z', 'EEEE d MMMM HH:mm') === 'الأحد 1 فبراير 00:00', 'Arabic date crosses midnight in Aden');
   assert(formatted === '2026-01-15 13:30', `formatWIB returns correct format (got: ${formatted})`);
 
   // Null/undefined → '-'

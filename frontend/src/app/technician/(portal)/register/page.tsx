@@ -420,7 +420,7 @@ export default function TechnicianRegisterPage() {
                 {loadingData ? (
                   <div className="flex items-center gap-2 text-sm text-slate-500">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Memuat data...
+                    جارٍ تحميل البيانات…
                   </div>
                 ) : (
                   <div className="grid gap-4 sm:grid-cols-2">

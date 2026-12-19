@@ -82,10 +82,10 @@ systemctl reset-failed sstp-vpn 2>/dev/null
 
 # [4] تشغيل عبر systemd مع استخدام LD_PRELOAD تلقائيًا
 systemctl daemon-reload
-systemctl start sstp-vpn && echo "[OK] تم تشغيل خدمة sstp-vpn، يرجى الانتظار 10 ثوانٍ..." || { echo "WARN: systemctl start returned error, cek status..."; }
+systemctl start sstp-vpn && echo "[OK] تم تشغيل خدمة sstp-vpn، يرجى الانتظار 10 ثوانٍ..." || { echo "تعذّر بدء الخدمة. راجع حالتها."; }
 sleep 10
 
-# [5] Enable auto-start saat boot
+# [5] تفعيل التشغيل عند الإقلاع
 systemctl enable sstp-vpn 2>/dev/null
 
 # [6] عرض النتيجة

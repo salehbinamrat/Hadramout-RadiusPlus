@@ -51,7 +51,7 @@ export default function VpnClientPage() {
     vpnServerId: '',
     vpnType: 'l2tp' as 'l2tp' | 'pptp' | 'sstp' | 'wireguard',
     customVpnIp: '',
-    localNetworks: '', // IP lokal di balik NAS (misal: 192.168.75.0/24,136.1.1.100/32)
+    localNetworks: '', // الشبكات المحلية خلف جهاز NAS
   });
   // WireGuard NAS Peers (VPS as WG server)
   const [detailLoading,setDetailLoading] = useState(false);
