@@ -3,10 +3,8 @@ import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { intersectRouterScope } from '@/server/auth/tenant-scope';
-import {
-  MAX_PRINT_JOB_VOUCHERS,
-  voucherPrintJobManager,
-} from '@/server/services/voucher-print-job.service';
+import { preparePrintStock } from '@/server/services/voucher-print-stock';
+import { voucherPrintJobManager } from '@/server/services/voucher-print-job.service';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,7 +36,9 @@ export async function POST(request: NextRequest) {
   if (!auth.authorized) return auth.response;
 
   const body = await request.json().catch(() => null);
-  if (!body || typeof body !== 'object') {
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.routerId != null && (typeof body.routerId !== 'string' || !body.routerId.trim() || body.routerId.trim() !== body.routerId)) ||
+      (body.voucherIds != null && !Array.isArray(body.codes))) {
     return NextResponse.json({ success: false, error: 'بيانات الطلب غير صالحة.' }, { status: 400 });
   }
 
@@ -58,61 +58,7 @@ export async function POST(request: NextRequest) {
     (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : null);
 
   try {
-    let voucherCodes: string[] = [];
-
-    if (Array.isArray(body.codes) && body.codes.length > 0) {
-      const requestedCodes = body.codes
-        .filter((c: unknown): c is string => typeof c === 'string' && c.trim().length > 0)
-        .slice(0, MAX_PRINT_JOB_VOUCHERS + 1);
-
-      if (requestedCodes.length > MAX_PRINT_JOB_VOUCHERS) {
-        return NextResponse.json(
-          { success: false, error: `الحد الأقصى لمهمة الطباعة الواحدة هو ${MAX_PRINT_JOB_VOUCHERS.toLocaleString('en-US')} كرت.` },
-          { status: 400 },
-        );
-      }
-
-      const rows = await prisma.hotspotVoucher.findMany({
-        where: {
-          ...(scopeCheck.where as Record<string, unknown>),
-          code: { in: requestedCodes },
-        },
-        select: { code: true },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      });
-      const allowedSet = new Set(rows.map((r) => r.code));
-      voucherCodes = requestedCodes.filter((c: string) => allowedSet.has(c));
-    } else {
-      const where: Record<string, unknown> = {
-        ...(scopeCheck.where as Record<string, unknown>),
-      };
-      if (body.batchCode && body.batchCode !== 'all') where.batchCode = String(body.batchCode);
-      if (body.profileId && body.profileId !== 'all') where.profileId = String(body.profileId);
-      if (body.agentId && body.agentId !== 'all') where.agentId = String(body.agentId);
-      if (body.status && body.status !== 'all') {
-        where.status = String(body.status);
-      } else {
-        where.status = 'WAITING';
-      }
-
-      const rows = await prisma.hotspotVoucher.findMany({
-        where: where as any,
-        select: { code: true },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        take: MAX_PRINT_JOB_VOUCHERS + 1,
-      });
-
-      if (rows.length > MAX_PRINT_JOB_VOUCHERS) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: `عدد الكروت المطابقة يتجاوز الحد الأقصى (${MAX_PRINT_JOB_VOUCHERS.toLocaleString('en-US')} كرت). يرجى تصفية الدفعة أو الباقة.`,
-          },
-          { status: 400 },
-        );
-      }
-      voucherCodes = rows.map((r) => r.code);
-    }
+    const stock = await preparePrintStock(body, operatorScope, requestedRouterId);
 
     // Detect large raster background on selected template so chunk size auto-clamps safely
     let hasLargeRasterBackground = false;
@@ -130,8 +76,7 @@ export async function POST(request: NextRequest) {
     const { job, reused } = voucherPrintJobManager.createJob({
       ownerUserId: auth.userId,
       operatorScope,
-      voucherCodes,
-      batchCode: typeof body.batchCode === 'string' ? body.batchCode : null,
+      ...stock,
       routerId: requestedRouterId,
       templateId: cleanTemplateId,
       paper: typeof body.paper === 'string' ? body.paper : 'a4',

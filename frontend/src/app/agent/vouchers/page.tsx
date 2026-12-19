@@ -6,7 +6,7 @@ import { apiAgent } from '@/lib/api';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, Filter, MessageCircle, Printer } from 'lucide-react';
-import { printVouchersThermal } from '@/lib/voucher-print';
+import { printVouchersThermal, type PrintableVoucher } from '@/lib/voucher-print';
 import { normalizeVoucherWhatsAppRecipient } from '@/lib/customer-support-whatsapp';
 import { Pagination } from '@/components/Pagination';
 
@@ -173,11 +173,30 @@ export default function AgentVouchersPage() {
       await showError('اختر الكروت أولًا');
       return;
     }
-    const ok = printVouchersThermal(
-      chosen.map((v) => ({ code: v.code, profileName: v.profileName, sellingPrice: v.sellingPrice })),
-      { agentName: agent?.name },
-    );
-    if (!ok) await showError('حظر المتصفح نافذة الطباعة. اسمح بالنوافذ المنبثقة ثم حاول مجددًا.');
+    if (chosen.length !== selectedVouchers.length || chosen.some(v => v.status !== 'WAITING')) {
+      await showError('اختر الكروت المتاحة من الصفحة الحالية.');
+      return;
+    }
+    const popup = window.open('', '_blank', 'width=420,height=640');
+    if (!popup) { await showError('اسمح بالنوافذ المنبثقة للطباعة.'); return; }
+    popup.opener = null;
+    try {
+      const { cards } = await apiAgent<{ cards: (PrintableVoucher & { id: string })[] }>('/api/agent/vouchers/print-html', {
+        method: 'POST', body: JSON.stringify({ output: 'thermal-text',
+          codes: chosen.map(v => v.code), voucherIds: chosen.map(v => v.id) }),
+      });
+      if (!cards || cards.length !== chosen.length || cards.some((v,i) => v.id !== chosen[i].id || v.code !== chosen[i].code)) {
+        throw new Error('تغيّرت الكروت. حدّث الصفحة قبل الطباعة.');
+      }
+      const ok = printVouchersThermal(
+        cards.map(v => ({ code: v.code, password: v.password, profileName: v.profileName, sellingPrice: v.sellingPrice })),
+        { agentName: agent?.name, popup },
+      );
+      if (!ok) throw new Error('أُغلقت نافذة الطباعة قبل التجهيز.');
+    } catch (error) {
+      popup.close();
+      await showError(error instanceof Error ? error.message : 'تعذّر التحقق من الكروت.');
+    }
   };
 
   const handleSendWhatsApp = () => {

@@ -6,7 +6,7 @@ import { createAdminNotification } from '@/server/services/notifications/admin-n
 
 // Log entries used as the immutable record for financial review must not
 // disappear with the rolling window for operational activity.
-export const retainedFinancialActions = ['COLLECTOR_TRANSFER_SUBMITTED', 'INVOICE_TOPUP_REVERSED'];
+export const retainedFinancialActions = ['COLLECTOR_TRANSFER_SUBMITTED', 'INVOICE_TOPUP_REVERSED', 'AGENT_GENERATE_VOUCHER'];
 
 export type ActivityModule = 
   | 'pppoe'

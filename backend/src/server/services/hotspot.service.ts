@@ -1,10 +1,11 @@
+import { reserveFreeCodes, retryVoucherIssue } from '@/server/services/voucher-issue';
 import { snapshotVoucherPrices } from '@/server/finance/historical-pricing';
 import { intersectRouterScope, canAccessRouter, type OperatorScope } from '@/server/auth/tenant-scope';
 import { mapVoucherListRow } from '@/lib/voucher-list-row';
 import { normalizeVoucherCreationMode } from '@/lib/voucher-creation-mode';
 import { normalizeArabicNumerals } from '@/lib/voucher-login-policy';
 import 'server-only'
-import { randomInt } from 'node:crypto';
+import { randomInt, createHash } from 'node:crypto';
 /**
  * Hotspot Voucher service — business logic extracted from route handlers.
  */
@@ -67,15 +68,6 @@ function generatePassword(length: number, codeType = 'alpha-upper'): string {
   return password;
 }
 
-function generateBatchCode(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const time =
-    String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
-  return `BATCH-${year}${month}${day}-${time}`;
-}
 
 // ─── List ─────────────────────────────────────────────────────────────────────
 
@@ -277,7 +269,9 @@ export interface GenerateVouchersInput {
   voucherType?: string;
   codeType?: string;
   lockMac?: boolean;
-  batchCode?: string; // optional: reuse an existing batchCode for multi-chunk generation
+  batchCode?: string;
+  part?: number; // one-based, fixed-size 2,000-card parts
+  totalQuantity?: number;
 }
 
 export async function generateVouchers(data: GenerateVouchersInput, session: Session | null) {
@@ -289,11 +283,13 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     codeLength = 6,
     prefix = '',
     voucherType: requestedVoucherType = 'same',
-    codeType = 'alpha-upper',
+    codeType: requestedCodeType = 'alpha-upper',
     lockMac: _lockMac = false,
     batchCode: inputBatchCode,
   } = data;
 
+  const codeType = requestedCodeType === 'alpha' ? 'alpha-upper' :
+    requestedCodeType === 'alphanumeric' ? 'alphanumeric-upper' : requestedCodeType;
   const voucherType = normalizeVoucherCreationMode(requestedVoucherType);
   if (voucherType === null) throw Object.assign(new Error('نوع إنشاء الكرت غير صالح'), { code: 'VALIDATION' });
 
@@ -315,72 +311,86 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     );
   }
 
-  if (quantity > 25000) {
-    throw Object.assign(new Error('لا يمكن إنشاء أكثر من 25,000 كرت في الدفعة الواحدة'), {
-      code: 'VALIDATION',
-    });
+  // Clients that do not split large batches can still send a single request.
+  // A batch code is an idempotency key, never an instruction to append stock.
+  const chunked = data.part !== undefined || data.totalQuantity !== undefined;
+  const part = chunked ? data.part! : 1;
+  const total = chunked ? data.totalQuantity! : quantity;
+  const perPart = chunked ? 2000 : quantity;
+  const offset = (part - 1) * perPart;
+  if (!Number.isSafeInteger(total) || total < 1 || total > 25000 ||
+      !Number.isSafeInteger(part) || part < 1 || part > Math.ceil(total / perPart) ||
+      !Number.isSafeInteger(quantity) || quantity < 1 || quantity !== Math.min(perPart, total - offset) ||
+      (chunked && !normalizedBatchInput) || normalizedBatchInput.length > 191 || normalizedBatchInput.toLowerCase() === 'all') {
+    throw voucherInputError('تحقق من رقم الدفعة وترتيب أجزائها والكمية المطلوبة (حتى 25,000 كرت).');
   }
-
-  const profile = await prisma.hotspotProfile.findUnique({ where: { id: profileId } });
-  if (!profile) throw Object.assign(new Error('الباقة غير موجودة'), { code: 'NOT_FOUND' });
-
-  if (routerId) {
-    const router = await prisma.router.findUnique({ where: { id: routerId } });
-    if (!router) throw Object.assign(new Error('الراوتر غير موجود'), { code: 'NOT_FOUND' });
+  if (!Number.isSafeInteger(codeLength) || codeLength < 4 || codeLength > 16 || normalizedPrefix.length >= codeLength ||
+      !Object.hasOwn(CODE_TYPES, codeType)) {
+    throw voucherInputError('اختر نمطًا متاحًا وطولًا من 4 إلى 16 أكبر من طول البادئة.');
   }
-
-  if (agentId) {
-    const agent = await prisma.agent.findUnique({ where: { id: agentId } });
-    if (!agent) throw Object.assign(new Error('الوكيل غير موجود'), { code: 'NOT_FOUND' });
+  const alphabetSize = new Set(CODE_TYPES[codeType].chars.toLowerCase()).size;
+  if (alphabetSize ** (codeLength - normalizedPrefix.length) < total) {
+    throw voucherInputError('عدد الرموز الممكنة أقل من الكمية المطلوبة. زد طول الرمز أو قصّر البادئة.');
   }
-
-  const batchCode = normalizedBatchInput || generateBatchCode();
-  const codes = new Set<string>();
-  const voucherData: Prisma.hotspotVoucherCreateManyInput[] = [];
-
-  for (let i = 0; i < quantity; i++) {
-    let code = '';
-    let attempts = 0;
-    do {
-      code = generateVoucherCode(codeLength, normalizedPrefix, codeType);
-      attempts++;
-      if (attempts > 100) {
-        throw new Error('تعذر توليد رموز كروت فريدة؛ جرّب بادئة أو طول رمز مختلفاً.');
-      }
-    } while (codes.has(code));
-
-    codes.add(code);
-    const password = voucherType === 'different' ? generatePassword(codeLength, codeType) : null;
-
-    voucherData.push({
-      id: crypto.randomUUID(),
-      code,
-      password,
-      profileId,
-      routerId: routerId || null,
-      agentId: agentId || null,
-      voucherType,
-      codeType,
-      batchCode,
-      status: 'WAITING' as const,
-      ...snapshotVoucherPrices(profile),
-    });
-  }
-
-  // Central voucher and its RADIUS rows commit together; never report partial success.
-  const result = await prisma.$transaction(async tx => {
-    const codesToCheck = voucherData.map(v => v.code);
-    const [existingRadius, existingPppoe, existingHistory, existingArchive] = await Promise.all([
-      tx.radcheck.findFirst({ where: { username: { in: codesToCheck } }, select: { id: true } }),
-      tx.pppoeUser.findFirst({ where: { username: { in: codesToCheck } }, select: { id: true } }),
-      tx.radacct.findFirst({ where: { username: { in: codesToCheck } }, select: { radacctid: true } }),
-      tx.radacctUsageArchive.findFirst({ where: { username: { in: codesToCheck } }, select: { username: true } }),
-    ]);
-    if (existingRadius || existingPppoe || existingHistory || existingArchive) {
-      throw Object.assign(new Error('تعارض رمز كرت مع حساب أو سجل سابق. أعد إنشاء الدفعة.'), { code: 'VALIDATION' });
+  const batchCode = normalizedBatchInput || 'BATCH-' + crypto.randomUUID();
+  const fingerprint = createHash('sha256').update(JSON.stringify([
+    session?.user?.id, batchCode, total, perPart, profileId, routerId || null, agentId || null,
+    codeLength, normalizedPrefix, codeType, voucherType, _lockMac,
+  ])).digest('hex');
+  // Preserve unoccupied candidates even if a concurrent write forces a transaction retry.
+  const choices = new Map<string, string>();
+  const issue = () => prisma.$transaction(async tx => {
+    // Acquire one row lock before inspecting progress. A failed first part leaves no row.
+    await tx.$executeRaw`
+      INSERT INTO voucher_issue_batches (batch_code, fingerprint, profile_snapshot, total, parts, updated_at)
+      VALUES (${batchCode}, ${fingerprint}, '', ${total}, '[]', CURRENT_TIMESTAMP(3))
+      ON DUPLICATE KEY UPDATE batch_code = batch_code
+    `;
+    const batch = await tx.voucherIssueBatch.findUniqueOrThrow({ where: { batchCode } });
+    if (batch.fingerprint !== fingerprint || batch.total !== total) {
+      throw voucherInputError('رقم الدفعة مستخدم لطلب آخر. راجع بيانات الإصدار الأصلية.');
     }
-    const result = await tx.hotspotVoucher.createMany({ data: voucherData });
+    const parts = batch.parts as { number: number; count: number; issuedAt: string }[];
+    if (await tx.hotspotVoucher.count({ where: { batchCode } }) !== batch.issued) {
+      throw voucherInputError('تغيّر مخزون الدفعة أو استُخدم رقمها من قبل. راجع المخزون قبل المتابعة.');
+    }
+    const prior = parts[part - 1];
+    if (prior?.number === part && prior.count === quantity) {
+      return { count: prior.count, issued: batch.issued, replayed: true, profileName: '' };
+    }
+    if (offset !== batch.issued || parts.length !== part - 1) {
+      throw voucherInputError('أكمل الجزء السابق من الدفعة أولاً.');
+    }
+
+    const profile = await tx.hotspotProfile.findUnique({ where: { id: profileId } });
+    if (!profile?.isActive) throw voucherInputError('الباقة غير موجودة أو موقوفة.', 'NOT_FOUND');
+    if (routerId && !(await tx.router.findUnique({ where: { id: routerId }, select: { id: true } }))) {
+      throw voucherInputError('الراوتر غير موجود.', 'NOT_FOUND');
+    }
+    if (agentId && !(await tx.agent.findUnique({ where: { id: agentId }, select: { id: true } }))) {
+      throw voucherInputError('الوكيل غير موجود.', 'NOT_FOUND');
+    }
+    const prices = snapshotVoucherPrices(profile);
+    const profileSnapshot = JSON.stringify({
+      ...prices, name: profile.name, group: profile.groupProfile, speed: profile.speed,
+      validity: [profile.validityValue, profile.validityUnit], sharedUsers: profile.sharedUsers,
+      usage: [profile.usageQuota?.toString(), profile.usageDuration, profile.usageDurationUnit],
+    });
+    if (batch.issued && batch.profileSnapshot !== profileSnapshot) {
+      throw voucherInputError('تغيّرت الباقة أو أسعارها. حُفظت الأجزاء السابقة. راجع الباقة قبل متابعة الإصدار.');
+    }
     const profileName = profile.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const groupPrefix = 'hotspot-' + profileName + '-';
+    if (groupPrefix.length + codeLength > 64) throw voucherInputError('اسم مجموعة الباقة مع رقم الكرت يتجاوز 64 حرفًا.');
+    await reserveFreeCodes(tx, choices, quantity, groupPrefix,
+      () => generateVoucherCode(codeLength, normalizedPrefix, codeType));
+    const voucherData: Prisma.hotspotVoucherCreateManyInput[] = Array.from(choices.values(), code => ({
+      id: crypto.randomUUID(), code, password: voucherType === 'different' ? generatePassword(codeLength, codeType) : null,
+      profileId, routerId: routerId || null, agentId: agentId || null, voucherType, codeType, batchCode,
+      status: 'WAITING', ...prices,
+    }));
+    const result = await tx.hotspotVoucher.createMany({ data: voucherData });
+    if (result.count !== quantity) throw new Error('Incomplete voucher issuance');
     const mikrotikProfile = profile.groupProfile || 'HADRAMOUT';
 
     let sessionTimeout = 0;
@@ -414,9 +424,22 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     await tx.radcheck.createMany({ data: radcheckRows });
     await tx.radusergroup.createMany({ data: radusergroupRows });
     await tx.radgroupreply.createMany({ data: radgroupreplyRows });
-    return result;
+    const issued = batch.issued + result.count;
+    await tx.voucherIssueBatch.update({
+      where: { batchCode },
+      data: {
+        issued, profileSnapshot,
+        parts: [...parts, { number: part, count: result.count, issuedAt: new Date().toISOString() }],
+      },
+    });
+    return { count: result.count, issued, replayed: false, profileName: profile.name };
   }, { isolationLevel: 'Serializable', timeout: 120_000 });
-  const syncCount = result.count;
+  const result = await retryVoucherIssue(issue);
+  const response = {
+    count: result.count, syncCount: result.count, batchCode, part, totalQuantity: total,
+    issued: result.issued, remaining: total - result.issued, replayed: result.replayed,
+  };
+  if (result.replayed) return response;
 
   // Central RADIUS Policy (P0): Hadramout RADIUS + FreeRADIUS is the sole central authority for vouchers.
   // Never copy, push, or sync RADIUS vouchers to MikroTik /ip/hotspot/user or require MikroTik API.
@@ -431,7 +454,7 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       description: `Generated ${result.count} vouchers in batch ${batchCode}`,
       module: 'hotspot',
       status: 'success',
-      metadata: { batchCode, profileId, quantity: result.count },
+      metadata: { batchCode, profileId, part, total, quantity: result.count },
     });
   } catch (logError) {
     console.error('Activity log error:', logError);
@@ -443,14 +466,14 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       await createAgentNotificationAndPush(agentId, {
         type: 'voucher_generated',
         title: 'تمت إضافة كروت من الإدارة',
-        message: `أضافت الإدارة ${result.count} كرت من باقة ${profile.name} إلى حسابك (دفعة: ${batchCode}).`,
+        message: `أضافت الإدارة ${result.count} كرت من باقة ${result.profileName} إلى حسابك (دفعة: ${batchCode}).`,
       });
     } catch (notifError) {
       console.error('Failed to notify agent about voucher generation:', notifError);
     }
   }
 
-  return { count: result.count, batchCode, syncCount };
+  return response;
 }
 
 // ─── Delete ───────────────────────────────────────────────────────────────────

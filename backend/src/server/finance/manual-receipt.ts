@@ -46,9 +46,13 @@ export async function attachManualProof(
 ) {
   const { id, invoiceId, userId, receiptImage } = input;
   await lockInvoice(tx, invoiceId, userId);
+  const bill = await tx.invoice.findFirst({
+    where: { id: invoiceId, userId, status: { in: ['PENDING', 'OVERDUE'] } }, select: { amount: true },
+  });
+  if (!bill || bill.amount <= 0) throw new SettlementConflict('الفاتورة غير متاحة لإرفاق الإثبات.');
   const updated = await tx.manualPayment.updateMany({
     where: {
-      id, invoiceId, userId, status: 'PENDING', receiptImage: null,
+      id, invoiceId, userId, amount: bill.amount, status: 'PENDING', receiptImage: null,
       invoice: { userId, status: { in: ['PENDING', 'OVERDUE'] } },
     },
     data: { receiptImage },

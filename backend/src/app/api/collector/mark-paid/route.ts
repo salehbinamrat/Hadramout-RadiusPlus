@@ -15,13 +15,13 @@ export async function POST(req: NextRequest) {
     const result = await processCollectorReceipt(request, user => inScope(scope, user));
     if (result.state === 'pending') {
       return NextResponse.json({
-        success: true, status: 'pending', replay: result.replay,
+        success: true, invoiceId: request.invoiceId, status: 'pending', replay: result.replay,
         message: 'الإيصال قيد مراجعة الإدارة. تبقى الفاتورة مفتوحة حتى اعتماد الإيصال.',
       }, { status: 202 });
     }
     if (result.state !== 'settled') throw new ReceiptConflict('تعذر تأكيد السداد.');
     return NextResponse.json({
-      success: true, status: 'paid', kind: result.kind,
+      success: true, invoiceId: request.invoiceId, status: 'paid', kind: result.kind,
       message: result.kind === 'TOPUP' ? 'تم شحن الرصيد نقدًا دون تغيير الصلاحية.' : 'تم تسجيل السداد النقدي.',
     });
   } catch (error) {

@@ -55,6 +55,10 @@ export async function importVoucherCsv(
     try {
       // One commit per CSV row. RADIUS uses the same MariaDB transaction as the voucher.
       const outcome = await db.$transaction(async tx => {
+        // A numbered issue is immutable even if its stock has since been deleted.
+        if (await tx.voucherIssueBatch.findUnique({ where: { batchCode: batch.batchCode }, select: { batchCode: true } })) {
+          return 'reserved';
+        }
         const existing = await tx.hotspotVoucher.findUnique({ where: { code } });
         if (existing) {
           // Reconcile only an exact, unused import. Never reissue or reprice a sold card.
@@ -76,6 +80,7 @@ export async function importVoucherCsv(
         if (!(await sync(saved.id, tx)).success) throw new Error('sync');
         return 'imported';
       }, { isolationLevel: 'Serializable', timeout: 15000 });
+      if (outcome === 'reserved') { reject('رقم الدفعة محجوز لإصدار الكروت. اختر رقمًا آخر للاستيراد.'); continue; }
       if (outcome === 'conflict') { reject(conflict); continue; }
       results[outcome]++;
       results.success++;

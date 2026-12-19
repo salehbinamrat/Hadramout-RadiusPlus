@@ -56,6 +56,7 @@ export async function POST(
         id: paymentId,
         userId: user.id,
       },
+      include: { invoice: { select: { status: true, userId: true, amount: true } } },
     });
 
     if (!payment) {
@@ -65,6 +66,10 @@ export async function POST(
       );
     }
 
+    if (payment.invoice.userId !== user.id || !['PENDING', 'OVERDUE'].includes(payment.invoice.status)
+      || payment.invoice.amount !== Number(payment.amount)) {
+      return NextResponse.json({ success: false, message: 'لم تعد الفاتورة متاحة لإرفاق الإثبات.' }, { status: 409 });
+    }
     if (payment.status !== 'PENDING' || payment.receiptImage) {
       return NextResponse.json({ success: false, message: 'عولجت الدفعة أو أرفق إثبات مسبقًا.' }, { status: 409 });
     }

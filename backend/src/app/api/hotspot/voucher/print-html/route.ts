@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
-import { printVoucherHtml } from '@/server/services/voucher-print.service';
+import { directVoucherPrint } from '@/server/services/voucher-print-direct';
 import { workloadGuard } from '@/server/runtime/workload-guard';
 
 export async function POST(request: NextRequest) {
@@ -20,14 +20,12 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const operatorScope = await resolveSessionOperatorScope(auth.session);
-  if (operatorScope.isDenied) {
-    slot.release?.();
-    return NextResponse.json({ error: 'ليس لديك صلاحية طباعة الكروت' }, { status: 403 });
-  }
-
   try {
-    return await printVoucherHtml(body, undefined, operatorScope);
+    const operatorScope = await resolveSessionOperatorScope(auth.session);
+    if (operatorScope.isDenied) {
+      return NextResponse.json({ error: 'ليس لديك صلاحية طباعة الكروت' }, { status: 403 });
+    }
+    return await directVoucherPrint(body, operatorScope);
   } finally {
     slot.release?.();
   }

@@ -1,8 +1,21 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 
+// Both the paged customer view and the locked checkout checks must apply
+// identical time windows, including QR receipts awaiting posting.
+export function openQrWhere(now: Date): Prisma.qrisPendingWhereInput {
+  return { OR: [{ status: 'received' }, { status: 'pending', expiresAt: { gt: now } }] };
+}
+
+export function openAttemptWhere(now: Date): Prisma.paymentAttemptWhereInput {
+  return {
+    status: { in: ['CREATED', 'PENDING', 'PROCESSING'] },
+    createdAt: { gt: new Date(now.getTime() - 86400000) },
+  };
+}
+
 async function hasOpenQr(tx: Prisma.TransactionClient, invoiceId: string) {
   return !!await tx.qrisPending.findFirst({
-    where: { invoiceId, OR: [{ status: 'received' }, { status: 'pending', expiresAt: { gt: new Date() } }] },
+    where: { invoiceId, ...openQrWhere(new Date()) },
     select: { id: true },
   });
 }
@@ -11,8 +24,7 @@ async function hasOpenQr(tx: Prisma.TransactionClient, invoiceId: string) {
  * re-open for cash collection simply because the QR itself has expired. */
 export async function hasOpenGatewayPayment(tx: Prisma.TransactionClient, invoiceId: string) {
   return !!await tx.paymentAttempt.findFirst({
-    where: { invoiceId, status: { in: ['CREATED', 'PENDING', 'PROCESSING'] },
-      createdAt: { gt: new Date(Date.now() - 86400000) } }, select: { id: true },
+    where: { invoiceId, ...openAttemptWhere(new Date()) }, select: { id: true },
   }) || await hasOpenQr(tx, invoiceId);
 }
 

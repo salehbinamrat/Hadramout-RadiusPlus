@@ -9,6 +9,7 @@ function fixture() {
     assert.equal(opts.isolationLevel, 'Serializable');
     const staged = new Map(saved);
     const result = await fn({
+      voucherIssueBatch: { async findUnique() { return null } },
       hotspotVoucher: {
         async findUnique({ where }) { return staged.get(where.code) },
         async create({ data }) { staged.set(data.code, data); return data },

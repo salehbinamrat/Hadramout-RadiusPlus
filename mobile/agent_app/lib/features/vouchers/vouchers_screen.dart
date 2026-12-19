@@ -16,6 +16,7 @@ import '../../core/widgets/state_views.dart';
 import '../../core/widgets/underline_tabs.dart';
 import '../auth/auth_provider.dart';
 import '../print/voucher_print.dart';
+import 'agent_quote.dart';
 
 /// Daftar voucher agen dengan tab status (Semua / Menunggu / Aktif / Kedaluwarsa),
 /// pencarian kode, dan tombol Buat Voucher — sama dengan halaman voucher portal agen.
@@ -186,7 +187,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => _GenerateSheet(profiles: _profiles, balance: _balance, agentId: agentId),
+      builder: (_) => _GenerateSheet(profiles: _profiles, agentId: agentId),
     );
     if (done == true) _load();
   }
@@ -248,16 +249,18 @@ class _VouchersScreenState extends State<VouchersScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: Gap.sm),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  showVoucherPrintSheet(context, [v]);
-                },
-                icon: const Icon(Icons.print_rounded, size: 18),
-                label: const Text('طباعة الكرت'),
-              ),
+              if (v['status'] == 'WAITING') ...[
+                const SizedBox(height: Gap.sm),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    showVoucherPrintSheet(context, [v]);
+                  },
+                  icon: const Icon(Icons.print_rounded, size: 18),
+                  label: const Text('طباعة الكرت'),
+                ),
+              ],
               const SizedBox(height: Gap.sm),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
@@ -437,9 +440,8 @@ class _VouchersScreenState extends State<VouchersScreen> {
 }
 
 class _GenerateSheet extends StatefulWidget {
-  const _GenerateSheet({required this.profiles, required this.balance, required this.agentId});
+  const _GenerateSheet({required this.profiles, required this.agentId});
   final List<Map<String, dynamic>> profiles;
-  final num balance;
   final String agentId;
 
   @override
@@ -463,6 +465,10 @@ class _GenerateSheetState extends State<_GenerateSheet> {
   final _qty = TextEditingController(text: '1');
   final _len = TextEditingController(text: '6');
   final _prefix = TextEditingController();
+  AgentVoucherQuote? _quote;
+  Timer? _quoteTimer;
+  int _revision = 0;
+  bool _quoting = false;
   bool _busy = false;
   String? _error;
 
@@ -470,32 +476,77 @@ class _GenerateSheetState extends State<_GenerateSheet> {
   void initState() {
     super.initState();
     if (widget.profiles.isNotEmpty) _profileId = str(widget.profiles.first, 'id');
+    _queueQuote();
   }
 
   @override
   void dispose() {
+    _quoteTimer?.cancel();
     _qty.dispose();
     _len.dispose();
     _prefix.dispose();
     super.dispose();
   }
 
-  num get _total {
-    final qty = int.tryParse(_qty.text.trim()) ?? 0;
-    final p = widget.profiles.where((e) => str(e, 'id') == _profileId);
-    if (p.isEmpty || qty < 1) return 0;
-    return numOf(p.first, 'sellingPrice') * qty;
+  // Call during initState or setState. An older response may arrive after
+  // the agent has already selected another plan or changed the quantity.
+  void _queueQuote({String? notice}) {
+    _quoteTimer?.cancel();
+    final revision = ++_revision;
+    _quote = null;
+    _quoting = false;
+    _error = notice;
+    final profileId = _profileId;
+    final quantity = int.tryParse(_qty.text.trim()) ?? 0;
+    if (profileId == null) return;
+    if (quantity < 1 || quantity > 500) {
+      _error = 'عدد الكروت من 1 إلى 500.';
+      return;
+    }
+    _quoting = true;
+    _quoteTimer = Timer(const Duration(milliseconds: 250), () async {
+      try {
+        final response = await ApiClient.instance.get('/api/agent/generate-voucher', query: {
+          'profileId': profileId, 'quantity': quantity,
+        });
+        if (!mounted || revision != _revision) return;
+        final current = AgentVoucherQuote.read(
+          response, agentId: widget.agentId, profileId: profileId, quantity: quantity,
+        );
+        setState(() {
+          _quote = current;
+          _quoting = false;
+          if (current == null) _error = 'لم يصل عرض السعر المطلوب. حدّث العرض.';
+        });
+      } on ApiException catch (e) {
+        if (!mounted || revision != _revision) return;
+        setState(() {
+          _quoting = false;
+          _error = switch (e.statusCode) {
+            403 => 'الباقة غير متاحة للوكيل حاليًا.',
+            409 => 'راجع إعدادات الراوتر والباقة والرصيد مع الإدارة.',
+            _ => e.message,
+          };
+        });
+      }
+    });
   }
 
   Future<void> _submit() async {
+    final quote = _quote;
+    if (_busy || quote == null || !quote.eligible) return;
     final qty = int.tryParse(_qty.text.trim()) ?? 0;
     final len = int.tryParse(_len.text.trim()) ?? 0;
     if (_profileId == null) {
-      setState(() => _error = 'اختر الباقة كرت.');
+      setState(() => _error = 'اختر باقة الكرت.');
       return;
     }
     if (qty < 1 || qty > 500) {
       setState(() => _error = 'عدد الكروت من 1 إلى 500.');
+      return;
+    }
+    if (_prefix.text.trim().length >= len) {
+      setState(() => _error = 'يجب أن تكون البادئة أقصر من طول الرمز.');
       return;
     }
     if (len < 4 || len > 32) {
@@ -511,6 +562,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
         'agentId': widget.agentId,
         'profileId': _profileId,
         'quantity': qty,
+        'quote': quote.data,
         'codeLength': len,
         'codeType': _codeType,
         'voucherType': _voucherType,
@@ -518,21 +570,36 @@ class _GenerateSheetState extends State<_GenerateSheet> {
       });
       if (!mounted) return;
       final vouchers = ((res is Map ? res['vouchers'] : null) as List?)?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ?? [];
-      final profile = widget.profiles.firstWhere((p) => str(p, 'id') == _profileId, orElse: () => const {});
+      if (res is! Map || vouchers.length != qty || res['cost'] != quote.amount('totalCost') ||
+          res['newBalance'] != quote.amount('remaining') || res['batchCode'] is! String) {
+        setState(() => _error = 'تعذّر التحقق من الإيصال. راجع كروتك أو أعد المحاولة بنفس العرض.');
+        return;
+      }
+      final receipt = Map<String, dynamic>.from(res);
       final nav = Navigator.of(context);
       nav.pop(true);
       nav.push(MaterialPageRoute(
         builder: (_) => GeneratedVouchersScreen(
           vouchers: vouchers,
-          profileName: str(profile, 'name') ?? '',
-          profileInfo: res is Map ? (mapOf(Map<String, dynamic>.from(res), 'profile') ?? const <String, dynamic>{}) : const {},
-          batchCode: res is Map ? str(Map<String, dynamic>.from(res), 'batchCode') : null,
-          cost: res is Map ? numOf(Map<String, dynamic>.from(res), 'cost') : 0,
-          newBalance: res is Map ? numOf(Map<String, dynamic>.from(res), 'newBalance') : 0,
+          profileName: str(quote.data, 'profileName') ?? '',
+          profileInfo: mapOf(receipt, 'profile') ?? const {},
+          batchCode: str(receipt, 'batchCode'),
+          cost: numOf(receipt, 'cost'),
+          newBalance: numOf(receipt, 'newBalance'),
+          replayed: receipt['replayed'] == true,
         ),
       ));
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (!mounted) return;
+      setState(() {
+        if (e.statusCode == 409 || e.statusCode == 403) {
+          _queueQuote(notice: 'تغيّر العرض أو سبق تنفيذ الطلب. راجع كروتك والعرض الجديد قبل الإصدار.');
+        } else {
+          _error = e.statusCode == null || e.statusCode! >= 500
+              ? 'تعذّر تأكيد الإصدار. أعد المحاولة بنفس العرض لاسترجاع الدفعة.'
+              : e.message;
+        }
+      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -540,6 +607,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final quote = _quote;
     return Padding(
       padding: EdgeInsets.fromLTRB(Gap.page, Gap.md, Gap.page, (MediaQuery.viewInsetsOf(context).bottom > 0 ? MediaQuery.viewInsetsOf(context).bottom : MediaQuery.viewPaddingOf(context).bottom) + Gap.page),
       child: SingleChildScrollView(
@@ -549,7 +617,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
           children: [
             const Text('إنشاء كروت', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
             const SizedBox(height: 2),
-            Text('الرصيد ${formatCurrency(widget.balance)} — يُخصم حسب الباقة والكمية.', style: TextStyle(fontSize: 12.5, color: context.colors.onSurfaceVariant)),
+            const Text('راجع عرض السعر والرصيد المتبقي قبل إصدار الكروت.'),
             const SizedBox(height: Gap.lg),
             if (widget.profiles.isEmpty)
               Text('لا توجد باقات كروت متاحة للوكيل حاليًا. تواصل مع الإدارة.', style: TextStyle(color: context.tone(Tone.danger)))
@@ -563,10 +631,13 @@ class _GenerateSheetState extends State<_GenerateSheet> {
                   for (final p in widget.profiles)
                     DropdownMenuItem(
                       value: str(p, 'id'),
-                      child: Text('${str(p, 'name') ?? '-'} · ${formatCurrency(numOf(p, 'sellingPrice'))}', overflow: TextOverflow.ellipsis),
+                      child: Text(str(p, 'name') ?? '-', overflow: TextOverflow.ellipsis),
                     ),
                 ],
-                onChanged: (v) => setState(() => _profileId = v),
+                onChanged: _busy ? null : (v) => setState(() {
+                  _profileId = v;
+                  _queueQuote();
+                }),
               ),
             const SizedBox(height: Gap.md),
             DropdownButtonFormField<String>(
@@ -578,17 +649,17 @@ class _GenerateSheetState extends State<_GenerateSheet> {
                 DropdownMenuItem(value: 'same', child: Text('Username = Password')),
                 DropdownMenuItem(value: 'different', child: Text('Username ≠ Password')),
               ],
-              onChanged: (v) => setState(() => _voucherType = v ?? _voucherType),
+              onChanged: _busy ? null : (v) => setState(() => _voucherType = v ?? _voucherType),
             ),
             const SizedBox(height: Gap.md),
             Row(
               children: [
                 Expanded(
-                  child: TextField(textDirection: TextDirection.ltr, onChanged: (_) => setState(() {}), controller: _qty, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'الكمية')),
+                  child: TextField(textDirection: TextDirection.ltr, enabled: !_busy, onChanged: (_) => setState(() => _queueQuote()), controller: _qty, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'الكمية')),
                 ),
                 const SizedBox(width: Gap.md),
                 Expanded(
-                  child: TextField(textDirection: TextDirection.ltr, controller: _len, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'طول الرمز')),
+                  child: TextField(textDirection: TextDirection.ltr, enabled: !_busy, controller: _len, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'طول الرمز')),
                 ),
               ],
             ),
@@ -599,24 +670,47 @@ class _GenerateSheetState extends State<_GenerateSheet> {
               isExpanded: true,
               decoration: const InputDecoration(labelText: 'نوع الأحرف والأرقام'),
               items: [for (final t in _codeTypes) DropdownMenuItem(value: t.$1, child: Text(t.$2))],
-              onChanged: (v) => setState(() => _codeType = v ?? _codeType),
+              onChanged: _busy ? null : (v) => setState(() => _codeType = v ?? _codeType),
             ),
             const SizedBox(height: Gap.md),
-            TextField(textDirection: TextDirection.ltr, controller: _prefix, maxLength: 10, decoration: const InputDecoration(labelText: 'البادئة (اختياري — حروف إنجليزية وأرقام)', hintText: 'HS-', counterText: '', helperText: 'طول الرمز يشمل البادئة، ويُسمح بالحروف الإنجليزية والأرقام.')),
-            if (_total > 0) ...[
-              const SizedBox(height: Gap.md),
+            TextField(textDirection: TextDirection.ltr, enabled: !_busy, controller: _prefix, maxLength: 10, decoration: const InputDecoration(labelText: 'البادئة (اختياري — حروف إنجليزية وأرقام)', hintText: 'HS-', counterText: '', helperText: 'طول الرمز يشمل البادئة، ويُسمح بالحروف الإنجليزية والأرقام.')),
+            if (widget.profiles.isNotEmpty)
+              TextButton.icon(
+                onPressed: _busy || _quoting ? null : () => setState(() => _queueQuote()),
+                icon: const Icon(Icons.refresh),
+                label: Text(_quoting ? 'جارٍ حساب التكلفة…' : 'تحديث عرض السعر'),
+              ),
+            if (quote != null) ...[
               Container(
                 padding: const EdgeInsets.all(Gap.md),
                 decoration: BoxDecoration(color: context.colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(AppTheme.radiusControl)),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(child: Text('التكلفة الإجمالية', style: TextStyle(color: context.colors.onSurfaceVariant))),
-                    Text(formatCurrency(_total), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: _total > widget.balance ? context.tone(Tone.danger) : null)),
+                    Text("${quote.data['profileName']} × ${quote.data['quantity']}", style: const TextStyle(fontWeight: FontWeight.bold)),
+                    for (final row in const [
+                      ('سعر بيع الكرت', 'sellingPrice'), ('تكلفة الكرت', 'costPrice'),
+                      ('هامش الكرت', 'margin'), ('عمولة الكرت المسجلة', 'resellerFee'),
+                      ('إجمالي الخصم', 'totalCost'), ('الرصيد الحالي', 'balance'),
+                      ('الحد الأدنى للرصيد', 'minBalance'), ('الرصيد بعد الخصم', 'remaining'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          spacing: 8,
+                          children: [
+                            Text(row.$1),
+                            Text(formatCurrency(quote.amount(row.$2)), style: const TextStyle(fontWeight: FontWeight.bold)),
+                          ],
+                        ),
+                      ),
+                    if (!quote.eligible)
+                      Text("ينقصك ${formatCurrency(quote.amount('deficit'))} للحفاظ على الحد الأدنى.",
+                          style: TextStyle(color: context.tone(Tone.danger))),
                   ],
                 ),
               ),
-              if (_total > widget.balance)
-                Padding(padding: const EdgeInsets.only(top: 4), child: Text('الرصيد غير كافٍ. يرجى شحن الرصيد أولاً.', style: TextStyle(fontSize: 12, color: context.tone(Tone.danger)))),
             ],
             if (_error != null) ...[
               const SizedBox(height: Gap.md),
@@ -624,7 +718,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
             ],
             const SizedBox(height: Gap.lg),
             FilledButton(
-              onPressed: _busy || widget.profiles.isEmpty ? null : _submit,
+              onPressed: _busy || quote == null || !quote.eligible ? null : _submit,
               child: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('إنشاء كروت'),
             ),
           ],
@@ -642,6 +736,7 @@ class GeneratedVouchersScreen extends StatelessWidget {
     required this.profileName,
     required this.cost,
     required this.newBalance,
+    this.replayed = false,
     this.profileInfo = const {},
     this.batchCode,
   });
@@ -649,6 +744,7 @@ class GeneratedVouchersScreen extends StatelessWidget {
   final String profileName;
   final num cost;
   final num newBalance;
+  final bool replayed;
   final Map<String, dynamic> profileInfo;
   final String? batchCode;
 
@@ -685,7 +781,7 @@ class GeneratedVouchersScreen extends StatelessWidget {
     String? pick(String key) => str(first, key) ?? str(profileInfo, key);
     final price = numOf(first, 'sellingPrice') > 0 ? numOf(first, 'sellingPrice') : numOf(profileInfo, 'sellingPrice');
     return Scaffold(
-      appBar: AppBar(title: const Text('تم إنشاء الكروت')),
+      appBar: AppBar(title: Text(replayed ? 'تم استرجاع الدفعة' : 'تم إنشاء الكروت')),
       body: ListView(
         padding: EdgeInsets.fromLTRB(Gap.page, Gap.md, Gap.page, listBottomPadding(context)),
         children: [
@@ -695,19 +791,19 @@ class GeneratedVouchersScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('تم إنشاء ${vouchers.length} كرت بنجاح', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                Text(replayed ? 'استُرجع ${vouchers.length} كرت دون خصم جديد' : 'تم إنشاء ${vouchers.length} كرت بنجاح', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
                 const SizedBox(height: Gap.sm),
                 _row(context, 'الباقة', profileName),
-                _row(context, 'Batch', batchCode),
+                _row(context, 'رقم الدفعة', batchCode),
                 _row(context, 'سعر البيع', price > 0 ? formatCurrency(price) : null),
                 _row(context, 'مدة الصلاحية', pick('validity')),
                 _row(context, 'السرعة', pick('speed')),
                 _row(context, 'الحصة', pick('usageQuota')),
                 _row(context, 'مدة الاستخدام', pick('usageDuration')),
-                _row(context, 'Router', str(first, 'routerName')),
+                _row(context, 'الراوتر', str(first, 'routerName')),
                 const Divider(height: Gap.lg),
                 _row(context, 'المبلغ المخصوم', formatCurrency(cost), bold: true),
-                _row(context, 'الرصيد الحالي', formatCurrency(newBalance), bold: true),
+                _row(context, 'الرصيد بعد الإصدار', formatCurrency(newBalance), bold: true),
               ],
             ),
           ),

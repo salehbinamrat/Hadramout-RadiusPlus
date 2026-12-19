@@ -38,6 +38,33 @@ export const agentDepositCreateSchema = z.object({
   paymentMethod: z.string().optional(),
 })
 
+export const agentQuoteQuerySchema = z.object({
+  profileId: z.string().min(1),
+  quantity: z.coerce.number().int().min(1).max(500),
+})
+
+// One reviewed price document for web and Flutter. The server recomputes
+// all amounts under row locks before it posts any debit.
+export const agentVoucherQuoteSchema = z.object({
+  id: z.string().uuid(),
+  agentId: z.string().min(1),
+  routerId: z.string().min(1),
+  profileId: z.string().min(1),
+  profileName: z.string(),
+  version: z.string(),
+  quantity: z.number().int().min(1).max(500),
+  sellingPrice: z.number().int().nonnegative(),
+  costPrice: z.number().int().nonnegative(),
+  margin: z.number().int(),
+  resellerFee: z.number().int().nonnegative(),
+  totalCost: z.number().int().nonnegative(),
+  balance: z.number().int(),
+  minBalance: z.number().int().nonnegative(),
+  remaining: z.number().int(),
+  deficit: z.number().int().nonnegative(),
+  eligible: z.boolean(),
+})
+
 export const generateVoucherSchema = z.object({
   agentId: z.string().min(1),
   profileId: z.string().min(1),
@@ -46,6 +73,7 @@ export const generateVoucherSchema = z.object({
   codeType: z.enum(['alpha-upper', 'alpha-lower', 'alpha-mixed', 'numeric', 'alphanumeric-upper', 'alphanumeric-lower', 'alphanumeric-mixed']).default('alpha-upper'),
   prefix: z.string().max(10).regex(/^[A-Za-z0-9_-]*$/, 'البادئة تحتوي على رموز غير مسموح بها').default(''),
   voucherType: voucherTypeSchema,
+  quote: agentVoucherQuoteSchema.optional(),
 })
 
 export const agentListQuerySchema = z.object({

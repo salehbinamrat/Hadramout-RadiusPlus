@@ -35,11 +35,12 @@ import {
 } from "lucide-react"
 import { buildUrl } from "@/lib/api"
 import { showError, showSuccess } from "@/lib/sweetalert"
+import { nextPrintChunk, showVoucherPreview, type PrintChunkStatus } from "@/lib/voucher-print-preview"
 
 export type PrintJobFormat = "html" | "csv"
 export type PrintJobPaper = "a4" | "80" | "58"
 export type PrintJobStatus = "queued" | "running" | "completed" | "cancelled" | "failed"
-export type PrintChunkStatus = "pending" | "rendered" | "failed" | "cancelled"
+export type { PrintChunkStatus }
 
 export interface PrintJobChunk {
   index: number
@@ -47,6 +48,9 @@ export interface PrintJobChunk {
   count: number
   status: PrintChunkStatus
   renderedAt: string | null
+  attemptId?: string
+  copy?: number
+  copies?: Array<{ copy: number; at: string; confirmedAt?: string }>
   error: string | null
 }
 
@@ -61,12 +65,14 @@ export interface VoucherPrintJobSummary {
   paper: PrintJobPaper
   format: PrintJobFormat
   chunkSize: number
+  issueProgress?: { issued: number; total: number }
   totalVouchers: number
   totalChunks: number
   status: PrintJobStatus
   createdAt: string
   updatedAt: string
   chunks: PrintJobChunk[]
+  requiresReview?: boolean
   completedChunks: number
   failedChunks: number
   pendingChunks: number
@@ -85,7 +91,8 @@ interface BatchPrintJobModalProps {
   defaultProfile?: string
   defaultRouter?: string
   defaultAgent?: string
-  defaultStatus?: string
+  selection?: Array<{ id: string; code: string }> | null
+  defaultSearch?: string
 }
 
 const STATUS_META: Record<
@@ -101,7 +108,7 @@ const STATUS_META: Record<
     className: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
   },
   completed: {
-    label: "تم التجهيز / التنزيل",
+    label: "مكتملة",
     className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
   },
   cancelled: {
@@ -124,6 +131,14 @@ const CHUNK_META: Record<
   },
   rendered: {
     label: "تم التجهيز",
+    className: "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
+  },
+  opened: {
+    label: "بانتظار تأكيدك",
+    className: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
+  },
+  confirmed: {
+    label: "طباعة مؤكدة",
     className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
   },
   failed: {
@@ -155,13 +170,14 @@ export function BatchPrintJobModal({
   defaultProfile = "",
   defaultRouter = "",
   defaultAgent = "",
-  defaultStatus = "",
+  selection,
+  defaultSearch = "",
 }: BatchPrintJobModalProps) {
   const [batchCode, setBatchCode] = useState<string>("all")
   const [profileId, setProfileId] = useState<string>("all")
   const [routerId, setRouterId] = useState<string>("all")
   const [agentId, setAgentId] = useState<string>("all")
-  const [status, setStatus] = useState<string>("WAITING")
+  const [search, setSearch] = useState("")
   const [templateId, setTemplateId] = useState<string>("__profile__")
   const [format, setFormat] = useState<PrintJobFormat>("html")
   const [paper, setPaper] = useState<PrintJobPaper>("a4")
@@ -187,6 +203,8 @@ export function BatchPrintJobModal({
     try {
       const res = await fetch(buildUrl("/api/hotspot/voucher/print-jobs"), {
         credentials: "include",
+        cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
       })
       const data = await res.json().catch(() => null)
       if (res.ok && data?.success && Array.isArray(data.jobs)) {
@@ -203,7 +221,7 @@ export function BatchPrintJobModal({
     try {
       const res = await fetch(
         buildUrl(`/api/hotspot/voucher/print-jobs/${encodeURIComponent(jobId)}`),
-        { credentials: "include" }
+        { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15_000) }
       )
       const data = await res.json().catch(() => null)
       if (res.ok && data?.success && data.job) {
@@ -233,7 +251,8 @@ export function BatchPrintJobModal({
     setProfileId(defaultProfile && defaultProfile !== "all" ? defaultProfile : "all")
     setRouterId(defaultRouter && defaultRouter !== "all" ? defaultRouter : "all")
     setAgentId(defaultAgent && defaultAgent !== "all" ? defaultAgent : "all")
-    setStatus(defaultStatus && defaultStatus !== "all" ? defaultStatus : "WAITING")
+    setActiveJob(null)
+    setSearch(defaultSearch)
     resetIdempotencyKey()
     void fetchRecentJobs()
   }, [
@@ -242,7 +261,8 @@ export function BatchPrintJobModal({
     defaultProfile,
     defaultRouter,
     defaultAgent,
-    defaultStatus,
+    selection,
+    defaultSearch,
     fetchRecentJobs,
     resetIdempotencyKey,
   ])
@@ -253,6 +273,7 @@ export function BatchPrintJobModal({
       const res = await fetch(buildUrl("/api/hotspot/voucher/print-jobs"), {
         method: "POST",
         credentials: "include",
+        signal: AbortSignal.timeout(60_000),
         headers: {
           "Content-Type": "application/json",
           "Idempotency-Key": idempotencyKeyRef.current,
@@ -262,11 +283,14 @@ export function BatchPrintJobModal({
           profileId: profileId !== "all" ? profileId : undefined,
           routerId: routerId !== "all" ? routerId : undefined,
           agentId: agentId !== "all" ? agentId : undefined,
-          status: status !== "all" ? status : "WAITING",
+          status: "WAITING",
+          codes: selection?.map(card => card.code),
+          voucherIds: selection?.map(card => card.id),
+          search: search.trim() || undefined,
           templateId: templateId !== "__profile__" ? templateId : null,
           paper,
           format,
-          chunkSize: Math.min(500, Math.max(50, Number.parseInt(chunkSize, 10) || 500)),
+          chunkSize: selection ? 500 : Math.min(500, Math.max(50, Number.parseInt(chunkSize, 10) || 500)),
         }),
       })
 
@@ -290,23 +314,53 @@ export function BatchPrintJobModal({
     }
   }
 
+  const acknowledge = useCallback(async (
+    jobId: string, chunkIndex: number, attemptId: string, action: "opened" | "confirm",
+  ) => {
+    const res = await fetch(buildUrl(`/api/hotspot/voucher/print-jobs/${encodeURIComponent(jobId)}`), {
+      method: "PATCH",
+      credentials: "include",
+      signal: AbortSignal.timeout(15_000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, chunkIndex, attemptId }),
+    })
+    const data = await res.json().catch(() => null)
+    if (!res.ok || !data?.success || data.job?.id !== jobId) {
+      throw new Error(data?.error || "لم تُحفظ حالة الجزء. راجع المهمة قبل إعادة الطباعة.")
+    }
+    setActiveJob(data.job)
+    setRecentJobs((jobs) => jobs.map((item) => item.id === jobId ? data.job : item))
+  }, [])
+
   const runSingleChunk = useCallback(
     async (job: VoucherPrintJobSummary, chunkIndex: number): Promise<boolean> => {
-      setProcessingChunk(chunkIndex)
-      try {
-        const url = buildUrl(
-          `/api/hotspot/voucher/print-jobs/${encodeURIComponent(job.id)}?chunk=${chunkIndex}`
-        )
-        const res = await fetch(url, { credentials: "include" })
-
-        if (!res.ok) {
-          const errData = await res.json().catch(() => null)
-          await refreshJob(job.id)
-          await showError(errData?.error || `تعذر معالجة الجزء ${chunkIndex + 1}.`)
+      const chunk = job.chunks[chunkIndex]
+      if (!chunk || job.status === "cancelled") return false
+      if (job.format === "html" && chunk.attemptId) {
+        if (!window.confirm(`قد يكون الجزء ${chunkIndex + 1} قد طُبع. هل راجعت الورق وتريد فتح النسخة ${(chunk.copy ?? 1) + 1} من نفس الكروت؟`)) {
           return false
         }
-
-        if (job.format === "csv") {
+      }
+      setProcessingChunk(chunkIndex)
+      try {
+        const params = new URLSearchParams({ chunk: String(chunkIndex), expectedStatus: chunk.status })
+        if (chunk.attemptId) params.set("reprintOf", chunk.attemptId)
+        const url = buildUrl(
+          `/api/hotspot/voucher/print-jobs/${encodeURIComponent(job.id)}?${params}`
+        )
+        const load = () => fetch(url, {
+          credentials: "include", cache: "no-store", signal: AbortSignal.timeout(90_000),
+        })
+        if (job.format === "html") {
+          await showVoucherPreview(load, chunk.count, (attemptId) =>
+            acknowledge(job.id, chunkIndex, attemptId, "opened")
+          )
+        } else {
+          const res = await load()
+          if (!res.ok || !res.headers.get("content-type")?.includes("text/csv")) {
+            const errData = await res.json().catch(() => null)
+            throw new Error(errData?.error || `تعذر تجهيز ملف الجزء ${chunkIndex + 1}.`)
+          }
           const blob = await res.blob()
           const objectUrl = URL.createObjectURL(blob)
           const a = document.createElement("a")
@@ -316,47 +370,20 @@ export function BatchPrintJobModal({
           a.click()
           document.body.removeChild(a)
           setTimeout(() => URL.revokeObjectURL(objectUrl), 2000)
-        } else {
-          const contentType = res.headers.get("content-type") || ""
-          let htmlContent = ""
-          if (contentType.includes("application/json")) {
-            const payload = await res.json()
-            htmlContent = payload?.html || ""
-          } else {
-            htmlContent = await res.text()
-          }
-
-          if (!htmlContent) {
-            await refreshJob(job.id)
-            await showError(`لم يتم استلام محتوى الطباعة للجزء ${chunkIndex + 1}.`)
-            return false
-          }
-
-          const printWin = window.open("", "_blank", "width=1024,height=780")
-          if (!printWin) {
-            await refreshJob(job.id)
-            await showError(
-              "قام المتصفح بحظر نافذة الطباعة المنبثقة. يرجى السماح بالنوافذ المنبثقة ثم إعادة المحاولة."
-            )
-            return false
-          }
-          printWin.document.open()
-          printWin.document.write(htmlContent)
-          printWin.document.close()
-          printWin.focus()
+          await refreshJob(job.id)
         }
-
-        await refreshJob(job.id)
         return true
-      } catch {
+      } catch (error) {
         await refreshJob(job.id)
-        await showError(`حدث خطأ أثناء معالجة الجزء ${chunkIndex + 1}.`)
+        await showError(error instanceof Error && error.name === "Error"
+          ? error.message
+          : `تعذر معالجة الجزء ${chunkIndex + 1}. راجع حالة الجزء قبل إعادة المحاولة.`)
         return false
       } finally {
         setProcessingChunk(null)
       }
     },
-    [refreshJob]
+    [acknowledge, refreshJob]
   )
 
   const handleRunAllRemainingCsv = async () => {
@@ -379,16 +406,25 @@ export function BatchPrintJobModal({
     }
   }
 
+  const nextActionableChunk = activeJob && nextPrintChunk(activeJob.chunks, activeJob.format)
+
   const handlePrintNextHtmlChunk = async () => {
-    if (!activeJob) return
-    const nextChunk = activeJob.chunks.find(
-      (c) => c.status === "pending" || c.status === "failed"
-    )
-    if (!nextChunk) {
-      await showSuccess("تمت معالجة جميع أجزاء هذه المهمة بنجاح.")
+    if (!activeJob || !nextActionableChunk) return
+    const { index, status, attemptId } = nextActionableChunk
+    if (status !== "opened" || !attemptId) {
+      await runSingleChunk(activeJob, index)
       return
     }
-    await runSingleChunk(activeJob, nextChunk.index)
+    if (!window.confirm(`هل تحققت من طباعة جميع كروت الجزء ${index + 1} وعددها ${nextActionableChunk.count}؟`)) return
+    setMutatingJob(true)
+    try {
+      await acknowledge(activeJob.id, index, attemptId, "confirm")
+    } catch (error) {
+      await refreshJob(activeJob.id)
+      await showError(error instanceof Error ? error.message : "تعذر التحقق من حفظ التأكيد. راجع حالة الجزء قبل أي إعادة للطباعة.")
+    } finally {
+      setMutatingJob(false)
+    }
   }
 
   const handleJobAction = async (action: "cancel" | "retry") => {
@@ -404,6 +440,7 @@ export function BatchPrintJobModal({
         {
           method: "PATCH",
           credentials: "include",
+          signal: AbortSignal.timeout(15_000),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action }),
         }
@@ -426,10 +463,6 @@ export function BatchPrintJobModal({
       setMutatingJob(false)
     }
   }
-
-  const nextActionableChunk = activeJob?.chunks.find(
-    (c) => c.status === "pending" || c.status === "failed"
-  )
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} modal={false}>
@@ -458,7 +491,7 @@ export function BatchPrintJobModal({
                 variant="outline"
                 size="sm"
                 className="h-8 text-xs shrink-0"
-                disabled={autoRunning || processingChunk !== null}
+                disabled={autoRunning || mutatingJob || processingChunk !== null}
                 onClick={() => {
                   setActiveJob(null)
                   resetIdempotencyKey()
@@ -472,7 +505,11 @@ export function BatchPrintJobModal({
 
         {!activeJob ? (
           <div className="space-y-4 pt-2">
-            {/* Scope & Filters */}
+            <div className="rounded-lg bg-muted p-3 text-xs leading-6">
+              <strong>{selection ? `المحدد من الصفحة الحالية · ${selection.length} كرت` : "الكروت المطابقة للمرشحات في كل الصفحات"}</strong>
+              <p>تقتصر المهمة على الكروت المتاحة للبيع. سيظهر العدد الفعلي قبل بدء الطباعة.</p>
+            </div>
+            {!selection && <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3.5 rounded-xl bg-muted/40 border border-border">
               <div>
                 <Label className="text-xs font-medium text-foreground">الدفعة (Batch)</Label>
@@ -567,26 +604,6 @@ export function BatchPrintJobModal({
               </div>
 
               <div>
-                <Label className="text-xs font-medium text-foreground">حالة الكروت</Label>
-                <Select
-                  value={status}
-                  onValueChange={(v) => {
-                    setStatus(v)
-                    resetIdempotencyKey()
-                  }}
-                >
-                  <SelectTrigger className="h-9 text-xs mt-1">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="WAITING">غير مستخدمة (WAITING)</SelectItem>
-                    <SelectItem value="ACTIVE">نشطة (ACTIVE)</SelectItem>
-                    <SelectItem value="EXPIRED">منتهية (EXPIRED)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div>
                 <Label className="text-xs font-medium text-foreground">حجم الجزء الواحد</Label>
                 <Select
                   value={chunkSize}
@@ -607,6 +624,21 @@ export function BatchPrintJobModal({
               </div>
             </div>
 
+            <label className="block text-xs font-medium text-foreground">
+              البحث ضمن الدفعة
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value)
+                  resetIdempotencyKey()
+                }}
+                className="mt-1 block h-9 w-full rounded-md border border-border bg-background px-3"
+                placeholder="اتركه فارغًا لعرض كل الكروت المطابقة للفلاتر"
+              />
+            </label>
+
+            </>}
             {/* Output Format & Template */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#800020]/5 dark:bg-[#800020]/15 border border-[#800020]/20">
               <div>
@@ -689,7 +721,7 @@ export function BatchPrintJobModal({
                 </p>
               ) : (
                 <div className="space-y-1.5 max-h-40 overflow-y-auto pe-1">
-                  {recentJobs.slice(0, 6).map((job) => {
+                  {recentJobs.map((job) => {
                     const meta = STATUS_META[job.status]
                     return (
                       <div
@@ -722,7 +754,7 @@ export function BatchPrintJobModal({
                           variant="outline"
                           size="sm"
                           className="h-7 text-xs shrink-0"
-                          onClick={() => setActiveJob(job)}
+                          onClick={() => void refreshJob(job.id)}
                         >
                           فتح ومتابعة
                         </Button>
@@ -771,6 +803,15 @@ export function BatchPrintJobModal({
           </div>
         ) : (
           <div className="space-y-4 pt-2">
+            {activeJob.issueProgress && (
+              <p role="alert" className="rounded-lg border border-amber-500 p-3 text-xs">
+                لم يكتمل إصدار الدفعة عند التحضير. أُصدر {activeJob.issueProgress.issued} من {activeJob.issueProgress.total} كرت.
+                تقتصر هذه المهمة على المخزون المتاح وقت التحضير. راجع العدد قبل الطباعة.
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              المهمة <bdi>{activeJob.id}</bdi>{activeJob.batchCode && <> · الدفعة <bdi>{activeJob.batchCode}</bdi></>}
+            </p>
             {/* Active Job Header & Progress */}
             <div className="p-4 rounded-xl border border-[#800020]/25 bg-[#800020]/5 dark:bg-[#800020]/15 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -801,7 +842,7 @@ export function BatchPrintJobModal({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-muted-foreground">
-                    الأجزاء المكتملة:{" "}
+                    {activeJob.format === "html" ? "أجزاء أكدت طباعتها" : "أجزاء أُعدّت للتنزيل"}{" "}
                     <strong className="font-mono text-foreground">
                       {activeJob.completedChunks} / {activeJob.totalChunks}
                     </strong>
@@ -815,7 +856,14 @@ export function BatchPrintJobModal({
                     {activeJob.progressPercent}%
                   </span>
                 </div>
-                <div className="h-2.5 w-full rounded-full bg-muted overflow-hidden">
+                <div
+                  role="progressbar"
+                  aria-label={activeJob.format === "html" ? "نسبة الأجزاء المؤكدة" : "نسبة الأجزاء المجهّزة"}
+                  aria-valuenow={activeJob.progressPercent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-2.5 w-full rounded-full bg-muted overflow-hidden"
+                >
                   <div
                     className="h-full bg-[#800020] transition-all duration-300"
                     style={{ width: `${Math.min(100, Math.max(0, activeJob.progressPercent))}%` }}
@@ -824,9 +872,15 @@ export function BatchPrintJobModal({
               </div>
               <p className="text-[11px] text-muted-foreground">
                 {activeJob.format === "html"
-                  ? "الحالة تعكس التجهيز والإرسال لنافذة الطباعة فقط؛ المتصفح لا يتحقق من خروج الورق الفعلي من الطابعة."
-                  : "يمكنك تنزيل ملف CSV موحد بأمر واحد أو تنزيل الأجزاء بالتتابع مع استئناف تلقائي عند الانقطاع."}
+                  ? "بعد خروج الورق ومراجعة الكروت، أكّد طباعة الجزء هنا. إن ألغيت الطباعة أو لم تكتمل، اختر إعادة الفتح. تبقى الأجزاء غير المؤكدة ضمن المهمة."
+                  : "يتتبع المؤشر تجهيز ملفات CSV. تحقّق من حفظها في مجلد التنزيلات."}
               </p>
+
+              {activeJob.requiresReview && (
+                <p className="text-xs text-amber-800 dark:text-amber-300">
+                  هذه المهمة القديمة لا تحفظ هوية كل كرت. راجع المطبوع وجهّز مهمة جديدة للمتبقي فقط.
+                </p>
+              )}
 
               {/* Primary Job Controls */}
               <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -849,14 +903,16 @@ export function BatchPrintJobModal({
                       <Button
                         type="button"
                         size="sm"
-                        disabled={activeJob.status === "cancelled" || processingChunk !== null}
+                        disabled={activeJob.requiresReview || activeJob.status === "cancelled" || mutatingJob || processingChunk !== null}
                         onClick={async () => {
                           if (!activeJob) return
                           setProcessingChunk(-1)
                           try {
                             const url = buildUrl(`/api/hotspot/voucher/print-jobs/${encodeURIComponent(activeJob.id)}?download=all-csv`)
-                            const res = await fetch(url, { credentials: "include" })
-                            if (!res.ok) {
+                            const res = await fetch(url, {
+                              credentials: "include", cache: "no-store", signal: AbortSignal.timeout(90_000),
+                            })
+                            if (!res.ok || !res.headers.get("content-type")?.includes("text/csv")) {
                               const errData = await res.json().catch(() => null)
                               showError(errData?.error || "تعذر تنزيل ملف CSV الموحد.")
                               return
@@ -869,9 +925,9 @@ export function BatchPrintJobModal({
                             document.body.appendChild(a)
                             a.click()
                             a.remove()
-                            URL.revokeObjectURL(dlUrl)
+                            setTimeout(() => URL.revokeObjectURL(dlUrl), 2000)
                             await refreshJob(activeJob.id)
-                            showSuccess("تم التنزيل: ملف CSV موحد لجميع الكروت.")
+                            showSuccess("بدأ تنزيل ملف CSV الموحد. تحقّق من اكتماله في المتصفح.")
                           } catch {
                             showError("تعذر الاتصال بالخادم لتنزيل الملف الموحد.")
                           } finally {
@@ -888,8 +944,8 @@ export function BatchPrintJobModal({
                         size="sm"
                         variant="outline"
                         disabled={
-                          !nextActionableChunk ||
-                          activeJob.status === "cancelled" ||
+                          !nextActionableChunk || mutatingJob ||
+                          activeJob.requiresReview || activeJob.status === "cancelled" ||
                           processingChunk !== null
                         }
                         onClick={handleRunAllRemainingCsv}
@@ -905,8 +961,8 @@ export function BatchPrintJobModal({
                     type="button"
                     size="sm"
                     disabled={
-                      !nextActionableChunk ||
-                      activeJob.status === "cancelled" ||
+                      !nextActionableChunk || mutatingJob ||
+                      activeJob.requiresReview || activeJob.status === "cancelled" ||
                       processingChunk !== null
                     }
                     onClick={handlePrintNextHtmlChunk}
@@ -919,12 +975,32 @@ export function BatchPrintJobModal({
                       </>
                     ) : (
                       <>
-                        <Printer className="h-3.5 w-3.5 ms-1.5" />
-                        {nextActionableChunk
-                          ? `إرسال الجزء التالي للطباعة (${nextActionableChunk.index + 1})`
-                          : "تم تجهيز وإرسال جميع الأجزاء للطباعة"}
+                        {nextActionableChunk?.status === "opened"
+                          ? <CheckCircle2 className="h-3.5 w-3.5 ms-1.5" />
+                          : <Printer className="h-3.5 w-3.5 ms-1.5" />}
+                        {activeJob.status === "cancelled"
+                          ? "المهمة ملغاة"
+                          : nextActionableChunk?.status === "opened"
+                            ? `أؤكد طباعة الجزء ${nextActionableChunk.index + 1}`
+                            : nextActionableChunk
+                              ? `فتح الجزء ${nextActionableChunk.index + 1} للطباعة`
+                              : "تأكدت طباعة كل الأجزاء"}
                       </>
                     )}
+                  </Button>
+                )}
+
+                {!activeJob.requiresReview && activeJob.status !== "cancelled" && nextActionableChunk?.status === "opened" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={mutatingJob || processingChunk !== null}
+                    onClick={() => runSingleChunk(activeJob, nextActionableChunk.index)}
+                    className="h-8 text-xs"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 ms-1.5" />
+                    إعادة فتح الجزء {nextActionableChunk.index + 1}
                   </Button>
                 )}
 
@@ -933,7 +1009,7 @@ export function BatchPrintJobModal({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={mutatingJob}
+                    disabled={mutatingJob || processingChunk !== null || autoRunning}
                     onClick={() => handleJobAction("cancel")}
                     className="h-8 text-xs border-destructive/40 text-destructive hover:bg-destructive/10"
                   >
@@ -942,14 +1018,14 @@ export function BatchPrintJobModal({
                   </Button>
                 )}
 
-                {(activeJob.status === "cancelled" ||
+                {!activeJob.requiresReview && (activeJob.status === "cancelled" ||
                   activeJob.status === "failed" ||
                   activeJob.failedChunks > 0) && (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={mutatingJob}
+                    disabled={mutatingJob || processingChunk !== null || autoRunning}
                     onClick={() => handleJobAction("retry")}
                     className="h-8 text-xs"
                   >
@@ -967,13 +1043,14 @@ export function BatchPrintJobModal({
                   قائمة الأجزاء ({activeJob.totalChunks})
                 </h4>
                 <span className="text-[11px] text-muted-foreground">
-                  يمكنك طباعة أو تنزيل أي جزء منفردًا دون تكرار الكروت
+                  راجع رقم الجزء ونطاق الكروت قبل أي إعادة
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto pe-1">
                 {activeJob.chunks.map((chunk) => {
                   const meta = CHUNK_META[chunk.status]
                   const isBusy = processingChunk === chunk.index
+                  const done = chunk.status === "confirmed" || (activeJob.format === "csv" && chunk.status === "rendered")
                   const rangeStart = chunk.startOffset + 1
                   const rangeEnd = chunk.startOffset + chunk.count
                   return (
@@ -983,13 +1060,13 @@ export function BatchPrintJobModal({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          {chunk.status === "rendered" ? (
+                          {done ? (
                             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                           ) : chunk.status === "failed" ? (
                             <AlertCircle className="h-3.5 w-3.5 text-red-600 dark:text-red-400 shrink-0" />
                           ) : null}
                           <span className="text-xs font-semibold text-foreground">
-                            الجزء {chunk.index + 1}
+                            الجزء {chunk.index + 1}{chunk.copy ? ` · نسخة ${chunk.copy}` : ""}
                           </span>
                           <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${meta.className}`}>
                             {meta.label}
@@ -998,20 +1075,26 @@ export function BatchPrintJobModal({
                         <p className="text-[11px] text-muted-foreground font-mono mt-0.5">
                           {rangeStart.toLocaleString("en-US")} – {rangeEnd.toLocaleString("en-US")} ({chunk.count})
                         </p>
+                        {chunk.error === "MISSING_VOUCHERS_OR_CHANGED" && <p className="text-xs text-destructive">تغيّر المخزون. راجع الجزء قبل طباعته.</p>}
+                        {(chunk.copies?.length ?? 0) > 1 && <details className="text-[11px]">
+                          <summary>سجل النسخ</summary>
+                          {chunk.copies?.map(c => <p key={c.copy}>نسخة {c.copy} · {c.confirmedAt ? "مؤكدة" : "بلا تأكيد"} · {new Date(c.at).toLocaleString("ar-YE")}</p>)}
+                        </details>}
                       </div>
                       <Button
                         type="button"
                         size="sm"
-                        variant={chunk.status === "rendered" ? "outline" : "default"}
+                        variant={done ? "outline" : "default"}
                         disabled={
                           isBusy ||
+                          mutatingJob ||
                           autoRunning ||
-                          activeJob.status === "cancelled" ||
+                          activeJob.requiresReview || activeJob.status === "cancelled" ||
                           (processingChunk !== null && !isBusy)
                         }
                         onClick={() => runSingleChunk(activeJob, chunk.index)}
                         className={
-                          chunk.status === "rendered"
+                          done
                             ? "h-7 text-[11px] px-2 shrink-0"
                             : "h-7 text-[11px] px-2 shrink-0 bg-[#800020] hover:bg-[#580018] text-white"
                         }
@@ -1026,7 +1109,7 @@ export function BatchPrintJobModal({
                         ) : (
                           <>
                             <Printer className="h-3 w-3 ms-1" />
-                            {chunk.status === "rendered" ? "إعادة" : "طباعة"}
+                            {chunk.attemptId ? "نسخة أخرى" : "طباعة"}
                           </>
                         )}
                       </Button>

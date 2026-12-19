@@ -153,10 +153,12 @@ class _PrintSheetState extends State<_PrintSheet> {
   Future<String> _fetchHtml(String paper) async {
     final res = await ApiClient.instance.post('/api/agent/vouchers/print-html', data: {
       'codes': _codes,
+      'voucherIds': [for (final v in widget.vouchers) v['id']],
       if (_templateId != null) 'templateId': _templateId,
       'paper': paper,
     });
     final html = res is Map ? res['html']?.toString() : null;
+    if (res is! Map || res['count'] != widget.vouchers.length) throw ApiException('تغيّرت الكروت. حدّث القائمة.');
     if (html == null || html.isEmpty) throw ApiException('قالب الكرت فارغ.');
     return html;
   }
@@ -253,7 +255,20 @@ class _PrintSheetState extends State<_PrintSheet> {
     final profile = await CapabilityProfile.load();
     final gen = Generator(_paper == '58' ? PaperSize.mm58 : PaperSize.mm80, profile);
     final out = <int>[...gen.reset()];
-    for (final v in widget.vouchers) {
+    final checked = await ApiClient.instance.post('/api/agent/vouchers/print-html', data: {
+      'output': 'thermal-text',
+      'codes': _codes,
+      'voucherIds': [for (final v in widget.vouchers) v['id']],
+    });
+    final cards = checked is Map ? checked['cards'] : null;
+    if (cards is! List || cards.length != widget.vouchers.length) {
+      throw ApiException('تعذّر تأكيد الكروت. حدّث القائمة قبل الطباعة.');
+    }
+    for (var i = 0; i < cards.length; i++) {
+      final v = Map<String, dynamic>.from(cards[i] as Map);
+      if (v['id'] != widget.vouchers[i]['id'] || v['code'] != widget.vouchers[i]['code']) {
+        throw ApiException('تغيّرت بيانات أحد الكروت. حدّث القائمة.');
+      }
       final code = (v['code'] ?? '').toString();
       final pass = (v['password'] ?? '').toString();
       out.addAll(gen.text('كرت واي فاي', styles: const PosStyles(align: PosAlign.center, bold: true)));

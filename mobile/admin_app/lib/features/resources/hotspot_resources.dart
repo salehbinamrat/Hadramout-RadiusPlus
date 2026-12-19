@@ -594,6 +594,10 @@ CrudConfig vouchersConfig() {
     ],
     fields: (_) => [
       FieldSpec('profileId', 'الباقة', type: FieldType.select, required: true, loadOptions: Lookups.hotspotProfiles),
+      // The form retains this value when a request times out and the operator retries.
+      FieldSpec('batchCode', 'رقم الدفعة', readOnly: true,
+        initial: 'APP-${DateTime.now().microsecondsSinceEpoch}-${math.Random.secure().nextInt(1 << 30)}',
+        helper: 'عند انقطاع الاتصال أعد الإرسال من هذا النموذج حتى لا يتكرر الإصدار.'),
       const FieldSpec('quantity', 'عدد الكروت', type: FieldType.integer, required: true, initial: 10, min: 1, max: 25000),
       FieldSpec('routerId', 'الراوتر', type: FieldType.select, loadOptions: Lookups.routers, helper: 'اتركه فارغاً ليعمل على جميع الراوترات.'),
       FieldSpec('agentId', 'الوكيل', type: FieldType.select, loadOptions: Lookups.agents),
@@ -630,7 +634,27 @@ CrudConfig vouchersConfig() {
       const FieldSpec('lockMac', 'قفل على أول عنوان MAC', type: FieldType.toggle),
     ],
     createLabel: 'إنشاء كروت',
-    create: (v) => _api.postLong('/api/hotspot/voucher', data: v),
+    create: (v) async {
+      final total = v['quantity'];
+      if (total is! int || total < 1 || total > 25000) throw ApiException('راجع عدد الكروت.');
+      // The first replay returns the last committed count, even after a lost response.
+      var issued = 0;
+      while (issued < total) {
+        final part = issued ~/ 2000 + 1;
+        final quantity = math.min(2000, total - issued);
+        final data = await _api.postLong('/api/hotspot/voucher/issue/part', data: {
+          ...v, 'part': part, 'quantity': quantity, 'totalQuantity': total,
+        });
+        final next = data is Map ? data['issued'] : null;
+        if (data is! Map || data['batchCode'] != v['batchCode'] || data['part'] != part ||
+            data['count'] != quantity || data['totalQuantity'] != total || next is! int ||
+            next < issued + quantity || next > total || (next < total && next % 2000 != 0) ||
+            data['remaining'] != total - next) {
+          throw ApiException('تعذّر تأكيد العدد. أعد الإرسال من نفس النموذج.');
+        }
+        issued = next;
+      }
+    },
     canEdit: (_) => false,
     delete: CrudRoutes.deleteById('/api/hotspot/voucher'),
     deleteMessage: (v) => 'سيتم حذف الكرت ${v['code']} من النظام وRADIUS.',

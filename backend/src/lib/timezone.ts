@@ -67,6 +67,9 @@ export function getCurrentTimezone(): string {
  * Server-only — uses dynamic import to avoid circular dependencies.
  */
 export async function refreshTimezoneFromDB(): Promise<string> {
+  // Date-only helpers are also used offline. With no configured datasource
+  // the company calendar remains Aden and no Prisma query is needed.
+  if (typeof window !== 'undefined' || !process.env.DATABASE_URL) return currentTimezone;
   const now = Date.now();
   if (dbTimezoneCache && (now - dbTimezoneCacheTime) < DB_TIMEZONE_CACHE_TTL) {
     currentTimezone = dbTimezoneCache;
@@ -104,7 +107,7 @@ declare global {
   var __salfanetTimezoneAutoRefreshStarted: boolean | undefined;
 }
 
-if (typeof window === 'undefined' && !globalThis.__salfanetTimezoneAutoRefreshStarted) {
+if (typeof window === 'undefined' && process.env.DATABASE_URL && !globalThis.__salfanetTimezoneAutoRefreshStarted) {
   globalThis.__salfanetTimezoneAutoRefreshStarted = true;
   refreshTimezoneFromDB().catch(() => { /* non-fatal — DB may not be ready yet */ });
   setInterval(() => {

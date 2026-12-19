@@ -12,6 +12,8 @@ type Receipt = {
   expectedAmount?: number;
   expectedKind?: string;
   expectedUserId?: string;
+  expectedInvoiceNumber?: string;
+  expectedDueDate?: string;
 } | {
   kind: 'review';
   invoiceId: string;
@@ -46,17 +48,19 @@ export class ReceiptConflict extends Error {
 }
 
 export function parseCollection(body: Record<string, unknown>, collectorId: string): Receipt {
-  const { invoiceId, paymentMethod: method, collectorProof, expectedAmount, expectedKind, expectedUserId } = body;
+  const { invoiceId, paymentMethod: method, collectorProof, expectedAmount, expectedKind, expectedUserId, expectedInvoiceNumber, expectedDueDate } = body;
   if (typeof invoiceId !== 'string' || !invoiceId.trim() || !collectorId ||
       (method !== 'cash' && method !== 'transfer')) {
     throw new ReceiptConflict('رقم الفاتورة أو طريقة الدفع غير صالحة.', 400);
   }
   if ((expectedAmount !== undefined && (typeof expectedAmount !== 'number' || !Number.isSafeInteger(expectedAmount) || expectedAmount <= 0)) ||
+      (expectedInvoiceNumber !== undefined && typeof expectedInvoiceNumber !== 'string') ||
+      (expectedDueDate !== undefined && typeof expectedDueDate !== 'string') ||
       (expectedKind !== undefined && typeof expectedKind !== 'string') ||
       (expectedUserId !== undefined && typeof expectedUserId !== 'string')) {
     throw new ReceiptConflict('بيانات الفاتورة غير صالحة.', 400);
   }
-  const target = { invoiceId, collectorId, expectedAmount, expectedKind, expectedUserId };
+  const target = { invoiceId, collectorId, expectedAmount, expectedKind, expectedUserId, expectedInvoiceNumber, expectedDueDate };
   if (method === 'transfer') {
     // Both the portal and collector app submit the image as a data URL.
     if (typeof collectorProof !== 'string' || collectorProof.length > 7 * 1024 * 1024 ||
@@ -114,7 +118,10 @@ export async function applyCollectorReceipt(tx: Tx, request: Receipt, ops: Opera
     collectorId = request.collectorId;
     method = request.method;
     const kind = ops.classify(invoice);
-    if ((request.expectedAmount !== undefined && request.expectedAmount !== invoice.amount) ||
+    if (invoice.id !== invoiceId ||
+        (request.expectedInvoiceNumber !== undefined && request.expectedInvoiceNumber !== invoice.invoiceNumber) ||
+        (request.expectedDueDate !== undefined && request.expectedDueDate !== invoice.dueDate.toISOString()) ||
+        (request.expectedAmount !== undefined && request.expectedAmount !== invoice.amount) ||
         (request.expectedUserId !== undefined && request.expectedUserId !== user.id) ||
         (request.expectedKind !== undefined && request.expectedKind !== kind)) {
       throw new ReceiptConflict('تغيّرت بيانات الفاتورة. حدّث القائمة أولاً.');

@@ -63,7 +63,7 @@ export async function POST(request: NextRequest) {
       where: {
         id: invoiceId,
         userId: pppoeUser.id,
-        status: 'PENDING'
+        status: { in: ['PENDING', 'OVERDUE'] }
       }
     });
 

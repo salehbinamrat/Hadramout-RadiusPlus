@@ -39,6 +39,10 @@ export async function GET(request: NextRequest) {
       );
     }
     
+    if (invoice.status === 'CANCELLED' || invoice.amount <= 0) {
+      return NextResponse.json({ success: false, error: 'الفاتورة ملغاة أو غير متاحة للدفع.' }, { status: 409 });
+    }
+
     const company = await prisma.company.findFirst();
     let bankAccounts = [];
     

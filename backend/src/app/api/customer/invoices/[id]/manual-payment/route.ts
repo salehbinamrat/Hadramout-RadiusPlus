@@ -64,6 +64,13 @@ export async function POST(
     }
 
     const formData = await request.formData();
+    // Older apps omit expectedAmount. Current clients confirm the figure
+    // shown before the customer transferred money. submitManualReceipt
+    // checks it again under the invoice lock after processing the image.
+    const expectedAmount = formData.get('expectedAmount');
+    if (expectedAmount !== null && Number(expectedAmount) !== invoice.amount) {
+      return NextResponse.json({ success: false, error: 'تغيّر المبلغ. حدّث الفاتورة وراجع الحوالة.' }, { status: 409 });
+    }
     const bankName = (formData.get('bankName') as string | null)?.trim();
     const accountName = (formData.get('accountName') as string | null)?.trim();
     const notes = (formData.get('notes') as string | null)?.trim() || null;

@@ -1,7 +1,9 @@
 "use client"
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { formatCurrency } from '@/lib/utils';
-import { useEffect, useState, useCallback } from "react"
+import { useEffect, useState, useCallback, useRef } from "react"
+import { useSession } from 'next-auth/react'
+import { issueStoragePrefix, issueVoucherParts, loadVoucherDrafts, type VoucherIssueDraft, type VoucherIssueReceipt } from '@/lib/voucher-issuance'
 import Link from "next/link"
 import HotspotDisplayMode, { type HotspotView } from "@/components/hotspot/HotspotDisplayMode"
 import { Button } from "@/components/ui/button"
@@ -46,7 +48,6 @@ interface VoucherListResponse {
   total: number;
   stats: { total: number; waiting: number; active: number; expired: number; totalValue: number };
 }
-interface VoucherGenerateResponse { count: number; batchCode: string }
 interface VoucherDeleteResponse { count: number }
 interface VoucherDeleteMultipleResponse { deleted: number }
 interface VoucherWhatsAppResponse { success: boolean; error?: string }
@@ -79,10 +80,8 @@ export default function HotspotVoucherPage() {
   }>({ open: false, current: 0, total: 0, phase: '', batchCode: '', count: 0, errorMsg: '' })
   const [deleteBatchCode, setDeleteBatchCode] = useState<string | null>(null)
   const [selectedVouchers, setSelectedVouchers] = useState<string[]>([])
-  const [isPrintDialogOpen, setIsPrintDialogOpen] = useState(false)
+  const [printSelection, setPrintSelection] = useState<Array<{id: string; code: string}> | null>(null)
   const [isBatchPrintModalOpen, setIsBatchPrintModalOpen] = useState(false)
-  const [selectedTemplate, setSelectedTemplate] = useState<string>('__profile__')
-  const [printPaper, setPrintPaper] = useState<'a4' | '80' | '58'>('a4')
   const [deletingVouchers, setDeletingVouchers] = useState(false)
   const [isWhatsAppDialogOpen, setIsWhatsAppDialogOpen] = useState(false)
   const [whatsappPhone, setWhatsappPhone] = useState('')
@@ -251,54 +250,66 @@ export default function HotspotVoucherPage() {
   // Reset to page 1 when filters change (React Query auto-refetches on param change)
   useEffect(() => { setCurrentPage(1); }, [filterProfile, filterBatch, filterStatus, filterRouter, filterAgent])
 
-  const CHUNK_SIZE = 2000;
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const totalQty = parseInt(formData.quantity);
-    if (!totalQty || totalQty < 1) return;
+  const operatorId = useSession().data?.user?.id;
+  const issuing = useRef(false);
+  const [drafts, setDrafts] = useState<VoucherIssueDraft[]>([]);
+  useEffect(() => {
+    if (!operatorId) { setDrafts([]); return; }
+    try { setDrafts(loadVoucherDrafts(localStorage, operatorId)); }
+    catch { setDrafts([]); }
+  }, [operatorId]);
 
-    // Close form dialog, show progress overlay immediately
+  const forgetDraft = (draft: VoucherIssueDraft) => {
+    try { localStorage.removeItem(issueStoragePrefix(draft.operatorId) + draft.batchCode); }
+    catch { /* The server still recognizes a replay after a storage error. */ }
+    setDrafts(prev => prev.filter(d => d.batchCode !== draft.batchCode));
+  };
+
+  const runGeneration = async (draft: VoucherIssueDraft) => {
+    if (issuing.current || !operatorId || draft.operatorId !== operatorId) return;
+    issuing.current = true;
+    const { batchCode: lastBatchCode, totalQuantity: total } = draft;
+    const remember = (entry: VoucherIssueDraft) => {
+      setDrafts(prev => [entry, ...prev.filter(d => d.batchCode !== entry.batchCode)]);
+      localStorage.setItem(issueStoragePrefix(entry.operatorId) + entry.batchCode, JSON.stringify(entry));
+    };
     setIsGenerateDialogOpen(false);
     setGenerating(true);
-    setGenOverlay({ open: true, current: 0, total: totalQty, phase: 'generating', batchCode: '', count: 0, errorMsg: '' });
-
-    // Generate a shared batchCode prefix for all chunks
-    const sharedBatch = `BATCH-${Date.now()}`;
-    let totalGenerated = 0;
-    let lastBatchCode = '';
-    let remaining = totalQty;
-
+    setGenOverlay({ open: true, current: draft.confirmed, total, phase: 'generating', batchCode: lastBatchCode, count: 0, errorMsg: '' });
     try {
-      while (remaining > 0) {
-        const chunkQty = Math.min(CHUNK_SIZE, remaining);
-        const data = await apiAdmin<VoucherGenerateResponse>('/api/hotspot/voucher', {
-          method: 'POST',
-          body: JSON.stringify({
-            ...formData,
-            quantity: chunkQty,
-            codeLength: parseInt(formData.codeLength),
-            batchCode: sharedBatch,
-          }),
-        });
-        totalGenerated += Number(data.count) || 0;
-        lastBatchCode = data.batchCode || lastBatchCode;
-        remaining -= chunkQty;
-        setGenOverlay(prev => ({ ...prev, current: totalGenerated, batchCode: lastBatchCode }));
-      }
-
-      if (lastBatchCode && totalGenerated > 0) { clearFilters(); setFilterBatch(lastBatchCode); }
-      setGenOverlay(prev => ({ ...prev, phase: 'done', count: totalGenerated, batchCode: lastBatchCode }));
+      // Never submit until a recoverable request identity is available on refresh.
+      try { remember(draft); }
+      catch { throw new Error('تعذّر حفظ رقم الدفعة في المتصفح. فعّل التخزين المحلي ثم أعد المحاولة.'); }
+      await issueVoucherParts(draft, body => apiAdmin<VoucherIssueReceipt>('/api/hotspot/voucher/issue/part', {
+        method: 'POST', body: JSON.stringify(body),
+      }), updated => {
+        setGenOverlay(prev => ({ ...prev, current: updated.confirmed }));
+        if (updated.confirmed < total) remember(updated);
+      });
+      forgetDraft(draft);
+      clearFilters(); setFilterBatch(lastBatchCode);
+      setGenOverlay(prev => ({ ...prev, phase: 'done', count: total }));
       setFormData({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper", lockMac: false });
-      queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] });
-      setTimeout(() => setGenOverlay({ open: false, current: 0, total: 0, phase: '', batchCode: '', count: 0, errorMsg: '' }), 3500);
+      setTimeout(() => setGenOverlay(prev => prev.batchCode === lastBatchCode ? { ...prev, open: false } : prev), 3500);
     } catch (err: unknown) {
-      console.error(err);
       setGenOverlay(prev => ({ ...prev, phase: 'error', errorMsg: (err instanceof Error ? err.message : String(err)) || t('common.failed') }));
-      if (totalGenerated > 0) queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] });
     } finally {
+      issuing.current = false;
       setGenerating(false);
+      queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] });
     }
-  }
+  };
+
+  const handleGenerate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!operatorId || issuing.current) return;
+    const { quantity, codeLength, ...options } = formData;
+    const totalQuantity = Number(quantity);
+    if (!Number.isInteger(totalQuantity) || totalQuantity < 1 || totalQuantity > 25000) return;
+    const batchCode = 'BATCH-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
+    await runGeneration({ operatorId, batchCode, totalQuantity, confirmed: 0, options: { ...options, codeLength: Number(codeLength) } });
+  };
+
 
   const handleDeleteBatch = async () => {
     if (!deleteBatchCode) return;
@@ -382,7 +393,15 @@ export default function HotspotVoucherPage() {
 
   const handleSelectVoucher = (id: string) => { setSelectedVouchers(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]); }
   const handleSelectAll = () => { const w = vouchers.filter(v => v.status === 'WAITING').map(v => v.id); setSelectedVouchers(w.length === selectedVouchers.length ? [] : w); }
-  const handlePrintSelected = async () => { if (selectedVouchers.length === 0) { await showError(t('hotspot.selectVouchers')); return; } setIsPrintDialogOpen(true); }
+  const handlePrintSelected = async () => {
+    const cards = vouchers.filter(v => selectedVouchers.includes(v.id) && v.status === 'WAITING')
+    if (!cards.length || cards.length !== selectedVouchers.length || cards.length > 500) {
+      await showError('تغيّرت القائمة. اختر من 1 إلى 500 كرت متاح من الصفحة الحالية.')
+      return
+    }
+    setPrintSelection(cards.map(({ id, code }) => ({ id, code })))
+    setIsBatchPrintModalOpen(true)
+  }
   const handleSendWhatsApp = async () => { if (selectedVouchers.length === 0) { await showError(t('hotspot.selectVouchers')); return; } setIsWhatsAppDialogOpen(true); }
   
   const handleWhatsAppSubmit = async () => {
@@ -396,35 +415,9 @@ export default function HotspotVoucherPage() {
     } catch (e: unknown) { console.error(e); await showError((e instanceof Error ? e.message : String(e)) || t('common.failed')); } finally { setSendingWhatsApp(false); }
   }
 
-  const handlePrintBatch = async () => { if (!filterBatch || filterBatch === 'all') { await showError(t('hotspot.filterByBatchFirst')); return; } const bv = vouchers.filter(v => v.batchCode === filterBatch && v.status === 'WAITING').map(v => v.id); setSelectedVouchers(bv); setIsPrintDialogOpen(true); }
-  const handlePrint = async () => {
-    const codes = vouchers.filter(v => selectedVouchers.includes(v.id)).map(v => v.code);
-    if (codes.length !== selectedVouchers.length || !codes.length || codes.length > 500) {
-      await showError('اختر من 1 إلى 500 كرت متاح في القائمة للطباعة.'); return;
-    }
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) { await showError('يرجى السماح بالنوافذ المنبثقة للطباعة.'); return; }
-    try {
-      printWindow.opener = null;
-      const res = await fetch(buildUrl('/api/hotspot/voucher/print-html'), {
-        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ codes, ...(selectedTemplate !== '__profile__' ? { templateId: selectedTemplate } : {}), paper: printPaper }),
-        cache: 'no-store',
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success || typeof data.html !== 'string') throw new Error(data.error || 'تعذر إعداد الطباعة');
-      printWindow.document.open();
-      printWindow.document.write(data.html);
-      printWindow.document.close();
-      printWindow.focus();
-      // Give embedded local images time to decode before showing the print dialog.
-      await Promise.all(Array.from(printWindow.document.images).map(img => img.decode().catch(() => undefined)));
-      printWindow.print();
-      setIsPrintDialogOpen(false); setSelectedVouchers([]);
-    } catch (error) {
-      printWindow.close();
-      await showError(error instanceof Error ? error.message : 'تعذر إعداد الطباعة');
-    }
+  const handlePrintBatch = () => {
+    setPrintSelection(null)
+    setIsBatchPrintModalOpen(true)
   }
 
   const handleDownloadTemplate = async () => { try { const res = await fetch(buildUrl('/api/hotspot/voucher/bulk?type=template'), { credentials: 'include' }); const blob = await res.blob(); const url = window.URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'voucher-template.csv'; document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url); } catch (e) { console.error(e); await showError(t('common.failed')); } }
@@ -657,7 +650,7 @@ export default function HotspotVoucherPage() {
       )}
       {/* ─── Generate Progress Overlay ─── */}
       {genOverlay.open && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm">
+        <div dir="rtl" role="status" aria-live="polite" className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm">
           <div className="bg-card border border-border rounded-2xl p-4 sm:p-8 max-w-sm w-full mx-4 ">
             {/* Icon */}
             <div className="flex justify-center mb-5">
@@ -678,11 +671,11 @@ export default function HotspotVoucherPage() {
             {/* Title */}
             <h3 className="text-center text-base font-bold text-foreground mb-1">
               {genOverlay.phase === 'done'  ? 'تم إنشاء الكروت بنجاح!' :
-               genOverlay.phase === 'error' ? 'تعذر إنشاء الكروت' :
+               genOverlay.phase === 'error' ? 'توقّف تأكيد الإصدار' :
                'جارٍ إنشاء الكروت…'}
             </h3>
             {genOverlay.phase === 'generating' && (
-              <p className="text-center text-xs text-muted-foreground mb-5">يرجى عدم إغلاق هذه الصفحة</p>
+              <p className="text-center text-xs text-muted-foreground mb-5">المتبقي للتأكيد {(genOverlay.total - genOverlay.current).toLocaleString()} كرت. يمكنك استئناف هذه الدفعة بعد انقطاع الاتصال.</p>
             )}
             {/* Progress bar */}
             {genOverlay.phase !== 'error' && (
@@ -706,7 +699,7 @@ export default function HotspotVoucherPage() {
             {genOverlay.phase === 'done' && (
               <div className="mt-4 p-3 bg-green-500/10 border border-green-500/30 rounded-lg text-center">
                 <p className="text-sm font-semibold text-green-600 dark:text-green-400">{genOverlay.count.toLocaleString()} كرت تم إنشاؤه</p>
-                {genOverlay.batchCode && <p className="text-xs text-muted-foreground mt-1">Batch: {genOverlay.batchCode}</p>}
+                {genOverlay.batchCode && <p className="text-xs text-muted-foreground mt-1">الدفعة <bdi className="break-all">{genOverlay.batchCode}</bdi></p>}
                 <p className="text-xs text-muted-foreground mt-0.5">ستُحدّث الصفحة تلقائيًا…</p>
               </div>
             )}
@@ -715,10 +708,12 @@ export default function HotspotVoucherPage() {
               <div className="mt-4 space-y-3">
                 <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-center">
                   <p className="text-sm text-red-600 dark:text-red-400">{genOverlay.errorMsg}</p>
-                  {genOverlay.current > 0 && (
-                    <p className="text-xs text-muted-foreground mt-1">{genOverlay.current.toLocaleString()} كرت تم إنشاؤه قبل الخطأ</p>
-                  )}
+                  <p className="text-xs text-muted-foreground mt-1">آخر تأكيد {genOverlay.current.toLocaleString()} من {genOverlay.total.toLocaleString()} · بانتظار التأكيد {(genOverlay.total - genOverlay.current).toLocaleString()}</p>
+                  <bdi className="text-xs font-mono break-all">{genOverlay.batchCode}</bdi>
                 </div>
+                {drafts.filter(d => d.operatorId === operatorId && d.batchCode === genOverlay.batchCode).map(d => (
+                  <Button key={d.batchCode} className="w-full" onClick={() => runGeneration(d)}>استئناف بنفس رقم الدفعة</Button>
+                ))}
                 <Button variant="outline" size="sm" className="w-full" onClick={() => setGenOverlay({ open: false, current: 0, total: 0, phase: '', batchCode: '', count: 0, errorMsg: '' })}>
                   إغلاق
                 </Button>
@@ -728,6 +723,19 @@ export default function HotspotVoucherPage() {
         </div>
       )}
       <div dir="rtl" className="relative z-10 space-y-4 min-w-0">
+      {!genOverlay.open && drafts.filter(d => d.operatorId === operatorId).map(draft => (
+        <section key={draft.batchCode} className="ao-card p-4 border border-primary/30 text-sm space-y-2">
+          <h2 className="font-bold">إصدار يحتاج تأكيدًا · <bdi className="font-mono text-xs break-all">{draft.batchCode}</bdi></h2>
+          <p>{profiles.find(p => p.id === draft.options.profileId)?.name || draft.options.profileId} · آخر تأكيد {draft.confirmed.toLocaleString()} من {draft.totalQuantity.toLocaleString()} · بانتظار التأكيد {(draft.totalQuantity - draft.confirmed).toLocaleString()}</p>
+          <div className="flex gap-2 flex-wrap">
+            <Button onClick={() => runGeneration(draft)}>استئناف الدفعة</Button>
+            <Button variant="outline" onClick={() => { clearFilters(); setFilterBatch(draft.batchCode); }}>عرض الكروت</Button>
+            <Button variant="outline" onClick={async () => {
+              if (await showConfirm('إزالة تذكير الاستئناف من هذا المتصفح؟ ستبقى الكروت الصادرة محفوظة. راجع الدفعة قبل إنشاء أخرى.')) forgetDraft(draft);
+            }}>إزالة التذكير</Button>
+          </div>
+        </section>
+      ))}
       {/* Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-card rounded-xl border border-border p-3  hover:border-border transition relative">
@@ -764,7 +772,7 @@ export default function HotspotVoucherPage() {
           <Button variant="outline" size="sm" onClick={handleExportExcel} className="h-7 text-[11px] px-2 border-success text-success hover:bg-success/10"><Download className="h-3 w-3 mr-1" />Excel</Button>
           <Button variant="outline" size="sm" onClick={handleExportPDFList} className="h-7 text-[11px] px-2 border-destructive text-destructive hover:bg-destructive/10"><Download className="h-3 w-3 mr-1" />PDF</Button>
           <Button variant="outline" size="sm" onClick={handleExportVoucherCards} className="h-7 text-[11px] px-2 border-primary text-primary hover:bg-primary/10"><Printer className="h-3 w-3 mr-1" />طباعة الكروت</Button>
-          <Button variant="outline" size="sm" onClick={() => setIsBatchPrintModalOpen(true)} className="h-7 text-[11px] px-2 border-[#800020] text-[#800020] hover:bg-[#800020]/10 dark:border-[#e5989b] dark:text-[#e5989b]"><Layers className="h-3 w-3 me-1" />طباعة دفعية (25,000)</Button>
+          <Button variant="outline" size="sm" onClick={handlePrintBatch} disabled={filtersPending} className="h-7 text-[11px] px-2 border-[#800020] text-[#800020] hover:bg-[#800020]/10 dark:border-[#e5989b] dark:text-[#e5989b]"><Layers className="h-3 w-3 me-1" />طباعة دفعية (25,000)</Button>
           <Button variant="outline" size="sm" onClick={() => setIsImportDialogOpen(true)} className="h-7 text-[11px] px-2"><Upload className="h-3 w-3 mr-1" />استيراد CSV</Button>
           <Button variant="outline" size="sm" onClick={() => { setFormData(prev => ({...prev, quantity: '1'})); setIsGenerateDialogOpen(true); }} className="h-7 text-[11px] px-2"><Plus className="h-3 w-3 me-1" />إضافة مستخدم واحد</Button>
           <Dialog open={isGenerateDialogOpen} onOpenChange={setIsGenerateDialogOpen} modal={false}>
@@ -957,7 +965,7 @@ export default function HotspotVoucherPage() {
                   <Button 
                     type="submit" 
                     size="sm" 
-                    disabled={generating} 
+                    disabled={generating || !operatorId}
                     className="h-9 text-sm px-6"
                   >
                     {generating ? (
@@ -1006,10 +1014,10 @@ export default function HotspotVoucherPage() {
                 <button onClick={handleDeleteSelected} disabled={deletingVouchers} className="px-2 py-1 text-[11px] bg-destructive text-destructive-foreground rounded flex items-center gap-0.5">{deletingVouchers ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Trash2 className="h-2.5 w-2.5" />}{t('common.delete')} ({selectedVouchers.length})</button>
                 <button onClick={openEditBatch} className="px-2 py-1 text-[11px] ao-gradient-primary text-white rounded flex items-center gap-0.5"><Pencil className="h-2.5 w-2.5" />تعديل ({selectedVouchers.length})</button>
                 <button onClick={handleSendWhatsApp} className="px-2 py-1 text-[11px] bg-success text-success-foreground rounded flex items-center gap-0.5"><MessageCircle className="h-2.5 w-2.5" />واتساب ({selectedVouchers.length})</button>
-                <button onClick={handlePrintSelected} className="px-2 py-1 text-[11px] ao-gradient-primary text-white rounded flex items-center gap-0.5"><Printer className="h-2.5 w-2.5" />{t('common.print')} ({selectedVouchers.length})</button>
+                <button onClick={handlePrintSelected} className="px-2 py-1 text-[11px] ao-gradient-primary text-white rounded flex items-center gap-0.5"><Printer className="h-2.5 w-2.5" />طباعة المحدد من الصفحة ({selectedVouchers.length})</button>
               </>
             )}
-            {filterBatch && filterBatch !== 'all' && <button onClick={handlePrintBatch} className="px-2 py-1 text-[11px] bg-muted-foreground text-background rounded flex items-center gap-0.5"><Printer className="h-2.5 w-2.5" />Batch</button>}
+            {filterBatch && filterBatch !== 'all' && <button onClick={handlePrintBatch} disabled={filtersPending} className="px-2 py-1 text-[11px] bg-muted-foreground text-background rounded flex items-center gap-0.5"><Printer className="h-2.5 w-2.5" />طباعة المتاح من الدفعة عبر كل الصفحات</button>}
             {stats.expired > 0 && (!voucherFilters.status || voucherFilters.status === 'EXPIRED') && (
               <button onClick={handleDeleteExpired} disabled={deletingVouchers || filtersPending}
                 className="px-2 py-1 text-[11px] bg-destructive text-destructive-foreground rounded flex items-center gap-0.5 disabled:opacity-50">
@@ -1263,19 +1271,6 @@ export default function HotspotVoucherPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Print Dialog */}
-      <Dialog open={isPrintDialogOpen} onOpenChange={setIsPrintDialogOpen} modal={false}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle className="text-sm">{t('hotspot.printVoucher')}</DialogTitle><DialogDescription className="text-xs">{t('common.select')} {t('nav.template')} ({selectedVouchers.length} voucher)</DialogDescription></DialogHeader>
-          <div className="space-y-3">
-            <div><Label className="text-[11px]">{t('nav.template')}</Label><Select value={selectedTemplate} onValueChange={setSelectedTemplate}><SelectTrigger className="h-8 text-xs"><SelectValue placeholder={t('common.select')} /></SelectTrigger><SelectContent><SelectItem value="__profile__">قالب الباقة تلقائيًا</SelectItem>{templates.map(t => <SelectItem key={t.id} value={t.id}>{t.name} {t.isDefault && '(افتراضي)'}</SelectItem>)}</SelectContent></Select></div>
-            <div><Label className="text-[11px]">مقاس ورق الطباعة</Label><Select value={printPaper} onValueChange={(v) => setPrintPaper(v as 'a4' | '80' | '58')}><SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="a4">ورق A4 (شبكة الكروت)</SelectItem><SelectItem value="80">طابعة حرارية 80mm</SelectItem><SelectItem value="58">طابعة حرارية 58mm</SelectItem></SelectContent></Select></div>
-          </div>
-          {templates.length === 0 && <p className="text-xs text-warning">{t('common.noData')}</p>}
-          <DialogFooter className="gap-2"><Button variant="outline" size="sm" onClick={() => setIsPrintDialogOpen(false)} className="h-7 text-xs">{t('common.cancel')}</Button><Button size="sm" onClick={handlePrint} disabled={!selectedTemplate} className="h-7 text-xs"><Printer className="h-3 w-3 mr-1" />{t('common.print')}</Button></DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       {/* Batch Print / Export Job Modal (up to 25,000 vouchers in <=500-voucher chunks) */}
       <BatchPrintJobModal
         open={isBatchPrintModalOpen}
@@ -1289,7 +1284,8 @@ export default function HotspotVoucherPage() {
         defaultProfile={filterProfile}
         defaultRouter={filterRouter}
         defaultAgent={filterAgent}
-        defaultStatus={filterStatus}
+        defaultSearch={searchQuery.trim()}
+        selection={printSelection}
       />
 
       {/* Import Dialog */}

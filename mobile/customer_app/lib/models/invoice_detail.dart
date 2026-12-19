@@ -118,7 +118,7 @@ class InvoiceDetailData {
       number: invoice['number']?.toString() ?? '-',
       date: invoice['date']?.toString() ?? '-',
       dueDate: invoice['dueDate']?.toString() ?? '-',
-      status: invoice['status']?.toString() ?? 'PENDING',
+      status: invoice['status']?.toString() ?? '',
       paidAt: invoice['paidAt']?.toString(),
       items: (json['items'] as List? ?? []).whereType<Map<String, dynamic>>().map(InvoiceLineItem.fromJson).toList(),
       additionalFees:

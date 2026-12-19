@@ -50,6 +50,9 @@ export interface CustomerInvoice {
   customerName: string | null;
   customerPhone: string | null;
   paymentLink: string | null;
+  canPayOnline?: boolean;
+  canSubmitProof?: boolean;
+  manualPaymentStatus?: string | null;
   [key: string]: unknown;
 }
 
@@ -57,6 +60,7 @@ export interface CustomerInvoiceListResponse {
   success: boolean;
   data: {
     invoices: CustomerInvoice[];
+    oldestOpenInvoice: CustomerInvoice | null;
     pagination: {
       page: number;
       limit: number;
@@ -92,6 +96,7 @@ export interface CustomerActionResponse {
 }
 
 export interface CustomerRenewPayload {
+  quoteVersion: string;
   profileId?: ID;
   paymentMethod?: string;
   [key: string]: unknown;

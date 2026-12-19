@@ -1,13 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/server/db/client';
+import { verifyPrintPart } from '@/server/services/voucher-print-stock';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
-import { intersectRouterScope, sanitizeCsvCell } from '@/server/auth/tenant-scope';
+import { sanitizeCsvCell } from '@/server/auth/tenant-scope';
 import { printVoucherHtml } from '@/server/services/voucher-print.service';
 import { voucherPrintJobManager } from '@/server/services/voucher-print-job.service';
 import { workloadGuard } from '@/server/runtime/workload-guard';
 
 export const dynamic = 'force-dynamic';
+
+function csvRows(rows: Awaited<ReturnType<typeof verifyPrintPart>>) {
+  return rows.map(v => [v.code, v.password || '', v.voucherType || 'same', v.batchCode || '',
+    v.profile.name, v.status, v.snapshotSellingPrice?.toString() ?? '']
+    .map(cell => sanitizeCsvCell(cell)).join(',') + '\n').join('');
+}
+const csvHeader = '\uFEFFcode,password,voucherType,batchCode,profileName,status,sellingPrice\n';
+function attachment(filename: string, csv: string) {
+  return new NextResponse(csv, { headers: {
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="${filename}.csv"`,
+    'Cache-Control': 'no-store',
+  } });
+}
 
 /**
  * GET /api/hotspot/voucher/print-jobs/[id]
@@ -29,182 +43,70 @@ export async function GET(
   const downloadParam = searchParams.get('download');
 
   try {
-    if (downloadParam === 'all-csv') {
-      const { job, codes } = voucherPrintJobManager.getSnapshotCodes(id, auth.userId, operatorScope);
-      const scopeCheck = intersectRouterScope(operatorScope, job.routerId, 'routerId');
-      if (!scopeCheck.allowed) {
-        return NextResponse.json(
-          { success: false, error: 'ليس لديك صلاحية تنزيل كروت هذه الشبكة.' },
-          { status: 403 },
-        );
-      }
-
-      const slot = workloadGuard.acquire('voucher_print', String(job.routerId || auth.userId));
-      if (!slot.acquired) {
-        return NextResponse.json(
-          { success: false, error: slot.messageAr },
-          { status: 429, headers: { 'Retry-After': String(slot.retryAfterSeconds ?? 3) } },
-        );
-      }
-
-      try {
-        const encoder = new TextEncoder();
-        const BATCH = 500;
-        const chunksOut: Uint8Array[] = [
-          encoder.encode('\uFEFFcode,password,voucherType,batchCode,profileName,status\n'),
-        ];
-        for (let offset = 0; offset < codes.length; offset += BATCH) {
-          const slice = codes.slice(offset, offset + BATCH);
-          const rows = await prisma.hotspotVoucher.findMany({
-            where: {
-              ...(scopeCheck.where as Record<string, unknown>),
-              code: { in: slice },
-            },
-            include: { profile: { select: { name: true, sellingPrice: true } } },
-          });
-          if (rows.length < slice.length) {
-            return NextResponse.json(
-              {
-                success: false,
-                error: `تعذر تصدير الملف الموحد لأن ${slice.length - rows.length} كرت مفقود أو خارج الصلاحية الحالية.`,
-              },
-              { status: 409 },
-            );
-          }
-          const byCode = new Map(rows.map((r) => [r.code, r]));
-          let block = '';
-          for (const code of slice) {
-            const v = byCode.get(code)!;
-            block +=
-              [
-                v.code,
-                v.password || '',
-                v.voucherType || 'same',
-                v.batchCode || '',
-                v.profile?.name || '',
-                v.status,
-              ]
-                .map((cell) => sanitizeCsvCell(cell))
-                .join(',') + '\n';
-          }
-          chunksOut.push(encoder.encode(block));
-        }
-
-        voucherPrintJobManager.markAllChunksCompleted(id);
-        const totalLength = chunksOut.reduce((sum, arr) => sum + arr.byteLength, 0);
-        const combined = new Uint8Array(totalLength);
-        let pos = 0;
-        for (const part of chunksOut) {
-          combined.set(part, pos);
-          pos += part.byteLength;
-        }
-
-        return new NextResponse(combined, {
-          headers: {
-            'Content-Type': 'text/csv; charset=utf-8',
-            'Content-Disposition': `attachment; filename="vouchers-${id}-all-${codes.length}.csv"`,
-            'Cache-Control': 'no-store',
-          },
-        });
-      } finally {
-        slot.release?.();
-      }
-    }
-
-    if (chunkParam === null) {
+    const unified = downloadParam === 'all-csv';
+    if (!unified && chunkParam === null) {
       const job = voucherPrintJobManager.getJob(id, auth.userId, operatorScope);
-      return NextResponse.json({ success: true, job });
+      return NextResponse.json({ success: true, job }, { headers: { 'Cache-Control': 'no-store' } });
     }
-
-    const chunkIndex = Number.parseInt(chunkParam, 10);
-    const { job, codes } = voucherPrintJobManager.getChunkSlice(id, chunkIndex, auth.userId, operatorScope);
+    const index = unified ? 0 : chunkParam && /^(0|[1-9]\d*)$/.test(chunkParam) ? Number(chunkParam) : NaN;
+    const { job, chunk, codes } = voucherPrintJobManager.getChunkSlice(id, index, auth.userId, operatorScope);
+    const expectedStatus = searchParams.get('expectedStatus');
+    if (!unified && ((expectedStatus !== null && expectedStatus !== chunk.status) ||
+        (job.format === 'html' && chunk.attemptId && searchParams.get('reprintOf') !== chunk.attemptId))) {
+      return NextResponse.json({ success: false, error: 'تغيرت حالة الجزء. راجع النسخة السابقة قبل إعادة الطباعة.' }, { status: 409 });
+    }
 
     const slot = workloadGuard.acquire('voucher_print', String(job.routerId || auth.userId));
     if (!slot.acquired) {
-      return NextResponse.json(
-        { success: false, error: slot.messageAr },
-        { status: 429, headers: { 'Retry-After': String(slot.retryAfterSeconds ?? 3) } },
-      );
+      return NextResponse.json({ success: false, error: slot.messageAr },
+        { status: 429, headers: { 'Retry-After': String(slot.retryAfterSeconds ?? 3) } });
     }
-
     try {
-      if (job.format === 'csv') {
-        const scopeCheck = intersectRouterScope(operatorScope, job.routerId, 'routerId');
-        if (!scopeCheck.allowed) {
-          voucherPrintJobManager.markChunkResult(id, chunkIndex, {
-            ok: false,
-            error: 'FORBIDDEN_SCOPE',
-          });
-          return NextResponse.json(
-            { success: false, error: 'ليس لديك صلاحية تصدير كروت هذه الشبكة.' },
-            { status: 403 },
-          );
+      if (unified) {
+        const snapshot = voucherPrintJobManager.getSnapshotCodes(id, auth.userId, operatorScope);
+        const csv = [csvHeader];
+        for (const part of job.chunks) {
+          const slice = snapshot.codes.slice(part.startOffset, part.startOffset + part.count);
+          csv.push(csvRows(await verifyPrintPart(operatorScope, id, job.routerId, part.index, slice)));
         }
-        const rows = await prisma.hotspotVoucher.findMany({
-          where: {
-            ...(scopeCheck.where as Record<string, unknown>),
-            code: { in: codes },
-          },
-          include: { profile: { select: { name: true, sellingPrice: true } } },
-        });
-        if (rows.length < codes.length) {
-          const missingCount = codes.length - rows.length;
-          voucherPrintJobManager.markChunkResult(id, chunkIndex, {
-            ok: false,
-            error: `MISSING_VOUCHERS:${missingCount}`,
-          });
-          return NextResponse.json(
-            {
-              success: false,
-              error: `تعذر إكمال الجزء لأن ${missingCount} كرت مفقود أو محذوف أو خارج الصلاحية الحالية.`,
-            },
-            { status: 409 },
-          );
-        }
-        const byCode = new Map(rows.map((r) => [r.code, r]));
-        let csv = '\uFEFFcode,password,voucherType,batchCode,profileName,status\n';
-        for (const code of codes) {
-          const v = byCode.get(code)!;
-          csv +=
-            [
-              v.code,
-              v.password || '',
-              v.voucherType || 'same',
-              v.batchCode || '',
-              v.profile?.name || '',
-              v.status,
-            ]
-              .map((cell) => sanitizeCsvCell(cell))
-              .join(',') + '\n';
-        }
-        voucherPrintJobManager.markChunkResult(id, chunkIndex, { ok: true });
-        return new NextResponse(csv, {
-          headers: {
-            'Content-Type': 'text/csv; charset=utf-8',
-            'Content-Disposition': `attachment; filename="vouchers-${id}-part-${chunkIndex + 1}.csv"`,
-            'Cache-Control': 'no-store',
-          },
-        });
+        // Do not expose a partial export or count an auxiliary CSV as printed paper.
+        if (!voucherPrintJobManager.markCsvPrepared(id)) throw Object.assign(new Error('انتهت المهمة.'), { code: 'NOT_FOUND' });
+        return attachment(`vouchers-${id}-all-${job.totalVouchers}`, csv.join(''));
       }
 
-      const res = await printVoucherHtml(
-        {
-          codes,
-          paper: job.paper,
-          templateId: job.templateId || undefined,
-        },
-        undefined,
-        operatorScope,
-      );
-      if (res.ok) {
-        voucherPrintJobManager.markChunkResult(id, chunkIndex, { ok: true });
-      } else {
-        voucherPrintJobManager.markChunkResult(id, chunkIndex, {
-          ok: false,
-          error: `HTTP ${res.status}`,
-        });
+      const check = () => verifyPrintPart(operatorScope, id, job.routerId, index, codes);
+      const rows = await check();
+      if (job.format === 'csv') {
+        const csv = csvHeader + csvRows(rows);
+        if (!voucherPrintJobManager.markChunkResult(id, index, { ok: true }, chunk)) {
+          return NextResponse.json({ success: false, error: 'انتهت المهمة.' }, { status: 409 });
+        }
+        return attachment(`vouchers-${id}-part-${index + 1}`, csv);
       }
+
+      const res = await printVoucherHtml({
+        codes, paper: job.paper, templateId: job.templateId || undefined,
+      }, undefined, operatorScope, {
+        routerId: job.routerId, jobId: id, part: index + 1, totalParts: job.totalChunks,
+        startOffset: chunk.startOffset, copy: (chunk.copy ?? 0) + 1,
+      });
+      if (!res.ok) {
+        voucherPrintJobManager.markChunkResult(id, index, { ok: false, error: `HTTP ${res.status}` }, chunk);
+        return res;
+      }
+      // Rendering can take seconds, especially with a QR on every card.
+      await check();
+      const saved = voucherPrintJobManager.markChunkResult(id, index, { ok: true }, chunk, auth.userId);
+      const attempt = saved?.chunks[index]?.attemptId;
+      if (!attempt) return NextResponse.json({ success: false, error: 'تعذر حفظ محاولة الطباعة.' }, { status: 409 });
+      res.headers.set('X-Print-Attempt', attempt);
+      res.headers.set('Access-Control-Expose-Headers', 'X-Print-Attempt');
       return res;
+    } catch (error) {
+      if (!unified && error instanceof Error && 'code' in error && error.code === 'CONFLICT') {
+        voucherPrintJobManager.markChunkResult(id, index, { ok: false, error: 'MISSING_VOUCHERS_OR_CHANGED' }, chunk);
+      }
+      throw error;
     } finally {
       slot.release?.();
     }
@@ -221,7 +123,7 @@ export async function GET(
 
 /**
  * PATCH /api/hotspot/voucher/print-jobs/[id]
- * Supports `{ action: 'cancel' | 'retry' }` for resumable job control.
+ * cancel/retry control the job. opened/confirm refer to one specific HTML preview.
  */
 export async function PATCH(
   request: NextRequest,
@@ -233,12 +135,22 @@ export async function PATCH(
   const { id } = await context.params;
   const body = await request.json().catch(() => null);
   const action = body?.action;
-  if (action !== 'cancel' && action !== 'retry') {
-    return NextResponse.json({ success: false, error: 'الإجراء المطلوب يجب أن يكون cancel أو retry.' }, { status: 400 });
+  if (action !== 'cancel' && action !== 'retry' && action !== 'opened' && action !== 'confirm') {
+    return NextResponse.json({ success: false, error: 'إجراء الطباعة غير صالح.' }, { status: 400 });
   }
 
   const operatorScope = await resolveSessionOperatorScope(auth.session);
   try {
+    if (action === 'opened' || action === 'confirm') {
+      const part = voucherPrintJobManager.getChunkSlice(id, body.chunkIndex, auth.userId, operatorScope);
+      if (part.chunk.status !== 'confirmed' || part.chunk.attemptId !== body.attemptId) {
+        await verifyPrintPart(operatorScope, id, part.job.routerId, body.chunkIndex, part.codes);
+      }
+      const job = voucherPrintJobManager.acknowledgePrint(
+        id, auth.userId, operatorScope, body.chunkIndex, body.attemptId, action,
+      );
+      return NextResponse.json({ success: true, job });
+    }
     const job =
       action === 'cancel'
         ? voucherPrintJobManager.cancelJob(id, auth.userId, operatorScope)
@@ -248,6 +160,8 @@ export async function PATCH(
     const err = error as { code?: string; message?: string };
     if (err.code === 'FORBIDDEN') return NextResponse.json({ success: false, error: err.message }, { status: 403 });
     if (err.code === 'NOT_FOUND') return NextResponse.json({ success: false, error: err.message }, { status: 404 });
+    if (err.code === 'VALIDATION') return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+    if (err.code === 'CONFLICT') return NextResponse.json({ success: false, error: err.message }, { status: 409 });
     return NextResponse.json({ success: false, error: 'تعذر تحديث حالة مهمة الطباعة.' }, { status: 500 });
   }
 }

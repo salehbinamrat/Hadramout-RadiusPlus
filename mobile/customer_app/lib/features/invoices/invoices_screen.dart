@@ -61,8 +61,8 @@ class _InvoicesScreenState extends State<InvoicesScreen> {
       );
     }
 
-    final unpaid = provider.invoices.where((i) => i.isPayable).toList();
-    final settled = provider.invoices.where((i) => !i.isPayable).toList();
+    final unpaid = provider.invoices.where((i) => i.isOpen).toList();
+    final settled = provider.invoices.where((i) => !i.isOpen).toList();
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
@@ -87,6 +87,12 @@ class _InvoicesScreenState extends State<InvoicesScreen> {
                 child: _InvoiceTile(invoice: invoice),
               )),
         ],
+        if (provider.hasMore)
+          OutlinedButton.icon(
+            onPressed: provider.loading ? null : provider.loadMore,
+            icon: const Icon(Icons.expand_more_rounded),
+            label: Text(provider.loading ? 'جارٍ التحميل…' : 'عرض فواتير أقدم'),
+          ),
       ],
     );
   }
@@ -168,6 +174,9 @@ class _InvoiceTile extends StatelessWidget {
   (String, Color, IconData) _statusOf(Invoice invoice, Brightness brightness) {
     if (invoice.isPaid) {
       return ('مسددة', StatusColors.success(brightness), Icons.check_circle_rounded);
+    }
+    if (invoice.isCancelled) {
+      return ('ملغاة', StatusColors.danger(brightness), Icons.cancel_outlined);
     }
     if (invoice.isPendingReview) {
       return ('قيد المراجعة', StatusColors.warning(brightness), Icons.hourglass_top_rounded);

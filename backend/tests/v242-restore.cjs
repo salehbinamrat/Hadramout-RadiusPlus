@@ -77,7 +77,7 @@ async function run(){
  assert.equal((await db.payment.findUniqueOrThrow({where:{invoiceId:id}})).status,'completed');
  assert.equal(sql(dest,"SELECT status FROM invoices WHERE id='"+id+"'"),'PENDING');
  assert.equal(sql(original,"SELECT status FROM invoices WHERE id='"+id+"'"),'PAID');
- console.log(JSON.stringify({backupMs,restoreMs,bytes:dump.length,tables:before.tables,migrations:9,
+ console.log(JSON.stringify({backupMs,restoreMs,bytes:dump.length,tables:before.tables,migrations:Object.keys(require('../../deploy/migrations-v24.json')).length,
   restoredChecksum:restored.hash,sourceChecksum:before.hash,filesVerified:2,modeUidGid:true,receiptAfterRollback:745,originalPayment:'completed',snapshotInvoice:'PENDING'}));
  rmSync(safe,{recursive:true});
 }

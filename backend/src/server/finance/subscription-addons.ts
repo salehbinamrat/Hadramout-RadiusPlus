@@ -29,8 +29,11 @@ export async function changeSubscriptionAddon(db: PrismaClient, scope: OperatorS
   const period = companyMonthRange(year, month).start;
 
   return db.$transaction(async tx => {
+    // Scan the stable (userId, primary key) order. The optimizer may
+    // otherwise lock status-index entries while waiting for a receipt that
+    // holds the invoice row and needs those entries to mark it paid.
     const locked = await tx.$queryRaw<Array<{id: string}>>`
-      SELECT id FROM invoices
+      SELECT id FROM invoices FORCE INDEX (invoices_userId_fkey)
       WHERE userId = ${userId} AND invoiceType IN ('MONTHLY', 'RENEWAL')
         AND status IN ('PENDING', 'OVERDUE') AND paidAt IS NULL AND dueDate >= ${period}
       ORDER BY id FOR UPDATE`;

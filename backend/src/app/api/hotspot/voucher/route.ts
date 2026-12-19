@@ -5,12 +5,11 @@ export const maxDuration = 300;
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { canAccessRouter } from '@/server/auth/tenant-scope';
-import { workloadGuard } from '@/server/runtime/workload-guard';
+import { issueVoucherRequest } from '@/server/services/voucher-issue-request';
 import { NextResponse } from 'next/server';
-import { ok, created, badRequest, notFound, serverError } from '@/lib/api-response';
+import { ok, badRequest, notFound, serverError } from '@/lib/api-response';
 import {
   listVouchers,
-  generateVouchers,
   deleteVouchers,
   patchVouchers,
 } from '@/server/services/hotspot.service';
@@ -52,56 +51,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: Request) {
   const authCheck = await requirePermission('vouchers.generate');
   if (!authCheck.authorized) return authCheck.response;
-  const session = authCheck.session;
-
-  try {
-    const body = await request.json();
-    if (!body.quantity || !body.profileId) {
-      return badRequest('الكمية والباقة مطلوبتان');
-    }
-    if (body.quantity > 25000) {
-      return badRequest('الحد الأقصى 25,000 كرت في الطلب الواحد');
-    }
-
-    const operatorScope = await resolveSessionOperatorScope(session);
-    if (operatorScope.isDenied) {
-      return NextResponse.json({ success: false, error: 'ليس لديك صلاحية إنشاء كروت.' }, { status: 403 });
-    }
-    if (!operatorScope.isGlobal) {
-      const targetRouterId = body.routerId
-        ? String(body.routerId)
-        : (operatorScope.allowedRouterIds?.length === 1 ? operatorScope.allowedRouterIds[0] : null);
-      if (!targetRouterId || !canAccessRouter(operatorScope, targetRouterId)) {
-        return NextResponse.json({ success: false, error: 'يجب تحديد شبكة مصرح بها لإنشاء الكروت.' }, { status: 403 });
-      }
-      body.routerId = targetRouterId;
-    }
-    const tenantKey = String(body.routerId || (session?.user as any)?.id || 'admin');
-    const lease = workloadGuard.acquire('voucher_bulk', tenantKey);
-    if (!lease.acquired) {
-      return NextResponse.json(
-        { success: false, error: lease.messageAr },
-        { status: 429, headers: { 'Retry-After': String(lease.retryAfterSeconds ?? 15) } },
-      );
-    }
-    let result;
-    try {
-      result = await generateVouchers(body, session);
-    } finally {
-      lease.release?.();
-    }
-    return created({
-      success: true,
-      ...result,
-      message: `تم إنشاء ${result.count} كرت ومزامنتها مع RADIUS`,
-    });
-  } catch (error: unknown) {
-    const err = error as { code?: string; message?: string };
-    if (err.code === 'VALIDATION') return badRequest(err.message!);
-    if (err.code === 'NOT_FOUND') return notFound(err.message);
-    console.error('Generate vouchers error:', error);
-    return serverError();
-  }
+  return issueVoucherRequest(request, authCheck.session, false);
 }
 
 // DELETE - Delete voucher or batch

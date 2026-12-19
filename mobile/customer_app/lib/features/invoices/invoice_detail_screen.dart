@@ -34,21 +34,23 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final res = await ApiClient.instance.get('/api/invoices/${widget.invoice.id}/pdf');
+      if (!mounted) return;
       if (res['success'] == true && res['data'] is Map<String, dynamic>) {
         setState(() => _detail = InvoiceDetailData.fromJson(res['data']));
       } else {
-        setState(() => _error = 'Detail فاتورة غير موجود');
+        setState(() => _error = 'الفاتورة غير موجودة');
       }
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     } catch (_) {
-      setState(() => _error = 'تعذر تحميل detail فاتورة');
+      if (mounted) setState(() => _error = 'تعذر تحميل تفاصيل الفاتورة');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -71,9 +73,9 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
         await _load();
       }
     } on ApiException catch (e) {
-      setState(() => _payError = e.message);
+      if (mounted) setState(() => _payError = e.message);
     } catch (_) {
-      setState(() => _payError = 'تعذر معالجة دفعة.');
+      if (mounted) setState(() => _payError = 'تعذر معالجة دفعة.');
     } finally {
       if (mounted) setState(() => _payingNow = false);
     }
@@ -110,7 +112,15 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   Widget _buildDetail(InvoiceDetailData inv) {
     final scheme = Theme.of(context).colorScheme;
     final brightness = Theme.of(context).brightness;
-    final overdue = inv.status.toUpperCase() == 'OVERDUE';
+    final provider = context.watch<InvoiceProvider>();
+    final latest = provider.invoices.where((row) => row.id == widget.invoice.id);
+    final row = latest.isEmpty ? widget.invoice : latest.first;
+    final status = inv.status.toUpperCase();
+    final overdue = status == 'OVERDUE';
+    final cancelled = status == 'CANCELLED' || row.isCancelled;
+    final canPay = (overdue || status == 'PENDING') && row.isPayable &&
+        row.amount == inv.total && widget.invoice.amount == inv.total;
+
     final statusColor = inv.isPaid
         ? StatusColors.success(brightness)
         : (overdue ? StatusColors.danger(brightness) : StatusColors.warning(brightness));
@@ -139,7 +149,10 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      inv.isPaid ? 'مدفوع' : (overdue ? 'متأخر' : 'غير مدفوع'),
+                      inv.isPaid ? 'مدفوعة'
+                        : cancelled ? 'ملغاة'
+                        : row.isPendingReview ? 'قيد المراجعة'
+                        : overdue ? 'متأخرة' : 'غير مدفوعة',
                       style: TextStyle(fontWeight: FontWeight.w700, color: statusColor, fontSize: 13),
                     ),
                   ],
@@ -189,7 +202,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
         Text('تفاصيل الخدمة', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 10),
         _itemsTable(context, inv),
-        if (!inv.isPaid && inv.company.bankAccounts.isNotEmpty) ...[
+        if (canPay && row.canSubmitProof && inv.company.bankAccounts.isNotEmpty) ...[
           const SizedBox(height: 20),
           Text('الدفع اليدوي', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 4),
@@ -253,7 +266,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
           Text(_payError!, style: TextStyle(color: scheme.error)),
         ],
         const SizedBox(height: 20),
-        if (!inv.isPaid)
+        if (canPay)
           FilledButton.icon(
             onPressed: _payingNow ? null : _pay,
             icon: _payingNow
@@ -261,12 +274,14 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                 : const Icon(Icons.payment),
             label: Text(_payingNow ? 'جاري المعالجة...' : 'ادفع الآن'),
           )
-        else
+        else if (inv.isPaid)
           FilledButton.icon(
             onPressed: _printOrSave,
             icon: const Icon(Icons.print_outlined),
             label: const Text('طباعة / تنزيل PDF'),
-          ),
+          )
+        else if (!cancelled && !row.isPendingReview)
+          const Text('الدفع غير متاح حاليًا. حدّث قائمة الفواتير للتحقق من الحالة والمبلغ.'),
       ],
     );
   }

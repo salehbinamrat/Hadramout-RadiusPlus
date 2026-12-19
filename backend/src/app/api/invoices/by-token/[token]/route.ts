@@ -61,6 +61,10 @@ export async function GET(
       );
     }
 
+    if (invoice.status === 'CANCELLED' || (invoice.status !== 'PAID' && invoice.amount <= 0)) {
+      return NextResponse.json({ success: false, error: 'الفاتورة ملغاة أو غير متاحة للدفع.' }, { status: 409 });
+    }
+
     const paymentGateways = await prisma.paymentGateway.findMany({
       where: {
         isActive: true,

@@ -23,6 +23,16 @@ test('M01/M06: recurring add-ons affect only open subscription periods and prese
   const first = companyMonthRange(year, month).start;
   const old = new Date(first.getTime() - 1);
   await db.pppoeUser.create({ data: { id: userId, username: userId, password: randomUUID(), name: 'Lab', phone: '' } });
+  // Include prior invoices so the optimizer sees a populated ledger.
+  // An empty lab hid a status-index deadlock with a concurrent receipt.
+  const history = Array.from({length: 32}, () => randomUUID());
+  await db.pppoeUser.createMany({data:history.map(id => ({
+    id,username:id,password:randomUUID(),name:'History',phone:'',
+  }))});
+  await db.invoice.createMany({data:history.map(id => ({
+    id, invoiceNumber:'LAB-'+id,userId:id,invoiceType:'RENEWAL' as const,
+    status:'PAID' as const,amount:3000,dueDate:old,paidAt:old,
+  }))});
   const type = await db.addonType.create({ data: { name: 'Monthly lab', price: 70, isRecurring: true } });
   const add = {
     action: 'start', addonTypeId: type.id, userId, date: now, priceOverride: 100,
@@ -77,7 +87,7 @@ test('M01/M06: recurring add-ons affect only open subscription periods and prese
   await locked;
   const attempted = changeSubscriptionAddon(db, scope, stop);
   const result = await Promise.allSettled([posted, attempted]);
-  assert.equal(result[0].status, 'fulfilled');
+  if (result[0].status === 'rejected') throw result[0].reason;
   if (result[1].status === 'rejected') {
     assert.ok(result[1].reason instanceof AddonConflict);
     assert.deepEqual(await totals(), charged);

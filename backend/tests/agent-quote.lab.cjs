@@ -1,0 +1,157 @@
+// From backend/: node --conditions=react-server --import tsx --test tests/agent-quote.lab.cjs
+// Isolated MariaDB. Only replace the request identity and outgoing notifications.
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const ts = require('typescript');
+const {PrismaClient} = require('@prisma/client');
+
+test('M15 | one reviewed agent quote, charge and batch', async t => {
+  const url = new URL(process.env.DATABASE_URL);
+  assert.equal(process.env.V24_DISPOSABLE_DB, 'yes');
+  assert.equal(url.host, '127.0.0.1:3306');
+  assert.equal(url.pathname, '/phase2_agent');
+  assert.equal(url.search, '');
+  const db = new PrismaClient();
+  const key = 'q'+crypto.randomUUID().slice(0,8);
+  const profileId = key+'p', agentId = key+'a', routerId = key+'r';
+  let fail = false, notices = 0;
+  const client = db.$extends({query:{activityLog:{async create({query, args}) {
+    const row = await query(args);
+    if (fail) throw Error('Injected receipt failure');
+    return row;
+  }}}});
+  const stubs = {
+    'next/server':{NextResponse:Response},
+    '@/server/db/client':{prisma:client},
+    '@/server/middleware/agent-auth':{requireAgentAuth:()=>({authorized:true, agentId})},
+    '@/server/services/agent-notification.service':{createAgentNotificationAndPush:async(_,msg)=>{
+      if (msg.type === 'voucher_generated') notices++;
+    }},
+    '@/server/services/notifications/admin-notification.service':{createAdminNotification:async()=>{}},
+  };
+  const source = readFileSync('src/app/api/agent/generate-voucher/route.ts','utf8');
+  const js = ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+  const api = {};
+  new Function('exports','require',js)(api,k=>stubs[k] ?? require(k));
+  const get = (qty = 10)=>api.GET(new Request(`http://localhost/api/agent/generate-voucher?profileId=${profileId}&quantity=${qty}`));
+  const read = async()=>{
+    const response = await get();
+    assert.equal(response.status,200);
+    assert.match(response.headers.get('cache-control'),/no-store/);
+    return (await response.json()).quote;
+  };
+  const send = (quote, options={})=>api.POST({json:async()=>({
+    agentId, profileId, quantity:10, quote, codeLength:18, prefix:key, ...options,
+  })});
+  const setAgent = data=>db.agent.update({where:{id:agentId},data});
+  const setProfile = data=>db.hotspotProfile.update({where:{id:profileId},data});
+  const state = async()=>[
+    (await db.agent.findUniqueOrThrow({where:{id:agentId}})).balance,
+    await db.hotspotVoucher.count({where:{agentId}}),
+    await db.agentSale.count({where:{agentId}}),
+    await db.radusergroup.count({where:{username:{startsWith:key}}}),
+    await db.radcheck.count({where:{username:{startsWith:key}}}),
+    await db.activityLog.count({where:{username:key,action:'AGENT_GENERATE_VOUCHER'}}),
+  ];
+  const empty=[1700,0,0,0,0,0];
+  try {
+    await db.router.create({data:{
+      id:routerId, name:key, nasname:'192.0.2.1', ipAddress:'192.0.2.1', shortname:key, secret:crypto.randomUUID(),
+    }});
+    await db.agent.create({data:{id:agentId,name:key,phone:key,routerId,balance:1700,minBalance:300}});
+    await db.hotspotProfile.create({data:{
+      id:profileId, name:key, costPrice:150, sellingPrice:200, resellerFee:50,
+      speed:'1M/1M',validityValue:1,validityUnit:'DAYS',usageQuota:1500000000n,
+    }});
+    await t.test('10 × 150 from 1700, floor 300 shows 100 shortfall and blocks all writes',async()=>{
+      const q=await read();
+      assert.deepEqual([q.sellingPrice,q.costPrice,q.margin,q.totalCost,q.remaining,q.minBalance,q.deficit,q.eligible],
+        [200,150,50,1500,200,300,100,false]);
+      assert.equal((await send(q)).status,409);
+      assert.equal((await send(undefined)).status,409);
+      assert.equal((await send({...q,eligible:true,minBalance:0})).status,409);
+      assert.deepEqual(await state(),empty);
+    });
+    await t.test('invalid quantity, unavailable profile, changed price or changed minimum require a fresh quote',async()=>{
+      assert.equal((await get(501)).status,422);
+      await setAgent({minBalance:0});
+      const q=await read();
+      await setAgent({minBalance:1});
+      assert.equal((await send(q)).status,409);
+      await setAgent({minBalance:0});
+      await setProfile({costPrice:160,sellingPrice:210});
+      assert.equal((await send(q)).status,409);
+      await setProfile({isActive:false});
+      assert.equal((await get()).status,403);
+      assert.equal((await send(q)).status,403);
+      await setProfile({costPrice:150,sellingPrice:200,isActive:true});
+      assert.deepEqual(await state(),empty);
+    });
+    const quote=await read();
+    await t.test('failure after posting the receipt rolls back debit, sales, cards and RADIUS together',async()=>{
+      fail=true;
+      assert.equal((await send(quote)).status,500);
+      fail=false;
+      assert.deepEqual(await state(),empty);
+      assert.equal(notices,0);
+    });
+    const otherQuote = await read();
+    let original;
+    await t.test('parallel retries produce 10 cards, one charge of 1500 and balance 200',async()=>{
+      const replies=await Promise.all([send(quote),send(quote),send(quote)]);
+      assert.deepEqual(replies.map(r=>r.status),[200,200,200]);
+      const bodies=await Promise.all(replies.map(r=>r.json()));
+      original=bodies.find(b=>!b.replayed);
+      assert.equal(bodies.filter(b=>!b.replayed).length,1);
+      assert.equal(original.newBalance,200);
+      assert.equal(original.cost,1500);
+      assert.deepEqual(original.quote,quote);
+      assert.equal(new Set(bodies.map(b=>b.batchCode)).size,1);
+      assert.equal(new Set(bodies.flatMap(b=>b.vouchers.map(v=>v.id))).size,10);
+      assert.equal((await send(otherQuote)).status,409);
+      assert.equal((await send(quote,{codeLength:17})).status,409);
+      assert.deepEqual(await state(),[200,10,10,10,10,1]);
+      assert.equal(notices,1);
+    });
+    await t.test('replay after repricing and balance replenishment preserves issued amounts, then blocks changed stock',async()=>{
+      await setAgent({balance:1700});
+      await setProfile({costPrice:250,sellingPrice:300});
+      const replay=await (await send(quote)).json();
+      assert.equal(replay.replayed,true);
+      assert.equal(replay.batchCode,original.batchCode);
+      assert.equal(replay.profile.sellingPrice,200);
+      assert.equal(replay.profile.costPrice,150);
+      assert.ok(replay.vouchers.every(v=>v.snapshotSellingPrice===200 && v.snapshotCostPrice===150));
+      await db.hotspotVoucher.update({where:{id:original.vouchers[0].id},data:{status:'ACTIVE'}});
+      assert.equal((await send(quote)).status,409);
+      assert.deepEqual(await state(),[1700,10,10,10,10,1]);
+      assert.equal(notices,1);
+    });
+    await t.test('500 numeric cards, exact minimum and bounded collision replacement',async()=>{
+      await setAgent({balance:125300,minBalance:300});
+      const quote=(await (await get(500)).json()).quote;
+      assert.equal(quote.eligible,true);
+      const shortage=await send(quote,{quantity:500,codeLength:key.length+1,codeType:'numeric'});
+      assert.equal(shortage.status,400);
+      assert.deepEqual(await state(),[125300,10,10,10,10,1]);
+      const reply=await send(quote,{quantity:500,codeLength:key.length+4,codeType:'numeric'});
+      assert.equal(reply.status,200);
+      const data=await reply.json();
+      assert.equal(new Set(data.vouchers.map(v=>v.code)).size,500);
+      assert.equal(data.newBalance,300);
+      assert.deepEqual(await state(),[300,510,510,510,510,2]);
+    });
+  } finally {
+    await db.radgroupreply.deleteMany({where:{groupname:{startsWith:'hotspot-'+key+'-'+key}}});
+    await db.radcheck.deleteMany({where:{username:{startsWith:key}}});
+    await db.radusergroup.deleteMany({where:{username:{startsWith:key}}});
+    await db.hotspotVoucher.deleteMany({where:{agentId}});
+    await db.agentSale.deleteMany({where:{agentId}});
+    await db.activityLog.deleteMany({where:{username:key,action:'AGENT_GENERATE_VOUCHER'}});
+    await db.agent.deleteMany({where:{id:agentId}});
+    await db.hotspotProfile.deleteMany({where:{id:profileId}});
+    await db.router.deleteMany({where:{id:routerId}});
+    await db.$disconnect();
+  }
+});

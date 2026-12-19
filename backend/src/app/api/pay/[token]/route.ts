@@ -48,6 +48,10 @@ export async function GET(
       );
     }
 
+    if (invoice.status === 'CANCELLED' || invoice.amount <= 0) {
+      return NextResponse.json({ success: false, error: 'الفاتورة ملغاة أو غير متاحة للدفع.' }, { status: 409 });
+    }
+
     // Check if there's already a pending or approved manual payment for this invoice
     const existingPayment = await prisma.manualPayment.findFirst({
       where: {

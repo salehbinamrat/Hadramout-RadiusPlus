@@ -51,6 +51,7 @@ class _ManualTransferScreenState extends State<ManualTransferScreen> {
     try {
       final data = dio.FormData.fromMap({
         'bankName': _bank.text.trim(),
+        'expectedAmount': widget.amount.toString(),
         'accountName': _sender.text.trim(),
         if (_notes.text.trim().isNotEmpty) 'notes': _notes.text.trim(),
         if (_proof != null) 'file': await dio.MultipartFile.fromFile(_proof!.path, filename: _proof!.path.split(Platform.pathSeparator).last),

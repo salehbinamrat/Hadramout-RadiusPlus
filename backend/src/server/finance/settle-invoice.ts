@@ -128,6 +128,11 @@ export async function settleInvoice(tx: Tx, input: SettlementInput) {
       paymentMethod, collectorProof: input.collectorProof ?? null },
   });
   if (claim.count !== 1) throw new SettlementConflict('تغيّرت الفاتورة أثناء التحصيل.');
+  // A receipt fulfills only the promise made for this exact bill.
+  await tx.paymentPromise.updateMany({
+    where: { pppoeUserId: user.id, invoiceId, status: 'active' },
+    data: { status: 'fulfilled' },
+  });
   const wasDisabled = (kind === 'INSTALLATION' || kind === 'RENEWAL') &&
     ['isolated', 'suspended', 'blocked', 'expired', 'stop'].includes(user.status.toLowerCase());
   let newExpiredAt = user.expiredAt;
@@ -153,7 +158,20 @@ export async function settleInvoice(tx: Tx, input: SettlementInput) {
       where: { id: input.manualRenewalProfileId, isActive: true },
       select: { id: true, price: true, validityUnit: true, validityValue: true },
     }) : null;
-    const plan = selected ?? user.profile;
+    let plan = selected ?? user.profile;
+    // A published customer renewal includes the agreed duration. Editing the
+    // catalogue later must not change what the customer has already ordered.
+    const issued = (invoice.additionalFees as { renewal?: {
+      profileId: string; validityUnit: NonNullable<typeof plan>['validityUnit']; validityValue: number;
+    } } | null)?.renewal;
+    if (invoice.invoiceType === 'RENEWAL' && issued) {
+      if (selected || !user.profile || issued.profileId !== user.profileId ||
+          !['MONTHS', 'DAYS', 'HOURS', 'MINUTES'].includes(issued.validityUnit) ||
+          !Number.isSafeInteger(issued.validityValue) || issued.validityValue < 1) {
+        throw new SettlementConflict('تغيّرت باقة المشترك أو مدة التجديد. راجع الفاتورة.');
+      }
+      plan = { ...user.profile, validityValue: issued.validityValue, validityUnit: issued.validityUnit };
+    }
     if (!plan || (input.manualRenewalProfileId && !selected)) {
       throw new SettlementConflict('خطة المشترك غير متاحة للتجديد.');
     }

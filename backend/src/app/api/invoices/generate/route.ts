@@ -158,26 +158,42 @@ export async function POST(request: NextRequest) {
         const paymentToken = randomBytes(32).toString('hex');
         const paymentLink = `${baseUrl}/pay/${paymentToken}`;
 
-        await prisma.invoice.create({
-          data: {
-            id: invoiceId,
-            invoiceNumber,
-            userId: user.id,
-            amount,
-            baseAmount,
-            ...(taxRate !== null && { taxRate }),
-            dueDate,
-            status: 'PENDING',
-            invoiceType: invoiceType as any,
-            customerName: user.name,
-            customerPhone: user.phone,
-            customerEmail: user.email || null,
-            customerUsername: user.username,
-            paymentToken,
-            paymentLink,
-            createdAt: new Date(),
-          },
+        const created = await prisma.$transaction(async tx => {
+          // A renewal may have arrived since the bulk preview was read.
+          const [locked] = await tx.$queryRaw<{ updatedAt: Date }[]>
+            `SELECT updatedAt FROM pppoe_users WHERE id = ${user.id} FOR UPDATE`;
+          if (!locked || locked.updatedAt.getTime() !== user.updatedAt.getTime()) return false;
+          if (skipExisting) {
+            const cycle = companyDate(dueDate);
+            const { start, end } = companyMonthRange(cycle.year, cycle.month);
+            if (await tx.invoice.findFirst({ where: {
+              userId: user.id, invoiceType: { in: ['MONTHLY', 'RENEWAL'] }, status: { not: 'CANCELLED' },
+              dueDate: { gte: start, lte: end },
+            }, select: { id: true } })) return false;
+          }
+          await tx.invoice.create({
+            data: {
+              id: invoiceId,
+              invoiceNumber,
+              userId: user.id,
+              amount,
+              baseAmount,
+              ...(taxRate !== null && { taxRate }),
+              dueDate,
+              status: 'PENDING',
+              invoiceType: invoiceType as any,
+              customerName: user.name,
+              customerPhone: user.phone,
+              customerEmail: user.email || null,
+              customerUsername: user.username,
+              paymentToken,
+              paymentLink,
+              createdAt: new Date(),
+            },
+          });
+          return true;
         });
+        if (!created) { skipped++; continue; }
 
         pushInvoiceCreated(user.id, { invoiceNumber, amount, dueDate, profileName: user.profile?.name });
 

@@ -1,0 +1,88 @@
+// Exercise the actual page and request assembly against an in-browser receipt fixture.
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import {chromium} from 'playwright';
+import {createServer} from 'node:http';
+import {readFile,readdir} from 'node:fs/promises';
+import path from 'node:path';
+
+const frontend = path.resolve(process.argv[2] || '.', 'frontend');
+const fixtures={
+  '@/lib/api/hooks':`
+    export function useApiQuery(p) {
+      const data=p==='/api/hotspot/profiles' ? {profiles:[{id:'m07',name:'باقة تجريبية',sellingPrice:200}]} :
+        p==='/api/voucher-templates'?[] : {};
+      return {isLoading:false, data, refetch:async()=>{}};
+    }
+    export const useQueryClient=()=>({invalidateQueries:()=>{}});
+  `,
+  '@/lib/api':`
+    export const buildUrl=p=>p;
+    export const apiAdmin=async(p,o)=>{
+      if(p!=='/api/hotspot/voucher/issue/part'||o.method!=='POST') throw Error('Unexpected request');
+      const body=JSON.parse(o.body);
+      const requests=JSON.parse(sessionStorage.getItem('requests')||'[]');
+      requests.push(body);
+      sessionStorage.setItem('requests',JSON.stringify(requests));
+      if(requests.length===2) throw Error('انقطع الاتصال أثناء تأكيد الجزء الثاني');
+      const issued=body.part*2000;
+      return {...body, count:body.quantity, issued, remaining:4000-issued, replayed:requests.length===3};
+    };
+  `,
+  '@/hooks/useSSE':'export const useSSE=()=>{};',
+  'next-auth/react':'export const useSession=()=>({data:{user:{id:"operator1"}}});',
+  'next/link':"import React from 'react';export default function Link({children,href,...props}){return React.createElement('a',{href,...props},children)}",
+  '@/hooks/useTheme':"export const useTheme=()=>({theme:'light',setTheme:()=>{},resolvedTheme:'light'});",
+};
+const bundle=await build({
+  stdin:{contents:"import {createRoot} from 'react-dom/client';import Page from './src/app/admin/hotspot/voucher/page';createRoot(document.getElementById('root')).render(<Page/>);",resolveDir:frontend,loader:'tsx'},
+  bundle:true,write:false,jsx:'automatic',platform:'browser',format:'iife',
+  tsconfig:path.join(frontend,'tsconfig.json'),
+  define:{'process.env.NODE_ENV':'"production"','process.env.NEXT_PUBLIC_API_URL':'""'},
+  plugins:[{name:'fixture-apis',setup(b){
+    b.onResolve({filter:/.*/},args=>Object.hasOwn(fixtures,args.path)?{path:args.path,namespace:'fixture'}:null);
+    b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:fixtures[args.path],loader:'js',resolveDir:frontend}));
+  }}],
+});
+const dir=path.join(frontend,'.next/static/chunks');
+const styles=(await readdir(dir,{recursive:true})).filter(p=>p.endsWith('.css'));
+assert.ok(styles.length,'Build the frontend to generate CSS first.');
+const css=(await Promise.all(styles.map(p=>readFile(path.join(dir,p),'utf8')))).join('\n');
+const server=createServer((req,res)=>{
+  if(req.url==='/bundle.js'){res.writeHead(200,{'content-type':'text/javascript'});return res.end(bundle.outputFiles[0].text);}
+  if(req.url==='/style.css'){res.writeHead(200,{'content-type':'text/css'});return res.end(css);}
+  res.writeHead(200,{'content-type':'text/html; charset=utf-8'});
+  res.end('<!doctype html><html lang="ar" dir="rtl"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body><div id="root"></div><script src="/bundle.js"></script></body></html>');
+});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined});
+try{
+  for(const width of [393,1440]){
+    const page=await browser.newPage({viewport:{width,height:900}});
+    const errors=[];
+    page.setDefaultTimeout(6000);
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.goto('http://127.0.0.1:'+server.address().port);
+    await page.getByRole('button',{name:'إضافة مجموعة'}).click();
+    const dialog=page.getByRole('dialog');
+    await dialog.getByRole('combobox').first().click();
+    await page.getByRole('option',{name:/باقة تجريبية/}).click();
+    await dialog.locator('input[max="25000"]').fill('4000');
+    await dialog.locator('button[type=submit]').click();
+    await page.getByText('انقطع الاتصال أثناء تأكيد الجزء الثاني').waitFor();
+    await page.reload();
+    await page.getByRole('button',{name:'استئناف الدفعة'}).click();
+    await page.getByText('تم إنشاء الكروت بنجاح!').waitFor();
+    const calls=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('requests')));
+    assert.deepEqual(calls.map(c=>c.part),[1,2,2]);
+    assert.deepEqual(calls[1],calls[2]);
+    assert.equal(calls[0].batchCode,calls[2].batchCode);
+    assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('voucher-issue-v1:')).length),0);
+    assert.deepEqual(errors,[]);
+    await page.close();
+    console.log('PASS: '+width+'px RTL, lost part 2 acknowledgement, refresh, identical retry, completion and local draft removal.');
+  }
+} finally {
+  await browser.close();
+  server.close();
+}

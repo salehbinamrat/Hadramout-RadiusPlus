@@ -848,6 +848,28 @@ model users {
   updatedAt DateTime   @updatedAt
 }
 
+/// Each receipt describes the committed range of a resumable print-stock issue.
+model voucherIssueBatch {
+  batchCode       String   @id @map("batch_code")
+  fingerprint     String   @db.VarChar(64)
+  profileSnapshot String   @map("profile_snapshot") @db.Text
+  total           Int
+  issued          Int      @default(0)
+  parts           Json
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("voucher_issue_batches")
+}
+
+/// The counter survives removal of expired orders. day is YYYYMMDD in Aden.
+model voucherOrderDay {
+  day        String @id @db.Char(8)
+  lastNumber BigInt @map("last_number") @db.UnsignedBigInt
+
+  @@map("voucher_order_days")
+}
+
 model voucherOrder {
   snapshotCostPrice    Int? @map("snapshot_cost_price")
   snapshotSellingPrice Int? @map("snapshot_selling_price")

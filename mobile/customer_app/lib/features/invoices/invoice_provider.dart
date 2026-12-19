@@ -8,24 +8,67 @@ class InvoiceProvider extends ChangeNotifier {
   String? error;
   bool _loadedOnce = false;
 
-  Invoice? get nextUnpaid {
-    final unpaid = invoices.where((i) => i.isPayable).toList()
-      ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
-    return unpaid.isEmpty ? null : unpaid.first;
+  int _currentPage = 0;
+  int _totalPages = 0;
+  final _history = <String, Invoice>{};
+  Invoice? _oldest;
+  Invoice? get nextUnpaid => _oldest;
+  bool get hasMore => _currentPage < _totalPages;
+
+  Future<InvoicePage> _fetch(Map<String, dynamic> query) async {
+    final res = await ApiClient.instance.get('/api/customer/invoices', query: query);
+    final data = res['data'];
+    if (res['success'] != true || data is! Map<String, dynamic> || data['invoices'] is! List) {
+      throw ApiException('لم يؤكد الخادم قائمة الفواتير.');
+    }
+    return InvoicePage.fromJson(data);
+  }
+
+  Future<Invoice> fetchById(String invoiceId) async {
+    final page = await _fetch({'invoiceId': invoiceId});
+    for (final row in page.invoices) {
+      if (row.id == invoiceId) return row;
+    }
+    throw ApiException('تعذّر العثور على الفاتورة المحددة. حدّث القائمة.');
+  }
+
+  Future<void> loadMore() async {
+    if (!hasMore || loading) return;
+    await _loadPage(_currentPage + 1);
   }
 
   Future<void> load({bool force = false}) async {
     if (loading || (_loadedOnce && !force)) return;
+    await _loadPage(1);
+  }
+
+  Future<void> _loadPage(int number) async {
     loading = true;
     notifyListeners();
     try {
-      final res = await ApiClient.instance.get('/api/customer/invoices', query: {'page': 1, 'limit': 50});
-      if (res['success'] != true || res['data'] is! Map<String, dynamic> || (res['data'] as Map<String, dynamic>)['invoices'] is! List) {
-        throw ApiException('لم يؤكد الخادم قائمة الفواتير.');
+      final page = await _fetch({'page': number, 'limit': 50});
+      if (page.page != number) throw ApiException('لم يؤكد الخادم رقم صفحة الفواتير.');
+      if (number == 1) _history.clear();
+      for (final row in page.invoices) {
+        _history[row.id] = row;
       }
-      final data = res['data'] as Map<String, dynamic>;
-      final page = InvoicePage.fromJson(data);
-      invoices = page.invoices;
+      _currentPage = number;
+      _totalPages = page.totalPages;
+      _oldest = page.oldestOpenInvoice;
+      // An older server can still answer correctly for a complete history.
+      if (!page.hasOldestField && !hasMore) {
+        final open = _history.values.where((row) => row.isOpen).toList()
+          ..sort((a, b) {
+            final order = a.dueDate.compareTo(b.dueDate);
+            return order == 0 ? a.id.compareTo(b.id) : order;
+          });
+        _oldest = open.isEmpty ? null : open.first;
+      }
+      final oldest = _oldest;
+      invoices = [
+        if (oldest != null && oldest.isOpen) oldest,
+        ..._history.values.where((row) => row.id != oldest?.id),
+      ];
       _loadedOnce = true;
       error = null;
     } on ApiException catch (e) {

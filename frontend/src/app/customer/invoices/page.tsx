@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Receipt, CheckCircle, Clock, AlertCircle, Loader2,
   RefreshCw, CreditCard, ExternalLink,
@@ -14,11 +14,12 @@ import { useToast } from '@/components/cyberpunk/CyberToast';
 import { formatWIB } from '@/lib/timezone';
 import { printInvoiceStandard, printInvoiceThermal } from '@/lib/invoice-print';
 import { apiCustomer, ApiError } from '@/lib/api';
+import { canPayOnline, canSubmitProof, isOpenInvoice, withOldestFirst, type InvoiceActions } from '@/lib/customer-invoice';
 
 export const dynamic = 'force-dynamic';
 
 // --- Types -------------------------------------------------------------------
-interface Invoice {
+interface Invoice extends InvoiceActions {
   id: string;
   invoiceNumber: string;
   amount: number;
@@ -31,7 +32,6 @@ interface Invoice {
   invoiceType: string;
   profileName: string | null;
   paymentSource: string | null;
-  manualPaymentStatus: string | null;
   manualPaymentBank: string | null;
 }
 
@@ -58,6 +58,7 @@ const STATUS_TABS: { key: StatusFilter; label: string; icon: React.ElementType }
 ];
 
 const getStatusBadge = (inv: Invoice) => {
+  if (inv.status === 'CANCELLED') return { label: 'ملغاة', Icon: XCircle, cls: 'bg-slate-500/10 text-slate-500 border-slate-500/30' };
   if (inv.status === 'PAID')    return { label: 'مسددة',       Icon: CheckCircle,    cls: 'bg-green-500/20 text-green-600 dark:text-green-400 border-green-500/30' };
   if (inv.status === 'OVERDUE') return { label: 'متأخرة عن الاستحقاق', Icon: AlertCircle,    cls: 'bg-red-500/20 text-red-600 dark:text-red-400 border-red-500/30' };
   if (inv.manualPaymentStatus === 'pending')  return { label: 'بانتظار التأكيد', Icon: Hourglass, cls: 'bg-yellow-500/20 text-yellow-600 dark:text-yellow-400 border-yellow-500/30' };
@@ -80,10 +81,17 @@ const getPaymentSourceBadge = (src: string | null) => {
 
 // --- Component ---------------------------------------------------------------
 export default function CustomerInvoicesPage() {
+  return <Suspense fallback={<p>جارٍ تحميل الفواتير…</p>}><CustomerInvoices /></Suspense>;
+}
+
+function CustomerInvoices() {
+  const selectedId = useSearchParams().get('invoiceId');
   const router = useRouter();
   const { addToast } = useToast();
 
   const [invoices, setInvoices]     = useState<Invoice[]>([]);
+  const [oldestId, setOldestId] = useState<string | null>(null);
+  const fetchVersion = useRef(0);
   const [pagination, setPagination] = useState<Pagination>({ page: 1, limit: 10, total: 0, totalPages: 1 });
   const [loading, setLoading]       = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -107,24 +115,31 @@ export default function CustomerInvoicesPage() {
     const token = typeof window !== 'undefined' ? localStorage.getItem('customer_token') : null;
     if (!token) { router.push('/customer/login'); return; }
 
+    const version = ++fetchVersion.current;
     if (!silent) setLoading(true);
     try {
       const params = new URLSearchParams({ page: String(page), limit: '10' });
-      if (filter !== 'all') params.set('status', filter);
+      if (selectedId !== null) params.set('invoiceId', selectedId);
+      else if (filter !== 'all') params.set('status', filter);
 
-      const data = await apiCustomer<{ success: boolean; error?: string; data: { invoices: Invoice[]; pagination: Pagination } }>(`/api/customer/invoices?${params}`);
+      const data = await apiCustomer<{ success: boolean; error?: string; data: { invoices: Invoice[]; oldestOpenInvoice?: Invoice | null; pagination: Pagination } }>(`/api/customer/invoices?${params}`);
 
+      if (version !== fetchVersion.current) return;
       if (!data.success) {
         if (!silent) toast('error', 'فشل', data.error || 'تعذر تحميل الفواتير');
         return;
       }
 
-      const newInvoices: Invoice[] = data.data.invoices;
+      const oldest = selectedId === null && page === 1 && (filter === 'all' || filter === 'unpaid')
+        ? data.data.oldestOpenInvoice : null;
+      setOldestId(oldest?.id ?? null);
+      const newInvoices = selectedId !== null
+        ? data.data.invoices.filter(inv => inv.id === selectedId)
+        : withOldestFirst(data.data.invoices, oldest);
       setPagination(data.data.pagination);
 
-      // Payment status tracking � detect when pending manual payments get resolved
+      const pendingNow = new Set(newInvoices.filter(i => i.manualPaymentStatus === 'pending').map(i => i.id));
       if (silent) {
-        const pendingNow = new Set(newInvoices.filter(i => i.manualPaymentStatus === 'pending').map(i => i.id));
         prevPendingIds.current.forEach(id => {
           if (!pendingNow.has(id)) {
             const inv = newInvoices.find(i => i.id === id);
@@ -135,23 +150,26 @@ export default function CustomerInvoicesPage() {
             }
           }
         });
-        prevPendingIds.current = pendingNow;
       }
-
+      prevPendingIds.current = pendingNow;
       setInvoices(newInvoices);
     } catch {
       if (!silent) toast('error', 'خطأ', 'حدث خطأ. يرجى المحاولة مجددًا.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (version === fetchVersion.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router]);
+  }, [router, selectedId]);
 
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem('customer_token') : null;
     if (!token) { router.push('/customer/login'); return; }
     currentPage.current = 1;
+    setInvoices([]);
+    setManualPayModal(null);
     fetchInvoices(1, statusFilter);
     fetch('/api/company/info')
       .then(r => r.json())
@@ -180,14 +198,15 @@ export default function CustomerInvoicesPage() {
     if (inv.paymentLink && !inv.paymentLink.includes('localhost')) { window.open(inv.paymentLink, '_blank'); return; }
     setPaying(inv.id);
     try {
-      const data = await apiCustomer<{ paymentUrl?: string; paymentLink?: string; payment_url?: string; error?: string }>('/api/customer/invoice/regenerate-payment', {
-        method: 'POST',
-        body: JSON.stringify({ invoiceId: inv.id }),
-      });
-      if (data.paymentUrl || data.paymentLink || data.payment_url) {
-        window.open(data.paymentUrl || data.paymentLink || data.payment_url, '_blank');
+      // The local checkout lets the subscriber choose the gateway. Asking
+      // regenerate-payment without a gateway used to reject overdue bills.
+      const data = await apiCustomer<{ paymentToken?: string; error?: string; invoice?: {amount: number} }>(
+        '/api/customer/invoices/payment?invoiceId=' + encodeURIComponent(inv.id),
+      );
+      if (data.paymentToken && data.invoice?.amount === inv.amount) {
+        router.push('/pay/' + encodeURIComponent(data.paymentToken));
       } else {
-        toast('error', 'فشل', data.error || 'تعذر إنشاء رابط الدفع');
+        toast('error', 'تعذر إعداد الدفع', data.error || 'حدّث الفاتورة للتحقق من المبلغ والحالة.');
       }
     } catch (error) {
       if (error instanceof ApiError) toast('error', 'فشل', error.message);
@@ -205,6 +224,7 @@ export default function CustomerInvoicesPage() {
     const finalBankName = selectedAdminBank ? selectedAdminBank.bankName : manualForm.bankName.trim();
     try {
       const body = new FormData();
+      body.append('expectedAmount', String(manualPayModal.amount));
       body.append('bankName', finalBankName);
       body.append('accountName', manualForm.accountName.trim());
       if (manualForm.notes.trim()) body.append('notes', manualForm.notes.trim());
@@ -245,9 +265,6 @@ export default function CustomerInvoicesPage() {
     await printInvoiceThermal(invoiceId, toast);
   };
 
-  const isPayable = (inv: Invoice) =>
-    inv.status !== 'PAID' && inv.manualPaymentStatus !== 'pending';
-
   // --- Render --------------------------------------------------------------
   return (
     <div className="p-4 lg:p-6 space-y-4 w-full">
@@ -271,7 +288,11 @@ export default function CustomerInvoicesPage() {
 
       {/* Status Filter Tabs */}
       <div className="flex flex-wrap gap-2 pb-1">
-        {STATUS_TABS.map(tab => {
+        {selectedId !== null ? (
+          <button className="text-sm font-bold text-primary min-h-11" onClick={() => router.push('/customer/invoices')}>
+            عرض جميع الفواتير
+          </button>
+        ) : STATUS_TABS.map(tab => {
           const Icon = tab.icon;
           const active = statusFilter === tab.key;
           return (
@@ -312,7 +333,8 @@ export default function CustomerInvoicesPage() {
           {invoices.map(inv => {
             const statusBadge = getStatusBadge(inv);
             const srcBadge    = getPaymentSourceBadge(inv.paymentSource);
-            const payable     = isPayable(inv);
+            const online = canPayOnline(inv);
+            const manual = canSubmitProof(inv);
             const isPaying    = paying === inv.id;
 
             return (
@@ -321,7 +343,8 @@ export default function CustomerInvoicesPage() {
                   <div className="flex-1 min-w-0">
                     {/* Invoice number + type */}
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-cyan-600 dark:text-cyan-400 font-mono">{inv.invoiceNumber}</span>
+                      {inv.id === oldestId && <span className="text-xs font-bold text-primary">أقدم استحقاق</span>}
+                      <bdi className="text-xs font-bold text-cyan-600 dark:text-cyan-400 font-mono break-all">{inv.invoiceNumber}</bdi>
                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-400 border border-slate-600/30">
                         {INVOICE_TYPE_LABEL[inv.invoiceType] || inv.invoiceType}
                       </span>
@@ -376,9 +399,12 @@ export default function CustomerInvoicesPage() {
                       {statusBadge.Icon && <statusBadge.Icon className="w-3 h-3" />}
                       {statusBadge.label}
                     </span>
-                    {payable && (
+                    {isOpenInvoice(inv) && !online && !manual && inv.manualPaymentStatus !== 'pending' && (
+                      <span className="text-xs text-slate-500">الدفع غير متاح حاليًا</span>
+                    )}
+                    {(online || manual) && (
                       <div className="flex flex-col gap-1.5">
-                        <CyberButton
+                        {online && <CyberButton
                           onClick={() => handlePayInvoice(inv)}
                           disabled={isPaying}
                           variant="cyan"
@@ -390,15 +416,15 @@ export default function CustomerInvoicesPage() {
                           ) : (
                             <><ExternalLink className="w-3.5 h-3.5 mr-1" />الدفع الإلكتروني</>
                           )}
-                        </CyberButton>
-                        <CyberButton
+                        </CyberButton>}
+                        {manual && <CyberButton
                           onClick={() => setManualPayModal({ id: inv.id, invoiceNumber: inv.invoiceNumber, amount: inv.amount })}
                           variant="purple"
                           size="sm"
                           className="text-xs"
                         >
                           <Banknote className="w-3.5 h-3.5 mr-1" />إرسال الإثبات
-                        </CyberButton>
+                        </CyberButton>}
                       </div>
                     )}
                     {inv.status === 'PAID' && (

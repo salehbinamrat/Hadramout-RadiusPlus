@@ -159,15 +159,14 @@ export async function runInvoiceGenerate(opts: { manual?: boolean } = {}): Promi
       const paymentToken = randomBytes(32).toString('hex');
       const paymentLink = `${baseUrl}/pay/${paymentToken}`;
 
-      // ─── Idempotency: atomic create with conditional check ───────────────
-      // Use a transaction to atomically check + create.
-      // If another instance created the invoice between our findMany and now,
-      // the unique check inside the transaction will catch it.
+      // Take the same per-subscriber lock as interactive renewal before
+      // rechecking. A random invoice number cannot prevent two bills for one cycle.
       let created = false;
       try {
         await prisma.$transaction(async (tx) => {
-          // Re-check inside transaction — if another instance already created
-          // an invoice for this user+month+type, skip (idempotency).
+          const [locked] = await tx.$queryRaw<{ updatedAt: Date }[]>
+            `SELECT updatedAt FROM pppoe_users WHERE id = ${user.id} FOR UPDATE`;
+          if (!locked || locked.updatedAt.getTime() !== user.updatedAt.getTime()) return;
           const existing = await tx.invoice.findFirst({
             where: {
               userId: user.id,
