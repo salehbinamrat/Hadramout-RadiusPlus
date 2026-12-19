@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { cleanRouterIds, parseRouterIds, NO_SCOPE_ERROR } from '@/server/auth/collector-scope';
 import { isSuperAdmin } from '@/server/auth/permissions';
+import { accountEmail, INVALID_ACCOUNT_EMAIL, isDuplicateAdminEmail } from '@/server/services/account-email';
 import type { Prisma } from '@prisma/client';
 
 /**
@@ -74,6 +75,11 @@ export async function PUT(
       }
     }
 
+    const address = accountEmail.safeParse(email);
+    if (!address.success) {
+      return NextResponse.json({ success: false, error: INVALID_ACCOUNT_EMAIL }, { status: 400 });
+    }
+
     const formattedPhone = phone ? yemenMobile(phone) : phone;
     if (phone && !formattedPhone) {
       return NextResponse.json({ error: 'رقم الجوال اليمني غير صحيح' }, { status: 400 });
@@ -83,7 +89,7 @@ export async function PUT(
     // Fields left out of the request keep their value; sending them empty
     // clears them. (A status toggle used to wipe email and phone.)
     const updateData: Prisma.adminUserUpdateInput = {};
-    if (email !== undefined) updateData.email = email || null;
+    if (address.data !== undefined) updateData.email = address.data;
     if (name !== undefined) updateData.name = name;
     if (phone !== undefined) updateData.phone = formattedPhone || null;
     if (areaId !== undefined) updateData.area = areaId ? { connect: { id: areaId } } : { disconnect: true };
@@ -146,6 +152,9 @@ export async function PUT(
       user: { ...user, permissions: permissions || [] },
     });
   } catch (error: any) {
+    if (isDuplicateAdminEmail(error)) {
+      return NextResponse.json({ success: false, error: 'البريد الإلكتروني مستخدم بالفعل.' }, { status: 409 });
+    }
     console.error('Update admin user error:', error);
     return NextResponse.json(
       { success: false, error: 'Internal server error' },
