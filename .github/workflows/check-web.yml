@@ -78,8 +78,7 @@ jobs:
       - name: Verify actual Nginx proxy and fail-closed health checks
         run: bash frontend/vps-install/safe-update/nginx-fixture-test.sh
   debian-runtime-lab:
-    # This fixture requires commits exclusive to the original history.
-    if: github.repository == 'salehbinamrat/Hadramout-Radius2'
+    if: github.repository == 'salehbinamrat/Hadramout-RadiusPlus' || github.repository == 'salehbinamrat/Hadramout-Radius2'
     runs-on: ubuntu-latest
     container: debian:bookworm
     timeout-minutes: 55
@@ -96,11 +95,18 @@ jobs:
           node-version: '24'
           cache: 'pnpm'
       - name: Verify qualified independent baseline before build
+        if: github.repository == 'salehbinamrat/Hadramout-Radius2'
         run: bash frontend/vps-install/safe-update/check-independent-lab-history.sh independent-runtime
       - name: Install pinned PM2 for isolated runtime
         run: npm install --global pm2@6.0.8 --no-audit --no-fund
-      - name: Build exact independent releases and prove switch, rollback and reapply
-        run: bash frontend/vps-install/safe-update/debian-runtime-test.sh independent-switch
+      - name: Build and switch between the correct installation histories
+        shell: bash
+        run: |
+          case "$GITHUB_REPOSITORY" in
+            salehbinamrat/Hadramout-RadiusPlus) bash scripts/radiusplus-switch-lab.sh ;;
+            salehbinamrat/Hadramout-Radius2) bash frontend/vps-install/safe-update/debian-runtime-test.sh independent-switch ;;
+            *) exit 2 ;;
+          esac
 
   debian-independent-runtime-lab:
     runs-on: ubuntu-latest
@@ -420,3 +426,17 @@ jobs:
             evidence/current-host-report.json
           if-no-files-found: error
           retention-days: 30
+
+  radiusplus-summary:
+    if: always() && github.repository == 'salehbinamrat/Hadramout-RadiusPlus'
+    needs: [historical-reference-import, update-source, debian-update-lab, debian-runtime-lab, debian-independent-runtime-lab, systemd-request-lab, debian-vm-reboot-lab, debian-independent-reboot-lab, debian-independent-full-upgrade-lab, debian-current-host-panel-lab, update-panel-browser, local-regressions, build, backend-build, security-contracts, schema-baseline-lab, release-candidate-evidence]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Separate required checks from unavailable historical evidence
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/radiusplus-ci-summary.mjs

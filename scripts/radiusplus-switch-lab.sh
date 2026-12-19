@@ -1,0 +1,93 @@
+#!/bin/bash
+# Disposable hosted Debian container only. Exercise a real RadiusPlus build pair,
+# never import a foreign history or claim a signed release or a full VM upgrade.
+set -Eeuo pipefail
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_REPOSITORY:-}" = salehbinamrat/Hadramout-RadiusPlus ] || exit 2
+[ "$(id -u)" = 0 ] && [ -f /etc/debian_version ] && [ "$(ps -p 1 -o comm=)" != systemd ] || exit 2
+[ ! -e /var/www/salfanet-radius ] && [ "$(pwd -P)" = "$(realpath "${GITHUB_WORKSPACE:?}")" ] || exit 2
+readonly baseline=aca57e0bfa2b108edb16fb09172c85d16fb10c08
+repo_git() { git -c "safe.directory=$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" "$@"; }
+[ "$(repo_git rev-parse HEAD)" = "$GITHUB_SHA" ]
+[ "$GITHUB_SHA" != "$baseline" ] && repo_git merge-base --is-ancestor "$baseline" "$GITHUB_SHA" || exit 1
+[ "$(repo_git rev-parse "$baseline^{tree}")" = 7f50e2fcb5e170750bab713504e6b74f7bf3ea7e ]
+# Use exactly the same protected path policy as the panel.
+PLUS_BASE="$baseline" node --input-type=module <<'NODE'
+import {execFileSync} from 'node:child_process';
+import {routineUpgrade} from './backend/src/server/update-readiness.ts';
+const git = args => execFileSync('git',['-c','safe.directory='+process.env.GITHUB_WORKSPACE,...args],{encoding:'utf8'});
+if(!routineUpgrade(git,process.env.PLUS_BASE,process.env.GITHUB_SHA)) throw Error('Requires separate maintenance qualification');
+NODE
+echo "RadiusPlus switch baseline=$baseline candidate=$GITHUB_SHA"
+# Reuse the candidate health checks and the PM2, Nginx, MariaDB and FreeRADIUS fixture.
+source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
+[ "$target" = "$GITHUB_SHA" ] && [ "$schema_mode" = independent-fresh ] || exit 1
+
+# Exercise the production voucher transaction in a second, migrated database.
+mariadb -uroot <<'SQL'
+CREATE DATABASE hadramout_import_lab;
+GRANT ALL PRIVILEGES ON hadramout_import_lab.* TO 'fixture'@'127.0.0.1';
+SQL
+(
+  export DATABASE_URL="${DATABASE_URL%/*}/hadramout_import_lab" V24_DISPOSABLE_DB=yes
+  pnpm --filter @salfanet/backend exec prisma migrate deploy
+  pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-import-mariadb.lab.ts
+)
+
+# Build the immutable base outside the checkout. The two servers carry their own build identities.
+app="$DIR/plus-app"
+stage="$DIR/plus-stage"
+previous="$DIR/plus-previous"
+mkdir "$app" "$stage"
+repo_git archive "$baseline" | tar -xf - -C "$app"
+(
+  cd "$app"
+  pnpm install --frozen-lockfile
+  pnpm --filter @salfanet/shared-types build
+  pnpm --filter @salfanet/backend exec prisma generate
+  export NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT="$baseline"
+  export DATABASE_URL="${DATABASE_URL%/*}/unavailable_during_build"
+  pnpm --filter @salfanet/backend build
+  pnpm --filter @salfanet/frontend build
+)
+for part in backend frontend; do
+  out="$app/$part/.next/standalone/$part"
+  test -f "$out/server.js"
+  mkdir -p "$out/.next" "$out/public" "$stage/$part/.next"
+  cp -a "$app/$part/.next/static" "$out/.next/"
+  if [ -d "$app/$part/public" ]; then cp -a "$app/$part/public/." "$out/public/"; fi
+  cp -a "$ROOT/$part/.next/standalone" "$stage/$part/.next/"
+done
+sql() { mariadb -uroot --batch --skip-column-names hadramout_runtime -e "$1"; }
+sql "INSERT INTO radreply (username,attribute,op,value) VALUES ('plus_lab','Reply-Message','=','before')"
+chmod 711 "$DIR"
+mkdir -m 700 "$DIR/backup"
+bash "$tool/db-backup-verify.sh" hadramout_runtime "$DIR/backup" "$DIR/verify"
+(cd "$DIR/backup" && sha256sum -c database.sha256)
+apps=(hadramout-fixture-backend hadramout-fixture-frontend)
+pm2 delete "${apps[@]}"
+for part in backend frontend; do
+  out="$app/$part/.next/standalone/$part"
+  port=3000
+  if [ "$part" = backend ]; then port=3001; fi
+  PORT=$port HOSTNAME=127.0.0.1 pm2 start "$out/server.js" --name "hadramout-fixture-$part" --cwd "$out"
+done
+verify_running() {
+  local expected=$1 stored=$2 target=$1
+  # Local target scopes the existing frontend_commit check to this specific build.
+  wait_healthy
+  [ "$(sql "SELECT GROUP_CONCAT(value ORDER BY id) FROM radreply WHERE username='plus_lab'")" = "$stored" ]
+  echo "PASS: both running builds $expected, RADIUS records $stored"
+}
+switch_build() {
+  pm2 stop "${apps[@]}"
+  bash "$tool/swap-dirs.sh" "$1" "$app" "$stage" "$previous"
+  pm2 restart "${apps[@]}"
+  verify_running "$2" "$3"
+}
+verify_running "$baseline" before
+switch_build apply "$GITHUB_SHA" before
+sql "INSERT INTO radreply (username,attribute,op,value) VALUES ('plus_lab','Reply-Message','=','after')"
+switch_build restore "$baseline" before,after
+switch_build apply "$GITHUB_SHA" before,after
+kill -0 "$radius_pid"
+echo 'PASS: RadiusPlus switch, rollback and reapply retained both writes. No signed upgrade or reboot claim.'
