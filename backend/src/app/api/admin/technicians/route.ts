@@ -5,6 +5,7 @@ import { requirePermission } from '@/server/middleware/api-auth';
 import bcrypt from 'bcryptjs';
 import { logActivity } from '@/server/services/activity-log.service';
 import { areasByTechnician } from '@/server/services/technician-area.service';
+import { accountEmail, INVALID_ACCOUNT_EMAIL } from '@/server/services/account-email';
 import { TECHNICIAN_PUBLIC_SELECT, toPublicTechnician, checkUsername, checkPassword, usernameTaken } from '@/server/services/technician-account.service';
 
 
@@ -40,6 +41,8 @@ export async function POST(req: NextRequest) {
     if (!name || !phoneNumber) {
       return NextResponse.json({ error: 'الاسم ورقم الهاتف مطلوبان' }, { status: 400 });
     }
+    const address = accountEmail.safeParse(email);
+    if (!address.success) return NextResponse.json({ error: INVALID_ACCOUNT_EMAIL }, { status: 400 });
     const invalid = checkUsername(username) || checkPassword(password);
     if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
     const login = String(username).trim();
@@ -59,7 +62,7 @@ export async function POST(req: NextRequest) {
       data: {
         name,
         phoneNumber: formattedPhone,
-        email: email || null,
+        email: address.data ?? null,
         username: login,
         password: await bcrypt.hash(password, 10),
         isActive: true,

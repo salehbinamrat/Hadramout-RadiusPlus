@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { cleanRouterIds, NO_SCOPE_ERROR } from '@/server/auth/collector-scope';
 import { isSuperAdmin } from '@/server/auth/permissions';
+import { accountEmail, INVALID_ACCOUNT_EMAIL, isDuplicateAdminEmail } from '@/server/services/account-email';
 
 /**
  * GET /api/admin/users - Get all admin users
@@ -79,6 +80,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const address = accountEmail.safeParse(email);
+    if (!address.success) {
+      return NextResponse.json({ success: false, error: INVALID_ACCOUNT_EMAIL }, { status: 400 });
+    }
+
     const formattedPhone = phone ? yemenMobile(phone) : phone;
     if (phone && !formattedPhone) {
       return NextResponse.json({ error: 'رقم الجوال اليمني غير صحيح' }, { status: 400 });
@@ -134,7 +140,7 @@ export async function POST(request: NextRequest) {
     const user = await prisma.adminUser.create({
       data: {
         username,
-        email: email || null,
+        email: address.data ?? null,
         password: hashedPassword,
         name: name || username,
         role: finalRole,
@@ -175,6 +181,9 @@ export async function POST(request: NextRequest) {
       user: { ...user, permissions: permissions || [] },
     });
   } catch (error: any) {
+    if (isDuplicateAdminEmail(error)) {
+      return NextResponse.json({ success: false, error: 'البريد الإلكتروني مستخدم بالفعل.' }, { status: 409 });
+    }
     console.error('Create admin user error:', error);
     return NextResponse.json(
       { success: false, error: 'Internal server error' },

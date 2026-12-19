@@ -79,6 +79,7 @@ export function AddPppoeUserModal({ isOpen, onClose, onSuccess, profiles, router
     try {
       const payload = {
         ...formData,
+        email: formData.email.trim() || undefined,
         ...(formData.expiredAt && { expiredAt: endOfDayWIBtoUTC(formData.expiredAt).toISOString() }),
       };
       await pppoeApi.createUser(payload);
@@ -152,7 +153,7 @@ export function AddPppoeUserModal({ isOpen, onClose, onSuccess, profiles, router
               <div><ModalLabel required>{t('common.name')}</ModalLabel><ModalInput type="text" value={formData.name} onChange={(e) => setFormData(prev => ({ ...prev, name: e.target.value }))} required /></div>
               <div><ModalLabel required>{t('common.phone')}</ModalLabel><ModalInput type="tel" value={formData.phone} onChange={(e) => setFormData(prev => ({ ...prev, phone: e.target.value }))} placeholder="+967 7XX XXX XXX" required /></div>
             </div>
-            <div><ModalLabel required>{t('common.email')}</ModalLabel><ModalInput type="email" value={formData.email} onChange={(e) => setFormData(prev => ({ ...prev, email: e.target.value }))} required /></div>
+            <div><ModalLabel>{t('common.email')} ({t('common.optional')})</ModalLabel><ModalInput type="email" dir="ltr" aria-label={t('common.email')} value={formData.email} onChange={(e) => setFormData(prev => ({ ...prev, email: e.target.value }))} /></div>
             <div><ModalLabel>{t('common.address')}</ModalLabel><ModalInput type="text" value={formData.address} onChange={(e) => setFormData(prev => ({ ...prev, address: e.target.value }))} /></div>
             <div>
               <div className="flex items-center justify-between mb-1"><ModalLabel>{t('pppoe.gpsLocation')}</ModalLabel>

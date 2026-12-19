@@ -26,7 +26,7 @@ import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
 interface User {
   id: string;
   username: string;
-  email: string;
+  email: string | null;
   phone: string | null;
   role: string;
   areaId?: string | null;
@@ -134,12 +134,11 @@ export default function ManagementPage() {
       const url = editingUser ? `/api/admin/users/${editingUser.id}` : '/api/admin/users';
       const method = editingUser ? 'PUT' : 'POST';
 
-      const submitData = { ...formData };
-      if (editingUser && !submitData.password) {
-        const { password: _password, ...rest } = submitData;
-        Object.assign(submitData, rest);
-        delete (submitData as { password?: string }).password;
-      }
+      const submitData = {
+        ...formData,
+        email: formData.email.trim() || (editingUser ? null : undefined),
+        password: editingUser && !formData.password ? undefined : formData.password,
+      };
 
       await apiAdmin(url, {
         method,
@@ -164,7 +163,7 @@ export default function ManagementPage() {
 
       setFormData({
         username: user.username,
-        email: user.email,
+        email: user.email ?? '',
         phone: user.phone || '',
         password: '',
         role: user.role,
@@ -176,7 +175,7 @@ export default function ManagementPage() {
       // Fallback to cached data
       setFormData({
         username: user.username,
-        email: user.email,
+        email: user.email ?? '',
         phone: user.phone || '',
         password: '',
         role: user.role,
@@ -419,7 +418,7 @@ export default function ManagementPage() {
                       </div>
                       <div className="min-w-0">
                         <p className="text-xs font-medium text-foreground truncate">{user.username}</p>
-                        <p className="text-[11px] text-muted-foreground truncate">{user.email}</p>
+                        {user.email && <p className="text-[11px] text-muted-foreground truncate">{user.email}</p>}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 flex-shrink-0">
@@ -503,7 +502,7 @@ export default function ManagementPage() {
                         </div>
                       </td>
                       <td className="px-3 py-1.5">
-                        <span className="text-xs text-muted-foreground">{user.email}</span>
+                        <span className="text-xs text-muted-foreground">{user.email || '—'}</span>
                       </td>
                       <td className="px-3 py-1.5 hidden md:table-cell">
                         <span className="text-xs text-muted-foreground font-mono">{user.phone || '-'}</span>
@@ -588,8 +587,8 @@ export default function ManagementPage() {
                 <ModalInput type="text" value={formData.username} onChange={(e) => setFormData({ ...formData, username: e.target.value })} required />
               </div>
               <div>
-                <ModalLabel required>{t('management.email')}</ModalLabel>
-                <ModalInput type="email" value={formData.email} onChange={(e) => setFormData({ ...formData, email: e.target.value })} required />
+                <ModalLabel>{t('management.email')} ({t('common.optional')})</ModalLabel>
+                <ModalInput type="email" dir="ltr" aria-label={t('management.email')} value={formData.email} onChange={(e) => setFormData({ ...formData, email: e.target.value })} />
               </div>
               <div>
                 <ModalLabel>{t('management.phoneWhatsapp')} <span className="text-muted-foreground text-[11px]">({t('management.phoneWhatsappHint')})</span></ModalLabel>
