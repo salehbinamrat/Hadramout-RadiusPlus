@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -414,16 +415,30 @@ void main() {
     await pump(tester, const PackageHubScreen(), false, 360);
     final context = tester.element(find.byType(PackageHubScreen));
     final auth = context.read<AuthProvider>();
-    fixtures.wifiEnabled = true;
-    await auth.fetchMe();
-    await tester.pumpAndSettle();
+
+    Future<void> refreshAccess(bool enabled) async {
+      fixtures.wifiEnabled = enabled;
+      // Dio queues work on the widget test clock. Advance it while the
+      // fixture is in flight, including when no frame has been scheduled.
+      bool? loaded;
+      unawaited(auth.fetchMe().then<void>((ok) {
+        loaded = ok;
+      }));
+      for (var frame = 0; loaded == null && frame < 30; frame++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(loaded, isTrue, reason: 'The customer profile must finish loading');
+      expect(auth.wifiAvailable, enabled);
+      await tester.pumpAndSettle();
+    }
+
+    await refreshAccess(true);
     await tester.tap(find.text('شبكة واي فاي الخاصة بي'));
     await tester.pumpAndSettle();
     expect(find.text('ZTE F670L'), findsOneWidget);
-    fixtures.wifiEnabled = false;
-    await auth.fetchMe();
-    await tester.pumpAndSettle();
+    await refreshAccess(false);
     expect(find.text('هذه الشبكة لا تتيح إدارة المودم.'), findsOneWidget);
+    expect(find.text('ZTE F670L'), findsNothing);
     expect(fixtures.requests.where((r) => r.path == '/api/customer/wifi'), hasLength(1));
   });
 
