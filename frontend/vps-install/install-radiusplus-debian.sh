@@ -1,0 +1,88 @@
+#!/bin/bash
+# One-time installation from a pristine checkout. No keys or update jobs are installed here.
+RADIUSPLUS_ORIGIN=https://github.com/salehbinamrat/Hadramout-RadiusPlus.git
+
+radiusplus_git() (
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+    git -c http.followRedirects=false -c core.hooksPath=/dev/null -c fetch.fsckObjects=true "$@"
+)
+
+radiusplus_source_check() {
+    local root=$1 head remote status
+    [ -d "$root/.git" ] && [ ! -L "$root/.git" ] &&
+        [ "$(radiusplus_git -C "$root" rev-parse --show-toplevel)" = "$root" ] &&
+        [ "$(radiusplus_git -C "$root" rev-parse --is-shallow-repository)" = false ] &&
+        [ "$(radiusplus_git -C "$root" symbolic-ref --short HEAD)" = main ] &&
+        [ "$(radiusplus_git -C "$root" remote get-url --all origin)" = "$RADIUSPLUS_ORIGIN" ] || {
+        echo 'يلزم استنساخ فرع main كاملًا من مستودع RadiusPlus الرسمي عبر HTTPS.' >&2
+        return 1
+    }
+    status=$(radiusplus_git -C "$root" --no-optional-locks status --porcelain --untracked-files=all --ignored=matching) || return 1
+    [ -z "$status" ] || { echo 'استخدم مجلد استنساخ جديدًا دون تعديلات أو ملفات إضافية.' >&2; return 1; }
+    head=$(radiusplus_git -C "$root" rev-parse --verify HEAD) || return 1
+    remote=$(radiusplus_git ls-remote --exit-code "$RADIUSPLUS_ORIGIN" refs/heads/main) || {
+        echo 'تعذّر التحقق من main على GitHub.' >&2; return 1;
+    }
+    [[ "$head" =~ ^[0-9a-f]{40}$ ]] && [ "$remote" = "$head"$'\t'refs/heads/main ] || {
+        echo 'تغيّرت بصمة main. استنسخ أحدث نسخة وافحصها من جديد.' >&2
+        return 1
+    }
+    printf '%s\n' "$head"
+}
+
+radiusplus_checkout() {
+    local target=$1 expected=$2
+    [[ "$expected" =~ ^[0-9a-f]{40}$ ]] && [ ! -e "$target" ] && [ ! -L "$target" ] || return 1
+    radiusplus_git clone --no-checkout --single-branch --branch main --no-tags "$RADIUSPLUS_ORIGIN" "$target" || return 1
+    [ "$(radiusplus_git -C "$target" rev-parse HEAD)" = "$expected" ] || {
+        echo 'تغيرت نسخة المصدر أثناء التثبيت. توقف التجهيز قبل إعداد الخدمات.' >&2
+        return 1
+    }
+    radiusplus_git -C "$target" checkout --quiet main || return 1
+    [ "$(radiusplus_git -C "$target" remote get-url --all origin)" = "$RADIUSPLUS_ORIGIN" ] &&
+        radiusplus_git -C "$target" diff --quiet HEAD --
+}
+
+radiusplus_check_runtime() {
+    local app=$1 expected=$2 user=$3 endpoint
+    [ "$user" != root ] && [ -n "$user" ] && [ "$(stat -c %U "$app")" = "$user" ] || return 1
+    sudo -u "$user" bash "$app/frontend/vps-install/safe-update/check-origin.sh" "$app" || return 1
+    [ "$(sudo -u "$user" git -C "$app" rev-parse HEAD)" = "$expected" ] || return 1
+    sudo -u "$user" git -C "$app" diff --quiet HEAD -- || return 1
+    sudo -u "$user" git -C "$app" ls-files --others --exclude-standard -z |
+      node -e 'const names=require("node:fs").readFileSync(0,"utf8").split("\0");
+        if(names.some(p=>p && !["ecosystem.config.js","INSTALLATION_INFO.txt"].includes(p))) process.exit(1)' || return 1
+    systemctl cat "pm2-$user.service" >/dev/null || return 1
+    sudo -Hu "$user" pm2 jlist | node -e '
+      const apps=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+      for (const name of ["salfanet-frontend","salfanet-backend","salfanet-cron","salfanet-wa"]) {
+        const rows=apps.filter(a=>a.name===name);
+        if(rows.length!==1 || rows[0].pm2_env.status!=="online") process.exit(1);
+      }' || return 1
+    for endpoint in 3000/api/hadramout-health 3001/api/health; do
+        curl --noproxy '*' --silent --fail --max-time 5 "http://127.0.0.1:$endpoint" |
+          node -e 'const v=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+            if(v.commit!==process.argv[1] || (process.argv[2].startsWith("3001/") &&
+              (v.dbReady!==true || v.status!=="ok"))) process.exit(1)' "$expected" "$endpoint" || return 1
+    done
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    set -euo pipefail
+    root=$(cd "$(dirname "$0")/../.." && pwd -P)
+    cd "$root"
+    case "${1:-}" in
+        --check) [ "$#" = 1 ] || exit 2 ;;
+        --env) [[ "$#" = 2 && "${2:-}" =~ ^(vm|bare|vps|lxc)$ ]] || exit 2 ;;
+        *) echo 'bash frontend/vps-install/install-radiusplus-debian.sh --check | --env vm|bare|vps|lxc'; exit 2 ;;
+    esac
+    RADIUSPLUS_PANEL_SHA=$(radiusplus_source_check "$root")
+    echo "RadiusPlus main  $RADIUSPLUS_PANEL_SHA"
+    if [ "$1" = --check ]; then exit 0; fi
+    export APP_DIR=/var/www/salfanet-radius RADIUSPLUS_PANEL_SHA
+    [ ! -e "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || {
+        echo 'مسار التطبيق موجود بالفعل. توقف التثبيت لحماية النسخة القائمة.' >&2; exit 1;
+    }
+    exec bash "$root/frontend/vps-install/vps-installer-debian.sh" "$@"
+fi

@@ -199,7 +199,7 @@ as_app git -C "$STAGE" archive --format=tar "$TARGET" |
   process.stdin.on("data",b=>{n+=b.length;if(n>Number(process.argv[1]))process.exit(1);hash.update(b)});
   process.stdin.on("end",()=>{if(n!==Number(process.argv[1])||hash.digest("hex")!==process.argv[2])process.exit(1)})' "$bytes" "$DIGEST"
 # No schema or FreeRADIUS configuration change in this conservative updater.
-as_app git -C "$STAGE" diff --quiet "$LOCAL" "$TARGET" -- backend/prisma frontend/prisma deploy/freeradius backend/freeradius-config deploy/migrations-v24.json
+as_app git -C "$STAGE" diff --quiet "$LOCAL" "$TARGET" -- backend/prisma frontend/prisma deploy/freeradius backend/freeradius-config deploy/migrations-v24.json deploy/check-migration-history.mjs frontend/vps-install/safe-update backend/src/server/server-update-policy.ts
 as_app git -C "$STAGE" -c core.hooksPath=/dev/null checkout --detach "$TARGET"
 verify_identity "$STAGE" "$to_version"
 as_app bash "$LIB/copy-install-config.sh" prepare "$APP" "$STAGE"

@@ -78,6 +78,13 @@ function publisherKey():string {
   }
   return readFileSync(file,'utf8');
 }
+export function publisherKeyReady(): boolean {
+  try {
+    const pem = publisherKey().trim();
+    return pem.startsWith('-----BEGIN PUBLIC KEY-----') && pem.endsWith('-----END PUBLIC KEY-----') &&
+      createPublicKey(pem).asymmetricKeyType === 'ed25519';
+  } catch { return false; }
+}
 // Input from git ls-tree -rz. A submodule, link, configuration override or ambiguous
 // filename must be rejected before the first checkout, not after scripts have run.
 export function safeReleaseTree(list:string):boolean {

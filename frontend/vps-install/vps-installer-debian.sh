@@ -60,6 +60,16 @@ run_installation() {
             print_error "نسخة التثبيت المحلية غير مكتملة. توقّف قبل إعداد الخادم."
             exit 1
         }
+    if [ -n "${RADIUSPLUS_PANEL_SHA:-}" ]; then
+        source "$BASE_DIR/install-radiusplus-debian.sh"
+        [ "$APP_DIR" = /var/www/salfanet-radius ] && [ -n "$APP_USER" ] && [ "$APP_USER" != root ] &&
+            [ "$(radiusplus_source_check "$source_root")" = "$RADIUSPLUS_PANEL_SHA" ] &&
+            radiusplus_checkout "$APP_DIR" "$RADIUSPLUS_PANEL_SHA" || {
+            print_error "تعذّر تجهيز نسخة RadiusPlus المطابقة في مسار جديد وبحساب تطبيق مستقل."
+            exit 1
+        }
+        export NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT="$RADIUSPLUS_PANEL_SHA"
+    fi
     run_step "Step 1: System Setup"        debian/install-system.sh  install_system
     run_step "Step 2: Node.js"             install-nodejs.sh         install_nodejs
     node "$source_root/scripts/check-source.mjs" || exit 1
@@ -93,6 +103,19 @@ run_installation() {
     export APK_BUILT="false"
     export VPN_CLIENT_INSTALLED="false"
 
+    if [ -n "${RADIUSPLUS_PANEL_SHA:-}" ]; then
+        local attempt
+        for attempt in {1..12}; do
+            if radiusplus_check_runtime "$APP_DIR" "$RADIUSPLUS_PANEL_SHA" "$APP_USER"; then
+                print_success "تطابقت بصمة الواجهة والخادم مع RadiusPlus وفرع main عند التثبيت $RADIUSPLUS_PANEL_SHA"
+                print_info "تحتاج التحديثات إلى مشرف موثوق ومفتاح الناشر وإصدار معتمد."
+                return 0
+            fi
+            sleep 3
+        done
+        print_error "تعذر إثبات سلامة التثبيت. افحص Git وعمليات PM2 وبصمتي الواجهة والخادم واتصال القاعدة."
+        return 1
+    fi
     print_success "All installation steps completed successfully!"
 }
 

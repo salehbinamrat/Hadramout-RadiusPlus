@@ -27,6 +27,14 @@ copy_application_files() {
             return 1
         }
 
+    if [ -n "${RADIUSPLUS_PANEL_SHA:-}" ]; then
+        [ -d "$APP_DIR/.git" ] &&
+            [ "$(git -C "$APP_DIR" rev-parse HEAD)" = "$RADIUSPLUS_PANEL_SHA" ] &&
+            git -C "$APP_DIR" diff --quiet HEAD -- &&
+            node "$APP_DIR/scripts/check-source.mjs" --tracked || return 1
+        return 0
+    fi
+
     # If APP_DIR is the same as SOURCE_DIR (ran installer from within app dir), skip copy
     if [ "$(realpath "$SOURCE_DIR")" = "$(realpath "$APP_DIR")" ]; then
         print_success "Source directory is the app directory — no copy needed"
@@ -112,6 +120,7 @@ create_env_file() {
         APP_BASE_URL="http://${VPS_IP}"
     fi
 
+    install -m 600 /dev/null "$APP_DIR/.env" || return 1
     cat > ${APP_DIR}/.env <<EOF
 # Database Configuration
 DATABASE_URL="mysql://${DB_USER}:${DB_PASSWORD}@127.0.0.1:3306/${DB_NAME}?connection_limit=10&pool_timeout=20"
@@ -394,8 +403,8 @@ create_app_user() {
         print_success "User ${APP_USER} created"
     fi
     
-    # Add to sudo group for PM2 startup (optional, only for new users)
-    usermod -aG sudo ${APP_USER} 2>/dev/null || true
+    # PM2 startup runs under the installer. Application users need no sudo group membership.
+    return 0
 }
 
 fix_permissions() {
@@ -408,21 +417,13 @@ fix_permissions() {
     
     # Fix ownership to app user
     print_info "Setting ownership to ${APP_USER}:${APP_GROUP}..."
-    chown -R ${APP_USER}:${APP_GROUP} ${APP_DIR}
-    
-    # Fix file permissions — exclude node_modules (binaries there need execute)
-    print_info "Setting file permissions..."
-    find ${APP_DIR} -type f -not -path "*/node_modules/*" -exec chmod 644 {} \;
-    find ${APP_DIR} -type d -not -path "*/node_modules/*" -exec chmod 755 {} \;
-    # Ensure node_modules directories are accessible
-    find ${APP_DIR} -type d -path "*/node_modules/*" -exec chmod 755 {} \; 2>/dev/null || true
-    
-    # Restore execute permissions for binaries
-    print_info "Restoring execute permissions for binaries..."
-    
-    # Make scripts executable
-    chmod +x ${APP_DIR}/*.sh 2>/dev/null || true
-    
+    chown -R "$APP_USER:$APP_GROUP" "$APP_DIR" || return 1
+    # Preserve the executable bits from Git. Keep private files private, including after a Redis edit.
+    chmod 600 "$APP_DIR/.env" || return 1
+    if [ -e "$APP_DIR/INSTALLATION_INFO.txt" ]; then
+        chmod 600 "$APP_DIR/INSTALLATION_INFO.txt" || return 1
+    fi
+
     # Make ALL node_modules/.bin directories executable (root, backend, frontend, pnpm)
     find ${APP_DIR} -path "*/node_modules/.bin" -type d | while read bindir; do
         chmod +x "$bindir"/* 2>/dev/null || true
@@ -504,7 +505,7 @@ install_app() {
     setup_prisma || return 1
     seed_database || { unset ADMIN_BOOTSTRAP_PASSWORD; return 1; }
     unset ADMIN_BOOTSTRAP_PASSWORD
-    fix_permissions || true
+    fix_permissions || return 1
     
     print_success "Application setup completed"
     print_info "Application owned by user: ${APP_USER}"

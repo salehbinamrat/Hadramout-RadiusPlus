@@ -38,7 +38,10 @@ const required = [
     'hadramout-update-recover.service', 'hadramout-update-verify@.service',
     'systemd-request-test.sh', 'systemd-boot-swap-test.sh']
     .map(name => 'frontend/vps-install/safe-update/' + name),
-  ...['vps-installer-debian', 'vps-installer', 'common', 'install-nodejs', 'install-app', 'install-pm2',
+  'backend/src/server/update-readiness.ts', 'backend/src/server/server-update.ts',
+  'frontend/src/components/admin/ServerUpdatePanel.tsx', 'frontend/src/lib/server-update-panel-status.ts',
+  'backend/tests/radiusplus-panel.test.mjs', 'frontend/vps-install/safe-update/host-readiness.sh',
+  ...['install-radiusplus-debian', 'vps-installer-debian', 'vps-installer', 'common', 'install-nodejs', 'install-app', 'install-pm2',
     'install-freeradius', 'install-nginx', 'install-redis', 'debian/install-system',
     'debian/install-mariadb', 'debian/install-security', 'safe-update/worker', 'safe-update/check-origin']
     .map(name => 'frontend/vps-install/' + name + '.sh'),
