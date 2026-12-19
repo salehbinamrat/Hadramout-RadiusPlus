@@ -47,13 +47,9 @@ disable_root: true
 EOF
 printf 'instance-id: radiusplus-5a\nlocal-hostname: radiusplus-5a\n' >meta-data
 cloud-localds seed.img user-data meta-data
-accel=(-accel tcg,thread=multi -cpu max)
-if [[ -c /dev/kvm ]]; then
-  if [[ ! -w /dev/kvm ]]; then sudo -n setfacl -m "u:$(id -u):rw" /dev/kvm || true; fi
-  if python3 -c 'import os,fcntl; k=os.open("/dev/kvm",os.O_RDWR); os.close(fcntl.ioctl(k,0xae01,0))' 2>/dev/null; then
-    accel=(-accel kvm -cpu host)
-  fi
-fi
+# Use software emulation on hosted runners. Being able to open /dev/kvm
+# from a Python process did not guarantee the QEMU process could use it.
+accel=(-accel tcg,thread=single -cpu max)
 boot() {
   local stage=$1
   shift
@@ -63,6 +59,13 @@ boot() {
     -drive file=guest.qcow2,if=virtio,format=qcow2 \
     -drive file=seed.img,media=cdrom,readonly=on,format=raw "$@" &
   pid=$!
+  sleep 2
+  if ! kill -0 "$pid" 2>/dev/null; then
+    wait "$pid" || true
+    pid=
+    echo "QEMU stopped before $stage was ready." >&2
+    return 1
+  fi
 }
 wait_off() {
   local limit=$((SECONDS+$1))
@@ -81,7 +84,7 @@ guest() {
     -o "UserKnownHostsFile=$PWD/known_hosts" -o IdentitiesOnly=yes -i key \
     -p 22227 laboperator@127.0.0.1 "$@"
 }
-first=$(wait_guest_ready "")
+first=$(wait_guest_ready "" 240)
 wait_cloud_init_ready
 echo "First boot $first. Installing candidate $GITHUB_SHA on Debian $major."
 guest 'sudo -n bash -se' <<'SETUP'
@@ -98,9 +101,9 @@ guest "cd /var/www/salfanet-radius && sudo -n bash scripts/phase5a/guest.sh inst
 guest 'sudo -n systemd-run --on-active=3s /usr/bin/systemctl poweroff'
 wait_off 180
 boot offline -nic none
-wait_off 720
+wait_off 900
 # Never echo arbitrary guest data in workflow commands or upload guest logs.
-tr -d '\r' <offline.report | grep -E '^CHECK [a-z0-9_-]{1,40}$|^FAIL [a-z0-9_-]{1,40} [0-9]{1,5}$' || true
+tr -d '\r' <offline.report | grep -E '^FAIL phase5a login at [ /a-z0-9_-]{1,100}$|^CHECK [a-z0-9_-]{1,40}$|^FAIL [a-z0-9_-]{1,40} [0-9]{1,5}$' || true
 tr -d '\r' <offline.report | sed -n 's/^RESULT //p' > result.json
 node "$repo/scripts/phase5a/report.mjs" result.json "$GITHUB_SHA" "$major" "$first" > "$RUNNER_TEMP/phase5a-report.json"
 cat "$RUNNER_TEMP/phase5a-report.json"

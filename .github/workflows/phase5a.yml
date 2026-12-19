@@ -47,7 +47,7 @@ jobs:
       - name: Install the local hypervisor
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl seabios genisoimage ipxe-qemu
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils seabios genisoimage ipxe-qemu
       - name: Build the two servers from the exact revision
         run: bash scripts/phase5a/package.sh
       - name: Test fresh services, restore and second boot without a NIC

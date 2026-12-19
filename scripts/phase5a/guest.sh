@@ -34,9 +34,15 @@ health() {
 }
 wait_healthy() {
   local i
-  for i in {1..60}; do
+  for i in {1..48}; do
     if health 2>/dev/null; then return 0; fi
     sleep 2
+  done
+  # Fixed labels only. Never send a process dump or an HTTP body to CI.
+  for endpoint in 80/admin/login 80/api/health 80/api/hadramout-health 4000/status; do
+    local code
+    code=$(curl --noproxy '*' --silent -m 6 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$endpoint" || true)
+    echo "CHECK endpoint_${endpoint%%/*}_${code:-000}"
   done
   return 1
 }
@@ -168,7 +174,7 @@ ConditionPathExists=!/dev/disk/by-id/virtio-phase5a
 Type=oneshot
 WorkingDirectory=$app
 ExecStart=/bin/bash scripts/phase5a/guest.sh offline $VERSION_ID $commit
-TimeoutStartSec=540
+TimeoutStartSec=720
 [Install]
 WantedBy=multi-user.target
 UNIT
@@ -186,6 +192,8 @@ offline() {
   install -m600 /dev/null /run/phase5a-lab
   set -a; source .env; set +a
   check_services
+  mark diagnostics
+  bash scripts/phase5a/diagnose.sh >"$state/local-readiness"
   mark persistence
   [[ $(mariadb -N -B -uroot phase5_live -e "SELECT ROUND(balance) FROM pppoe_users WHERE id='p5-user'") == 5200 ]]
   [[ $(mariadb -N -B -uroot phase5_restore -e "SELECT ROUND(balance) FROM pppoe_users WHERE id='p5-user'") == 4000 ]]
