@@ -2,6 +2,7 @@
 # Runs ONLY inside a new QEMU guest. Refuse an ordinary server even if run by root.
 set -Eeuo pipefail
 umask 022
+echo "CHECK entering"
 app=/var/www/salfanet-radius
 state=/var/lib/phase5a
 [[ $EUID == 0 && $(hostname) == radiusplus-5a && $(ps -p 1 -o comm=) == systemd &&
@@ -62,22 +63,20 @@ check_services() {
   grep -q 'Access-Accept' <<<"$response"
 }
 install_guest() {
-  [[ ! -e $state && ! -e .env && -b /dev/disk/by-id/virtio-phase5a ]] || exit 2
+  [[ ! -e $state && ! -e .env && $(ls /sys/class/net) == lo ]] || exit 2
   mark packages
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get -o Acquire::Retries=4 -o APT::Update::Error-Mode=any update -qq
-  apt-get -o Acquire::Retries=4 install -y -qq --no-install-recommends \
-    mariadb-server mariadb-client nginx freeradius freeradius-utils curl openssl ca-certificates \
-    python3 procps util-linux iproute2 >/dev/null
+  test -d /var/lib/mysql/mysql
   install -d -m700 "$state" "$state/evidence"
   printf '%s\n' "$boot" >"$state/first"
   install -m600 /dev/null /run/phase5a-lab
   mark runtime
+  test -x /usr/sbin/useradd
   useradd -m --shell /usr/sbin/nologin "$account"
   install -d -o "$account" -g "$account" logs /var/data/salfanet/baileys_auth /var/data/salfanet/uploads
   install -m755 tools/node /usr/local/bin/node
   ln -s "$app/tools/node_modules/pm2/bin/pm2" /usr/local/bin/pm2
   as_app node --version
+  chown "$account:$account" "$app"
   as_app test -x /usr/local/bin/pm2
   systemctl enable --now mariadb nginx freeradius
   cp deploy/ecosystem.config.js ecosystem.config.js
@@ -108,9 +107,6 @@ EOF
     ln -s ../.env "$part/.env"
     install -m600 -o "$account" -g "$account" .env "$part/.next/standalone/$part/.env"
   done
-  # No public service access after packages are installed. SSH uses the directly
-  # attached virtual subnet until the first shutdown.
-  if [[ -n $(ip -4 route show default) ]]; then ip -4 route del default; fi
   [[ -z $(ip -4 route show default) ]]
   set -a; source .env; set +a
   (cd backend && CHECKPOINT_DISABLE=1 node node_modules/prisma/build/index.js migrate deploy)
@@ -164,29 +160,11 @@ UNIT
   systemctl daemon-reload
   systemctl enable --now pm2-salfanet.service
   check_services
-  mark arm
-  cat >/etc/systemd/system/phase5a-offline.service <<UNIT
-[Unit]
-Description=RadiusPlus offline second boot check
-After=nginx.service mariadb.service freeradius.service pm2-salfanet.service
-ConditionPathExists=!/dev/disk/by-id/virtio-phase5a
-[Service]
-Type=oneshot
-WorkingDirectory=$app
-ExecStart=/bin/bash scripts/phase5a/guest.sh offline $VERSION_ID $commit
-TimeoutStartSec=720
-[Install]
-WantedBy=multi-user.target
-UNIT
-  systemctl daemon-reload
-  systemctl enable phase5a-offline.service
+  mark installed
+  printf '%s\n' "$commit" >"$state/installed"
 }
 offline() {
-  [[ -f $state/first && $(cat "$state/first") != "$boot" && ! -e /dev/disk/by-id/virtio-phase5a ]] || exit 2
-  exec 3<>/dev/ttyS1
-  stty -F /dev/ttyS1 115200 raw -echo
-  exec >&3 2>&3
-  trap 'sleep 2; systemctl --no-block poweroff' EXIT
+  [[ $(cat "$state/installed") == "$commit" && -f $state/first && $(cat "$state/first") != "$boot" ]] || exit 2
   mark offline
   [[ $(ls /sys/class/net) == lo && -z $(ip -4 route show default) && -z $(ip -6 route show default) ]]
   install -m600 /dev/null /run/phase5a-lab
@@ -217,12 +195,12 @@ offline() {
   wait_healthy
   elapsed=$(( $(date +%s%3N) - start ))
   mark evidence
-  python3 -I - "$commit" "$VERSION_ID" "$elapsed" <<'PY'
+  python3 -I - "$commit" "$VERSION_ID" "$elapsed" >"$state/offline.json" <<'PY'
 import json, sys
 from pathlib import Path
 state = Path('/var/lib/phase5a')
 evidence = {key: json.loads((state/'evidence'/(key+'.json')).read_text()) for key in ['files','database','login']}
-print('RESULT '+json.dumps(dict(
+print(json.dumps(dict(
     commit=sys.argv[1], debian=sys.argv[2], firstBoot=(state/'first').read_text().strip(),
     secondBoot=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
     interfaces=[entry.name for entry in Path('/sys/class/net').iterdir()],

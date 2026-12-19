@@ -145,5 +145,5 @@
 ## تأهيل الخادم والاستعادة 5A
 
 - استُخدم R206 في [تجربة قاعدة البيانات](../scripts/phase5a/database-restore.py) لتفريغ نقطة زمنية مع المشغّلات ثم مطابقة البيانات وفحص الكتابة الأحدث في المصدر. استُخدم R207 لتطبيق ترحيلات Prisma المقفلة.
-- يعتمد [مختبر الإقلاع](../scripts/phase5a/vm.sh) على صور [Debian 12](https://cloud.debian.org/images/cloud/bookworm/latest/) و[Debian 13](https://cloud.debian.org/images/cloud/trixie/latest/) وملف SHA512SUMS الموافق. يستفيد من [انتظار جاهزية الضيف](../frontend/vps-install/safe-update/lab-guest-readiness.sh) دون الاعتماد على تاريخ مستودع مختلف.
+- يجهّز [منشئ القرص](../scripts/phase5a/disk.sh) نظام الملفات من [صور Debian الرسمية](https://hub.docker.com/_/debian) لفرعَي bookworm وtrixie. تُثبّت النواة وحزم الخدمات من مستودعات Debian قبل تشغيل [مختبر الإقلاع](../scripts/phase5a/vm.sh) دون شبكة. يُسجّل معرّف الصورة وبصمتا النواة وملف الإقلاع الأولي في سجل البناء.
 - يتحقق [اختبار الخدمات](../scripts/phase5a/guest.sh) من إعداد [PM2](../deploy/ecosystem.config.js) و[صحة الوسيط](../frontend/vps-install/safe-update/http-health.sh) ويختبر [تسجيل الدخول](../scripts/phase5a/login.mjs) بعد فصل الشبكة. ينحصر دليل الاستعادة في عينات مختبرية، وتبقى [شروط النشر](RADIUSPLUS-APPROVAL-AR.md) مستقلة.

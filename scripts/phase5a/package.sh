@@ -33,6 +33,6 @@ tar --exclude='.env' --exclude='.env.*' --exclude='.npmrc' --exclude='.git' \
     -cf "$dir/payload.tar" scripts/phase5a deploy/ecosystem.config.js package.json pnpm-workspace.yaml packages \
     node_modules backend frontend/.next/standalone frontend/vps-install/safe-update/http-health.sh \
     -C "$dir" tools
-# A read-only virtio volume; it is detached before the offline boot.
+# The runner extracts the archive only into a new staging tree.
 test "$(stat -c %s "$dir/payload.tar")" -gt 0
 du -h "$dir/payload.tar"

@@ -26,7 +26,7 @@ jobs:
     if: github.repository == 'salehbinamrat/Hadramout-RadiusPlus'
     name: Debian ${{ matrix.major }} offline boot
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -47,11 +47,15 @@ jobs:
       - name: Install the local hypervisor
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils seabios genisoimage ipxe-qemu
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs seabios
       - name: Build the two servers from the exact revision
         run: bash scripts/phase5a/package.sh
-      - name: Test fresh services, restore and second boot without a NIC
-        run: bash scripts/phase5a/vm.sh ${{ matrix.major }}
+      - name: Prepare a fresh Debian root disk with its own kernel
+        run: bash scripts/phase5a/disk.sh ${{ matrix.major }}
+      - name: First boot, install services and restore without a NIC
+        run: bash scripts/phase5a/vm.sh ${{ matrix.major }} install
+      - name: Second offline boot, login, outage and recovery
+        run: bash scripts/phase5a/vm.sh ${{ matrix.major }} offline
       - name: Store the checked summary only
         uses: actions/upload-artifact@v4
         with:
