@@ -54,7 +54,7 @@ def structure(database):
         SELECT table_name,constraint_name,referenced_table_name,update_rule,delete_rule
         FROM information_schema.referential_constraints WHERE constraint_schema=database()
         ORDER BY table_name,constraint_name;
-        SELECT trigger_name,event_manipulation,event_object_table,action_timing
+        SELECT trigger_name,event_manipulation,event_object_table,action_timing,definer
         FROM information_schema.triggers WHERE trigger_schema=database() ORDER BY trigger_name;
     """)
 
@@ -133,6 +133,19 @@ def drill():
     require(structure(TARGET) == schema, 'schema mismatch')
     require(rows(TARGET) == original, 'restored rows differ')
     require(sample(TARGET) == expected, 'restored samples differ')
+    # The SQL dump preserves DEFINER but contains no grants. This new, disposable
+    # schema must not grant its whole contents to the application's lab account.
+    REPORT['stage'] = 'trigger-owner'
+    triggers = query(TARGET, """
+        SELECT trigger_name,definer FROM information_schema.triggers
+        WHERE trigger_schema=database() AND event_object_table='radacct'
+          AND action_timing='BEFORE' AND event_manipulation='UPDATE' ORDER BY trigger_name;
+    """)
+    require(triggers == [
+        'hadramout_radacct_closed_start\tphase5@127.0.0.1',
+        'hadramout_radacct_counters\tphase5@127.0.0.1',
+    ], 'unexpected accounting trigger owner')
+    query(TARGET, "GRANT SELECT,UPDATE,TRIGGER ON phase5_restore.radacct TO 'phase5'@'127.0.0.1'")
     REPORT['stage'] = 'radius'
     # A late accounting update must neither lower counters nor reopen a closed session.
     probe = query(TARGET, """
@@ -163,4 +176,6 @@ if __name__ == '__main__':
     finally:
         EVIDENCE.write_text(json.dumps(REPORT, sort_keys=True) + '\n', encoding='utf8')
     if not REPORT['ok']:
+        if 'sqlError' in REPORT:
+            print('CHECK sql_error_' + str(REPORT['sqlError']))
         raise SystemExit('Database drill failed at ' + REPORT['stage'])

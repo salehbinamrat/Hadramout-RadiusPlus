@@ -158,6 +158,7 @@ IPAddressAllow=localhost
 WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
+  mark resurrection
   systemctl enable --now pm2-salfanet.service
   check_services
   mark installed
