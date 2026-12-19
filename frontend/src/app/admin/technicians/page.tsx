@@ -293,6 +293,7 @@ export default function AdminTechniciansPage() {
               <div>
                 <label className="text-xs font-semibold text-muted-foreground mb-1 block">البريد الإلكتروني (اختياري)</label>
                 <input
+                  type="email" dir="ltr" aria-label="البريد الإلكتروني"
                   value={form.email}
                   onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
                   className="w-full px-3 py-2 bg-muted/50 border border-border rounded-lg text-sm text-foreground"
