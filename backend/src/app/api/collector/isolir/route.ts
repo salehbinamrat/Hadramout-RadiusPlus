@@ -1,3 +1,4 @@
+import { pendingTransferIds } from '@/server/finance/invoice-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { verifyCollector } from '@/server/auth/collector-auth';
@@ -59,6 +60,8 @@ export async function GET(req: NextRequest) {
       orderBy: { dueDate: 'asc' },
     });
 
+    const pending = await pendingTransferIds(prisma, allInvoices);
+
     // Group all invoices by userId
     // (userId is non-null here — every row came from `where: { userId: { in: userIds } }`
     // above; the `if (!inv.userId) continue` is just to satisfy the nullable column type)
@@ -102,6 +105,7 @@ export async function GET(req: NextRequest) {
           amount: inv.amount,
           dueDate: inv.dueDate?.toISOString() || null,
           status: inv.status,
+          transferPending: pending.has(inv.id),
         })),
       };
     });

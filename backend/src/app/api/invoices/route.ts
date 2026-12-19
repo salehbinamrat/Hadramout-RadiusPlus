@@ -1,3 +1,4 @@
+import { hasFinancialHistory, conflictMessage, InvoiceConflict, packageChangeId, pendingTransferIds, requireNoOpenProof } from '@/server/finance/invoice-policy';
 import { bookInvoiceReceipt } from '@/server/finance/invoice-receipt';
 import { NextRequest, NextResponse } from 'next/server';
 import { installerInvoiceWhere, parseInstallerFilter, summarizeInvoicesByInstaller } from '@/server/services/installer.service';
@@ -12,7 +13,6 @@ import { sendPaymentSuccess } from '@/server/services/notifications/whatsapp-tem
 import { sendPushToUser, pushInvoiceCreated } from '@/server/services/notifications/push-templates.service';
 import { EmailService } from '@/server/services/notifications/email.service';
 import { randomBytes } from 'crypto';
-import { nanoid } from 'nanoid';
 import { generateInvoiceNumber } from '@/server/services/billing/invoice.service';
 import { nowWIB } from '@/lib/timezone';
 import { ok, created, badRequest, notFound, serverError } from '@/lib/api-response';
@@ -49,29 +49,20 @@ export async function DELETE(request: NextRequest) {
     if (!requestedIdList.length || requestedIdList.length>500) return badRequest('الحد الأقصى 500 فاتورة.');
     return await prisma.$transaction(async tx=>{
       const where = { id: {in:requestedIdList}, ...(operatorScope.isGlobal ? {} : {user:pppoeScope.where}) };
-      const rows = await tx.invoice.findMany({where,select:{id:true,invoiceNumber:true}});
+      const rows = await tx.invoice.findMany({ where, select: { id: true, invoiceNumber: true, status: true, paidAt: true } });
       if (rows.length!==requestedIdList.length) return NextResponse.json({error:'تعذر مطابقة جميع الفواتير ضمن صلاحياتك.'},{status:403});
       const idList=rows.map(r=>r.id);
-      const invoiceNumbers=rows.map(r=>r.invoiceNumber);
-      await tx.payment.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.manualPayment.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.paymentProof.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.invoiceAddon.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.paymentAttempt.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.registrationRequest.updateMany({ where: { invoiceId: { in: idList } }, data: { invoiceId: null } });
-      await tx.qrisPending.updateMany({ where: { invoiceId: { in: idList } }, data: { invoiceId: null } });
-      if (invoiceNumbers.length > 0) {
-        await tx.transaction.deleteMany({
-          where: { reference: { in: invoiceNumbers.flatMap((n) => [n, `INV-${n}`]) } },
-        });
+      if (await hasFinancialHistory(tx, rows)) {
+        return NextResponse.json({ error: 'لم تُحذف أي فاتورة. تتضمن المجموعة فاتورة مسددة أو مرتبطة بإيصال أو حركة مالية.' }, { status: 409 });
       }
-
-      const result = await tx.invoice.deleteMany({ where });
+      await tx.invoiceAddon.deleteMany({ where: { invoiceId: { in: idList } } });
+      await tx.registrationRequest.updateMany({ where: { invoiceId: { in: idList } }, data: { invoiceId: null } });
+      const result = await tx.invoice.deleteMany({ where: { ...where, status: { not: 'PAID' }, paidAt: null } });
 
       if (result.count!==idList.length) throw Error('Invoice selection changed');
       return ok({success:true,deletedCount:result.count,message:'تم حذف الفواتير المحددة.'});
     },{isolationLevel:'Serializable'});
-  } catch (error) {
+  } catch {
     console.error('تعذر حذف الفواتير');
     return serverError('Failed to delete invoice');
   }
@@ -105,6 +96,7 @@ export async function GET(request: NextRequest) {
     const [invoices, total] = await Promise.all([
       prisma.invoice.findMany({
         where,
+        omit: { collectorProof: true },
         include: {
           user: {
             select: {
@@ -130,7 +122,7 @@ export async function GET(request: NextRequest) {
         },
         orderBy: groupByInstaller
           ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'asc' }]
-          : { createdAt: 'desc' },
+          : [{ createdAt: 'desc' }, { id: 'asc' }],
         skip,
         take: limit,
       }),
@@ -155,8 +147,9 @@ export async function GET(request: NextRequest) {
     ]);
     const stats = { total: totalAll, unpaid, paid, pending, overdue, totalUnpaidAmount: totalUnpaidAgg, totalPaidAmount: totalPaidAgg };
 
+    const pendingTransfers = await pendingTransferIds(prisma, invoices);
     return ok({
-      invoices,
+      invoices: invoices.map(inv => ({ ...inv, transferPending: pendingTransfers.has(inv.id) })),
       total,
       totalPages,
       page,
@@ -168,7 +161,7 @@ export async function GET(request: NextRequest) {
         totalPaidAmount: stats.totalPaidAmount._sum.amount || 0,
       },
     });
-  } catch (error) {
+  } catch {
     console.error('Get invoices error:');
     return serverError('Failed to fetch invoices');
   }
@@ -250,7 +243,7 @@ export async function POST(request: NextRequest) {
     pushInvoiceCreated(userId, { invoiceNumber, amount, dueDate: calculatedDueDate });
 
     return created({ invoice });
-  } catch (error) {
+  } catch {
     console.error('Create invoice error:');
     return serverError('Failed to create invoice');
   }
@@ -301,6 +294,9 @@ export async function PUT(request: NextRequest) {
     if (status === 'PAID' && !['PENDING','OVERDUE','PAID'].includes(existingInvoice.status)) {
       return NextResponse.json({error:'لا يمكن تحصيل فاتورة ملغاة'},{status:409});
     }
+    if (status !== 'PAID' && (existingInvoice.status === 'PAID' || paidAt)) {
+      return NextResponse.json({ error: 'لا يمكن تغيير حالة أو تاريخ فاتورة مسددة بهذه الطريقة.' }, { status: 409 });
+    }
     const updateData: any = {};
 
     if (status) updateData.status = status;
@@ -321,16 +317,36 @@ export async function PUT(request: NextRequest) {
     // proceeds with side-effects (WA, RADIUS, Keuangan sync).
     let invoice;
     let paidUpdateCount = 0;
+    let applied: { targetProfile: NonNullable<NonNullable<typeof existingInvoice.user>['profile']>; finalExpiry: Date | null; shouldActivate: boolean } | null = null;
 
     if (status === 'PAID') {
-      paidUpdateCount = await prisma.$transaction(async tx=>{
+      const payment = await prisma.$transaction(async tx=>{
         const claimed=await tx.invoice.updateMany({
           where:{id,updatedAt:existingInvoice.updatedAt,status:{in:['PENDING','OVERDUE']}},
           data:updateData,
         });
-        if (claimed.count===1) await bookInvoiceReceipt(tx,existingInvoice,updateData.paymentMethod||'manual',updateData.paidAt);
-        return claimed.count;
+        if (!claimed.count) return { count: 0, applied: null };
+        await requireNoOpenProof(tx, [id]);
+        await bookInvoiceReceipt(tx, existingInvoice, updateData.paymentMethod || 'manual', updateData.paidAt);
+        const user = existingInvoice.user;
+        if (!user) return { count: 1, applied: null };
+        const packageId = packageChangeId(existingInvoice.additionalFees);
+        const targetProfile = packageId ? await tx.pppoeProfile.findUnique({ where: { id: packageId } }) : user.profile;
+        if (packageId && !targetProfile) throw new InvoiceConflict('باقة الترقية غير موجودة.');
+        if (!targetProfile) return { count: 1, applied: null };
+        const finalExpiry = packageId ? user.expiredAt
+          : await expiryForInvoicePayment(tx, user, id, existingInvoice.dueDate, targetProfile, nowWIB());
+        const shouldActivate = ['isolated', 'suspended', 'expired', 'blocked', 'stop'].includes(user.status.toLowerCase());
+        const updated = await tx.pppoeUser.updateMany({
+          where: { id: user.id, updatedAt: user.updatedAt, profileId: user.profileId, expiredAt: user.expiredAt },
+          data: { expiredAt: finalExpiry, ...(shouldActivate && { status: 'active' }),
+            ...(packageId && { profileId: packageId, snapshotMonthlyPrice: existingInvoice.baseAmount }) },
+        });
+        if (!updated.count) throw new InvoiceConflict('تغيّرت بيانات الاشتراك. أعد تحميل الفاتورة.');
+        return { count: 1, applied: { targetProfile, finalExpiry, shouldActivate } };
       });
+      paidUpdateCount = payment.count;
+      applied = payment.applied;
       if (!paidUpdateCount && existingInvoice.status!=='PAID') return NextResponse.json({error:'تغيّرت الفاتورة. أعد تحميلها.'},{status:409});
       // Re-fetch so the response contains the current state
       invoice = await prisma.invoice.findUnique({
@@ -339,18 +355,15 @@ export async function PUT(request: NextRequest) {
       });
       if (!invoice) return notFound('Invoice');
     } else {
-      invoice = await prisma.invoice.update({
-        where: { id },
-        data: updateData,
-        include: {
-          user: {
-            select: {
-              name: true,
-              phone: true,
-              email: true,
-            },
-          },
-        },
+      invoice = await prisma.$transaction(async tx => {
+        const changed = await tx.invoice.updateMany({
+          where: { id, updatedAt: existingInvoice.updatedAt, status: { not: 'PAID' } }, data: updateData,
+        });
+        if (!changed.count) throw new InvoiceConflict('تغيّرت الفاتورة. أعد تحميلها.');
+        await requireNoOpenProof(tx, [id]);
+        return tx.invoice.findUniqueOrThrow({
+          where: { id }, include: { user: { select: { name: true, phone: true, email: true } } },
+        });
       });
     }
 
@@ -381,51 +394,10 @@ export async function PUT(request: NextRequest) {
         return ok({ invoice });
       }
 
-      const profile = user.profile;
-
-      if (profile) {
-        const now = nowWIB();
-
-        // Check if this is a package change invoice, update profileId accordingly
-        let targetProfileId = user.profileId;
-        let targetProfile = profile;
-        let isPackageChange = false;
-        if (existingInvoice.additionalFees && typeof existingInvoice.additionalFees === 'object') {
-          const feesObj = existingInvoice.additionalFees as any;
-          if (feesObj.items && Array.isArray(feesObj.items)) {
-            const pkgItem = feesObj.items.find((item: any) =>
-              (item.metadata?.type === 'package_change' || item.metadata?.type === 'package_upgrade') &&
-              item.metadata?.newPackageId
-            );
-            if (pkgItem) {
-              isPackageChange = true;
-              targetProfileId = pkgItem.metadata.newPackageId;
-              // targetProfileId is a string here — just reassigned from metadata.newPackageId,
-              // which the .find() predicate above already checked is truthy
-              const foundProfile = await prisma.pppoeProfile.findUnique({ where: { id: targetProfileId as string } });
-              if (foundProfile) {
-                targetProfile = foundProfile as any;
-              }
-            }
-          }
-        }
-
-        // For package change: preserve existing expiredAt, do NOT extend
-        const finalExpiry = isPackageChange ? (user.expiredAt || now) : await expiryForInvoicePayment(prisma, user, existingInvoice.id, existingInvoice.dueDate, profile, now);
-
-        // Update user expiredAt, activate if isolated/suspended/expired, and update profileId if package changed
-        // Same statuses as the gateway and collector: a customer auto-stopped or blocked is restored too.
-        const shouldActivate = ['isolated', 'suspended', 'expired', 'blocked', 'stop'].includes(user.status);
-
-        await prisma.pppoeUser.update({
-          where: { id: user.id },
-          data: {
-            expiredAt: finalExpiry,
-            status: shouldActivate ? 'active' : user.status,
-            ...(targetProfileId !== user.profileId && { profileId: targetProfileId, snapshotMonthlyPrice: existingInvoice.baseAmount }),
-          },
-        });
-
+      if (applied) {
+        const { targetProfile, finalExpiry, shouldActivate } = applied;
+        const targetProfileId = targetProfile.id;
+        const profile = user.profile ?? targetProfile;
 
         // ============================================
         // UPDATE MANUAL PAYMENTS TO APPROVED
@@ -443,7 +415,7 @@ export async function PUT(request: NextRequest) {
           });
           if (updatedManualPayments.count > 0) {
           }
-        } catch (mpError) {
+        } catch {
           console.error('  - Manual Payment update error:');
         }
 
@@ -461,7 +433,7 @@ export async function PUT(request: NextRequest) {
               profileName: targetProfile ? targetProfile.name : profile.name,
               invoiceNumber: existingInvoice.invoiceNumber,
               amount: existingInvoice.amount,
-              newExpiredAt: finalExpiry,
+              newExpiredAt: finalExpiry ?? undefined,
             });
           } catch (waError) {
             console.error(`  - WhatsApp: Failed to send notification:`, waError);
@@ -485,7 +457,7 @@ export async function PUT(request: NextRequest) {
               paymentMethod: 'Manual',
               companyName: emailCompany?.name || '',
               companyPhone: emailCompany?.phone || '',
-              newExpiredAt: finalExpiry.toISOString(),
+              newExpiredAt: finalExpiry?.toISOString() ?? '',
             });
           } catch (emailErr) {
             console.error(`  - Email: Failed to send payment confirmation:`, emailErr);
@@ -505,7 +477,7 @@ export async function PUT(request: NextRequest) {
             invoiceNumber: existingInvoice.invoiceNumber,
             amount: existingInvoice.amount,
             profileName: targetProfile ? targetProfile.name : profile.name,
-            expiredDate: finalExpiry,
+            expiredDate: finalExpiry ?? undefined,
             companyName: pushCompany?.name || '',
             companyPhone: pushCompany?.phone || '',
           });
@@ -646,6 +618,8 @@ export async function PUT(request: NextRequest) {
 
     return ok({ invoice });
   } catch (error) {
+    const conflict = conflictMessage(error);
+    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 });
     console.error('Update invoice error:');
     return serverError('Failed to update invoice');
   }

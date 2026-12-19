@@ -145,7 +145,7 @@ class InvoiceTools {
     final ok = await confirmAction(
       context,
       title: ids.length == 1 ? 'حذف الفاتورة?' : 'حذف ${ids.length} الفاتورة?',
-      message: '${label ?? 'الفاتورة المحددة'} سيتم حذفها نهائيًا مع سجل مدفوعاتها.',
+      message: '${label ?? 'الفاتورة المحددة'} ستُحذف نهائيًا. تتوقف العملية إذا كانت أي فاتورة مسددة أو مرتبطة بحركة مالية.',
       confirmLabel: 'حذف',
       destructive: true,
     );

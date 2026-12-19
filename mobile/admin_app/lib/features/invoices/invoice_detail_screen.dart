@@ -95,7 +95,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final inv = _invoice;
-    final unpaid = !inv.isPaid && inv.status.toUpperCase() != 'CANCELLED';
+    final unpaid = !inv.isPaid && !inv.transferPending && inv.status.toUpperCase() != 'CANCELLED';
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: widget.onClose == null,
@@ -103,7 +103,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
         actions: [
           const GuideAction(),
           if (unpaid) IconButton(tooltip: 'إرسال تذكير', icon: const Icon(Icons.notifications_active_outlined), onPressed: _sendReminder),
-          IconButton(
+          if (!inv.isPaid && !inv.transferPending) IconButton(
             tooltip: 'حذف',
             icon: const Icon(Icons.delete_outline_rounded),
             onPressed: () async {
@@ -135,6 +135,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
           DetailSection(
             title: 'الفاتورة',
             rows: [
+              if (inv.transferPending) InfoRow('التحويل', 'قيد مراجعة الإدارة'),
               InfoRow('تاريخ الاستحقاق', formatDate(inv.dueDate), valueColor: inv.status.toUpperCase() == 'OVERDUE' ? context.tone(Tone.danger) : null),
               InfoRow('تاريخ الإنشاء', formatDateOrNull(inv.createdAt)),
               InfoRow('تم السداد', formatDateTimeOrNull(inv.paidAt)),

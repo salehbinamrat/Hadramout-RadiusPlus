@@ -1,3 +1,4 @@
+import { pendingTransferIds } from '@/server/finance/invoice-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { verifyCollector } from '@/server/auth/collector-auth';
@@ -67,6 +68,8 @@ export async function GET(req: NextRequest) {
       orderBy: { dueDate: 'desc' },
     });
 
+    const pending = await pendingTransferIds(prisma, allInvoices);
+
     // For display: filter by the requested filter
     const displayInvoices = allInvoices.filter(inv =>
       filter === 'unpaid'
@@ -132,7 +135,7 @@ export async function GET(req: NextRequest) {
       return {
         ...u,
         wa_message: waMessage,
-        invoices: userDisplayInvoices,
+        invoices: userDisplayInvoices.map(inv => ({ ...inv, transferPending: pending.has(inv.id) })),
         unpaid_count: unpaid.length,
         unpaid_amount: unpaid.reduce((s, i) => s + i.amount, 0),
         is_paid: userAllInvoices.length > 0 && unpaid.length === 0,

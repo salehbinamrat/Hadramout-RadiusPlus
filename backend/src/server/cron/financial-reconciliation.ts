@@ -52,7 +52,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   const paidInvoicesWithoutPayment = await prisma.invoice.findMany({
     where: {
       status: 'PAID',
-      payments: { none: {} },
+      payments: { none: { status: 'completed' } },
     },
     select: { id: true, invoiceNumber: true, amount: true, userId: true },
     take: 100,
@@ -63,7 +63,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
       type: 'paid_without_payment',
       entityId: inv.id,
       entityLabel: inv.invoiceNumber,
-      details: `Invoice ${inv.invoiceNumber} is PAID but has no payment record (amount: ${inv.amount})`,
+      details: `Invoice ${inv.invoiceNumber} is PAID but has no completed payment record (amount: ${inv.amount})`,
       severity: 'critical',
     });
   }
@@ -71,7 +71,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   // ── Check 2: Payment amount mismatches ──────────────────────────────────
   const paidInvoices = await prisma.invoice.findMany({
     where: { status: 'PAID' },
-    include: { payments: { select: { id: true, amount: true } } },
+    include: { payments: { where: { status: 'completed' }, select: { id: true, amount: true } } },
     take: 5000,
   });
 
@@ -91,6 +91,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   // ── Check 3: Orphaned payments (payment for non-PAID invoice) ───────────
   const orphanPayments = await prisma.payment.findMany({
     where: {
+      status: 'completed',
       invoice: { status: { not: 'PAID' } },
     },
     include: { invoice: { select: { invoiceNumber: true, status: true } } },

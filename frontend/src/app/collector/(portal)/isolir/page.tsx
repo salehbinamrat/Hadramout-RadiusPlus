@@ -5,7 +5,7 @@ import { ScopeFilter, scopeQuery, type ScopeValue } from '@/components/collector
 import { PageHeader, StatusPill, LoadingState, ErrorState, EmptyState, chipClass, ui, fmtRp, toneText } from '@/components/collector/ui';
 import { apiAdmin, ApiError } from '@/lib/api/client';
 import { formatWIB } from '@/lib/timezone';
-import { showError, showWarning } from '@/lib/sweetalert';
+import { showError, showSuccess, showWarning } from '@/lib/sweetalert';
 import { cn } from '@/lib/utils';
 import { Search, ChevronDown, X, Loader2, Wallet, Upload, Phone, CheckCircle } from 'lucide-react';
 
@@ -74,18 +74,20 @@ export default function CollectorIsolirPage() {
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <p className="text-sm font-bold text-foreground tabular-nums">{fmtRp(inv.amount)}</p>
-                  <StatusPill tone={inv.status === 'OVERDUE' ? 'red' : 'amber'}>{inv.status === 'OVERDUE' ? 'متأخرة' : 'غير مدفوعة'}</StatusPill>
+                  <StatusPill tone={inv.status === 'OVERDUE' ? 'red' : 'amber'}>{inv.transferPending ? 'تحويل قيد المراجعة' : inv.status === 'OVERDUE' ? 'متأخرة' : 'غير مدفوعة'}</StatusPill>
                 </div>
                 <p className="mt-0.5 text-xs text-muted-foreground break-words">#{inv.invoiceNumber} · تاريخ الاستحقاق {fmtDate(inv.dueDate)}</p>
               </div>
-              <div className="mt-3 md:mt-0 grid grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-end md:shrink-0">
+              {inv.transferPending ? (
+                <p className="mt-2 text-xs text-muted-foreground" role="status">بانتظار قرار الإدارة. لا تُحصّل المبلغ مرة أخرى.</p>
+              ) : <div className="mt-3 md:mt-0 grid grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-end md:shrink-0">
                 <button type="button" onClick={() => openPayModal(inv, u.name, 'transfer')} className={cn(ui.btnSecondary, 'h-[40px] px-3.5 pointer-coarse:h-[44px]')}>
                   <Upload className="w-4 h-4 text-muted-foreground" /> تحويل
                 </button>
                 <button type="button" onClick={() => openPayModal(inv, u.name, 'cash')} className={cn(ui.btnPrimary, 'h-[40px] px-3.5 pointer-coarse:h-[44px]')}>
                   <Wallet className="w-4 h-4" /> سداد نقدي
                 </button>
-              </div>
+              </div>}
             </li>
           ))}
         </ul>
@@ -150,10 +152,13 @@ export default function CollectorIsolirPage() {
           // keep the uncompressed preview
         }
       }
-      await apiAdmin('/api/collector/mark-paid', {
+      const result = await apiAdmin<{ success: boolean; paid?: boolean; proofStatus?: string }>('/api/collector/mark-paid', {
         method: 'POST',
         body: JSON.stringify({ invoiceId: payModal.invoiceId, paymentMethod, collectorProof: proofData }),
       });
+      if (!result?.success) throw new Error('No confirmation');
+      showSuccess(result.proofStatus === 'pending' || paymentMethod === 'transfer'
+        ? 'أُرسل الإيصال للمراجعة. لم يُحتسب التحويل بعد.' : 'تم تسجيل السداد النقدي.');
       setPayModal(null);
       setPaymentMethod('cash');
       setProofPreview(null);
@@ -333,7 +338,7 @@ export default function CollectorIsolirPage() {
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="pay-title">
           <button type="button" aria-label="إغلاق" className="absolute inset-0 bg-black/50" onClick={() => setPayModal(null)} />
           <div className="relative w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border border-border bg-card p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[90dvh] overflow-y-auto">
-            <h3 id="pay-title" className="text-base font-bold text-foreground">تأكيد السداد</h3>
+            <h3 id="pay-title" className="text-base font-bold text-foreground">{paymentMethod === 'transfer' ? 'إرسال إيصال التحويل' : 'تأكيد السداد النقدي'}</h3>
             <p className="text-sm text-muted-foreground">{payModal.customerName} · #{payModal.invoiceNumber}</p>
 
             <div className="mt-4 rounded-xl bg-muted p-3">
@@ -386,13 +391,15 @@ export default function CollectorIsolirPage() {
             )}
 
             <p className="text-xs text-muted-foreground mt-4">
-              سيتم تعليم الفاتورة كمدفوعة ولا يمكن التراجع من هنا، ويُعاد فتح الإنترنت للمشترك فور السداد.
+              {paymentMethod === 'transfer'
+                ? 'تبقى الفاتورة مفتوحة دون تغيير الخدمة حتى تعتمد الإدارة التحويل.'
+                : 'أكّد السداد بعد استلام المبلغ نقدًا. سيُسجّل المبلغ في عهدتك فورًا.'}
             </p>
 
             <div className="mt-4 grid grid-cols-2 gap-2">
               <button type="button" onClick={() => setPayModal(null)} className={ui.btnSecondary}>إلغاء</button>
               <button type="button" onClick={handlePay} disabled={payLoading} className={ui.btnPrimary}>
-                {payLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />} تأكيد السداد
+                {payLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />} {paymentMethod === 'transfer' ? 'إرسال للمراجعة' : 'تأكيد السداد النقدي'}
               </button>
             </div>
           </div>

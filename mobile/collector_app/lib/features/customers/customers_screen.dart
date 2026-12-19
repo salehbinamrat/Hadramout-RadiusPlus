@@ -460,7 +460,7 @@ List<Widget> _customerSections(BuildContext context, Map<String, dynamic> user) 
                 dense: true,
                 leading: Icon(Icons.receipt_long_outlined, size: 20, color: context.tone('${inv['status']}'.toUpperCase() == 'OVERDUE' ? Tone.danger : Tone.warning)),
                 title: Text('${inv['number'] ?? inv['invoiceNumber'] ?? 'فاتورة'}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
-                subtitle: Text('${inv['period'] ?? inv['dueDate'] ?? ''}'.toString(), style: const TextStyle(fontSize: 11.5)),
+                subtitle: Text(inv['transferPending'] == true ? 'تحويل قيد المراجعة' : '${inv['period'] ?? inv['dueDate'] ?? ''}', style: const TextStyle(fontSize: 11.5)),
                 trailing: Text(formatCurrency(num.tryParse('${inv['amount']}') ?? 0), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
               ),
           ],
@@ -472,14 +472,14 @@ List<Widget> _customerSections(BuildContext context, Map<String, dynamic> user) 
 List<ActionSpec> _customerActions(BuildContext sheetContext, Map<String, dynamic> user, VoidCallback onChanged) {
   final unpaidCount = num.tryParse('${user['unpaid_count']}') ?? 0;
   final invoices = [for (final i in user['invoices'] is List ? user['invoices'] : const []) Map<String, dynamic>.from(i as Map)];
-  final open = invoices.where((i) => ['PENDING', 'OVERDUE', 'pending', 'overdue'].contains('${i['status']}')).toList();
+  final open = invoices.where((i) => i['transferPending'] != true && ['PENDING', 'OVERDUE', 'pending', 'overdue'].contains('${i['status']}')).toList();
   final firstOpen = open.isNotEmpty ? open.first : null;
   final hasCoords = user['latitude'] != null && user['longitude'] != null;
 
   return [
     if (unpaidCount > 0 && firstOpen != null) ...[
       ActionSpec(
-        'تعيين كمدفوعة',
+        'تحصيل أو رفع إيصال',
         Icons.check_circle_rounded,
         () => _markPaid(sheetContext, user, firstOpen, onChanged),
         kind: ActionKind.success,
@@ -536,9 +536,9 @@ Future<void> _markPaid(BuildContext context, Map<String, dynamic> user, Map<Stri
 
   final ok = await confirmAction(
     context,
-    title: 'تأكيد السداد؟',
-    message: '${inv['number'] ?? 'فاتورة'} ${formatCurrency(num.tryParse('${inv['amount']}') ?? 0)} — ${user['name'] ?? user['username']}\nطريقة الدفع: $method',
-    confirmLabel: 'نعم، تم السداد',
+    title: method == 'transfer' ? 'إرسال الإيصال للمراجعة؟' : 'تأكيد السداد النقدي؟',
+    message: '${inv['number'] ?? inv['invoiceNumber'] ?? 'فاتورة'} ${formatCurrency(num.tryParse('${inv['amount']}') ?? 0)} — ${user['name'] ?? user['username']}\n${method == 'transfer' ? 'يُسجّل السداد بعد اعتماد الإدارة.' : 'أكّد استلام المبلغ نقدًا.'}',
+    confirmLabel: method == 'transfer' ? 'إرسال للمراجعة' : 'تم استلام المبلغ',
   );
   if (!ok || !context.mounted) return;
   final done = await runAction(context, () async {
@@ -547,7 +547,7 @@ Future<void> _markPaid(BuildContext context, Map<String, dynamic> user, Map<Stri
       'paymentMethod': method,
       if (proof != null) 'collectorProof': proof,
     });
-  }, success: 'تم تسجيل الدفعة.');
+  }, success: method == 'transfer' ? 'أُرسل الإيصال للمراجعة.' : 'تم تسجيل الدفعة النقدية.');
   if (done && context.mounted) {
     // Transfer menunggu pengecekan admin, jadi kuitansi hanya ditawarkan untuk tunai.
     if (method == 'cash') {

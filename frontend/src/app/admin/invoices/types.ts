@@ -12,6 +12,7 @@ export interface Invoice {
   status: string;
   dueDate: string;
   paidAt: string | null;
+  transferPending?: boolean;
   paymentToken: string | null;
   paymentLink: string | null;
   createdAt: string;

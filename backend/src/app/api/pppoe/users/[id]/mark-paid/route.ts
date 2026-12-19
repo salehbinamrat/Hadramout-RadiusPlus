@@ -1,7 +1,8 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
-import { recordInvoiceIncome } from '@/server/services/billing/invoice-income.service';
+import { bookInvoiceReceipt } from '@/server/finance/invoice-receipt';
+import { conflictMessage, InvoiceConflict, packageChangeId, requireNoOpenProof } from '@/server/finance/invoice-policy';
 import { expiryForInvoicePayment } from '@/server/services/billing/first-period';
 import { nowWIB } from '@/lib/timezone';
 import { sendPaymentSuccess } from '@/server/services/notifications/whatsapp-templates.service';
@@ -24,6 +25,7 @@ export async function POST(
       where: { id },
       select: {
         username: true,
+        updatedAt: true,
         name: true,
         phone: true,
         email: true,
@@ -46,121 +48,66 @@ export async function POST(
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
-    const unpaidInvoices = await prisma.invoice.findMany({
-      where: {
-        userId: id,
-        status: { in: ['PENDING', 'OVERDUE'] },
-      },
-      orderBy: { dueDate: 'asc' },
-    });
-
-    if (unpaidInvoices.length === 0) {
-      return NextResponse.json(
-        { error: 'No unpaid invoices found' },
-        { status: 404 }
-      );
-    }
-
-    const now = new Date();
-    const nowLocal = nowWIB();
-
-    // ─── ATOMIC: mark invoices paid + create transaction records ────────────────
-    // Use updateMany with status condition to prevent double-processing under
-    // concurrent requests. Only invoices still PENDING/OVERDUE will be updated.
-    // Transaction records are created only for invoices that were actually marked
-    // paid in this call — preventing duplicate financial records.
+    // Capture and lock the exact set. Timestamp equality is not an ownership
+    // check and may pick up unrelated payments from the same millisecond.
     const result = await prisma.$transaction(async (tx) => {
-      // Atomic conditional update — only updates invoices still PENDING/OVERDUE
-      const markResult = await tx.invoice.updateMany({
-        where: {
-          userId: id,
-          status: { in: ['PENDING', 'OVERDUE'] },
-        },
-        data: {
-          status: 'PAID',
-          paidAt: now,
-        },
+      const ids = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM invoices WHERE userId = ${id} AND status IN ('PENDING', 'OVERDUE')
+        ORDER BY id FOR UPDATE
+      `;
+      if (!ids.length) return { alreadyProcessed: true as const };
+      const invoiceIds = ids.map(row => row.id);
+      await requireNoOpenProof(tx, invoiceIds);
+      const invoices = await tx.invoice.findMany({
+        where: { id: { in: invoiceIds }, userId: id, status: { in: ['PENDING', 'OVERDUE'] } },
+        orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, invoiceNumber: true, amount: true, baseAmount: true, dueDate: true, additionalFees: true },
       });
-
-      const markedCount = markResult.count;
-
-      if (markedCount === 0) {
-        return { markedCount: 0, totalAmount: 0, alreadyProcessed: true as const };
-      }
-
-      // Re-fetch the invoices that were just marked paid (for transaction records)
-      const markedInvoices = await tx.invoice.findMany({
-        where: {
-          userId: id,
-          status: 'PAID',
-          paidAt: now,
-        },
-        orderBy: { dueDate: 'asc' },
-      });
-
-      const totalAmount = markedInvoices.reduce((sum, inv) => sum + inv.amount, 0);
-
-      // One Riwayat Transaksi row per invoice, in the same category and with
-      // the same INV- reference as gateway and collector payments. This used
-      // a separate 'Subscription' category, so the PPPoE income total on the
-      // Riwayat Transaksi page left these payments out.
-      for (const invoice of markedInvoices) {
-        await recordInvoiceIncome(tx, {
-          invoiceNumber: invoice.invoiceNumber,
-          amount: invoice.amount,
-          customerName: userRecord.name || userRecord.username,
-          profileName: userRecord.profile?.name,
-          notes: 'تم تعليمها كمدفوعة من قبل الإدارة',
-          date: now,
-        });
-      }
-
-      // Extend the subscription for each invoice, oldest first, exactly as the Tagihan
-      // page and the gateway do (prepaid: + package validity; postpaid: next billing
-      // day / payment date; a package-change invoice keeps the expiry and switches the
-      // package; a first-period invoice keeps the expiry the customer was created with).
-      let runningExpiry: Date | null = userRecord.expiredAt;
+      if (invoices.length !== ids.length) throw new InvoiceConflict('تغيّرت الفواتير. أعد المحاولة.');
+      const now = nowWIB();
+      let runningExpiry = userRecord.expiredAt;
       let targetProfileId = userRecord.profileId;
-      let targetProfileName = userRecord.profile?.name || '';
-      let targetGroupName = userRecord.profile?.groupName || '';
+      let profile = userRecord.profile;
+      let snapshot: number | null | undefined;
       const paidNumbers: string[] = [];
       const paidIds: string[] = [];
-      for (const invoice of markedInvoices) {
-        paidNumbers.push(invoice.invoiceNumber);
-        paidIds.push(invoice.id);
-        const fees = invoice.additionalFees as { items?: Array<{ metadata?: { type?: string; newPackageId?: string } }> } | null;
-        const pkgItem = fees?.items?.find((item) => (item.metadata?.type === 'package_change' || item.metadata?.type === 'package_upgrade') && item.metadata?.newPackageId);
-        if (pkgItem?.metadata?.newPackageId) {
-          const next = await tx.pppoeProfile.findUnique({ where: { id: pkgItem.metadata.newPackageId }, select: { id: true, name: true, groupName: true } });
-          if (next) {
-            targetProfileId = next.id;
-            targetProfileName = next.name;
-            targetGroupName = next.groupName;
-          }
-          continue; // package change: expiry preserved
-        }
-        if (userRecord.profile) {
+      let totalAmount = 0;
+      for (const invoice of invoices) {
+        const target = packageChangeId(invoice.additionalFees);
+        if (target) {
+          profile = await tx.pppoeProfile.findUnique({
+            where: { id: target }, select: { groupName: true, name: true, validityUnit: true, validityValue: true },
+          });
+          if (!profile) throw new InvoiceConflict('باقة الترقية غير موجودة.');
+          targetProfileId = target;
+          snapshot = invoice.baseAmount;
+        } else if (profile) {
+          // Check the first period before later bills are marked paid.
           runningExpiry = await expiryForInvoicePayment(
-            tx,
-            { id, createdAt: userRecord.createdAt, expiredAt: runningExpiry, subscriptionType: userRecord.subscriptionType, postpaidIsolirMode: userRecord.postpaidIsolirMode, billingDay: userRecord.billingDay },
-            invoice.id,
-            invoice.dueDate,
-            userRecord.profile,
-            nowLocal,
+            tx, { ...userRecord, id, expiredAt: runningExpiry }, invoice.id, invoice.dueDate, profile, now,
           );
         }
+        const marked = await tx.invoice.updateMany({
+          where: { id: invoice.id, userId: id, status: { in: ['PENDING', 'OVERDUE'] } },
+          data: { status: 'PAID', paidAt: now },
+        });
+        if (!marked.count) throw new InvoiceConflict('تغيّرت الفواتير. أعد المحاولة.');
+        await bookInvoiceReceipt(tx, invoice, 'manual', now, authCheck.userId);
+        totalAmount += invoice.amount;
+        paidNumbers.push(invoice.invoiceNumber);
+        paidIds.push(invoice.id);
       }
-
-      // Update user: active again, with the new expiry (and package, if it changed)
-      await tx.pppoeUser.update({
-        where: { id },
+      const updated = await tx.pppoeUser.updateMany({
+        where: { id, updatedAt: userRecord.updatedAt, expiredAt: userRecord.expiredAt, profileId: userRecord.profileId },
         data: {
-          status: 'active',
-          ...(runningExpiry ? { expiredAt: runningExpiry } : {}),
-          ...(targetProfileId !== userRecord.profileId ? { profileId: targetProfileId } : {}),
+          status: 'active', expiredAt: runningExpiry, profileId: targetProfileId,
+          ...(snapshot !== undefined && { snapshotMonthlyPrice: snapshot }),
         },
-        select: { username: true },
       });
+      if (!updated.count) throw new InvoiceConflict('تغيّرت بيانات الاشتراك. أعد تحميل الفواتير.');
+      const markedCount = invoices.length;
+      const targetGroupName = profile?.groupName ?? '';
+      const targetProfileName = profile?.name ?? '';
 
       return {
         markedCount,
@@ -360,6 +307,8 @@ export async function POST(
       message: `${markedCount} فاتورة مسددة (الإجمالي ${totalAmount.toLocaleString('en-US')})`,
     });
   } catch (error) {
+    const conflict = conflictMessage(error);
+    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 });
     console.error('Mark paid error:', error);
     return NextResponse.json(
       { error: 'Failed to mark invoices as paid' },

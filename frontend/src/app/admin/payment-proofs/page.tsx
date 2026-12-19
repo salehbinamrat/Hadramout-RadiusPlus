@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Inbox, Search, Eye, ChevronDown, Loader2, X, Check, AlertCircle } from 'lucide-react';
 import { apiAdmin } from '@/lib/api';
+import { ApiError } from '@/lib/api/client';
 import { createMonitorRequestGate } from '@/lib/monitor-request-gate';
 import { validAdminPaymentProofs } from '@/lib/admin-payment-proof-display';
 import { showError, showSuccess } from '@/lib/sweetalert';
@@ -62,7 +63,7 @@ export default function AdminPaymentProofsPage() {
     }
   }, [gate]);
 
-  useEffect(() => { void fetchProofs(filter); return () => gate.invalidate(); }, [filter, fetchProofs]);
+  useEffect(() => { void fetchProofs(filter); return () => gate.invalidate(); }, [filter, fetchProofs, gate]);
 
   const review = async (proof: ProofItem, action: 'approve' | 'reject') => {
     if (actionLock.current || filter !== 'pending' || proof.status !== 'pending' || !proofs.some(p => p.id === proof.id)) return;
@@ -74,9 +75,9 @@ export default function AdminPaymentProofsPage() {
         body: JSON.stringify(action === 'reject' ? { action, rejectReason } : { action }),
       });
       if (response?.success !== true) throw new Error('Review outcome unknown');
-      showSuccess(action === 'approve' ? 'تم قبول إثبات التحويل' : 'تم رفض الإثبات وإعادة الفاتورة إلى غير مسددة');
-    } catch {
-      showError('تعذر تأكيد نتيجة المراجعة. تحقق من الحالة بعد تحديث القائمة قبل إعادة المحاولة.');
+      showSuccess(action === 'approve' ? 'تم قبول إثبات التحويل' : 'رُفض الإثبات دون تغيير حالة الفاتورة');
+    } catch (error) {
+      showError(error instanceof ApiError && error.status === 409 ? error.message : 'تعذر تأكيد نتيجة المراجعة. تحقق من الحالة بعد تحديث القائمة قبل إعادة المحاولة.');
     } finally {
       setRejectModal(null);
       setRejectReason('');
@@ -109,7 +110,7 @@ export default function AdminPaymentProofsPage() {
           <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground flex items-center gap-3 tracking-tight">
             <span aria-hidden className="ao-gradient-primary hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm sm:inline-flex"><Inbox className="h-5 w-5" /></span> مراجعة إثباتات التحويل
           </h1>
-          <p className="text-sm text-muted-foreground mt-1">قبول أو رفض إثباتات التحويل التي رفعها المحصلون.</p>
+          <p className="text-sm text-muted-foreground mt-1">اعتماد الإيصال يسجّل السداد ويطبّق أثر الفاتورة على الاشتراك. الرفض يحفظ السبب دون تغيير الخدمة.</p>
         </div>
         {filter === 'pending' && proofs.length > 0 && (
           <span className="bg-red-500 text-white rounded-full font-bold px-3 py-1 text-xs">
@@ -270,6 +271,8 @@ export default function AdminPaymentProofsPage() {
               className="absolute -top-10 end-0 text-white hover:text-gray-300" aria-label="إغلاق">
               <X className="w-6 h-6" />
             </button>
+            {/* Receipts may be inline data URLs. Keep them out of the image optimizer. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={viewImage} alt="إثبات التحويل" className="w-full rounded-lg" />
           </div>
         </div>
@@ -307,7 +310,7 @@ export default function AdminPaymentProofsPage() {
                 disabled={!!actionLoading}
                 className="flex-1 py-2 rounded-lg bg-red-500 text-white text-sm font-medium hover:bg-red-600 disabled:opacity-50 flex items-center justify-center gap-2"
               >
-                {actionLoading === rejectModal.id ? <Loader2 className="w-4 h-4 animate-spin" /> : 'رفض وإعادة الفاتورة'}
+                {actionLoading === rejectModal.id ? <Loader2 className="w-4 h-4 animate-spin" /> : 'رفض الإيصال'}
               </button>
             </div>
           </div>

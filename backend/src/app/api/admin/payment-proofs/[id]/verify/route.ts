@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { checkAuth } from '@/server/middleware/api-auth';
 import { notifyCollector, fmtRupiah } from '@/server/services/collector-notification.service';
-import { removeInvoiceIncome } from '@/server/services/billing/invoice-income.service';
+import { reviewCollection } from '@/server/finance/collector-settlement';
+import { conflictMessage } from '@/server/finance/invoice-policy';
+import { afterCollection } from '@/server/services/billing/collector-effects';
 
 /** Tell the collector who uploaded a transfer proof how admin ruled on it. */
 async function notifyProofReview(proof: { collectorId: string | null; invoiceId: string; amount: number; username: string }, approved: boolean, reason?: string) {
@@ -11,7 +13,7 @@ async function notifyProofReview(proof: { collectorId: string | null; invoiceId:
   const who = `${inv?.customerName || proof.username} (${inv?.invoiceNumber || 'invoice'}, ${fmtRupiah(proof.amount)})`;
   await notifyCollector(proof.collectorId, approved
     ? { type: 'proof_approved', title: 'تمت الموافقة على إيصال التحويل', message: `تمت مراجعة واعتماد إيصال ${who} من قِبل الإدارة.`, link: '/collector/proofs' }
-    : { type: 'proof_rejected', title: 'تم رفض إيصال التحويل', message: `أُعيدت فاتورة ${who} إلى حالة غير مدفوعة. السبب: ${reason}`, link: '/collector/billing' });
+    : { type: 'proof_rejected', title: 'تم رفض إيصال التحويل', message: `رُفض إثبات التحويل للفاتورة ${who}. السبب: ${reason}`, link: '/collector/billing' });
 }
 
 // PUT - approve or reject a payment proof
@@ -37,68 +39,31 @@ export async function PUT(
 
     const proof = await prisma.paymentProof.findUnique({
       where: { id },
+      select: { invoiceId: true, collectorId: true, status: true, amount: true, username: true },
     });
 
     if (!proof) {
       return NextResponse.json({ error: 'إثبات الدفع غير موجود' }, { status: 404 });
     }
 
-    if (proof.status !== 'pending') {
-      return NextResponse.json({ error: 'تم التحقق من الإيصال مسبقًا' }, { status: 400 });
-    }
+    const reason = action === 'reject'
+      ? (typeof rejectReason === 'string' && rejectReason.trim() || 'مرفوض من الإدارة').slice(0, 255)
+      : null;
+    const settlement = await prisma.$transaction(tx => reviewCollection(
+      tx, id, proof.invoiceId, authCheck.userId, reason,
+    ), { isolationLevel: 'ReadCommitted' });
 
-    if (action === 'approve') {
-      // Approve: update proof status, keep invoice as PAID
-      await prisma.paymentProof.update({
-        where: { id },
-        data: {
-          status: 'approved',
-          reviewedById: authCheck.userId,
-          reviewedAt: new Date(),
-        },
-      });
-
-      await notifyProofReview(proof, true);
-      return NextResponse.json({ success: true, message: 'تمت الموافقة على إيصال التحويل. الفاتورة مسددة.' });
-    } else {
-      // Wrap proof rejection + invoice revert in a transaction so they
-      // either both succeed or both roll back — prevents a proof being
-      // marked rejected while the invoice remains PAID if the revert fails.
-      await prisma.$transaction(async (tx) => {
-        await tx.paymentProof.update({
-          where: { id },
-          data: {
-            status: 'rejected',
-            rejectReason: rejectReason || 'مرفوض من الإدارة',
-            reviewedById: authCheck.userId,
-            reviewedAt: new Date(),
-          },
-        });
-
-        const inv = await tx.invoice.update({
-          where: { id: proof.invoiceId },
-          data: {
-            status: 'PENDING',
-            paidAt: null,
-            paidById: null,
-            paymentMethod: null,
-            collectorProof: null,
-          },
-          select: { invoiceNumber: true },
-        });
-
-        // The payment did not happen: take back its payment record and its
-        // Riwayat Transaksi row too, or income stays overstated and the
-        // reconciliation flags an orphan payment every day.
-        await tx.payment.deleteMany({ where: { invoiceId: proof.invoiceId } });
-        await removeInvoiceIncome(tx, inv.invoiceNumber);
-      });
-
-      await notifyProofReview(proof, false, rejectReason || 'مرفوض من الإدارة');
-      return NextResponse.json({ success: true, message: 'تم رفض إيصال التحويل وأُعيدت الفاتورة إلى حالة غير مدفوعة.' });
-    }
+    if (settlement) await afterCollection(settlement).catch(error => console.error('[Collection] Post-payment action failed', error));
+    await notifyProofReview(proof, action === 'approve', reason ?? undefined)
+      .catch(error => console.error('[Collection] Collector notification failed', error));
+    return NextResponse.json({
+      success: true,
+      message: reason ? 'رُفض الإيصال دون تغيير الفاتورة أو الاشتراك.' : 'تم اعتماد التحويل. الفاتورة مسددة.',
+    });
   } catch (error) {
+    const conflict = conflictMessage(error);
+    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 });
     console.error('Verify proof error:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return NextResponse.json({ error: 'تعذر التحقق من الإيصال.' }, { status: 500 });
   }
 }

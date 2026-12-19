@@ -266,7 +266,7 @@ export async function POST(request: NextRequest) {
       console.error('[Top-Up Direct] Error stack:', paymentError.stack);
 
       // Rollback invoice if payment gateway request failed
-      await prisma.invoice.delete({ where: { id: invoice.id } }).catch(() => null);
+      await prisma.invoice.updateMany({ where: { id: invoice.id, status: 'PENDING', paidAt: null }, data: { status: 'CANCELLED' } });
       
       return NextResponse.json(
         { 

@@ -740,7 +740,8 @@ export default function InvoicesPage() {
 
   const formatDate = (dateStr: string) => formatWIB(new Date(dateStr), 'd MMM yyyy');
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (status: string, transferPending?: boolean) => {
+    if (transferPending) return <Badge className="bg-warning/10 text-warning text-xs">تحويل قيد المراجعة</Badge>;
     switch (status) {
       case 'PAID':
         return <Badge className="bg-success/10 text-success text-[11px] px-1.5 py-0.5">{t('invoices.paid')}</Badge>;
@@ -960,7 +961,7 @@ export default function InvoicesPage() {
                         </TableCell>
                       )}
                       <TableCell className="py-2 text-end font-medium text-xs">{formatCurrency(Number(invoice.amount))}</TableCell>
-                      <TableCell className="py-2">{getStatusBadge(invoice.status)}</TableCell>
+                      <TableCell className="py-2">{getStatusBadge(invoice.status, invoice.transferPending)}</TableCell>
                       <TableCell className="py-2 hidden sm:table-cell text-[11px] text-muted-foreground">{formatDate(invoice.dueDate)}</TableCell>
                       <TableCell className="py-2 text-end">
                         <div className="flex items-center justify-end gap-1">
@@ -975,19 +976,19 @@ export default function InvoicesPage() {
                           <button onClick={() => handleViewDetail(invoice)} className="p-1 hover:bg-muted rounded" title="عرض التفاصيل">
                             <Eye className="h-3 w-3 text-muted-foreground" />
                           </button>
-                          {(invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && invoice.customerPhone && (
+                          {!invoice.transferPending && (invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && invoice.customerPhone && (
                             <button onClick={() => handleSendWhatsApp(invoice)} disabled={isSendingWA(invoice.id)} className="p-1 hover:bg-muted rounded" title="WhatsApp">
                               {isSendingWA(invoice.id) ? <Loader2 className="h-3 w-3 animate-spin" /> : <MessageCircle className="h-3 w-3 text-muted-foreground" />}
                             </button>
                           )}
-                          {(invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && (
+                          {!invoice.transferPending && (invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && (
                             <button onClick={() => handleMarkAsPaid(invoice)} className="px-1.5 py-0.5 text-[11px] font-medium bg-success text-success-foreground rounded hover:bg-success/90">
                               {t('invoices.markAsPaid')}
                             </button>
                           )}
-                          <button onClick={() => handleDeleteInvoice(invoice)} disabled={deleting === invoice.id} className="p-1 hover:bg-destructive/10 rounded text-destructive" title="حذف">
+                          {invoice.status !== 'PAID' && !invoice.transferPending && <button onClick={() => handleDeleteInvoice(invoice)} disabled={deleting === invoice.id} className="p-1 hover:bg-destructive/10 rounded text-destructive" title="حذف">
                             {deleting === invoice.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
-                          </button>
+                          </button>}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -1022,7 +1023,7 @@ export default function InvoicesPage() {
                       <div className="min-w-0">
                         <span className="font-mono text-[11px] font-medium text-foreground">{invoice.invoiceNumber}</span>
                         <div className="flex items-center gap-1.5 mt-0.5">
-                          {getStatusBadge(invoice.status)}
+                          {getStatusBadge(invoice.status, invoice.transferPending)}
                         </div>
                       </div>
                     </div>
@@ -1078,19 +1079,19 @@ export default function InvoicesPage() {
                     <button onClick={() => handleViewDetail(invoice)} className="p-1.5 hover:bg-muted rounded" title="عرض التفاصيل">
                       <Eye className="h-3.5 w-3.5 text-muted-foreground" />
                     </button>
-                    {(invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && invoice.customerPhone && (
+                    {!invoice.transferPending && (invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && invoice.customerPhone && (
                       <button onClick={() => handleSendWhatsApp(invoice)} disabled={isSendingWA(invoice.id)} className="p-1.5 hover:bg-muted rounded" title="WhatsApp">
                         {isSendingWA(invoice.id) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageCircle className="h-3.5 w-3.5 text-muted-foreground" />}
                       </button>
                     )}
-                    {(invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && (
+                    {!invoice.transferPending && (invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && (
                       <button onClick={() => handleMarkAsPaid(invoice)} className="px-2 py-1 text-[11px] font-medium bg-success text-success-foreground rounded hover:bg-success/90">
                         {t('invoices.markAsPaid')}
                       </button>
                     )}
-                    <button onClick={() => handleDeleteInvoice(invoice)} disabled={deleting === invoice.id} className="p-1.5 hover:bg-destructive/10 rounded text-destructive" title="حذف">
+                    {invoice.status !== 'PAID' && !invoice.transferPending && <button onClick={() => handleDeleteInvoice(invoice)} disabled={deleting === invoice.id} className="p-1.5 hover:bg-destructive/10 rounded text-destructive" title="حذف">
                       {deleting === invoice.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                    </button>
+                    </button>}
                   </div>
                 </div>
                 </Fragment>
@@ -1130,7 +1131,7 @@ export default function InvoicesPage() {
                   </div>
                   <div>
                     <p className="text-[11px] text-muted-foreground">{t('invoices.status')}</p>
-                    <div className="mt-0.5">{getStatusBadge(selectedInvoice.status)}</div>
+                    <div className="mt-0.5">{getStatusBadge(selectedInvoice.status, selectedInvoice.transferPending)}</div>
                   </div>
                 </div>
                 <div className="border-t pt-3 border-border">
