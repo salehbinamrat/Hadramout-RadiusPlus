@@ -105,7 +105,8 @@ export async function POST(request: NextRequest) {
 
     for (const user of users) {
       try {
-        if (!user.profile) {
+        const issuedProfile = user.profile;
+        if (!issuedProfile) {
           errors.push({ username: user.username, error: 'الباقة غير موجودة' });
           continue;
         }
@@ -148,8 +149,8 @@ export async function POST(request: NextRequest) {
         const baseAmount = Math.max(0, unitMonthlyPrice - (user.discount || 0));
         let amount = baseAmount;
         let taxRate: number | null = null;
-        if (user.profile.ppnActive && user.profile.ppnRate > 0) {
-          taxRate = user.profile.ppnRate;
+        if (issuedProfile.ppnActive && issuedProfile.ppnRate > 0) {
+          taxRate = issuedProfile.ppnRate;
           amount = Math.round(baseAmount + (baseAmount * taxRate / 100));
         }
 
@@ -173,6 +174,9 @@ export async function POST(request: NextRequest) {
           }
           await tx.invoice.create({
             data: {
+              issuedProfileId: issuedProfile.id,
+              issuedProfileName: issuedProfile.name,
+              issuedProfilePrice: unitMonthlyPrice,
               id: invoiceId,
               invoiceNumber,
               userId: user.id,

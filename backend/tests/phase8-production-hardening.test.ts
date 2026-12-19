@@ -210,7 +210,7 @@ describe('Phase 8 — Final Production Hardening', () => {
       // a digit before '_' and reverses two same-day historical migrations.
       const qualified = JSON.parse(readFile(path.join(ROOT, '../deploy/migrations-v24.json')));
       expect(Object.keys(qualified).slice(0, 2)).toEqual(['0_init', '20261213_p0_central_radius_and_templates']);
-      expect(Object.keys(qualified)).toHaveLength(10);
+      expect(Object.keys(qualified)).toHaveLength(12);
       expect(dirs.sort()).toEqual(Object.keys(qualified).sort());
       for (const dir of dirs) {
         const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dir, 'migration.sql'));

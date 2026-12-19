@@ -22,14 +22,16 @@ import { Switch } from "@/components/ui/switch"
 import { useTranslation } from '@/hooks/useTranslation'
 import { LTR_ENGLISH_INPUT_PROPS, sanitizeVoucherPrefix, sanitizeIntegerInput, sanitizeBatchCode } from '@/lib/latin-input'
 import { useSSE } from '@/hooks/useSSE'
+import { saveReportPdf, type ReportTable } from '@/lib/report-export'
 import { apiAdmin, buildUrl } from '@/lib/api'
+import { ApiError } from '@/lib/api/client'
 import { useApiQuery, useQueryClient } from '@/lib/api/hooks'
 
 interface Voucher {
   id: string; code: string; password: string | null; batchCode: string | null;
-  status: 'WAITING' | 'ACTIVE' | 'EXPIRED'; voucherType: string; codeType: string;
+  status: 'WAITING' | 'ACTIVE' | 'EXPIRED' | 'SOLD'; voucherType: string; codeType: string;
   firstLoginAt: string | null; expiresAt: string | null; lastUsedBy: string | null; createdAt: string;
-  profile: { name: string; sellingPrice: number; validityValue: number; validityUnit: string; usageQuota: number | null; usageDuration: number | null };
+  profile: { name: string; sellingPrice: number | null; validityValue: number; validityUnit: string; usageQuota: number | null; usageDuration: number | null };
   router?: { id: string; name: string; shortname: string } | null;
   agent?: { id: string; name: string; phone: string } | null;
 }
@@ -43,23 +45,17 @@ interface AgentsResponse { agents: Agent[] }
 interface VoucherTemplate { id: string; isActive: boolean; isDefault: boolean; htmlTemplate: string }
 interface VoucherListResponse {
   vouchers: Voucher[];
+  snapshot?: string;
   batches: string[];
   totalPages: number;
   total: number;
-  stats: { total: number; waiting: number; active: number; expired: number; totalValue: number };
+  stats: { total: number; waiting: number; active: number; expired: number; sold: number; matchedValue: number; matchedUnknown: number; totalValue: number };
 }
 interface VoucherDeleteResponse { count: number }
 interface VoucherDeleteMultipleResponse { deleted: number }
 interface VoucherWhatsAppResponse { success: boolean; error?: string }
-interface PdfSummaryItem { label: string; value: string }
 interface PdfExportResponse {
-  pdfData: {
-    title: string;
-    generatedAt: string;
-    headers: string[];
-    rows: string[][];
-    summary?: PdfSummaryItem[];
-  };
+  pdfData: ReportTable & { generatedAt: string };
 }
 interface VoucherImportResponse {
   batchCode: string;
@@ -153,7 +149,7 @@ export default function HotspotVoucherPage() {
   }
   const filtersPending = searchQuery.trim() !== debouncedSearch.trim()
   const voucherParams = { ...voucherFilters, page: currentPage, limit: pageSize }
-  const { data: voucherData, isLoading: loading, error: voucherError, refetch: refetchVouchers } = useApiQuery<VoucherListResponse>(
+  const { data: voucherData, isLoading: loading, isFetching, isPlaceholderData, error: voucherError, refetch: refetchVouchers } = useApiQuery<VoucherListResponse>(
     '/api/hotspot/voucher',
     { params: voucherParams, refetchInterval: 30000 }
   )
@@ -161,7 +157,7 @@ export default function HotspotVoucherPage() {
   const batches = voucherData?.batches || []
   const totalPages = voucherData?.totalPages || 1
   const totalVouchers = voucherData?.total || 0
-  const stats = voucherData?.stats ?? { total: 0, waiting: 0, active: 0, expired: 0, totalValue: 0 }
+  const stats = voucherData?.stats ?? { total: 0, waiting: 0, active: 0, expired: 0, sold: 0, matchedValue: 0, matchedUnknown: 0, totalValue: 0 }
   const hasFilters = Boolean(debouncedSearch.trim() || searchQuery.trim() || [filterProfile,filterBatch,filterStatus,filterRouter,filterAgent].some(v=>v && v!=='all'))
   const clearFilters = () => { setFilterProfile(''); setFilterBatch(''); setFilterStatus(''); setFilterRouter(''); setFilterAgent(''); setSearchQuery(''); setDebouncedSearch(''); setCurrentPage(1); setSelectedVouchers([]); }
 
@@ -421,109 +417,73 @@ export default function HotspotVoucherPage() {
   }
 
   const handleDownloadTemplate = async () => { try { const res = await fetch(buildUrl('/api/hotspot/voucher/bulk?type=template'), { credentials: 'include' }); const blob = await res.blob(); const url = window.URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'voucher-template.csv'; document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url); } catch (e) { console.error(e); await showError(t('common.failed')); } }
-  const _handleExportData = async () => { try { const res = await fetch(buildUrl('/api/hotspot/voucher/bulk?type=export'), { credentials: 'include' }); const blob = await res.blob(); const url = window.URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `vouchers-${new Date().toISOString().split('T')[0]}.csv`; document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url); } catch (e) { console.error(e); await showError(t('common.failed')); } }
-  
-  const handleExportExcel = async () => {
-    try {
-      const params = new URLSearchParams();
-      params.set('format', 'excel');
-      if (filterProfile && filterProfile !== 'all') params.set('profileId', filterProfile);
-      if (filterBatch && filterBatch !== 'all') params.set('batchCode', filterBatch);
-      if (filterStatus && filterStatus !== 'all') params.set('status', filterStatus);
-      if (filterRouter && filterRouter !== 'all') params.set('routerId', filterRouter);
-      if (filterAgent && filterAgent !== 'all') params.set('agentId', filterAgent);
-      const res = await fetch(buildUrl(`/api/hotspot/voucher/export?${params}`), { credentials: 'include' });
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a'); a.href = url; a.download = `Vouchers-${new Date().toISOString().split('T')[0]}.xlsx`;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
-    } catch (e) { console.error(e); await showError(t('hotspot.exportFailed')); }
-  };
 
-  const handleExportPDFList = async () => {
+  const voucherSnapshot = voucherData?.snapshot
+  const activeExport = useRef<AbortController | null>(null)
+  const [exporting, setExporting] = useState<'pdf' | 'excel' | null>(null)
+  // Include the raw search field so a pending debounce cancels the download immediately.
+  const exportKey = JSON.stringify([voucherFilters, searchQuery.trim(), totalVouchers, voucherSnapshot])
+  useEffect(() => {
+    setExporting(null)
+    return () => activeExport.current?.abort()
+  }, [exportKey])
+
+  const listPending = Boolean(filtersPending || loading || isFetching || isPlaceholderData || voucherError || !totalVouchers)
+  const exportList = async (format: 'pdf' | 'excel') => {
+    if (listPending || exporting || !voucherSnapshot) return
+    activeExport.current?.abort()
+    const controller = new AbortController()
+    activeExport.current = controller
+    const { signal } = controller
+    setExporting(format)
+    const params = new URLSearchParams({ format, expectedTotal: String(totalVouchers), snapshot: voucherSnapshot })
+    for (const [field, value] of Object.entries(voucherFilters)) if (value) params.set(field, value)
+    const endpoint = `/api/hotspot/voucher/export?${params}`
+    const filename = `Vouchers-${new Date().toISOString().slice(0, 10)}`
     try {
-      const params = new URLSearchParams();
-      params.set('format', 'pdf');
-      if (filterProfile && filterProfile !== 'all') params.set('profileId', filterProfile);
-      if (filterBatch && filterBatch !== 'all') params.set('batchCode', filterBatch);
-      if (filterStatus && filterStatus !== 'all') params.set('status', filterStatus);
-      const data = await apiAdmin<PdfExportResponse>(`/api/hotspot/voucher/export?${params}`);
-      if (data.pdfData) {
-        const jsPDF = (await import('jspdf')).default;
-        const autoTable = (await import('jspdf-autotable')).default;
-        const doc = new jsPDF({ orientation: 'landscape' });
-        doc.setFontSize(14); doc.text(data.pdfData.title, 14, 15);
-        doc.setFontSize(8); doc.text(`Generated: ${data.pdfData.generatedAt}`, 14, 21);
-        autoTable(doc, { head: [data.pdfData.headers], body: data.pdfData.rows, startY: 26, styles: { fontSize: 7 }, headStyles: { fillColor: [13, 148, 136] } });
-        if (data.pdfData.summary) {
-          // jspdf-autotable adds lastAutoTable to the doc instance at runtime
-          const finalY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
-          doc.setFontSize(9); doc.setFont('helvetica', 'bold');
-          data.pdfData.summary.forEach((s: PdfSummaryItem, i: number) => { doc.text(`${s.label}: ${s.value}`, 14, finalY + (i * 5)); });
+      if (format === 'pdf') {
+        const { pdfData } = await apiAdmin<PdfExportResponse>(endpoint, { signal, cache: 'no-store' })
+        signal.throwIfAborted()
+        if (pdfData?.rows?.length !== totalVouchers) throw new Error('تغيّرت قائمة الكروت. أعد تحميلها ثم صدّر من جديد.')
+        await saveReportPdf(pdfData, filename, signal)
+      } else {
+        const response = await fetch(buildUrl(endpoint), { credentials: 'include', signal, cache: 'no-store' })
+        if (!response.ok) {
+          const payload = await response.json().catch(() => ({}))
+          throw new ApiError(response.status, payload.error || t('hotspot.exportFailed'), endpoint)
         }
-        doc.save(`Vouchers-${new Date().toISOString().split('T')[0]}.pdf`);
+        if (!response.headers.get('content-type')?.includes('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')) {
+          throw new Error(t('hotspot.exportFailed'))
+        }
+        const file = await response.blob()
+        signal.throwIfAborted()
+        if (!file.size) throw new Error(t('hotspot.exportFailed'))
+        const url = URL.createObjectURL(file)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = filename + '.xlsx'
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(url), 30000)
       }
-    } catch (e) { console.error(e); await showError(t('hotspot.pdfExportFailed')); }
-  };
+    } catch (error) {
+      if (!signal.aborted) {
+        showError(error instanceof Error ? error.message : t('hotspot.exportFailed'))
+        if (error instanceof ApiError && error.status === 409) void refetchVouchers()
+      }
+    } finally {
+      if (!signal.aborted) setExporting(null)
+    }
+  }
 
+  const handleExportExcel = () => exportList('excel')
+  const handleExportPDFList = () => exportList('pdf')
   const handleExportVoucherCards = async () => {
-    const vouchersToExport = selectedVouchers.length > 0 
-      ? vouchers.filter(v => selectedVouchers.includes(v.id))
-      : vouchers.filter(v => v.status === 'WAITING');
-    
-    if (vouchersToExport.length === 0) { await showError(t('hotspot.noVouchersToExport')); return; }
-    
-    const jsPDF = (await import('jspdf')).default;
-    const doc = new jsPDF();
-    
-    // 4 cards per page (2x2)
-    const cardWidth = 85;
-    const cardHeight = 55;
-    const margin = 12;
-    const cardsPerRow = 2;
-    const cardsPerPage = 4;
-    
-    vouchersToExport.forEach((v, idx) => {
-      if (idx > 0 && idx % cardsPerPage === 0) doc.addPage();
-      
-      const pageIdx = idx % cardsPerPage;
-      const row = Math.floor(pageIdx / cardsPerRow);
-      const col = pageIdx % cardsPerRow;
-      const x = margin + col * (cardWidth + margin);
-      const y = margin + row * (cardHeight + margin);
-      
-      // Card border
-      doc.setDrawColor(200); doc.setLineWidth(0.5);
-      doc.roundedRect(x, y, cardWidth, cardHeight, 3, 3, 'S');
-      
-      // Title
-      doc.setFontSize(10); doc.setFont('helvetica', 'bold');
-      doc.text('HOTSPOT VOUCHER', x + cardWidth/2, y + 8, { align: 'center' });
-      
-      // Code
-      doc.setFontSize(16); doc.setFont('courier', 'bold');
-      doc.text(v.code, x + cardWidth/2, y + 22, { align: 'center' });
-      
-      // Password if different
-      if (v.password && v.voucherType === 'different') {
-        doc.setFontSize(8); doc.setFont('helvetica', 'normal');
-        doc.text(`Password: ${v.password}`, x + cardWidth/2, y + 28, { align: 'center' });
-      }
-      
-      // Profile & price
-      doc.setFontSize(9); doc.setFont('helvetica', 'normal');
-      doc.text(v.profile.name, x + cardWidth/2, y + 36, { align: 'center' });
-      doc.setFont('helvetica', 'bold');
-      doc.text(formatCurrency(v.profile.sellingPrice), x + cardWidth/2, y + 43, { align: 'center' });
-      
-      // Validity
-      doc.setFontSize(7); doc.setFont('helvetica', 'normal');
-      doc.text(`Valid: ${v.profile.validityValue} ${v.profile.validityUnit.toLowerCase()}`, x + cardWidth/2, y + 50, { align: 'center' });
-    });
-    
-    doc.save(`Voucher-Cards-${new Date().toISOString().split('T')[0]}.pdf`);
-    setSelectedVouchers([]);
-  };
+    if (selectedVouchers.length) return handlePrintSelected()
+    const cards = vouchers.filter(v => v.status === 'WAITING')
+    if (!cards.length) return showError(t('hotspot.noVouchersToExport'))
+    setPrintSelection(cards.map(({ id, code }) => ({ id, code })))
+    setIsBatchPrintModalOpen(true)
+  }
 
   const handleImport = async () => {
     if (!importFile || !importProfileId) { await showError(t('pppoe.selectFileAndProfile')); return; }
@@ -739,7 +699,7 @@ export default function HotspotVoucherPage() {
       {/* Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-card rounded-xl border border-border p-3  hover:border-border transition relative">
-          <div className="flex items-center justify-between"><div><p className="text-[13px] font-medium text-muted-foreground">إجمالي كروت الهوتسبوت</p><p className="text-lg sm:text-2xl font-bold text-foreground drop-shadow-none mt-1">{stats.total}</p></div><Ticket className="h-6 w-6 text-brand-500" /></div>
+          <div className="flex items-center justify-between"><div><p className="text-[13px] font-medium text-muted-foreground">إجمالي كروت الهوتسبوت</p><p className="text-lg sm:text-2xl font-bold text-foreground drop-shadow-none mt-1">{stats.total}</p><p className="text-xs text-muted-foreground">منها {stats.sold} مباعة</p></div><Ticket className="h-6 w-6 text-brand-500" /></div>
           {isSSEConnected && <div className="absolute top-2 end-2" title="التحديث المباشر متصل"><Wifi className="h-3 w-3 text-green-600 dark:text-green-400 animate-pulse" /></div>}
         </div>
         <div className="ao-card p-3">
@@ -752,7 +712,7 @@ export default function HotspotVoucherPage() {
           <div className="flex items-center justify-between"><div><p className="text-[13px] font-medium text-muted-foreground">الكروت المنتهية</p><p className="text-lg sm:text-2xl font-bold text-foreground drop-shadow-none mt-1">{stats.expired}</p></div><Ticket className="h-6 w-6 text-red-600 dark:text-red-400 drop-shadow-md " /></div>
         </div>
         <div className="bg-card rounded-xl border border-border p-3  hover:border-border transition col-span-2 lg:col-span-1">
-          <div className="flex items-center justify-between"><div><p className="text-[13px] font-medium text-muted-foreground">{t('common.total')} {t('common.price')}</p><p className="text-xl font-bold text-foreground drop-shadow-none mt-1">{formatCurrency(stats.totalValue)}</p></div><Ticket className="h-6 w-6 text-pink-500" /></div>
+          <div className="flex items-center justify-between"><div><p className="text-[13px] font-medium text-muted-foreground">قيمة النتائج المثبتة</p><p className="text-xl font-bold text-foreground drop-shadow-none mt-1">{formatCurrency(stats.matchedValue)}</p></div><Ticket className="h-6 w-6 text-pink-500" /></div>
         </div>
       </div>
 
@@ -769,9 +729,9 @@ export default function HotspotVoucherPage() {
         </nav>
         <div className="flex gap-1.5 flex-wrap">
           <Button variant="outline" size="sm" onClick={handleDownloadTemplate} className="h-7 text-[11px] px-2"><Download className="h-3 w-3 mr-1" />{t('nav.template')}</Button>
-          <Button variant="outline" size="sm" onClick={handleExportExcel} className="h-7 text-[11px] px-2 border-success text-success hover:bg-success/10"><Download className="h-3 w-3 mr-1" />Excel</Button>
-          <Button variant="outline" size="sm" onClick={handleExportPDFList} className="h-7 text-[11px] px-2 border-destructive text-destructive hover:bg-destructive/10"><Download className="h-3 w-3 mr-1" />PDF</Button>
-          <Button variant="outline" size="sm" onClick={handleExportVoucherCards} className="h-7 text-[11px] px-2 border-primary text-primary hover:bg-primary/10"><Printer className="h-3 w-3 mr-1" />طباعة الكروت</Button>
+          <Button variant="outline" size="sm" onClick={handleExportExcel} disabled={listPending || !voucherSnapshot || !!exporting} aria-busy={exporting === 'excel'} className="h-7 text-[11px] px-2 border-success text-success hover:bg-success/10">{exporting === 'excel' ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Download className="h-3 w-3 mr-1" />}Excel</Button>
+          <Button variant="outline" size="sm" onClick={handleExportPDFList} disabled={listPending || !voucherSnapshot || !!exporting} aria-busy={exporting === 'pdf'} className="h-7 text-[11px] px-2 border-destructive text-destructive hover:bg-destructive/10">{exporting === 'pdf' ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Download className="h-3 w-3 mr-1" />}PDF</Button>
+          <Button variant="outline" size="sm" onClick={handleExportVoucherCards} disabled={listPending} className="h-7 text-[11px] px-2 border-primary text-primary hover:bg-primary/10"><Printer className="h-3 w-3 mr-1" />طباعة كروت الصفحة</Button>
           <Button variant="outline" size="sm" onClick={handlePrintBatch} disabled={filtersPending} className="h-7 text-[11px] px-2 border-[#800020] text-[#800020] hover:bg-[#800020]/10 dark:border-[#e5989b] dark:text-[#e5989b]"><Layers className="h-3 w-3 me-1" />طباعة دفعية (25,000)</Button>
           <Button variant="outline" size="sm" onClick={() => setIsImportDialogOpen(true)} className="h-7 text-[11px] px-2"><Upload className="h-3 w-3 mr-1" />استيراد CSV</Button>
           <Button variant="outline" size="sm" onClick={() => { setFormData(prev => ({...prev, quantity: '1'})); setIsGenerateDialogOpen(true); }} className="h-7 text-[11px] px-2"><Plus className="h-3 w-3 me-1" />إضافة مستخدم واحد</Button>
@@ -999,11 +959,11 @@ export default function HotspotVoucherPage() {
           <select value={filterRouter} onChange={(e) => setFilterRouter(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('nav.routers')}</option><option value="all">{t('common.all')} {t('nav.routers')}</option>{routers.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
           <select value={filterAgent} onChange={(e) => setFilterAgent(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('nav.agent')}</option><option value="all">{t('common.all')} {t('nav.agent')}</option>{agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
           <select value={filterBatch} onChange={(e) => setFilterBatch(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">جميع الدفعات</option><option value="all">جميع الدفعات</option>{batches.map(b => <option key={b} value={b}>{b}</option>)}</select>
-          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('common.status')}</option><option value="all">{t('common.all')} {t('common.status')}</option><option value="ACTIVE">{t('hotspot.active')}</option><option value="EXPIRED">{t('hotspot.expired')}</option><option value="WAITING">{t('hotspot.waiting')}</option><option value="DISABLED">موقوفة (معطلة)</option></select>
+          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('common.status')}</option><option value="all">{t('common.all')} {t('common.status')}</option><option value="ACTIVE">{t('hotspot.active')}</option><option value="EXPIRED">{t('hotspot.expired')}</option><option value="WAITING">{t('hotspot.waiting')}</option><option value="SOLD">مباعة</option><option value="DISABLED">موقوفة (معطلة)</option></select>
         </div>
       </div>
 
-      {hasFilters&&<div className="ao-card p-3 flex items-center justify-between gap-2 flex-wrap"><span className="text-sm">النتائج مطابقة للفلاتر الحالية: {totalVouchers}</span><Button variant="outline" size="sm" onClick={clearFilters}>عرض جميع الكروت</Button></div>}
+      {hasFilters&&<div className="ao-card p-3 flex items-center justify-between gap-2 flex-wrap"><span className="text-sm">النتائج مطابقة للفلاتر الحالية: {totalVouchers} · سعر غير مثبت {stats.matchedUnknown}</span><Button variant="outline" size="sm" onClick={clearFilters}>عرض جميع الكروت</Button></div>}
       {/* Vouchers Table */}
       <div className="ao-card overflow-hidden">
         <div className="px-3 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2">
@@ -1051,6 +1011,7 @@ export default function HotspotVoucherPage() {
                   <div className="flex items-center gap-1.5 shrink-0">
                     {v.status === 'WAITING' && <Badge className="text-[11px] px-1.5 py-0.5 bg-warning/10 text-warning">{t('hotspot.waiting')}</Badge>}
                     {v.status === 'ACTIVE' && <Badge className="text-[11px] px-1.5 py-0.5 bg-success/10 text-success">{t('hotspot.active')}</Badge>}
+                    {v.status === 'SOLD' && <Badge className="text-[11px] px-1 bg-primary/10 text-primary">مباع</Badge>}
                     {v.status === 'EXPIRED' && <Badge className="text-[11px] px-1.5 py-0.5 bg-destructive/10 text-destructive">{t('hotspot.expired')}</Badge>}
                     <button onClick={() => openEditSingle(v)} className="p-2 text-primary hover:bg-primary/10 rounded" title="تعديل الكرت"><Pencil className="h-4 w-4" /></button>
                     <button onClick={() => handleDeleteVoucher(v.id, v.code)} className="p-2 text-destructive hover:bg-destructive/10 rounded" title="حذف الكرت">
@@ -1067,7 +1028,7 @@ export default function HotspotVoucherPage() {
                   </div>
                   <div className="flex flex-col">
                     <span className="text-[11px] text-muted-foreground">{t('hotspot.price')}</span>
-                    <span className="text-sm text-foreground font-medium">{formatCurrency(v.profile.sellingPrice)}</span>
+                    <span className="text-sm text-foreground font-medium">{v.profile.sellingPrice == null ? 'غير مثبت' : formatCurrency(v.profile.sellingPrice)}</span>
                   </div>
                   <div className="flex flex-col">
                     <span className="text-[11px] text-muted-foreground">{t('nav.router')}</span>
@@ -1143,10 +1104,11 @@ export default function HotspotVoucherPage() {
                     <TableCell className="py-1.5">{v.router ? <Badge variant="outline" className="text-[11px] px-1">{v.router.shortname || v.router.name}</Badge> : <span className="text-[11px] text-muted-foreground">عام</span>}</TableCell>
                     <TableCell className="py-1.5">{v.agent ? <Badge variant="secondary" className="text-[11px] px-1">{v.agent.name}</Badge> : <span className="text-[11px] text-muted-foreground">-</span>}</TableCell>
                     <TableCell className="py-1.5"><span className="text-[11px] font-mono text-muted-foreground">{v.batchCode || 'N/A'}</span></TableCell>
-                    <TableCell className="py-1.5 text-xs font-medium">{formatCurrency(v.profile.sellingPrice)}</TableCell>
+                    <TableCell className="py-1.5 text-xs font-medium">{v.profile.sellingPrice == null ? 'غير مثبت' : formatCurrency(v.profile.sellingPrice)}</TableCell>
                     <TableCell className="py-1.5">
                       {v.status === 'WAITING' && <Badge className="text-[11px] px-1 bg-warning/10 text-warning">{t('hotspot.waiting')}</Badge>}
                       {v.status === 'ACTIVE' && <Badge className="text-[11px] px-1 bg-success/10 text-success">{t('hotspot.active')}</Badge>}
+                      {v.status === 'SOLD' && <Badge className="text-[11px] px-1 bg-primary/10 text-primary">مباع</Badge>}
                       {v.status === 'EXPIRED' && <Badge className="text-[11px] px-1 bg-destructive/10 text-destructive">{t('hotspot.expired')}</Badge>}
                     </TableCell>
                     <TableCell className="py-1.5 text-[11px]">{v.createdAt ? <div><div>{formatLocal(v.createdAt, 'dd/MM/yyyy')}</div><div className="text-muted-foreground">{formatLocal(v.createdAt, 'HH:mm:ss')}</div></div> : <span className="text-muted-foreground">-</span>}</TableCell>

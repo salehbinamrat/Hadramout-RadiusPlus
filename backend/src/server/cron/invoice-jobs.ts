@@ -92,7 +92,8 @@ export async function runInvoiceGenerate(opts: { manual?: boolean } = {}): Promi
 
   for (const user of users) {
     try {
-      if (!user.profile) {
+      const issuedProfile = user.profile;
+      if (!issuedProfile) {
         errors.push(`${user.username}: profile not found`);
         continue;
       }
@@ -137,8 +138,8 @@ export async function runInvoiceGenerate(opts: { manual?: boolean } = {}): Promi
       const baseAmount = Math.max(0, monthly - (user.discount || 0));
       let amount = baseAmount;
       let taxRate: number | null = null;
-      if (user.profile.ppnActive && user.profile.ppnRate > 0) {
-        taxRate = Number(user.profile.ppnRate);
+      if (issuedProfile.ppnActive && issuedProfile.ppnRate > 0) {
+        taxRate = Number(issuedProfile.ppnRate);
         amount = Math.round(baseAmount + (baseAmount * taxRate / 100));
       }
 
@@ -183,6 +184,9 @@ export async function runInvoiceGenerate(opts: { manual?: boolean } = {}): Promi
 
           await tx.invoice.create({
             data: {
+              issuedProfileId: issuedProfile.id,
+              issuedProfileName: issuedProfile.name,
+              issuedProfilePrice: monthly,
               id: invoiceId,
               invoiceNumber,
               userId: user.id,

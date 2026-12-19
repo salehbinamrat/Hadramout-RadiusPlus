@@ -662,6 +662,9 @@ export async function POST(request: NextRequest) {
               const invNumber = generateInvoiceNumber();
               await tx.invoice.create({
                 data: {
+                  issuedProfileId: rowProfile.id,
+                  issuedProfileName: rowProfile.name,
+                  issuedProfilePrice: rowProfile.price,
                   id: invId,
                   invoiceNumber: invNumber,
                   userId: newUser.id,

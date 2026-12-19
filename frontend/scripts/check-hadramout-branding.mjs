@@ -2552,7 +2552,10 @@ test('Arabic locale covers every original dictionary key and guards translated s
 test('voucher list errors cannot masquerade as empty inventory; daylight styling stays admin-only',()=>{
  const service=read('backend/src/server/services/hotspot.service.ts');
  const list=service.slice(service.indexOf('export async function listVouchers'),service.indexOf('// ─── Generate'));
- assert.ok(list.includes('rawVouchers.map(mapVoucherListRow)'));
+ assert.ok(list.includes('voucherRows(tx, selection, limit,'));
+ const filters=read('backend/src/server/services/voucher-list-filters.ts');
+ assert.ok(filters.includes('return rows.map(mapVoucherListRow);'));
+ assert.ok(filters.includes('v.snapshot_selling_price as'));
  const page=read('frontend/src/app/admin/hotspot/voucher/page.tsx');
  for(const term of ['تعذر تحميل قائمة الكروت','هذا لا يعني عدم وجود كروت','عرض جميع الكروت','setFilterBatch(lastBatchCode)','voucherData?.stats','refetchVouchers()'])assert.ok(page.includes(term),term);
  assert.ok(!page.includes('setStats(data.stats'));

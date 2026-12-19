@@ -1,11 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Power, RefreshCw, WifiOff, Search, RotateCcw } from 'lucide-react';
+import { Power, RefreshCw, WifiOff, Search } from 'lucide-react';
 import { useToast } from '@/components/cyberpunk/CyberToast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB, nowWIB } from '@/lib/timezone';
 import { useApiQuery, useApiMutation, buildQueryKey } from '@/lib/api/hooks';
+import { sessionMissing, activeCount, type Freshness, SessionSyncPanel } from '../_components/SessionSources';
 import { Pagination } from '@/components/Pagination';
 
 interface Session {
@@ -83,35 +84,26 @@ export default function HotspotSessionsPage() {
   if (routerFilter) sessionsParams.routerId = routerFilter;
   if (searchFilter) sessionsParams.search = searchFilter;
 
-  const { data: sessionsData, isLoading } = useApiQuery<{
+  const { data: sessionsData, isError, isLoading, refetch } = useApiQuery<{
+    freshness?: Freshness;
     sessions?: Session[];
     stats?: Stats;
     pagination?: Pagination;
   }>('/api/sessions', {
     params: sessionsParams,
     // 10 detik - live bytes dari MikroTik API
-    refetchInterval: 10000,
-    placeholderData: 'keepPreviousData',
+    refetchInterval: 10000, staleTime: 0,
     queryOptions: { refetchOnWindowFocus: true },
   });
 
-  const sessions = sessionsData?.sessions || [];
-  const stats = sessionsData?.stats ?? null;
+  const incomplete = isError || sessionMissing(sessionsData?.freshness);
+  const sessions = isError ? [] : sessionsData?.sessions || [];
+  const stats = isError ? null : sessionsData?.stats ?? null;
   const pagination = sessionsData?.pagination ?? { total: 0, page: 1, limit: pageSize, totalPages: 1 };
 
   // Routers query
   const { data: routersData } = useApiQuery<{ routers?: Router[] }>('/api/network/routers');
   const routers = routersData?.routers || [];
-
-  // Sync mutation - invalidates sessions query after success
-  const syncMutation = useApiMutation<unknown, undefined>(
-    '/api/sessions/sync?type=hotspot',
-    {
-      method: 'POST',
-      invalidateQueries: [buildQueryKey('/api/sessions', sessionsParams)],
-    },
-  );
-  const syncing = syncMutation.isPending;
 
   // Disconnect mutation - invalidates sessions query after success
   const disconnectMutation = useApiMutation<{ success: boolean; disconnected?: number; error?: string }, { sessionIds: string[] }>(
@@ -126,17 +118,8 @@ export default function HotspotSessionsPage() {
   // Reset to page 1 when filters or page size change
   useEffect(() => {
     setCurrentPage(1);
+    setSelectedSessions(new Set());
   }, [routerFilter, searchFilter, pageSize]);
-
-  const handleSync = async () => {
-    try {
-      await syncMutation.mutateAsync(undefined);
-      setCurrentPage(1);
-      addToast({ type: 'success', title: t('common.success'), description: t('sessions.syncComplete') });
-    } catch {
-      addToast({ type: 'error', title: t('common.error'), description: t('sessions.syncFailed') });
-    }
-  };
 
   const formatDateTime = (dateStr: string | null) => {
     if (!dateStr) return '-';
@@ -231,43 +214,25 @@ export default function HotspotSessionsPage() {
               <Power className="w-3.5 h-3.5" />
               {t('sessions.disconnect')} ({selectedSessions.size})
             </button>
-            <button
-              onClick={handleSync}
-              disabled={syncing}
-              className="px-3 py-1.5 text-xs font-medium bg-warning hover:bg-warning/90 text-warning-foreground rounded-lg flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? t('common.loading') : t('sessions.resyncButton')}
-            </button>
           </div>
         </div>
 
-        {/* Stats Cards */}
+        <SessionSyncPanel key={routerFilter} type="hotspot" routerId={routerFilter} routers={routers}
+        onRouterChange={id=>{setRouterFilter(id); setSelectedSessions(new Set()); setCurrentPage(1);}}
+        freshness={sessionsData?.freshness} error={isError} onRefresh={refetch}/>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
           <div className="ao-card p-2.5 sm:p-4">
             <p className="text-[13px] font-medium text-muted-foreground">{t('sessions.activeSessions')}</p>
-            <p className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{stats?.hotspot || 0}</p>
+            <p className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{activeCount(stats?.hotspot, incomplete)}</p>
           </div>
           <div className="ao-card p-2.5 sm:p-4">
             <p className="text-[13px] font-medium text-muted-foreground">{t('sessions.router')}</p>
-            <p className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{routers.length || '-'}</p>
+            <p className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{routerFilter ? 1 : routers.length || '-'}</p>
           </div>
         </div>
 
         {/* Filters */}
         <div className="flex flex-col sm:flex-row gap-2 items-start sm:items-center justify-between">
-          <div className="flex items-center gap-2">
-            <select
-              value={routerFilter}
-              onChange={(e) => setRouterFilter(e.target.value)}
-              className="px-2 py-1.5 text-xs border border-border rounded-lg bg-card"
-            >
-              <option value="">{t('common.allRouters')}</option>
-              {routers.map((r) => (
-                <option key={r.id} value={r.id}>{r.name}</option>
-              ))}
-            </select>
-          </div>
           <div className="relative">
             <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <input
@@ -299,7 +264,7 @@ export default function HotspotSessionsPage() {
               <span>{t('sessions.entries')}</span>
             </div>
             <div className="text-xs text-muted-foreground">
-              {t('sessions.showing')} {((pagination.page - 1) * pageSize) + 1} {t('sessions.to')} {Math.min(pagination.page * pageSize, pagination.total)} {t('sessions.of')} {pagination.total} {t('sessions.entries')}
+              {incomplete ? 'النتائج المعروضة جزئية' : <>{t('sessions.showing')} {pagination.total ? ((pagination.page - 1) * pageSize) + 1 : 0} {t('sessions.to')} {Math.min(pagination.page * pageSize, pagination.total)} {t('sessions.of')} {pagination.total} {t('sessions.entries')}</>}
             </div>
           </div>
 
@@ -307,7 +272,7 @@ export default function HotspotSessionsPage() {
           <div className="block md:hidden divide-y divide-border">
             {sessions.length === 0 ? (
               <div className="px-3 py-8 text-center text-muted-foreground text-xs">
-                {isLoading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : t('sessions.noData')}
+                {isLoading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : incomplete ? 'تعذّر تحديد العدد حتى تكتمل القراءة' : t('sessions.noData')}
               </div>
             ) : (
               sessions.map((session) => (
@@ -401,7 +366,7 @@ export default function HotspotSessionsPage() {
                 {sessions.length === 0 ? (
                   <tr>
                     <td colSpan={11} className="px-3 py-8 text-center text-muted-foreground text-xs">
-                      {isLoading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : t('common.noData')}
+                      {isLoading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : incomplete ? 'تعذّر تحديد العدد حتى تكتمل القراءة' : t('common.noData')}
                     </td>
                   </tr>
                 ) : (

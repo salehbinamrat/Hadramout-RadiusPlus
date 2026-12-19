@@ -26,7 +26,7 @@ export async function payRenewalFromWallet(tx: Prisma.TransactionClient, candida
     where: { id: userId },
     select: { name: true, username: true, updatedAt: true, expiredAt: true, discount: true, balance: true,
       autoRenewal: true, subscriptionType: true, status: true, profileId: true, snapshotMonthlyPrice: true,
-      profile: { select: { ppnActive: true, ppnRate: true, isActive: true } } },
+      profile: { select: { id: true, name: true, ppnActive: true, ppnRate: true, isActive: true } } },
   });
   if (!user || !user.autoRenewal || user.subscriptionType !== 'PREPAID' || !user.profile?.isActive ||
       !['active','isolated'].includes(user.status) || user.updatedAt.getTime() !== candidate.updatedAt.getTime() ||
@@ -60,6 +60,9 @@ export async function payRenewalFromWallet(tx: Prisma.TransactionClient, candida
   }
   const invoiceId = open?.id ?? crypto.randomUUID();
   if (!open) await tx.invoice.create({ data: {
+    issuedProfileId: user.profile.id,
+    issuedProfileName: user.profile.name,
+    issuedProfilePrice: user.snapshotMonthlyPrice,
     id: invoiceId, invoiceNumber: 'AUTO-' + invoiceId, userId, dueDate: due, amount, baseAmount,
     taxRate: rate || null, invoiceType: 'RENEWAL', customerName: user.name, customerUsername: user.username,
   } });

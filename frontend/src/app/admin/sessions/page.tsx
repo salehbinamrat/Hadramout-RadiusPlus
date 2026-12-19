@@ -8,6 +8,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB, nowWIB, todayWIBStr } from '@/lib/timezone';
 import { apiAdmin, buildUrl } from '@/lib/api';
 import { useApiQuery, useApiMutation, buildQueryKey } from '@/lib/api/hooks';
+import { sessionMissing, activeCount, type Freshness, SessionCoverage } from './_components/SessionSources';
 import { Pagination } from '@/components/Pagination';
 
 interface Session {
@@ -64,7 +65,7 @@ interface Router {
 interface SessionsResponse {
   sessions: Session[];
   stats: Stats | null;
-  allTimeStats: AllTimeStats | null;
+  freshness?: Freshness;
   pagination?: Pagination;
 }
 
@@ -123,21 +124,24 @@ export default function SessionsPage() {
   if (routerFilter) sessionsParams.routerId = routerFilter;
   if (searchFilter) sessionsParams.search = searchFilter;
 
-  const { data: sessionsData, isLoading, refetch } = useApiQuery<SessionsResponse>(
+  const { data: sessionsData, isError, isLoading, refetch } = useApiQuery<SessionsResponse>(
     '/api/sessions',
     {
       params: sessionsParams,
       // Auto-refresh setiap 10 detik - silent refresh to prevent full-page spinner
-      refetchInterval: 10000,
-      placeholderData: 'keepPreviousData',
-      // Refresh immediately when tab becomes visible (browser throttles background timers)
+      refetchInterval: 10000, staleTime: 0,
+        // Refresh immediately when tab becomes visible (browser throttles background timers)
       queryOptions: { refetchOnWindowFocus: true },
     },
   );
 
-  const sessions = sessionsData?.sessions || [];
-  const stats = sessionsData?.stats ?? null;
-  const allTimeStats = sessionsData?.allTimeStats ?? null;
+  const incomplete = isError || sessionMissing(sessionsData?.freshness);
+  const sessions = isError ? [] : sessionsData?.sessions || [];
+  const stats = isError ? null : sessionsData?.stats ?? null;
+  const history = useApiQuery<{allTimeStats:AllTimeStats}>('/api/sessions', {
+    params: {historyOnly:1, routerId:routerFilter || undefined}, enabled:false,
+  });
+  const allTimeStats = history.isError ? null : history.data?.allTimeStats;
   const pagination = sessionsData?.pagination ?? { total: 0, page: 1, limit: pageSize, totalPages: 1 };
 
   // Routers query
@@ -157,6 +161,7 @@ export default function SessionsPage() {
   // Reset to page 1 when filters or page size change
   useEffect(() => {
     setCurrentPage(1);
+    setSelectedSessions(new Set());
   }, [typeFilter, routerFilter, searchFilter, pageSize]);
 
   const formatDuration = (seconds: number) => {
@@ -382,33 +387,37 @@ export default function SessionsPage() {
         </div>
       </div>
 
-      {/* Stats */}
+      <SessionCoverage freshness={sessionsData?.freshness} error={isError} onRefresh={refetch}/>
       {stats && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="ao-card p-2.5 sm:p-4">
             <div className="text-[13px] font-medium text-muted-foreground">{t('sessions.active')}</div>
-            <div className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{stats.total}</div>
+            <div className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{activeCount(stats.total, incomplete)}</div>
           </div>
           <div className="ao-card p-2.5 sm:p-4">
             <div className="text-xs text-brand-500 flex items-center gap-1">
               <Wifi className="w-4 h-4" /> PPPoE
             </div>
-            <div className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{stats.pppoe}</div>
+            <div className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{activeCount(stats.pppoe, incomplete)}</div>
           </div>
           <div className="ao-card p-2.5 sm:p-4">
             <div className="text-xs text-brand-500 flex items-center gap-1">
               <WifiOff className="w-4 h-4" /> Hotspot
             </div>
-            <div className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{stats.hotspot}</div>
+            <div className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{activeCount(stats.hotspot, incomplete)}</div>
           </div>
           <div className="ao-card p-2.5 sm:p-4">
             <div className="text-[13px] font-medium text-muted-foreground">{t('dashboard.bandwidth')}</div>
-            <div className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{stats.totalBandwidthFormatted}</div>
+            <div className="text-lg sm:text-2xl font-bold tabular-nums text-foreground mt-1">{incomplete ? '—' : stats.totalBandwidthFormatted}</div>
           </div>
         </div>
       )}
 
-      {/* All-Time Stats */}
+      <button type="button" className="rounded-lg border border-border px-3 py-2 text-sm hover:bg-muted"
+        disabled={history.isFetching} onClick={()=>history.refetch()}>
+        {history.isFetching?'جارٍ تحميل السجل…':'عرض أو تحديث إحصاءات السجل للراوترات المحددة'}
+      </button>
+      {history.isError && <p role="alert">تعذّر تحميل إحصاءات السجل.</p>}
       {allTimeStats && (
         <div className="bg-teal-50 dark:bg-teal-900/20 p-3 rounded-lg border border-teal-200 dark:border-teal-800">
           <h2 className="text-xs font-semibold text-foreground mb-2 flex items-center gap-1.5">
@@ -506,7 +515,7 @@ export default function SessionsPage() {
             <span>{t('sessions.entries')}</span>
           </div>
           <div className="text-xs text-muted-foreground">
-            {t('sessions.showing')} {((pagination.page - 1) * pageSize) + 1} {t('sessions.to')} {Math.min(pagination.page * pageSize, pagination.total)} {t('sessions.of')} {pagination.total} {t('sessions.entries')}
+            {incomplete ? 'النتائج المعروضة جزئية' : <>{t('sessions.showing')} {pagination.total ? ((pagination.page - 1) * pageSize) + 1 : 0} {t('sessions.to')} {Math.min(pagination.page * pageSize, pagination.total)} {t('sessions.of')} {pagination.total} {t('sessions.entries')}</>}
           </div>
         </div>
 
@@ -514,7 +523,7 @@ export default function SessionsPage() {
         <div className="block md:hidden divide-y divide-border">
           {sessions.length === 0 ? (
             <div className="px-3 py-8 text-center text-muted-foreground text-xs">
-              {isLoading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : t('common.noData')}
+              {isLoading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : incomplete ? 'تعذّر تحديد العدد حتى تكتمل القراءة' : t('common.noData')}
             </div>
           ) : (
             sessions.map((session) => (
@@ -619,7 +628,7 @@ export default function SessionsPage() {
               {sessions.length === 0 ? (
                 <tr>
                   <td colSpan={13} className="px-3 py-8 text-center text-muted-foreground text-xs">
-                    {isLoading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : t('common.noData')}
+                    {isLoading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : incomplete ? 'تعذّر تحديد العدد حتى تكتمل القراءة' : t('common.noData')}
                   </td>
                 </tr>
               ) : (

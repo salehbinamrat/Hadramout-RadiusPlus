@@ -40,7 +40,7 @@ export async function GET(request: NextRequest) {
       limit: Math.min(500, Math.max(1, Number.parseInt(searchParams.get('limit') || '100', 10) || 100)),
       operatorScope,
     });
-    return ok(data);
+    return NextResponse.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Get vouchers error:', error);
     return serverError();

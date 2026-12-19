@@ -29,6 +29,13 @@ class _SessionListScreenState extends State<SessionListScreen> {
   String _type = 'pppoe';
   String _search = '';
   Timer? _debounce;
+  Timer? _probe;
+  int _request = 0;
+  bool _syncing = false;
+  Map<String, dynamic>? _stats;
+  Map<String, dynamic>? _freshness;
+
+  bool get _partial => numOf(_freshness, 'ready') < numOf(_freshness, 'expected') || numOf(_freshness, 'stale') > 0;
 
   @override
   void initState() {
@@ -39,23 +46,111 @@ class _SessionListScreenState extends State<SessionListScreen> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _probe?.cancel();
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({int retry = 0}) async {
+    if (!mounted) return;
+    final request = ++_request;
+    _probe?.cancel();
     setState(() {
-      _loading = _sessions.isEmpty;
+      _loading = retry == 0 && _sessions.isEmpty;
       _error = null;
     });
     try {
       final res = await ApiClient.instance.get('/api/sessions', query: {'type': _type, if (_search.isNotEmpty) 'search': _search});
-      if (res is Map<String, dynamic>) {
-        _sessions = ((res['sessions'] as List?) ?? []).map((e) => (e as Map).cast<String, dynamic>()).toList();
+      if (!mounted || request != _request) return;
+      if (res is! Map<String, dynamic> || res['sessions'] is! List) {
+        throw ApiException('تعذّر تحديد عدد الجلسات.');
+      }
+      _sessions = (res['sessions'] as List).whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
+      _stats = mapOf(res, 'stats');
+      _freshness = mapOf(res, 'freshness');
+      if (numOf(_freshness, 'pending') > 0 && retry < 3) {
+        _probe = Timer(const Duration(milliseconds: 1500), () => _load(retry: retry + 1));
       }
     } on ApiException catch (e) {
-      _error = e.message;
+      if (mounted && request == _request) _error = e.message;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _request) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _sync() async {
+    if (_syncing) return;
+    final type = _type;
+    final ok = await confirmAction(
+      context,
+      title: 'مزامنة $type',
+      message: 'يشمل الإجراء جميع الراوترات النشطة المتاحة بغض النظر عن البحث. '
+          '${type == 'pppoe' ? 'تتم مطابقة سجلات RADIUS المؤهلة للإغلاق.' : 'قراءة فقط دون تغيير صلاحية البطاقات.'}',
+      confirmLabel: 'مزامنة',
+    );
+    if (!mounted || !ok) return;
+    setState(() => _syncing = true);
+    String? routerId;
+    try {
+      do {
+        final target = routerId == null ? '' : '&routerId=${Uri.encodeQueryComponent(routerId)}';
+        Map<String, dynamic>? summary;
+        String? failure;
+        try {
+          final res = await ApiClient.instance.postLong('/api/sessions/sync?type=$type$target');
+          if (res is Map<String, dynamic>) summary = mapOf(res, 'summary');
+        } on ApiException catch (e) {
+          summary = e.sessionSummary;
+          failure = e.message;
+        }
+        if (!mounted) return;
+        if (_type == type) unawaited(_load());
+        final report = summary;
+        if (report == null || report['observations'] is! List) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(failure ?? 'لم تصل نتيجة موثوقة للمزامنة.')));
+          return;
+        }
+        final rows = (report['observations'] as List).whereType<Map>().map((r) => r.cast<String, dynamic>());
+        final label = switch (report['state']) {
+          'complete' => 'اكتملت المزامنة',
+          'partial' => 'مزامنة جزئية',
+          'empty' => 'لا يوجد راوتر نشط',
+          _ => 'تعذّرت القراءة. العدد غير معلوم',
+        };
+        routerId = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: Text('$label · $type'),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('نجحت ${report['ready']} من ${report['total']} · تعذّرت ${report['failed']}'),
+                if (report['warning'] == true) const Text('تحتاج مطابقة المحاسبة إلى مراجعة.'),
+                if (report['areaLimited'] == true) const Text('قراءة فقط. أعداد الراوتر الكلية محجوبة.'),
+                if (report['historyUnavailable'] == true) const Text('تعذّر تحديث سجل القراءات أو استرجاعه.'),
+                for (final row in rows) ...[
+                  const Divider(),
+                  Text(str(row, 'name') ?? 'راوتر'),
+                  if (row['status'] == 'ready')
+                    Text(row['active'] == null ? 'تمت القراءة' : 'جلسات نشطة ${row['active']}')
+                  else
+                    const Text('تعذّرت القراءة'),
+                  if (row['needsReview'] == true) const Text('راجع مطابقة السجلات'),
+                  Text('آخر قراءة موثوقة ${formatDateTimeOrNull(dateOf(row, 'lastReadAt')) ?? 'غير متوفرة'}'),
+                  if (row['status'] == 'failed' && str(row, 'routerId') != null)
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, str(row, 'routerId')),
+                      child: const Text('إعادة محاولة لهذا الراوتر'),
+                    ),
+                ],
+              ],
+            ),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+          ),
+        );
+      } while (mounted && routerId != null);
+    } finally {
+      if (mounted) setState(() => _syncing = false);
     }
   }
 
@@ -147,28 +242,22 @@ class _SessionListScreenState extends State<SessionListScreen> {
     );
   }
 
-  String _bytes(num b) {
-    if (b >= 1 << 30) return '${(b / (1 << 30)).toStringAsFixed(1)} GB';
-    if (b >= 1 << 20) return '${(b / (1 << 20)).toStringAsFixed(1)} MB';
-    if (b >= 1 << 10) return '${(b / (1 << 10)).toStringAsFixed(0)} KB';
-    return '$b B';
-  }
-
   Widget _summary(BuildContext context) {
-    final down = _sessions.fold<num>(0, (a, s) => a + numOf(s, 'downloadBytes'));
-    final up = _sessions.fold<num>(0, (a, s) => a + numOf(s, 'uploadBytes'));
+    final count = str(_stats, _type) ?? '—';
+    final down = str(_stats, 'totalDownloadFormatted') ?? '—';
+    final up = str(_stats, 'totalUploadFormatted') ?? '—';
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: Gap.lg, vertical: Gap.md),
         child: Row(
           children: [
             Expanded(
-              child: LabeledFigure(label: 'متصلون الآن', value: '${_sessions.length} ${_type == 'pppoe' ? 'مشترك' : 'كرت'}', valueSize: 18),
+              child: LabeledFigure(label: 'متصلون الآن', value: _partial ? '$count (جزئي)' : count, valueSize: 18),
             ),
             Container(width: 1, height: 36, color: context.colors.outlineVariant),
             const SizedBox(width: Gap.lg),
             Expanded(
-              child: LabeledFigure(label: 'إجمالي الاستهلاك', value: '↓${_bytes(down)}  ↑${_bytes(up)}', valueSize: 14),
+              child: LabeledFigure(label: 'إجمالي الاستهلاك', value: _partial ? '—' : '↓$down  ↑$up', valueSize: 14),
             ),
           ],
         ),
@@ -218,16 +307,11 @@ class _SessionListScreenState extends State<SessionListScreen> {
             ),
           ),
           IconButton(
-            tooltip: 'متزامن من راوتر',
-            icon: const Icon(Icons.sync_rounded),
-            onPressed: () async {
-              final done = await runAction(
-                context,
-                () => ApiClient.instance.postLong('/api/sessions/sync?type=$_type'),
-                success: 'تمت مزامنة الجلسات من الراوتر.',
-              );
-              if (done) _load();
-            },
+            tooltip: 'مزامنة الجلسات',
+            icon: _syncing
+                ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.sync_rounded),
+            onPressed: _syncing ? null : _sync,
           ),
         ],
       ),
@@ -254,6 +338,12 @@ class _SessionListScreenState extends State<SessionListScreen> {
               _load();
             },
           ),
+          if (!_loading && _error == null && _partial)
+            TextButton.icon(
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: () => _load(),
+              label: Text('بيانات جزئية · جاهز ${_freshness?['ready']} من ${_freshness?['expected']} · إعادة القراءة'),
+            ),
           Expanded(
             child: DataStateView(
               loading: _loading,
@@ -261,7 +351,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
               onRetry: _load,
               isEmpty: _sessions.isEmpty,
               emptyIcon: Icons.wifi_off_rounded,
-              emptyMessage: _search.isNotEmpty ? 'لا توجد جلسات مطابقة' : 'لا توجد جلسات ${_type == 'pppoe' ? 'PPPoE' : 'Hotspot'} متصلة حاليًا',
+              emptyMessage: _partial ? 'تعذّر تحديد العدد حتى تكتمل القراءة' : _search.isNotEmpty ? 'لا توجد جلسات مطابقة' : 'لا توجد جلسات ${_type == 'pppoe' ? 'PPPoE' : 'Hotspot'} متصلة حاليًا',
               child: RefreshableList(
                 onRefresh: _load,
                 header: _summary(context),

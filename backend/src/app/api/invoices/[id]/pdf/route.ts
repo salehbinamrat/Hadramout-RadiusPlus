@@ -1,4 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
+import { splitInvoiceTax } from '@/lib/regulatory/levy';
+import { invoiceItemDescription } from '@/server/finance/invoice-profile';
 import { prisma } from '@/server/db/client';
 import { formatCurrencyExport, formatDateExport } from '@/lib/utils/export';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -56,9 +58,9 @@ export async function GET(
             areaId: true,
             routerId: true,
             area: { select: { name: true } },
-            profile: { select: { name: true, price: true } }
           }
         },
+        invoiceAddons: { select: { addonName: true, amount: true }, orderBy: { id: 'asc' } },
         payments: { select: { method: true }, take: 1 },
         manualPayments: { select: { id: true, status: true }, where: { status: 'APPROVED' }, take: 1 },
       }
@@ -88,10 +90,14 @@ export async function GET(
       } catch { return []; }
     })();
 
-    // Tax breakdown
-    const baseAmt = invoice.baseAmount ?? invoice.amount;
-    const taxRateNum = invoice.taxRate ? Number(invoice.taxRate) : 0;
-    const taxAmt = taxRateNum > 0 ? invoice.amount - baseAmt : 0;
+    // As in the reports, captured add-ons were billed after tax.
+    const { revenue, ppn: taxAmt } = splitInvoiceTax(invoice);
+    const addonAmount = Math.min(invoice.amount, Math.max(0, invoice.addonAmount));
+    const baseAmt = revenue - addonAmount;
+    const taxRateNum = Number(invoice.taxRate ?? 0);
+    const addons = invoice.invoiceAddons.reduce((sum, row) => sum + row.amount, 0) === addonAmount
+      ? invoice.invoiceAddons
+      : [{ addonName: 'خدمات إضافية', amount: addonAmount }];
 
     // Additional fees
     const additionalFees = (() => {
@@ -131,30 +137,33 @@ export async function GET(
         paidAt: invoice.status === 'PAID' && invoice.paidAt ? formatDateExport(invoice.paidAt, 'long') : null
       },
       customer: {
-        name: invoice.user?.name || invoice.customerName || 'المشترك',
-        phone: invoice.user?.phone || invoice.customerPhone || '',
+        name: invoice.customerName || invoice.user?.name || 'المشترك',
+        phone: invoice.customerPhone || invoice.user?.phone || '',
         email: invoice.user?.email || '',
-        username: invoice.user?.username || invoice.customerUsername || '',
+        username: invoice.customerUsername || invoice.user?.username || '',
         address: invoice.user?.address || '',
         customerId: (invoice.user as any)?.customerId || null,
         area: (invoice.user as any)?.area?.name || null,
       },
       items: [
         {
-          description: invoice.invoiceType === 'TOPUP' ? 'شحن رصيد' : `باقة الإنترنت - ${invoice.user?.profile?.name || 'N/A'}`,
+          description: invoiceItemDescription(invoice),
           quantity: 1,
           price: baseAmt,
           total: baseAmt
-        }
+        },
+        ...(addonAmount ? addons.map(row => ({
+          description: row.addonName, quantity: 1, price: row.amount, total: row.amount,
+        })) : []),
       ],
-      additionalFees,
+      additionalFees: addonAmount ? [] : additionalFees,
       tax: {
         hasTax: taxRateNum > 0,
         baseAmount: baseAmt,
         taxRate: taxRateNum,
         taxAmount: taxAmt,
       },
-      subtotal: baseAmt,
+      subtotal: revenue,
       total: invoice.amount,
       amountFormatted: formatCurrencyExport(invoice.amount),
       paymentLink: ['PENDING', 'OVERDUE'].includes(invoice.status) ? invoice.paymentLink : null,

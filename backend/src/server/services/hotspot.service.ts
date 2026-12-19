@@ -1,7 +1,8 @@
+import { resolveVoucherFilters, voucherRows, voucherSummary, type ListVouchersParams } from '@/server/services/voucher-list-filters';
+export type { ListVouchersParams } from '@/server/services/voucher-list-filters';
 import { reserveFreeCodes, retryVoucherIssue } from '@/server/services/voucher-issue';
 import { snapshotVoucherPrices } from '@/server/finance/historical-pricing';
 import { intersectRouterScope, canAccessRouter, type OperatorScope } from '@/server/auth/tenant-scope';
-import { mapVoucherListRow } from '@/lib/voucher-list-row';
 import { normalizeVoucherCreationMode } from '@/lib/voucher-creation-mode';
 import { normalizeArabicNumerals } from '@/lib/voucher-login-policy';
 import 'server-only'
@@ -13,7 +14,7 @@ import { randomInt, createHash } from 'node:crypto';
 import { prisma } from '@/server/db/client';
 import { hotspotRateReply } from '@/lib/hotspot-speed';
 import { logActivity } from '@/server/services/activity-log.service';
-import { deleteVoucherSelection, voucherInputError, escapeVoucherSearch } from '@/server/services/voucher-deletion';
+import { deleteVoucherSelection, voucherInputError } from '@/server/services/voucher-deletion';
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service';
 import { formatInTimeZone } from 'date-fns-tz';
 import { WIB_TIMEZONE } from '@/lib/timezone';
@@ -71,157 +72,28 @@ function generatePassword(length: number, codeType = 'alpha-upper'): string {
 
 // ─── List ─────────────────────────────────────────────────────────────────────
 
-export interface ListVouchersParams {
-  profileId?: string | null;
-  batchCode?: string | null;
-  status?: string | null;
-  routerId?: string | null;
-  agentId?: string | null;
-  search?: string | null;
-  page?: number;
-  limit?: number;
-  operatorScope?: OperatorScope | null;
-}
-
 export async function listVouchers(params: ListVouchersParams) {
   const { page = 1, limit = 100 } = params;
-
-  const where: Record<string, unknown> = {};
-  if (params.profileId && params.profileId !== 'all') where.profileId = params.profileId;
-  if (params.batchCode && params.batchCode !== 'all') where.batchCode = params.batchCode;
-  let scopedRouterIds: string[] | null = null;
-  if (params.operatorScope && !params.operatorScope.isGlobal) {
-    const scopeCheck = intersectRouterScope(params.operatorScope, params.routerId, 'routerId');
-    if (!scopeCheck.allowed) {
-      return {
-        vouchers: [],
-        batches: [],
-        pagination: { total: 0, page, limit, totalPages: 0 },
-        stats: { total: 0, waiting: 0, active: 0, expired: 0, totalValue: 0 },
-      };
-    }
-    Object.assign(where, scopeCheck.where);
-    scopedRouterIds = params.routerId && params.routerId !== 'all'
-      ? [params.routerId]
-      : (params.operatorScope.allowedRouterIds || []);
-  } else if (params.routerId && params.routerId !== 'all') {
-    where.routerId = params.routerId;
+  const selection = resolveVoucherFilters(params);
+  if (!selection) {
+    return {
+      vouchers: [], batches: [], total: 0, totalPages: 0, currentPage: page, pageSize: limit,
+      stats: { total: 0, waiting: 0, active: 0, expired: 0, sold: 0, matchedValue: 0, matchedUnknown: 0, totalValue: 0, unestablishedCount: 0 },
+    };
   }
-  if (params.agentId && params.agentId !== 'all') where.agentId = params.agentId;
-  const isDisabledFilter = params.status === 'DISABLED';
-  if (params.status && params.status !== 'all' && ['WAITING', 'ACTIVE', 'EXPIRED'].includes(params.status)) {
-    where.status = params.status;
-  }
-  if (isDisabledFilter) {
-    const rejectedRows = await prisma.radcheck.findMany({
-      where: { attribute: 'Auth-Type', value: 'Reject' },
-      select: { username: true },
-      distinct: ['username'],
-    });
-    const rejectedCodes = rejectedRows.map((r) => r.username).filter(Boolean);
-    if (rejectedCodes.length === 0) {
-      return {
-        vouchers: [],
-        batches: [],
-        pagination: { total: 0, page, limit, totalPages: 0 },
-        stats: { total: 0, waiting: 0, active: 0, expired: 0, totalValue: 0 },
-      };
-    }
-    if (params.search && params.search.trim()) {
-      where.AND = [
-        { code: { in: rejectedCodes } },
-        { code: { contains: escapeVoucherSearch(params.search.trim()) } },
-      ];
-    } else {
-      where.code = { in: rejectedCodes };
-    }
-  } else if (params.search && params.search.trim()) {
-    where.code = { contains: escapeVoucherSearch(params.search.trim()) };
-  }
-
-  // Stats use same filters minus status
-  const statsWhere = { ...where };
-  delete statsWhere.status;
-
-  // V23 C01/C03: Database-side grouped aggregation instead of 5 count/findMany scans.
-  const statusGroups = await prisma.hotspotVoucher.groupBy({
-    by: ['status'], where: statsWhere,
-    _count: { _all: true, snapshotSellingPrice: true },
-    _sum: { snapshotSellingPrice: true },
-  });
-
-  let totalAll = 0;
-  let waitingCount = 0;
-  let activeCount = 0;
-  let expiredCount = 0;
-  let totalValue = 0;
-
-  for (const row of statusGroups) {
-    const cnt = Number(row._count?._all ?? 0);
-    totalAll += cnt;
-    totalValue += Number(row._sum?.snapshotSellingPrice ?? 0);
-    if (row.status === 'WAITING') waitingCount += cnt;
-    else if (row.status === 'ACTIVE') activeCount += cnt;
-    else if (row.status === 'EXPIRED') expiredCount += cnt;
-  }
-
-  const unestablishedCount = totalAll - statusGroups.reduce((sum, row) => sum + row._count.snapshotSellingPrice, 0);
-  const total = where.status
-    ? statusGroups.find(row => row.status === where.status)?._count._all ?? 0
-    : totalAll;
-
-  const skip = (page - 1) * limit;
-
-  const conditions: string[] = [];
-  const sqlArgs: any[] = [];
-  if (params.profileId && params.profileId !== 'all') { conditions.push('v.profileId = ?'); sqlArgs.push(params.profileId); }
-  if (params.batchCode && params.batchCode !== 'all') { conditions.push('v.batchCode = ?'); sqlArgs.push(params.batchCode); }
-  if (scopedRouterIds !== null) {
-    if (scopedRouterIds.length === 0) {
-      conditions.push('1 = 0');
-    } else {
-      conditions.push(`v.routerId IN (${scopedRouterIds.map(() => '?').join(', ')})`);
-      sqlArgs.push(...scopedRouterIds);
-    }
-  } else if (params.routerId && params.routerId !== 'all') {
-    conditions.push('v.routerId = ?');
-    sqlArgs.push(params.routerId);
-  }
-  if (params.agentId && params.agentId !== 'all') { conditions.push('v.agentId = ?'); sqlArgs.push(params.agentId); }
-  if (params.status && params.status !== 'all' && ['WAITING', 'ACTIVE', 'EXPIRED'].includes(params.status)) { conditions.push('v.status = ?'); sqlArgs.push(params.status); }
-  if (isDisabledFilter) { conditions.push("EXISTS (SELECT 1 FROM radcheck rc WHERE rc.username = v.code AND rc.attribute = 'Auth-Type' AND rc.value = 'Reject')"); }
-  if (params.search && params.search.trim()) { conditions.push('v.code LIKE ?'); sqlArgs.push('%' + escapeVoucherSearch(params.search.trim()) + '%'); }
-  const whereClause = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
-
-  // Use raw SQL with CASE for reliable status ordering: ACTIVE=0, EXPIRED=1, WAITING=2
-  // MySQL utf8mb4_unicode_ci collation sorts WAITING before ACTIVE, breaking alphabetical order
-  const rawVouchers = await prisma.$queryRawUnsafe<any[]>(
-    `SELECT v.*,
-       p.name as \`profile.name\`, v.snapshot_selling_price as \`profile.sellingPrice\`,
-       p.validityValue as \`profile.validityValue\`, p.validityUnit as \`profile.validityUnit\`,
-       p.usageQuota as \`profile.usageQuota\`, p.usageDuration as \`profile.usageDuration\`,
-       r.id as \`router.id\`, r.name as \`router.name\`, r.shortname as \`router.shortname\`,
-       a.id as \`agent.id\`, a.name as \`agent.name\`, a.phone as \`agent.phone\`
-     FROM hotspot_vouchers v
-     LEFT JOIN hotspot_profiles p ON v.profileId = p.id
-     LEFT JOIN nas r ON v.routerId = r.id
-     LEFT JOIN agents a ON v.agentId = a.id
-     ${whereClause}
-     ORDER BY CASE v.status WHEN 'ACTIVE' THEN 0 WHEN 'EXPIRED' THEN 1 WHEN 'WAITING' THEN 2 ELSE 9 END, v.createdAt DESC, v.id ASC
-     LIMIT ? OFFSET ?`,
-    ...sqlArgs, limit, skip
-  );
-
-  // Normalize raw query results to match Prisma's nested structure
-  const vouchers = rawVouchers.map(mapVoucherListRow);
+  const { scopedRouterIds } = selection;
+  // The selected rows and their revision must describe the same read view.
+  const { total, stats, snapshot, vouchers } = await prisma.$transaction(async tx => ({
+    ...await voucherSummary(tx, selection),
+    vouchers: await voucherRows(tx, selection, limit, (page - 1) * limit),
+  }), { isolationLevel: 'RepeatableRead', timeout: 30_000 });
 
   const batchesWhere = scopedRouterIds !== null
     ? { routerId: { in: scopedRouterIds } }
     : undefined;
-  const batches = await prisma.hotspotVoucher.findMany({
+  const batches = await prisma.hotspotVoucher.groupBy({
     where: batchesWhere,
-    select: { batchCode: true },
-    distinct: ['batchCode'],
+    by: ['batchCode'],
     orderBy: { batchCode: 'desc' },
   });
 
@@ -246,14 +118,8 @@ export async function listVouchers(params: ListVouchersParams) {
     totalPages: Math.ceil(total / limit),
     currentPage: page,
     pageSize: limit,
-    stats: {
-      total: totalAll,
-      waiting: waitingCount,
-      active: activeCount,
-      expired: expiredCount,
-      totalValue,
-      unestablishedCount,
-    },
+    stats,
+    snapshot,
   };
 }
 

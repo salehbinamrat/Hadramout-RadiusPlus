@@ -17,7 +17,8 @@ import '../storage/app_storage.dart';
 const String kDefaultServerUrl = String.fromEnvironment('API_BASE_URL', defaultValue: 'https://hadramout.invalid');
 
 class ApiException implements Exception {
-  ApiException(this.message, {this.statusCode});
+  ApiException(this.message, {this.statusCode, this.sessionSummary});
+  final Map<String, dynamic>? sessionSummary;
   final String message;
   final int? statusCode;
 
@@ -306,7 +307,17 @@ class ApiClient {
 
     final data = res.data;
     if (res.statusCode != null && res.statusCode! >= 300) {
-      throw ApiException(hadramoutApiError(res.statusCode), statusCode: res.statusCode);
+      // Only session-sync failures may include structured retry targets. Keep
+      // the shared safe error text and never propagate an arbitrary error body.
+      final summary = (res.statusCode == 503 || res.statusCode == 404) &&
+              res.requestOptions.uri.path == '/api/sessions/sync' && data is Map
+          ? data['summary']
+          : null;
+      throw ApiException(
+        hadramoutApiError(res.statusCode),
+        statusCode: res.statusCode,
+        sessionSummary: summary is Map ? summary.cast<String, dynamic>() : null,
+      );
     }
     return data;
   }

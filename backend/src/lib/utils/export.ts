@@ -23,7 +23,8 @@ export interface ExportOptions {
 export async function generateExcelBuffer(
   data: Record<string, unknown>[],
   columns: { key: string; header: string; width?: number }[],
-  sheetName: string = 'Sheet1'
+  sheetName: string = 'Sheet1',
+  summary?: { label: string; value: string | number }[],
 ): Promise<Uint8Array> {
   const workbook = new ExcelJS.Workbook();
   const worksheet = workbook.addWorksheet(sheetName);
@@ -41,6 +42,15 @@ export async function generateExcelBuffer(
     });
     worksheet.addRow(row);
   });
+
+  if (summary) {
+    worksheet.views = [{ state: 'frozen', ySplit: 1, rightToLeft: true }];
+    worksheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
+    worksheet.getRow(1).font = { bold: true, color: { argb: 'FF800020' } };
+    const details = workbook.addWorksheet('نطاق التقرير', { views: [{ rightToLeft: true }] });
+    details.columns = [{ width: 30 }, { width: 48 }];
+    for (const { label, value } of summary) details.addRow([label, value]);
+  }
 
   // Generate buffer
   const buffer = await workbook.xlsx.writeBuffer();

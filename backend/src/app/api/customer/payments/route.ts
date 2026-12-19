@@ -1,4 +1,5 @@
 import { invoicePaymentSource } from '@/server/finance/payment-source';
+import { issuedPackageName } from '@/server/finance/invoice-profile';
 import { SettlementConflict } from '@/server/finance/settle-invoice';
 import { submitManualReceipt } from '@/server/finance/manual-receipt';
 import { parsePaymentAmount } from '@/server/finance/payment-amount';
@@ -75,11 +76,7 @@ export async function GET(request: NextRequest) {
           paidAt: true,
           createdAt: true,
           invoiceType: true, paymentMethod: true, paidById: true,
-          user: {
-            select: {
-              profile: { select: { name: true, price: true } },
-            },
-          },
+          issuedProfileName: true, additionalFees: true,
           // Gateway payments
           payments: {
             orderBy: { paidAt: 'desc' },
@@ -148,7 +145,7 @@ export async function GET(request: NextRequest) {
         invoicePaidAt: inv.paidAt?.toISOString() || null,
         invoiceDueDate: inv.dueDate?.toISOString() || null,
         invoiceType: inv.invoiceType || null,
-        packageName: inv.user?.profile?.name || null,
+        packageName: issuedPackageName(inv),
         notes: manual?.notes || null,
         proofUrl: manual?.receiptImage || null,
         createdAt: (manual?.createdAt || inv.createdAt).toISOString(),

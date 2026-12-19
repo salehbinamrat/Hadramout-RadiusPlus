@@ -135,6 +135,9 @@ export async function issueRenewal(userId: string, requester: Requester) {
         const paymentToken = randomBytes(32).toString('hex');
         const paymentLink = `${baseUrl}/pay/${paymentToken}`;
         const invoice = await tx.invoice.create({ data: {
+          issuedProfileId: quote.profileId,
+          issuedProfileName: quote.name,
+          issuedProfilePrice: quote.price,
           id: randomUUID(), invoiceNumber: generateInvoiceNumber(), userId, invoiceType: 'RENEWAL',
           customerName: user.name, customerPhone: user.phone, customerUsername: user.username, customerEmail: user.email,
           amount: quote.amount, baseAmount: quote.baseAmount, taxRate: quote.taxRate || null, dueDate: quote.dueDate,

@@ -3,9 +3,11 @@ import { prisma } from '@/server/db/client';
 import { generateExcelBuffer, formatCurrencyExport, formatDateExport, generateVoucherCardsPDF } from '@/lib/utils/export';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
-import { intersectRouterScope } from '@/server/auth/tenant-scope';
-import { resolveVoucherPricing } from '@/server/finance/historical-pricing';
+import { resolveVoucherFilters, voucherStatuses, voucherRows, voucherSummary } from '@/server/services/voucher-list-filters';
+import { currentPrintStock } from '@/server/services/voucher-print-stock';
 import { formatWIB } from '@/lib/timezone';
+
+const exportLimit = 10_000;
 
 export async function GET(req: NextRequest) {
   // Any signed-in admin could export before; now the same permission as the list.
@@ -20,60 +22,75 @@ export async function GET(req: NextRequest) {
   const routerId = searchParams.get('routerId');
   const agentId = searchParams.get('agentId');
   const batchCode = searchParams.get('batchCode');
-  const status = searchParams.get('status');
+  const status = ['1', 'true'].includes(searchParams.get('disabled') || '') ? 'DISABLED' : searchParams.get('status');
+  const search = searchParams.get('search')?.trim();
+  const expectedTotal = searchParams.get('expectedTotal');
+  const snapshot = searchParams.get('snapshot');
+  if (!['excel', 'pdf', 'voucher-cards'].includes(format) ||
+      (status && !['all', ...voucherStatuses, 'DISABLED'].includes(status)) ||
+      (expectedTotal !== null && !/^\d+$/.test(expectedTotal))) {
+    return NextResponse.json({ error: 'صيغة التصدير أو مرشّحات التقرير غير صالحة' }, { status: 400 });
+  }
   const voucherIds = searchParams.get('ids'); // comma-separated IDs for selected vouchers
 
   try {
     const operatorScope = await resolveSessionOperatorScope(auth.session);
-    const scopeCheck = intersectRouterScope(operatorScope, routerId, 'routerId');
-    if (!scopeCheck.allowed) {
+    const selection = resolveVoucherFilters({ operatorScope, routerId, profileId, agentId, batchCode, search, status });
+    if (!selection) {
       return NextResponse.json({ error: 'ليس لديك صلاحية تصدير كروت هذه الشبكة' }, { status: 403 });
     }
+    const vouchers = await prisma.$transaction(async tx => {
+      // Legacy clients can still request a one-shot export without a list revision.
+      if (snapshot !== null) {
+        const summary = await voucherSummary(tx, selection);
+        if (summary.snapshot !== snapshot) return 'changed';
+        if (!voucherIds && summary.total > exportLimit) return 'too-many';
+      }
+      return voucherRows(tx, selection, exportLimit + 1, 0, voucherIds ? voucherIds.split(',') : undefined);
+    }, { isolationLevel: 'RepeatableRead', timeout: 30_000 });
 
-    const where: any = { ...(scopeCheck.where as Record<string, unknown>) };
-    
-    if (voucherIds) {
-      where.id = { in: voucherIds.split(',') };
-    } else {
-      if (profileId && profileId !== 'all') {
-        where.profileId = profileId;
-      }
-      if (agentId && agentId !== 'all') {
-        where.agentId = agentId;
-      }
-      if (batchCode && batchCode !== 'all') {
-        where.batchCode = batchCode;
-      }
-      if (status && status !== 'all') {
-        where.status = status;
-      }
+    if (vouchers === 'too-many' || (Array.isArray(vouchers) && vouchers.length > exportLimit)) {
+      return NextResponse.json({ error: 'حدّد نطاقًا أصغر. أقصى عدد للتصدير 10000 كرت.' }, { status: 413 });
     }
-
-    const vouchers = await prisma.hotspotVoucher.findMany({
-      where,
-      include: {
-        profile: {
-          select: { name: true, sellingPrice: true, validityValue: true, validityUnit: true }
-        },
-        router: {
-          select: { id: true, name: true, shortname: true }
-        },
-        agent: {
-          select: { id: true, name: true, phone: true }
-        }
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 10001,
-    });
-
-    if (vouchers.length > 10000) return NextResponse.json({ error: 'حدّد نطاقًا أصغر. أقصى عدد للتصدير 10000 كرت.' }, { status: 413 });
+    if (vouchers === 'changed' || (expectedTotal !== null && Number(expectedTotal) !== vouchers.length)) {
+      return NextResponse.json({ error: 'تغيّرت قائمة الكروت. أعد تحميلها ثم صدّر من جديد.' }, { status: 409 });
+    }
+    // voucherRows exposes snapshot_selling_price as profile.sellingPrice, never the current tariff.
     const stats = {
-      unestablished: vouchers.filter(v => v.snapshotSellingPrice === null).length,
+      sold: vouchers.filter(v => v.status === 'SOLD').length,
+      matchedValue: vouchers.reduce((sum, v) => sum + (v.profile.sellingPrice ?? 0), 0),
+      unestablished: vouchers.filter(v => v.profile.sellingPrice === null).length,
       total: vouchers.length,
       waiting: vouchers.filter(v => v.status === 'WAITING').length,
       active: vouchers.filter(v => v.status === 'ACTIVE').length,
       expired: vouchers.filter(v => v.status === 'EXPIRED').length,
-      totalValue: vouchers.filter(v => v.status === 'WAITING').reduce((sum, v) => sum + (resolveVoucherPricing(v).sellingPrice ?? 0), 0)
+      totalValue: vouchers.filter(v => v.status === 'WAITING').reduce((sum, v) => sum + (v.profile.sellingPrice ?? 0), 0)
     };
+
+    const generatedAt = formatWIB(new Date(), 'yyyy-MM-dd HH:mm');
+    const statuses: Record<string, string> = {
+      WAITING: 'قيد الانتظار', ACTIVE: 'نشط', EXPIRED: 'منتهي الصلاحية', SOLD: 'مباع', DISABLED: 'معطّل',
+    };
+    const statusLabel = (value: string) => (selection.isDisabledFilter ? 'معطّل · ' : '') + (statuses[value] ?? value);
+    const selected = (id?: string | null, label?: string) =>
+      id && id !== 'all' ? (label ? `${label} (${id})` : id) : 'الكل';
+    const summary = [
+      { label: 'وقت التصدير', value: generatedAt },
+      { label: 'الراوتر', value: selected(routerId, vouchers[0]?.router?.name) },
+      { label: 'الوكيل', value: selected(agentId, vouchers[0]?.agent?.name) },
+      { label: 'الباقة', value: selected(profileId, vouchers[0]?.profile.name) },
+      { label: 'الدفعة', value: selected(batchCode) },
+      { label: 'الحالة', value: selected(status, statuses[status || '']) },
+      { label: 'البحث', value: search || 'بدون بحث' },
+      { label: 'إجمالي الكروت', value: stats.total },
+      { label: 'قيد الانتظار', value: stats.waiting },
+      { label: 'نشط', value: stats.active },
+      { label: 'منتهي الصلاحية', value: stats.expired },
+      { label: 'مباع', value: stats.sold },
+      { label: 'قيمة النتائج المثبتة (ر.ي)', value: stats.matchedValue },
+      { label: 'سعر غير مثبت', value: stats.unestablished },
+      { label: 'قيمة الكروت المنتظرة المثبتة (ر.ي)', value: stats.totalValue },
+    ];
 
     if (format === 'pdf') {
       // Generate PDF data for client-side rendering
@@ -82,21 +99,12 @@ export async function GET(req: NextRequest) {
         idx + 1,
         v.code,
         v.profile.name,
-        v.snapshotSellingPrice === null ? 'غير مثبت' : formatCurrencyExport(v.snapshotSellingPrice),
-        v.status === 'WAITING' ? 'قيد الانتظار' : v.status === 'ACTIVE' ? 'نشط' : 'منتهي الصلاحية',
+        v.profile.sellingPrice === null ? 'غير مثبت' : formatCurrencyExport(v.profile.sellingPrice),
+        statusLabel(v.status),
         v.router?.name || 'جميع الشبكات',
         v.agent?.name || '-',
         v.batchCode || '-'
       ]);
-
-      const summary = [
-        { label: 'سعر غير مثبت', value: String(stats.unestablished) },
-        { label: 'إجمالي الكروت', value: stats.total.toString() },
-        { label: 'قيد الانتظار', value: stats.waiting.toString() },
-        { label: 'نشط', value: stats.active.toString() },
-        { label: 'منتهي الصلاحية', value: stats.expired.toString() },
-        { label: 'قيمة المخزون المثبتة', value: formatCurrencyExport(stats.totalValue) }
-      ];
 
       return NextResponse.json({
         pdfData: {
@@ -104,25 +112,25 @@ export async function GET(req: NextRequest) {
           headers,
           rows,
           summary,
-          generatedAt: formatWIB(new Date())
+          generatedAt
         }
-      });
+      }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
     // Voucher cards PDF for printing
     if (format === 'voucher-cards') {
       const company = await prisma.company.findFirst();
       
-      const vouchersForPrint = vouchers
-        .filter(v => v.status === 'WAITING') // Only print unused vouchers
-        .map(v => ({
-          code: v.code,
-          password: ['username_only','username-only'].includes(v.voucherType) ? '' : v.voucherType === 'different' ? v.password ?? '' : v.code,
-          profileName: v.profile.name,
-          price: resolveVoucherPricing(v).sellingPrice,
-          validity: `${v.profile.validityValue} ${v.profile.validityUnit.toLowerCase()}`,
-          batchCode: v.batchCode || undefined
-        }));
+      const codes = vouchers.filter(v => v.status === 'WAITING').map(v => v.code);
+      const current = await currentPrintStock(operatorScope, routerId, codes);
+      const vouchersForPrint = current.map(v => ({
+        code: v.code,
+        password: ['username_only','username-only'].includes(v.voucherType) ? '' : v.voucherType === 'different' ? v.password ?? '' : v.code,
+        profileName: v.profile.name,
+        price: v.snapshotSellingPrice,
+        validity: `${v.profile.validityValue} ${v.profile.validityUnit.toLowerCase()}`,
+        batchCode: v.batchCode || undefined
+      }));
 
       if (vouchersForPrint.length === 0) {
         return NextResponse.json({ error: 'لا توجد كروت بانتظار الطباعة' }, { status: 400 });
@@ -132,6 +140,7 @@ export async function GET(req: NextRequest) {
 
       return new NextResponse(Buffer.from(pdfBuffer), {
         headers: {
+          'Cache-Control': 'private, no-store',
           'Content-Type': 'application/pdf',
           'Content-Disposition': `attachment; filename="Voucher-Cards-${new Date().toISOString().split('T')[0]}.pdf"`
         }
@@ -160,9 +169,9 @@ export async function GET(req: NextRequest) {
       code: v.code,
       password: ['username_only','username-only'].includes(v.voucherType) ? '' : v.voucherType === 'different' ? v.password ?? '' : v.code,
       profile: v.profile.name,
-      price: resolveVoucherPricing(v).sellingPrice,
+      price: v.profile.sellingPrice ?? 'غير مثبت',
       validity: `${v.profile.validityValue} ${v.profile.validityUnit.toLowerCase()}`,
-      status: v.status === 'WAITING' ? 'قيد الانتظار' : v.status === 'ACTIVE' ? 'نشط' : 'منتهي الصلاحية',
+      status: statusLabel(v.status),
       router: v.router?.name || 'جميع الشبكات',
       agent: v.agent?.name || '',
       batch: v.batchCode || '',
@@ -171,18 +180,22 @@ export async function GET(req: NextRequest) {
       createdAt: formatDateExport(v.createdAt)
     }));
 
-    const excelBuffer = await generateExcelBuffer(data, columns, 'الكروت');
+    const excelBuffer = await generateExcelBuffer(data, columns, 'الكروت', summary);
 
     const filename = `Vouchers-${new Date().toISOString().split('T')[0]}.xlsx`;
     
     return new NextResponse(Buffer.from(excelBuffer), {
       headers: {
+        'Cache-Control': 'private, no-store',
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${filename}"`
       }
     });
 
   } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'CONFLICT') {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error('Export error:', error);
     return NextResponse.json({ error: 'Export failed' }, { status: 500 });
   }

@@ -7,6 +7,9 @@ class DashboardStats {
     required this.activePppoeUsers,
     required this.activeSessionsPPPoE,
     required this.activeSessionsHotspot,
+    this.sessionNote,
+    this.pendingSessionReads = false,
+    this.oldestSampleAt,
     required this.unusedVouchers,
     required this.isolatedCount,
     required this.suspendedCount,
@@ -38,6 +41,9 @@ class DashboardStats {
   final int activePppoeUsers;
   final int activeSessionsPPPoE;
   final int activeSessionsHotspot;
+  final String? sessionNote;
+  final bool pendingSessionReads;
+  final DateTime? oldestSampleAt;
   final int unusedVouchers;
   final int isolatedCount;
   final int suspendedCount;
@@ -92,7 +98,17 @@ class DashboardStats {
     final systemStatus = (json['systemStatus'] as Map?)?.cast<String, dynamic>() ?? {};
     final agentTotal = (json['agentSalesTotal'] as Map?)?.cast<String, dynamic>() ?? {};
     final auth = (json['radiusAuthStats'] as Map?)?.cast<String, dynamic>() ?? {};
+    final live = json['sessionFreshness'] as Map?;
+    final unavailable = json['unavailable'] as List? ?? const [];
+    final failed = unavailable.contains('sessions') || unavailable.contains('mikrotik');
+    final complete = _i(live?['ready']) == _i(live?['expected']);
+    final pending = _i(live?['pending']) > 0;
     return DashboardStats(
+      pendingSessionReads: pending,
+      oldestSampleAt: DateTime.tryParse(live?['oldestSampleAt']?.toString() ?? ''),
+      sessionNote: failed || !complete || pending
+          ? (pending ? 'بانتظار رصد الأجهزة' : 'تعذّر تأكيد الإجمالي')
+          : null,
       totalPppoeUsers: _i(s['totalPppoeUsers']),
       activePppoeUsers: _i(s['activePppoeUsers']),
       activeSessionsPPPoE: _i(s['activeSessionsPPPoE']),

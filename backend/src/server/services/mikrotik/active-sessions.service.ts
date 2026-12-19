@@ -29,9 +29,10 @@ async function getRouterConfig(routerId: string) {
       password: true,
       port: true,
       authMode: true,
+      isActive: true,
     },
   })
-  if (!router) return null
+  if (!router?.isActive) return null
   const host = router.ipAddress || router.nasname
   if (!host || !router.username || !router.password) return null
   return router
@@ -41,21 +42,33 @@ async function getRouterConfig(routerId: string) {
 // confuses the stream parser); every caller is bounded by this.
 const PRINT_TIMEOUT_MS = 12_000
 
-/**
- * Safe wrapper for api.write print queries — handles node-routeros !empty bug.
- */
-async function safePrint(api: any, path: string, args?: any[]): Promise<any[]> {
+async function within<T>(promise: Promise<T>, timeout: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      api.write(path, args || []),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`print timeout for ${path} after ${PRINT_TIMEOUT_MS / 1000}s`)), PRINT_TIMEOUT_MS)
-      ),
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Router session read timed out')), timeout)
+      }),
     ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Strict reads accept an explicit empty array. A transport error (including
+ * UNKNOWNREPLY), malformed response or incomplete identity is never a zero. */
+async function safePrint(api: any, path: string, strict = false): Promise<any[]> {
+  try {
+    const rows = await within<unknown>(api.write(path, []), PRINT_TIMEOUT_MS)
+    if (!Array.isArray(rows) || (strict && rows.some(row => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return true
+      const name = path === '/ppp/active/print' ? row.name || row.user : row.user || row.name
+      return typeof name !== 'string' || !name.trim()
+    }))) throw new Error('Incomplete router session data')
+    return rows
   } catch (err: any) {
-    if (err?.errno === 'UNKNOWNREPLY' || String(err?.message || '').includes('!empty')) {
-      return []
-    }
+    if (!strict && (err?.errno === 'UNKNOWNREPLY' || String(err?.message || '').includes('!empty'))) return []
     throw err
   }
 }
@@ -96,11 +109,11 @@ export async function listPppActiveDetailed(routerId: string): Promise<MikrotikA
  * (no API credentials, unreachable, timeout) throws instead of looking like
  * "nobody is online" — callers that must tell offline from unknown use this.
  */
-export async function listPppActiveStrict(routerId: string): Promise<MikrotikActiveSession[]> {
-  return fetchPppActive(routerId, true)
+export async function listPppActiveStrict(routerId: string, withCounters = true): Promise<MikrotikActiveSession[]> {
+  return fetchPppActive(routerId, true, withCounters)
 }
 
-async function fetchPppActive(routerId: string, strict: boolean): Promise<MikrotikActiveSession[]> {
+async function fetchPppActive(routerId: string, strict: boolean, withCounters = true): Promise<MikrotikActiveSession[]> {
   const router = await getRouterConfig(routerId)
   if (!router) {
     if (strict) throw new Error('router has no API credentials')
@@ -122,21 +135,21 @@ async function fetchPppActive(routerId: string, strict: boolean): Promise<Mikrot
     // node-routeros can emit a raw EventEmitter 'error' outside the promise
     // chain, which otherwise crashes the whole process. This function is
     // polled every 30s from the customer dashboard, making it a hot path.
-    api.on('error', (e: any) => console.error(`[ACTIVE_SESSIONS] RouterOSAPI socket error for ${host}:`, e?.message || e))
-    await Promise.race([
-      api.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000)
-      ),
-    ])
-    const active = await safePrint(api, '/ppp/active/print')
+    let socketFailed = false
+    api.on('error', () => {
+      socketFailed = true
+      console.warn('[ACTIVE_SESSIONS] Router session transport error')
+    })
+    await within(api.connect(), 20_000)
+    const active = await safePrint(api, '/ppp/active/print', strict)
+    if (strict && socketFailed) throw new Error('Incomplete session read')
 
     // Fetch byte counters from /interface/print — PPPoE interfaces have
     // type="pppoe-in" and name="<pppoe-{username}>". We merge rx-byte/tx-byte
     // by matching the username extracted from the interface name.
     let byteMap = new Map<string, { rx: number; tx: number }>()
     try {
-      const ifaces = await safePrint(api, '/interface/print')
+      const ifaces = withCounters && active.length ? await safePrint(api, '/interface/print') : []
       for (const iface of ifaces) {
         if (iface.type === 'pppoe-in' && iface.name) {
           // RouterOS v6 uses "<pppoe-username>", v7 uses "pppoe-username"
@@ -173,11 +186,11 @@ async function fetchPppActive(routerId: string, strict: boolean): Promise<Mikrot
       }
     }).filter((s: MikrotikActiveSession) => s.username)
   } catch (e: any) {
-    console.error(`[MIKROTIK_SESSIONS] listPppActiveDetailed for ${router.name}:`, e?.message || e)
     if (strict) throw e
+    console.warn('[MIKROTIK_SESSIONS] listPppActiveDetailed unavailable')
     return []
   } finally {
-    try { if (api) await api.close() } catch { /* ignore */ }
+    try { if (api) await within(Promise.resolve(api.close()), 2_000) } catch { /* ignore */ }
   }
 }
 
@@ -185,8 +198,19 @@ async function fetchPppActive(routerId: string, strict: boolean): Promise<Mikrot
  * Fetch active Hotspot sessions from a MikroTik router (/ip/hotspot/active/print).
  */
 export async function listHotspotActiveDetailed(routerId: string): Promise<MikrotikActiveSession[]> {
+  return fetchHotspotActive(routerId, false)
+}
+
+export async function listHotspotActiveStrict(routerId: string): Promise<MikrotikActiveSession[]> {
+  return fetchHotspotActive(routerId, true)
+}
+
+async function fetchHotspotActive(routerId: string, strict: boolean): Promise<MikrotikActiveSession[]> {
   const router = await getRouterConfig(routerId)
-  if (!router) return []
+  if (!router) {
+    if (strict) throw new Error('Router is unavailable')
+    return []
+  }
 
   const host = router.ipAddress || router.nasname
   const apiPort = router.port || 8728
@@ -199,14 +223,14 @@ export async function listHotspotActiveDetailed(routerId: string): Promise<Mikro
       password: decryptSecretSafe(router.password),
       timeout: 15,
     })
-    api.on('error', (e: any) => console.error(`[ACTIVE_SESSIONS] RouterOSAPI socket error for ${host}:`, e?.message || e))
-    await Promise.race([
-      api.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000)
-      ),
-    ])
-    const active = await safePrint(api, '/ip/hotspot/active/print')
+    let socketFailed = false
+    api.on('error', () => {
+      socketFailed = true
+      console.warn('[ACTIVE_SESSIONS] Router session transport error')
+    })
+    await within(api.connect(), 20_000)
+    const active = await safePrint(api, '/ip/hotspot/active/print', strict)
+    if (strict && socketFailed) throw new Error('Incomplete session read')
     return active.map((s: any) => ({
       username: s.user || s.name || '',
       ipAddress: s.address || null,
@@ -221,10 +245,11 @@ export async function listHotspotActiveDetailed(routerId: string): Promise<Mikro
       type: 'hotspot' as const,
     })).filter((s: MikrotikActiveSession) => s.username)
   } catch (e: any) {
-    console.error(`[MIKROTIK_SESSIONS] listHotspotActiveDetailed for ${router.name}:`, e?.message || e)
+    if (strict) throw e
+    console.warn('[MIKROTIK_SESSIONS] listHotspotActiveDetailed unavailable')
     return []
   } finally {
-    try { if (api) await api.close() } catch { /* ignore */ }
+    try { if (api) await within(Promise.resolve(api.close()), 2_000) } catch { /* ignore */ }
   }
 }
 

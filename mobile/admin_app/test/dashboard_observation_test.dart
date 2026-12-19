@@ -1,0 +1,27 @@
+import 'package:admin_app/models/dashboard_stats.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  DashboardStats read(int ready, int pending) => DashboardStats.fromJson({
+        'stats': {'activeSessionsPPPoE': 0, 'activeSessionsHotspot': 0},
+        'unavailable': [if (ready != 2) 'mikrotik'],
+        'sessionFreshness': {
+          'expected': 2,
+          'ready': ready,
+          'pending': pending,
+          'oldestSampleAt': '2026-12-19T07:02:15Z',
+        },
+      });
+
+  test('Complete zero, pending and failed observations are distinct', () {
+    final empty = read(2, 0);
+    expect(empty.activeSessionsPPPoE + empty.activeSessionsHotspot, 0);
+    expect(empty.sessionNote, isNull);
+    expect(empty.oldestSampleAt, DateTime.utc(2026, 12, 19, 7, 2, 15));
+    expect(read(1, 1).pendingSessionReads, isTrue);
+    expect(read(1, 1).sessionNote, 'بانتظار رصد الأجهزة');
+    expect(read(0, 0).pendingSessionReads, isFalse);
+    expect(read(0, 0).sessionNote, 'تعذّر تأكيد الإجمالي');
+    expect(DashboardStats.fromJson({'unavailable': ['sessions']}).sessionNote, isNotNull);
+  });
+}

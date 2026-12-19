@@ -197,6 +197,9 @@ export async function POST(request: NextRequest) {
 
     const invoice = await prisma.invoice.create({
       data: {
+        issuedProfileId: user.profile?.id,
+        issuedProfileName: user.profile?.name,
+        issuedProfilePrice: user.snapshotMonthlyPrice,
         id: crypto.randomUUID(),
         invoiceNumber,
         userId,

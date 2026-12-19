@@ -1,13 +1,14 @@
 'use client';
 
 import { useState } from 'react';
-import { Power, RefreshCw, Wifi, Trash2, RotateCcw, Server } from 'lucide-react';
+import { Power, RefreshCw, Wifi, Server } from 'lucide-react';
 import { PageHeader, StatCard, ActionButton, SearchField, fieldClass } from '@/components/ao';
 import { useToast } from '@/components/cyberpunk/CyberToast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB } from '@/lib/timezone';
 import { apiAdmin, buildUrl } from '@/lib/api';
 import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+import { sessionMissing, activeCount, type Freshness, SessionSyncPanel } from '../_components/SessionSources';
 import { Pagination } from '@/components/Pagination';
 
 interface Session {
@@ -63,11 +64,11 @@ export default function PPPoESessionsPage() {
   const queryClient = useQueryClient();
   const [selectedSessions, setSelectedSessions] = useState<Set<string>>(new Set());
   const [disconnecting, setDisconnecting] = useState(false);
-  const [routerFilter, _setRouterFilter] = useState<string>('');
+  const [routerFilter, setRouterFilter] = useState<string>('');
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [pageSize, setPageSize] = useState<number>(10);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [syncing, setSyncing] = useState(false);
+
 
   // Uptime updates every 10s via refetchInterval (no client-side ticker needed)
 
@@ -80,12 +81,13 @@ export default function PPPoESessionsPage() {
     routerId: routerFilter || undefined,
     search: searchFilter || undefined,
   };
-  const { data: sessionsData, isLoading: loading, refetch: _refetchSessions } = useApiQuery<{ sessions: Session[]; stats: Stats; pagination: Pagination }>(
+  const { data: sessionsData, isError, isLoading: loading, refetch } = useApiQuery<{ freshness?: Freshness; sessions: Session[]; stats: Stats; pagination: Pagination }>(
     '/api/sessions',
-    { params: sessionParams, refetchInterval: 10000, staleTime: 30000 }
+    { params: sessionParams, refetchInterval: 10000, staleTime: 0 }
   );
-  const sessions = sessionsData?.sessions || [];
-  const stats = sessionsData?.stats || null;
+  const incomplete = isError || sessionMissing(sessionsData?.freshness);
+  const sessions = isError ? [] : sessionsData?.sessions || [];
+  const stats = isError ? null : sessionsData?.stats || null;
   const pagination = sessionsData?.pagination || { total: 0, page: 1, limit: pageSize, totalPages: 1 };
 
   // ─── React Query: Routers (reference data) ───────────────────────────────────
@@ -167,20 +169,6 @@ export default function PPPoESessionsPage() {
     }
   };
 
-  const handleSync = async () => {
-    setSyncing(true);
-    try {
-      await apiAdmin('/api/sessions/sync?type=pppoe', { method: 'POST' });
-      setCurrentPage(1);
-      invalidateSessions();
-      addToast({ type: 'success', title: t('common.success'), description: t('sessions.syncComplete') });
-    } catch (error: unknown) {
-      addToast({ type: 'error', title: t('common.error'), description: (error instanceof Error ? error.message : String(error)) || t('sessions.syncFailed') });
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const _handleExportExcel = async () => {    try {
       const params = new URLSearchParams();
       params.set('format', 'excel');
@@ -219,19 +207,16 @@ export default function PPPoESessionsPage() {
             <ActionButton icon={<Power />} onClick={() => handleDisconnect(Array.from(selectedSessions))} disabled={selectedSessions.size === 0 || disconnecting}>
               {t('sessions.kickUserButton')}
             </ActionButton>
-            <ActionButton variant="danger" icon={<Trash2 />} disabled={selectedSessions.size === 0}>
-              {t('sessions.deleteButton')}
-            </ActionButton>
-            <ActionButton variant="primary" icon={<RotateCcw className={syncing ? 'animate-spin' : ''} />} onClick={handleSync} disabled={syncing}>
-              {syncing ? t('common.loading') : t('sessions.resyncButton')}
-            </ActionButton>
           </>
         }
       />
 
+      <SessionSyncPanel key={routerFilter} type="pppoe" routerId={routerFilter} routers={routers}
+        onRouterChange={id=>{setRouterFilter(id); setSelectedSessions(new Set()); setCurrentPage(1);}}
+        freshness={sessionsData?.freshness} error={isError} onRefresh={refetch}/>
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
-        <StatCard title={t('sessions.activeSessions')} value={stats?.pppoe || 0} icon={<Wifi />} tone="emerald" />
-        <StatCard title={t('sessions.router')} value={routers.length || '-'} icon={<Server />} tone="blue" />
+        <StatCard title={t('sessions.activeSessions')} value={activeCount(stats?.pppoe, incomplete)} icon={<Wifi />} tone="emerald" />
+        <StatCard title={t('sessions.router')} value={routerFilter ? 1 : routers.length || '-'} icon={<Server />} tone="blue" />
       </div>
 
       <div className="ao-card min-w-0 overflow-hidden">
@@ -263,7 +248,7 @@ export default function PPPoESessionsPage() {
         <div className="block lg:hidden divide-y divide-border">
           {sessions.length === 0 ? (
             <div className="px-3 py-8 text-center text-muted-foreground text-xs">
-              {loading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : t('sessions.noData')}
+              {loading ? <RefreshCw className="w-4 h-4 animate-spin mx-auto" /> : incomplete ? 'تعذّر تحديد العدد حتى تكتمل القراءة' : t('sessions.noData')}
             </div>
           ) : (
             sessions.map((session) => (
@@ -361,7 +346,7 @@ export default function PPPoESessionsPage() {
               ) : sessions.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="px-3 py-8 text-center text-muted-foreground">
-                    {t('sessions.noPppoeSessions')}
+                    {incomplete ? 'تعذّر تحديد العدد حتى تكتمل القراءة' : t('sessions.noPppoeSessions')}
                   </td>
                 </tr>
               ) : (

@@ -266,8 +266,7 @@ export async function removeVoucherFromRadius(code: string) {
  * For RADIUS-mode routers, active sessions are in radacct (acctstoptime IS NULL).
  * This updates voucher status to ACTIVE and sets firstLoginAt from acctstarttime.
  *
- * Also closes vouchers that were ACTIVE but no longer have an open radacct session
- * and whose expiresAt has passed.
+ * Expires vouchers past their deadline without inferring an accounting stop.
  */
 export async function syncVoucherStatusFromRadius(): Promise<{
   activated: number;
@@ -277,6 +276,8 @@ export async function syncVoucherStatusFromRadius(): Promise<{
 }> {
   const errors: string[] = [];
   const now = new Date();
+  let activated = 0;
+  let total = 0;
 
   try {
     // Recovery for missed post-auth calls. Only actual accounting starts on
@@ -292,7 +293,7 @@ export async function syncVoucherStatusFromRadius(): Promise<{
         AND a.acctsessionid NOT LIKE 'hs-sync-%' AND a.acctsessionid NOT LIKE 'mt-sync-%'
         AND v.firstLoginAt IS NULL AND v.status IN ('WAITING','ACTIVE','SOLD')
       GROUP BY v.code ORDER BY started, v.code LIMIT 500`;
-    let activated = 0;
+    total = candidates.length;
     for (const row of candidates) {
       try {
         if (await activateVoucher(prisma, row.code, row.started, now) === 'activated') activated++;
@@ -304,8 +305,9 @@ export async function syncVoucherStatusFromRadius(): Promise<{
     });
     return { activated, expired: expired.count, total: candidates.length, errors };
   } catch (error: unknown) {
-    errors.push(error instanceof Error ? error.message : 'Unknown error');
-    return { activated: 0, expired: 0, total: 0, errors };
+    console.error('[hotspot_sync] Status recovery failed', error instanceof Error ? error.name : 'Error');
+    errors.push('تعذّرت مزامنة حالة الكروت من سجل RADIUS');
+    return { activated, expired: 0, total, errors };
   }
 }
 

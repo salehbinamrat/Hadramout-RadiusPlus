@@ -17,6 +17,7 @@ import 'package:intl/date_symbol_data_local.dart';
 /// shaped from the route source, and records what was asked for.
 class _Fixtures implements HttpClientAdapter {
   final requests = <Uri>[];
+  bool multiPage = false;
 
   static const _long = 'مشترك لاختبار عرض الأسماء الطويلة ضمن النطاق التجريبي';
 
@@ -24,7 +25,17 @@ class _Fixtures implements HttpClientAdapter {
     '/api/admin/laporan' => {
       'success': true,
       'type': uri.queryParameters['type'],
+      'meta': {
+        'total': multiPage ? 101 : 1,
+        'totalPages': multiPage ? 2 : 1,
+        'page': int.parse(uri.queryParameters['page']!),
+        'limit': int.parse(uri.queryParameters['limit']!),
+        'truncated': false,
+        'hasMore': multiPage && uri.queryParameters['page'] == '1',
+        'snapshot': 'fixture-snapshot',
+      },
       'rows': [
+        for (var i = 0; i < (multiPage && uri.queryParameters['page'] == '1' ? 100 : 1); i++)
         {
           'رقم الفاتورة': 'INV-20261001-0001',
           'اسم المشترك': _long,
@@ -40,7 +51,7 @@ class _Fixtures implements HttpClientAdapter {
           'ملاحظة': '-',
         },
       ],
-      'summary': {'total': 1, 'paid': 0, 'pending': 0, 'overdue': 1, 'totalAmount': 250000, 'paidAmount': 0},
+      'summary': {'total': multiPage ? 101 : 1, 'paid': 0, 'pending': 0, 'overdue': 1, 'totalAmount': 250000, 'paidAmount': 0},
     },
     '/api/hotspot/rekap-voucher' => {
       'rekap': [
@@ -203,6 +214,26 @@ void main() {
     await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('Laporan preserves snapshot and date filters while paging', (tester) async {
+    fixtures.multiPage = true;
+    await pump(tester, const LaporanScreen(), AppTheme.light, 360);
+    final first = fixtures.requests.last.queryParameters;
+    expect(first['page'], '1');
+    expect(first['limit'], '100');
+    await tester.tap(find.text('التالي'));
+    await tester.pumpAndSettle();
+    final second = fixtures.requests.last.queryParameters;
+    expect(second['page'], '2');
+    expect(second['snapshot'], 'fixture-snapshot');
+    expect(second['dateFrom'], first['dateFrom']);
+    expect(second['dateTo'], first['dateTo']);
+    expect(find.text('2 / 2'), findsOneWidget);
+    await tapChip(tester, 'حسب الفني');
+    expect(fixtures.requests.last.queryParameters['type'], 'installer');
+    expect(fixtures.requests.last.queryParameters['page'], '1');
+    expect(fixtures.requests.last.queryParameters.containsKey('snapshot'), isFalse);
+  });
 
   for (final width in [320.0, 360.0]) {
     for (final theme in {'light': AppTheme.light, 'dark': AppTheme.dark}.entries) {

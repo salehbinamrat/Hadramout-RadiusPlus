@@ -577,6 +577,9 @@ export async function createPppoeUser(
       const paymentLink = `${baseUrl}/pay/${paymentToken}`;
       await tx.invoice.create({
         data: {
+          issuedProfileId: profile.id,
+          issuedProfileName: profile.name,
+          issuedProfilePrice: profile.price,
           id: invoiceId,
           invoiceNumber,
           userId: user.id,

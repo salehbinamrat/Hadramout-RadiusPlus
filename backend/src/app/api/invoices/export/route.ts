@@ -1,4 +1,5 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
+import { issuedPackageName, invoiceItemDescription } from '@/server/finance/invoice-profile';
 import { prisma } from '@/server/db/client';
 import { generateExcelBuffer, formatCurrencyExport, formatDateExport, generateInvoicePDF } from '@/lib/utils/export';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -52,7 +53,6 @@ export async function GET(req: NextRequest) {
             phone: true,
             email: true,
             username: true,
-            profile: { select: { name: true, price: true } },
             installer: { select: { name: true } }
           }
         }
@@ -69,7 +69,7 @@ export async function GET(req: NextRequest) {
       overdue: invoices.filter(i => i.status === 'OVERDUE').length,
       totalAmount: invoices.reduce((sum, i) => sum + i.amount, 0),
       totalPaid: invoices.filter(i => i.status === 'PAID').reduce((sum, i) => sum + i.amount, 0),
-      totalUnpaid: invoices.filter(i => i.status !== 'PAID').reduce((sum, i) => sum + i.amount, 0)
+      totalUnpaid: invoices.filter(i => i.status === 'PENDING' || i.status === 'OVERDUE').reduce((sum, i) => sum + i.amount, 0)
     };
 
     if (format === 'pdf') {
@@ -78,11 +78,11 @@ export async function GET(req: NextRequest) {
       const rows = invoices.map((inv, idx) => [
         idx + 1,
         inv.invoiceNumber,
-        inv.user?.name || inv.customerName || 'Deleted',
-        inv.user?.profile?.name || '-',
+        inv.customerName || inv.user?.name || 'Deleted',
+        issuedPackageName(inv),
         installerLabel(inv.user?.installer),
         formatCurrencyExport(inv.amount),
-        inv.status === 'PAID' ? 'مدفوع' : inv.status === 'PENDING' ? 'Pending' : inv.status === 'OVERDUE' ? 'تاريخ الاستحقاق' : 'ملغى',
+        inv.status === 'PAID' ? 'مدفوع' : inv.status === 'PENDING' ? 'معلّقة' : inv.status === 'OVERDUE' ? 'متأخرة' : 'ملغى',
         formatDateExport(inv.dueDate),
         inv.paidAt ? formatDateExport(inv.paidAt) : '-'
       ]);
@@ -117,12 +117,12 @@ export async function GET(req: NextRequest) {
 
       const pdfBuffer = generateInvoicePDF({
         invoiceNumber: invoice.invoiceNumber,
-        customerName: invoice.user?.name || invoice.customerName || 'Unknown',
+        customerName: invoice.customerName || invoice.user?.name || 'Unknown',
         customerAddress: invoice.user?.email || '',
-        customerPhone: invoice.user?.phone || invoice.customerPhone || '',
+        customerPhone: invoice.customerPhone || invoice.user?.phone || '',
         items: [
           { 
-            description: `خدمة الإنترنت - ${invoice.user?.profile?.name || 'باقة إنترنت'}`,
+            description: invoiceItemDescription(invoice),
             amount: invoice.amount
           }
         ],
@@ -165,13 +165,13 @@ export async function GET(req: NextRequest) {
     const data = invoices.map((inv, idx) => ({
       no: idx + 1,
       invoiceNumber: inv.invoiceNumber,
-      customerName: inv.user?.name || inv.customerName || 'Deleted',
-      customerPhone: inv.user?.phone || inv.customerPhone || '',
-      username: inv.user?.username || inv.customerUsername || '',
-      package: inv.user?.profile?.name || '',
+      customerName: inv.customerName || inv.user?.name || 'Deleted',
+      customerPhone: inv.customerPhone || inv.user?.phone || '',
+      username: inv.customerUsername || inv.user?.username || '',
+      package: issuedPackageName(inv),
       installer: installerLabel(inv.user?.installer),
       amount: inv.amount,
-      status: inv.status === 'PAID' ? 'مدفوع' : inv.status === 'PENDING' ? 'Pending' : inv.status === 'OVERDUE' ? 'تاريخ الاستحقاق' : 'ملغى',
+      status: inv.status === 'PAID' ? 'مدفوع' : inv.status === 'PENDING' ? 'معلّقة' : inv.status === 'OVERDUE' ? 'متأخرة' : 'ملغى',
       dueDate: formatDateExport(inv.dueDate),
       paidAt: inv.paidAt ? formatDateExport(inv.paidAt) : '',
       createdAt: formatDateExport(inv.createdAt)

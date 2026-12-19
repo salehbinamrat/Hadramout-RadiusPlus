@@ -7,6 +7,7 @@ import { requireAnyPermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { radiusTargets, sessionOwner } from '@/server/services/radius/target';
 import { intersectRouterScope } from '@/server/auth/tenant-scope';
+import { invalidateDisplaySessions } from '@/server/services/mikrotik/display-sampler';
 import { decryptSecret } from '@/server/crypto/secret-vault';
 
 // A local id is only meaningful on the selected router and in its own active list.
@@ -85,6 +86,7 @@ export async function POST(request: NextRequest) {
             where:{username:name,routerId:local.id,areaId:operatorScope.allowedAreaId},select:{id:true},
           })) throw Error();
           if (!await removeLocal(local,kind,id,name)) throw Error();
+          invalidateDisplaySessions([local.id], kind === 'pppoe' ? 'pppoe' : 'hotspot');
           results.push({...key, username:name, type:kind, router:local.name, method:'api', success:true});
           continue;
         }
@@ -137,7 +139,7 @@ export async function POST(request: NextRequest) {
           failed,
         },
       });
-    } catch (logError) {
+    } catch {
       console.error('تعذر تسجيل عملية الفصل');
     }
 
@@ -150,7 +152,7 @@ export async function POST(request: NextRequest) {
       },
       results,
     });
-  } catch (error: any) {
+  } catch {
 
     return NextResponse.json(
       { error: 'حدث خطأ داخلي أثناء فصل الجلسة.' },

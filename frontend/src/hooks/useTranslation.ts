@@ -1,16 +1,17 @@
 'use client';
 
-import idTranslations from '@/locales/id.json';
 import arTranslations from '@/locales/ar.json';
 
 export type Locale = 'ar' | 'id';
 
 const translations = {
   ar: arTranslations,
-  id: idTranslations,
+  // The legacy dictionary mirrors Arabic in this build. Keep the public
+  // property while loading only one copy of the dictionary into each tab.
+  id: arTranslations,
 } as const;
 
-type TranslationKeys = typeof idTranslations;
+type TranslationKeys = typeof arTranslations;
 
 // Helper to get nested value
 function getNestedValue(obj: unknown, path: string): string {
@@ -28,13 +29,12 @@ function getNestedValue(obj: unknown, path: string): string {
   return typeof result === 'string' ? result : path;
 }
 
-// Arabic first during staged localization; untranslated keys retain their original values.
+// The Arabic catalogue covers every legacy key (checked by the branding tests).
 function translate(
   key: string,
   params?: Record<string, string | number>
 ): string {
   let text = getNestedValue(arTranslations, key);
-  if (text === key) text = getNestedValue(idTranslations, key);
   
   if (params) {
     Object.entries(params).forEach(([k, v]) => {

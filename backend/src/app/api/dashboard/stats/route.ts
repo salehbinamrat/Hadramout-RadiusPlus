@@ -12,7 +12,9 @@ import {
   formatHadramoutCurrency,
 } from "@/server/finance/aden-period";
 import { getRecentActivities } from "@/server/services/activity-log.service";
-import { batchFetchMikrotikActiveSessions } from "@/server/services/mikrotik/active-sessions.service";
+import { displaySessions, localAccountKey, localSessionCounts } from "@/server/services/mikrotik/display-sampler";
+import { readSessionCounts } from "@/server/services/radius/session-page";
+import { radiusTargets } from "@/server/services/radius/target";
 import { exec } from "child_process";
 import { promisify } from "util";
 
@@ -63,10 +65,6 @@ export async function GET(request: NextRequest) {
       ? (routerScope.where as Record<string, unknown>)
       : { routerId: '__DENIED__' };
 
-    const scopedRouterEntityWhere: Record<string, unknown> = operatorScope.isGlobal
-      ? (cleanRouterFilter ? { id: cleanRouterFilter } : {})
-      : intersectRouterScope(operatorScope, cleanRouterFilter, 'id').where;
-
     const pppoeScopeResult = buildPppoeScopeWhere(operatorScope, cleanRouterFilter);
     const scopedPppoeWhere: Record<string, unknown> | undefined =
       pppoeScopeResult.allowed && Object.keys(pppoeScopeResult.where).length === 0
@@ -78,11 +76,12 @@ export async function GET(request: NextRequest) {
       : undefined;
 
     // Fetch authorized active routers first (used for NAS-scoped radacct + MikroTik supplement)
-    const scopedRouters = await prisma.router.findMany({
-      where: { isActive: true, ...(scopedRouterEntityWhere as any) },
-      select: { id: true, name: true, nasname: true, authMode: true },
+    const allowedRouters = await prisma.router.findMany({
+      where: { isActive: true, ...intersectRouterScope(operatorScope, null, 'id').where },
+      select: { id: true, name: true, nasname: true, ipAddress: true, authMode: true },
     });
-    const scopedNasIps = scopedRouters.map((r) => r.nasname).filter(Boolean);
+    const scopedRouters = allowedRouters.filter(r => !cleanRouterFilter || r.id === cleanRouterFilter);
+    const scopedNasIps = [...radiusTargets(scopedRouters).keys()];
     const shouldFilterRadacctByNas = !operatorScope.isGlobal || Boolean(cleanRouterFilter);
 
     // ==================== 1. Hotspot Voucher KPIs (6 Prominent Cards) ====================
@@ -157,131 +156,43 @@ export async function GET(request: NextRequest) {
     }
 
     // ==================== 3. Active Sessions (Distinct Users vs Sessions) ====================
+    const unavailable: string[] = [];
     let activeSessionsPPPoE = 0;
     let activeSessionsHotspot = 0;
     let onlineHotspotUsers = 0;
     let onlinePppoeUsers = 0;
-
+    let sessionFreshness: Awaited<ReturnType<typeof displaySessions>>['freshness'] | null = null;
+    // Match /api/sessions. RADIUS is counted in SQL and local accounts
+    // come only from local routers. Avoid duplicate polling and counting.
+    const localRouterIds = scopedRouters.filter(r => r.authMode === 'local').map(r => r.id);
     try {
-      const normalizeUsername = (u: string) => (u.includes('@') ? u.split('@')[0] : u);
-      const onlineHotspotSet = new Set<string>();
-      const onlinePppoeSet = new Set<string>();
+      const [radius, sample] = await Promise.all([
+        readSessionCounts(prisma, operatorScope, cleanRouterFilter, scopedNasIps),
+        displaySessions(localRouterIds).catch(() => null),
+      ]);
+      sessionFreshness = sample?.freshness ?? null;
+      if (!routerScope.allowed) unavailable.push('sessions');
+      if (!sample || sample.freshness.ready !== sample.freshness.expected) unavailable.push('mikrotik');
 
-      const activeRadacctSessions =
-        shouldFilterRadacctByNas && scopedNasIps.length === 0
-          ? []
-          : await prisma.radacct.findMany({
-              where: {
-                acctstoptime: null,
-                ...(shouldFilterRadacctByNas ? { nasipaddress: { in: scopedNasIps } } : {}),
-              },
-              select: { username: true },
-            });
-
-      const radacctUsernames = activeRadacctSessions
-        .map((s) => s.username)
-        .filter((u): u is string => Boolean(u));
-      const uniqueRadacctUsernames = [...new Set(radacctUsernames)];
-
-      if (uniqueRadacctUsernames.length > 0) {
-        const normalizedUsernames = [...new Set(uniqueRadacctUsernames.map(normalizeUsername))];
-        const [pppoeUsers, hotspotVouchers] = await Promise.all([
-          prisma.pppoeUser.findMany({
-            where: {
-              ...(scopedPppoeWhere as any),
-              OR: [
-                { username: { in: uniqueRadacctUsernames } },
-                { username: { in: normalizedUsernames } },
-              ],
-            },
-            select: { username: true },
-          }),
-          prisma.hotspotVoucher.findMany({
-            where: {
-              ...(scopedVoucherWhere as any),
-              code: { in: uniqueRadacctUsernames },
-            },
-            select: { code: true },
-          }),
-        ]);
-
-        const pppoeUsernameSet = new Set(pppoeUsers.map((u) => u.username.toLowerCase()));
-        const hotspotVoucherSet = new Set(hotspotVouchers.map((v) => v.code));
-
-        // Count every open session AND track distinct online usernames separately
-        for (const username of radacctUsernames) {
-          const raw = username.toLowerCase();
-          const normalized = normalizeUsername(username).toLowerCase();
-          if (pppoeUsernameSet.has(raw) || pppoeUsernameSet.has(normalized)) {
-            activeSessionsPPPoE++;
-            onlinePppoeSet.add(normalized);
-          } else if (hotspotVoucherSet.has(username)) {
-            activeSessionsHotspot++;
-            onlineHotspotSet.add(username);
-          }
+      const rows = sample?.sessions ?? [];
+      const allowed = operatorScope.allowedAreaId ? new Set<string>() : undefined;
+      if (allowed && rows.length) {
+        const usernames = [...new Set(rows.map(row => row.username))];
+        for (let i = 0; i < usernames.length; i += 1000) {
+          const users = await prisma.pppoeUser.findMany({
+            where: { ...scopedPppoeWhere, routerId: { in: localRouterIds }, username: { in: usernames.slice(i, i + 1000) } },
+            select: { routerId: true, username: true },
+          });
+          for (const user of users) allowed.add(localAccountKey(user));
         }
       }
-
-      // Supplement from MikroTik active sessions on scoped routers (hard 12s budget)
-      const localRouters = scopedRouters.filter((r) => r.authMode !== 'radius');
-      let mtSessions: any[] = [];
-      if (scopedRouters.length > 0) {
-        const MIKROTIK_BUDGET_MS = 12_000;
-        mtSessions = await Promise.race([
-          batchFetchMikrotikActiveSessions(scopedRouters, null),
-          new Promise<any[]>((resolve) =>
-            setTimeout(() => {
-              console.warn(`[Dashboard] MikroTik session fetch exceeded ${MIKROTIK_BUDGET_MS / 1000}s budget — radacct-only counts`);
-              resolve([]);
-            }, MIKROTIK_BUDGET_MS),
-          ),
-        ]);
-      }
-
-      if (mtSessions.length > 0) {
-        const mtUsernames = [...new Set(mtSessions.map((s: any) => s.username).filter(Boolean))];
-        if (mtUsernames.length > 0) {
-          const [mtPppoeUsers, mtVouchers] = await Promise.all([
-            prisma.pppoeUser.findMany({
-              where: { ...(scopedPppoeWhere as any), username: { in: mtUsernames } },
-              select: { username: true },
-            }),
-            prisma.hotspotVoucher.findMany({
-              where: { ...(scopedVoucherWhere as any), code: { in: mtUsernames } },
-              select: { code: true },
-            }),
-          ]);
-          const mtPppoeSet = new Set(mtPppoeUsers.map((u) => u.username));
-          const mtVoucherSet = new Set(mtVouchers.map((v) => v.code));
-          const localRouterIds = new Set(localRouters.map((r) => r.id));
-
-          for (const s of mtSessions) {
-            if (!s.username) continue;
-            if (onlineHotspotSet.has(s.username) || onlinePppoeSet.has(normalizeUsername(s.username).toLowerCase())) {
-              continue;
-            }
-            if (mtPppoeSet.has(s.username)) {
-              activeSessionsPPPoE++;
-              onlinePppoeSet.add(normalizeUsername(s.username).toLowerCase());
-            } else if (mtVoucherSet.has(s.username)) {
-              activeSessionsHotspot++;
-              onlineHotspotSet.add(s.username);
-            } else if (localRouterIds.has(s.routerId)) {
-              if (s.type === 'hotspot') {
-                activeSessionsHotspot++;
-                onlineHotspotSet.add(s.username);
-              } else if (s.type === 'pppoe') {
-                activeSessionsPPPoE++;
-                onlinePppoeSet.add(normalizeUsername(s.username).toLowerCase());
-              }
-            }
-          }
-        }
-      }
-
-      onlineHotspotUsers = onlineHotspotSet.size;
-      onlinePppoeUsers = onlinePppoeSet.size;
+      const local = localSessionCounts(rows, allowed);
+      activeSessionsPPPoE = radius.pppoe + local.pppoe;
+      activeSessionsHotspot = radius.hotspot + local.hotspot;
+      onlineHotspotUsers = radius.hotspotUsers + local.hotspotUsers;
+      onlinePppoeUsers = radius.pppoeUsers + local.pppoeUsers;
     } catch (e) {
+      unavailable.push('sessions');
       console.error('[Dashboard] Error counting active sessions:', e);
     }
 
@@ -517,7 +428,7 @@ export async function GET(request: NextRequest) {
           const since = new Date(now.getTime() - 3600000);
           const alive = await prisma.radacct.findFirst({
             where: {
-              ...(shouldFilterRadacctByNas && scopedNasIps.length > 0 ? { nasipaddress: { in: scopedNasIps } } : {}),
+              ...(shouldFilterRadacctByNas ? { nasipaddress: { in: scopedNasIps } } : {}),
               OR: [
                 { acctstoptime: null },
                 { acctupdatetime: { gte: since } },
@@ -577,7 +488,9 @@ export async function GET(request: NextRequest) {
         totalAllTimeRevenue: totalAllTimeInvoiceRevenue,
         totalAllTimeRevenueFormatted: formatHadramoutCurrency(totalAllTimeInvoiceRevenue),
       },
-      routers: scopedRouters.map((r) => ({ id: r.id, name: r.name, nasname: r.nasname })),
+      sessionFreshness,
+      unavailable,
+      routers: allowedRouters.map((r) => ({ id: r.id, name: r.name, nasname: r.nasname })),
       selectedRouterId: cleanRouterFilter || 'all',
       scope: {
         isGlobal: operatorScope.isGlobal,

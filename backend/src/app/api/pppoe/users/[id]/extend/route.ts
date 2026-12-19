@@ -85,7 +85,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
         }
         await tx.$queryRaw`SELECT id FROM pppoe_profiles WHERE id = ${profileId} LOCK IN SHARE MODE`;
         const profile = await tx.pppoeProfile.findUnique({ where: { id: profileId },
-          select: { id: true, isActive: true, price: true, ppnActive: true, ppnRate: true, validityValue: true, updatedAt: true } });
+          select: { id: true, name: true, isActive: true, price: true, ppnActive: true, ppnRate: true, validityValue: true, updatedAt: true } });
         if (!profile?.isActive || profile.id !== profileId || profile.validityValue < 1) {
           throw new SettlementConflict('الباقة غير متاحة للتجديد.');
         }
@@ -101,6 +101,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
         const baseUrl = company?.baseUrl || process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin;
         const paymentToken = randomBytes(32).toString('hex');
         await tx.invoice.create({ data: {
+          issuedProfileId: profile.id,
+          issuedProfileName: profile.name,
+          issuedProfilePrice: profile.price,
           id: invoiceId, invoiceNumber: generateInvoiceNumber(), invoiceType: 'RENEWAL', userId: id,
           status: 'PENDING', amount, baseAmount, taxRate, dueDate: paidAt, paymentToken,
           paymentLink: baseUrl.replace(/\/$/, '') + '/pay/' + paymentToken,
