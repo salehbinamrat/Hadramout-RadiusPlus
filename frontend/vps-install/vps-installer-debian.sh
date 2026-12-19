@@ -108,7 +108,11 @@ run_installation() {
         for attempt in {1..12}; do
             if radiusplus_check_runtime "$APP_DIR" "$RADIUSPLUS_PANEL_SHA" "$APP_USER"; then
                 print_success "تطابقت بصمة الواجهة والخادم مع RadiusPlus وفرع main عند التثبيت $RADIUSPLUS_PANEL_SHA"
-                print_info "تحتاج التحديثات إلى مشرف موثوق ومفتاح الناشر وإصدار معتمد."
+                if [ "${RADIUSPLUS_WITH_UPDATES:-}" = 1 ]; then
+                    print_info "سيبدأ تجهيز مشرف التحديث بعد انتهاء تثبيت التطبيق."
+                else
+                    print_info "تحتاج التحديثات إلى مشرف موثوق ومفتاح الناشر وإصدار معتمد."
+                fi
                 return 0
             fi
             sleep 3

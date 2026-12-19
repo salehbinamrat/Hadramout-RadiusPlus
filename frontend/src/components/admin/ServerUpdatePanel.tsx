@@ -9,6 +9,7 @@ const checkLabels = {
   build: 'تطابق بناء الخادم مع الإيداع المثبّت',
   supervisor: 'ملفات مشرف التحديث والاستعادة',
   publisher: 'مفتاح التحقق العام للناشر',
+  recovery: 'فحص الاستعادة بعد الإقلاع',
 };
 type Changelog = { tagPresent?:boolean|null; checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
 const short=(value?:string)=>value&&value!=='unknown'?value.slice(0,7):'—';
@@ -93,7 +94,7 @@ export function ServerUpdatePanel() {
     {offer?.checks && <div className="space-y-2">
       <h3 className="font-semibold text-sm">متطلبات التحديث من اللوحة</h3>
       <ul className="grid gap-2 sm:grid-cols-2 text-sm" aria-live="polite">
-        {(Object.keys(checkLabels) as (keyof typeof checkLabels)[]).map(key =>
+        {(Object.keys(checkLabels) as (keyof typeof checkLabels)[]).filter(key => offer.checks?.[key] !== undefined).map(key =>
           <li key={key} className="flex justify-between gap-2 rounded-lg bg-muted p-2">
             <span>{checkLabels[key]}</span>
             <strong className={offer.checks?.[key] ? 'text-success' : 'text-destructive'}>
@@ -101,6 +102,10 @@ export function ServerUpdatePanel() {
             </strong>
           </li>)}
       </ul>
+      {offer.checks.recovery===false&&offer.checks.publisher&&offer.checks.supervisor&&<p role="status" className="text-sm">
+        لم يُثبت فحص الاستعادة بعد الإقلاع. بعد التجهيز الأول أعد الإقلاع في وقت مناسب، ثم شغّل فحص الجاهزية.
+      </p>}
+      {offer.checks.recovery!==undefined&&<a className="text-sm underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/RADIUSPLUS-FIRST-INSTALL-AR.md" target="_blank" rel="noopener noreferrer">دليل تجهيز المشرف وفحص الإقلاع</a>}
       {!offer.checks.build && offer.checks.source && <p className="text-sm">تحقق من بناء الخادم من الإيداع المثبّت ثم أعد فحص النسخة.</p>}
     </div>}
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm"><div className="rounded-xl border border-border p-3">الحالي <bdi dir="ltr">{version||offer?.installedVersion} · {short(installed)}</bdi></div><div className="rounded-xl border border-border p-3">المعتمد <bdi dir="ltr">{offer?.approval?.version} · {short(offer?.remoteCommit)}</bdi></div><div className="rounded-xl border border-border p-3">أحدث تعديل في main <bdi dir="ltr">{short(offer?.mainCommit)}</bdi></div></div>

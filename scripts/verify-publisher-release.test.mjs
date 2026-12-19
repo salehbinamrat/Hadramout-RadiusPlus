@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {generateKeyPairSync,sign,createHash} from 'node:crypto';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {generateKeyPairSync,sign,createHash,randomBytes} from 'node:crypto';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,copyFileSync,readdirSync,existsSync} from 'node:fs';
+import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
-import {SERVER_REPOSITORY,SERVER_ORIGIN,releaseMessage} from '../backend/src/server/server-update-policy.ts';
+import {SERVER_REPOSITORY,SERVER_ORIGIN,releaseMessage,verifySignedRelease} from '../backend/src/server/server-update-policy.ts';
 
 test('publisher check validates an offline archive and rejects inconsistent releases without changing Git',t=>{
   const cwd=mkdtempSync(join(tmpdir(),'publisher-test-'));
@@ -58,4 +58,88 @@ test('publisher check validates an offline archive and rejects inconsistent rele
   assert.match(probe({version:'1.0.2'}).stderr,/المحمية/);
   assert.equal(ref('HEAD'),other);
   assert.equal(git('tag','--list').length,0);
+});
+
+test('offline publisher signs only the accepted upgrade and exports a single verifiable manifest',
+  {skip:process.platform!=='linux'},t=>{
+  const dir=mkdtempSync(join(tmpdir(),'publisher-cli-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const env={PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',LANG:'C.UTF-8'};
+  const cwd=join(dir,'source'),keys=join(dir,'keys'),out=join(dir,'release'),notes=join(dir,'notes.txt');
+  const project=fileURLToPath(new URL('..',import.meta.url));
+  mkdirSync(cwd);
+  mkdirSync(keys,{mode:0o700});
+  const git=(...args)=>execFileSync('git',['-c','user.name=Lab','-c','user.email=lab@example.invalid',...args],{cwd,env,encoding:'utf8'}).trim();
+  git('init','-qb','main');
+  git('remote','add','origin',SERVER_ORIGIN);
+  for(const path of ['scripts/radiusplus-publisher.sh','scripts/prepare-publisher-release.mjs',
+    'scripts/publisher-repository.mjs','scripts/verify-publisher-release.mjs',
+    'frontend/vps-install/radiusplus-authorization.sh','backend/src/server/update-readiness.ts',
+    'backend/src/server/server-update-policy.ts','backend/src/server/update-source.ts']){
+    mkdirSync(dirname(join(cwd,path)),{recursive:true});
+    copyFileSync(join(project,path),join(cwd,path));
+  }
+  function commit(version,mobile=version){
+    const write=(path,text)=>{
+      mkdirSync(dirname(join(cwd,path)),{recursive:true});
+      writeFileSync(join(cwd,path),text);
+    };
+    write('VERSION',version);
+    for(const prefix of ['','backend/','frontend/','packages/shared-types/']){
+      write(prefix+'package.json',JSON.stringify({version}));
+    }
+    for(const app of ['admin','customer','technician','collector','agent']){
+      write('mobile/'+app+'_app/pubspec.yaml','version: '+mobile+'+1\n');
+    }
+    git('add','.');
+    git('commit','-qm',version);
+    git('update-ref','refs/remotes/origin/main','HEAD');
+    return git('rev-parse','HEAD');
+  }
+  const base=commit('1.0.0'),target=commit('1.0.1');
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const pem=publicKey.export({type:'spki',format:'pem'});
+  const passphrase=randomBytes(32).toString('hex');
+  writeFileSync(join(keys,'publisher.pem'),pem);
+  writeFileSync(join(keys,'publisher-private.pem'),privateKey.export({type:'pkcs8',format:'pem',cipher:'aes-256-cbc',passphrase}),{mode:0o600});
+  writeFileSync(notes,'تحسين وظائف التحديث');
+  // Detached OpenSSL reads a disposable fixture passphrase on stdin, never from the developer's terminal.
+  function run(sha,flag='--lab-accepted',from=base,dest=out){
+    const r=spawnSync('bash',['scripts/radiusplus-publisher.sh','release',keys,from,flag,sha,notes,dest],
+      {cwd,env,encoding:'utf8',input:passphrase+'\n',timeout:15000,detached:true});
+    assert.equal(r.signal,null);
+    assert.equal(r.error,undefined);
+    assert.ok(!(r.stdout+r.stderr).includes(passphrase));
+    return r.status;
+  }
+  assert.notEqual(run(target,'--unchecked'),0);
+  assert.notEqual(run(base),0);
+  assert.notEqual(run(target,'--lab-accepted',target),0);
+  writeFileSync(join(cwd,'extra'),'unreviewed');
+  assert.notEqual(run(target),0);
+  rmSync(join(cwd,'extra'));
+  assert.equal(existsSync(out),false);
+  assert.equal(run(target),0);
+  assert.deepEqual(readdirSync(out),['hadramout-server-update.json']);
+  const data=JSON.parse(readFileSync(join(out,'hadramout-server-update.json'),'utf8'));
+  assert.equal(verifySignedRelease(data,pem)?.commit,target);
+  assert.equal(data.fromVersion,'1.0.0');
+  assert.equal(data.version,'1.0.1');
+  assert.equal(data.notes,'تحسين وظائف التحديث');
+  assert.equal(data.keyId,createHash('sha256').update(pem).digest('hex').slice(0,24));
+  assert.notEqual(run(target),0);
+  const other=join(dir,'other');
+  const rejected=sha=>assert.notEqual(run(sha,'--lab-accepted',base,other),0);
+  const publicFile=join(keys,'publisher.pem');
+  writeFileSync(publicFile,generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'pem'}));
+  rejected(target);
+  writeFileSync(publicFile,pem);
+  rejected(commit('1.0.2','1.0.1'));
+  rejected(commit('0.9.0'));
+  mkdirSync(join(cwd,'backend/prisma'));
+  writeFileSync(join(cwd,'backend/prisma/schema.prisma'),'changed');
+  rejected(commit('1.0.3'));
+  assert.equal(existsSync(other),false);
+  assert.equal(git('tag','--list'),'');
+  assert.equal(git('status','--porcelain'),'');
 });

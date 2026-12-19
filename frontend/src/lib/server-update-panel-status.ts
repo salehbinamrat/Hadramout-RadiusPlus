@@ -29,6 +29,7 @@ export function validUpdateOffer(value: unknown): boolean {
     if (!v.checks || typeof v.checks !== 'object' || Array.isArray(v.checks)) return false;
     const checks = v.checks as Record<string, unknown>;
     const fields = ['source', 'build', 'supervisor', 'publisher'];
+    if (Object.hasOwn(checks, 'recovery')) fields.push('recovery');
     if (!fields.every(name => typeof checks[name] === 'boolean') || v.ready !== fields.every(name => checks[name])) return false;
   }
   if (typeof v.ready !== 'boolean' || typeof v.hasUpdate !== 'boolean' || !Array.isArray(v.commits)) return false;

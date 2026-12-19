@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-time installation from a pristine checkout. No keys or update jobs are installed here.
+# Fresh install, optional signed supervisor enrollment, or read-only post-boot diagnostics.
 RADIUSPLUS_ORIGIN=https://github.com/salehbinamrat/Hadramout-RadiusPlus.git
 
 radiusplus_git() (
@@ -72,17 +72,65 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     set -euo pipefail
     root=$(cd "$(dirname "$0")/../.." && pwd -P)
     cd "$root"
-    case "${1:-}" in
-        --check) [ "$#" = 1 ] || exit 2 ;;
-        --env) [[ "$#" = 2 && "${2:-}" =~ ^(vm|bare|vps|lxc)$ ]] || exit 2 ;;
-        *) echo 'bash frontend/vps-install/install-radiusplus-debian.sh --check | --env vm|bare|vps|lxc'; exit 2 ;;
-    esac
-    RADIUSPLUS_PANEL_SHA=$(radiusplus_source_check "$root")
-    echo "RadiusPlus main  $RADIUSPLUS_PANEL_SHA"
-    if [ "$1" = --check ]; then exit 0; fi
-    export APP_DIR=/var/www/salfanet-radius RADIUSPLUS_PANEL_SHA
-    [ ! -e "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || {
-        echo 'مسار التطبيق موجود بالفعل. توقف التثبيت لحماية النسخة القائمة.' >&2; exit 1;
+    source "$root/frontend/vps-install/radiusplus-authorization.sh"
+    source "$root/frontend/vps-install/radiusplus-supervisor.sh"
+    usage() {
+        echo 'bash frontend/vps-install/install-radiusplus-debian.sh --check [--updates DIR PIN] | --env vm|bare|vps|lxc [--updates DIR PIN] | --configure-updates DIR PIN | --check-updates' >&2
+        exit 2
     }
-    exec bash "$root/frontend/vps-install/vps-installer-debian.sh" "$@"
+    mode=${1:-}
+    case "$mode" in
+        --check) shift ;;
+        --env) [[ "${2:-}" =~ ^(vm|bare|vps|lxc)$ ]] || usage; kind=$2; shift 2 ;;
+        --configure-updates) [[ $# = 3 ]] || usage; shift ;;
+        --check-updates)
+            [[ $# = 1 && "$EUID" = 0 ]] || usage
+            rp_postboot "$root"
+            exit 0 ;;
+        *) usage ;;
+    esac
+    bundle=
+    if [[ $# -gt 0 ]]; then
+        if [[ "$mode" != --configure-updates ]]; then
+            [[ $# = 3 && "$1" = --updates ]] || usage
+            shift
+        fi
+        [[ $# = 2 && "$1" = /* && "$2" =~ ^[a-f0-9]{64}$ ]] || usage
+        bundle=$1
+        pin=$2
+        if [[ "$mode" != --check ]]; then
+            [[ "$EUID" = 0 && $(ps -p 1 -o comm=) = systemd ]] || rp_stop 'يلزم تشغيل المثبّت بصلاحيات المسؤول على systemd.'
+            rp_guard_directory "$root"
+        fi
+    fi
+    if [[ "$mode" = --configure-updates ]]; then
+        # A retry can use the same signed checkout after main advances.
+        RADIUSPLUS_PANEL_SHA=$(radiusplus_git rev-parse HEAD)
+    else
+        RADIUSPLUS_PANEL_SHA=$(radiusplus_source_check "$root")
+    fi
+    echo "RadiusPlus  $RADIUSPLUS_PANEL_SHA"
+    if [[ -n "$bundle" ]]; then
+        trap 'echo "HOLD  تحقق من إذن التثبيت وبصمة المفتاح وصلاحية النسخة." >&2' ERR
+        rp_verify_authorization "$bundle" "$pin" "$root" "$RADIUSPLUS_PANEL_SHA"
+        trap - ERR
+        echo 'INSTALL_AUTHORIZATION=PASS'
+    fi
+    if [[ "$mode" = --check ]]; then exit 0; fi
+    export APP_DIR=/var/www/salfanet-radius RADIUSPLUS_PANEL_SHA
+    if [[ "$mode" = --env ]]; then
+        [[ ! -e "$APP_DIR" && ! -L "$APP_DIR" ]] || rp_stop 'مسار التطبيق موجود بالفعل. استخدم مسار تجهيز التحديثات دون إعادة التنصيب.'
+        if [[ -n "$bundle" ]]; then
+            [[ ! -e /etc/hadramout-update && ! -e /var/lib/hadramout-update && ! -e /usr/local/lib/hadramout-update ]] ||
+                rp_stop 'توجد ملفات مشرف سابق. راجع التثبيت قبل المتابعة.'
+            export RADIUSPLUS_WITH_UPDATES=1
+        fi
+        bash "$root/frontend/vps-install/vps-installer-debian.sh" --env "$kind"
+    fi
+    if [[ -n "$bundle" ]]; then
+        trap 'echo "HOLD  لم يكتمل تجهيز المشرف. راجع السبب وأعد --configure-updates دون إعادة تنصيب التطبيق." >&2' ERR
+        rp_installed_host "$root" "$RADIUSPLUS_PANEL_SHA" salfanet
+        rp_apply_supervisor "$root" salfanet "$bundle" "$pin" "$RADIUSPLUS_PANEL_SHA"
+        trap - ERR
+    fi
 fi

@@ -49,12 +49,16 @@ test('two successive Git upgrades require linear ancestry and unchanged protecte
 
 test('offer readiness requires matching build, publisher, origin and all supervisor files', () => {
   const sha = 'a'.repeat(40);
-  const check = (run = sha, source = true, missing = '', trusted = true) =>
-    updateReadiness(sha,source,run,p => p !== missing,() => trusted);
+  const check = (run = sha, source = true, missing = '', trusted = true, verifiedBoot = true) =>
+    updateReadiness(sha,source,run,p => p !== missing,() => trusted,() => verifiedBoot);
   assert.ok(check().ready);
   assert.equal(check('unknown').ready,false);
   assert.equal(check(sha,false).ready,false);
   assert.equal(check(sha,true,'',false).ready,false);
+  const pendingBoot = check(sha,true,'',true,false);
+  assert.equal(pendingBoot.ready,false);
+  assert.equal(pendingBoot.checks.supervisor,true);
+  assert.equal(pendingBoot.checks.recovery,false);
   for (const file of supervisorFiles) {
     assert.equal(check(sha,true,file).ready,false);
     assert.ok(read('safe-update/bootstrap.sh').includes(file.split('/').pop()),file);
@@ -62,6 +66,9 @@ test('offer readiness requires matching build, publisher, origin and all supervi
   const offer = { ...check('different'), localCommit:sha, mainCommit:sha, remoteCommit:'unknown',
     approval:null, hasUpdate:false, commits:[] };
   assert.ok(validUpdateOffer(offer));
+  assert.ok(validUpdateOffer({...offer,...pendingBoot}));
+  assert.equal(validUpdateOffer({...offer,...pendingBoot,ready:true}),false);
+  assert.equal(validUpdateOffer({...offer,...pendingBoot,checks:{...pendingBoot.checks,recovery:'yes'}}),false);
   assert.equal(validUpdateOffer({ ...offer, ready:true }),false);
   assert.equal(validUpdateOffer({ ...offer, checks:{source:'yes'} }),false);
 });

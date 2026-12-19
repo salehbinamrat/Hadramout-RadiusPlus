@@ -8,12 +8,16 @@ const here = fileURLToPath(import.meta.url);
 const root = resolve(dirname(here), '..');
 const apps = ['admin', 'agent', 'collector', 'customer', 'technician'];
 const required = [
+  'scripts/radiusplus-publisher.sh','scripts/radiusplus-authorization.test.mjs','scripts/radiusplus-provision-lab.sh',
+  'frontend/vps-install/radiusplus-authorization.sh','frontend/vps-install/radiusplus-supervisor.sh',
+  'docs/RADIUSPLUS-FIRST-INSTALL-AR.md',
   'backend/src/app/api/network/starlink/route.ts','backend/src/lib/network/starlink-diagnostics.ts',
   'backend/src/lib/network/starlink-inventory.ts','frontend/src/app/admin/network/starlink/page.tsx',
   'backend/tests/radiusplus-monitoring.test.mjs','backend/tests/radiusplus-backup.lab.mjs',
   'backend/tests/payment-concurrency-db.test.ts','frontend/scripts/starlink-browser.mjs',
   'frontend/public/android-template/gradle-wrapper.jar','frontend/public/pwa/apple-touch-icon.png',
   'frontend/public/pwa/icon-192.png','frontend/public/pwa/icon-512.png',
+  'scripts/publisher-repository.mjs','scripts/prepare-publisher-release.mjs',
   'scripts/verify-publisher-release.mjs','scripts/verify-publisher-release.test.mjs',
   'docs/RADIUSPLUS-APPROVAL-AR.md','docs/RADIUSPLUS-STARLINK-AUDIT-AR.md',
   'mobile/shared_ui/lib/src/yemen_phone.dart',

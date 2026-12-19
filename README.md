@@ -4,6 +4,8 @@
 
 > الإصدار المحلي **24.0.3**، مرشّح اختبار لم يحصل على اعتماد النشر. الواجهة عربية باتجاه RTL، والتوقيت `Asia/Aden`، والعملة ر.ي.
 >
+> [تجهيز مفتاح الناشر والمشرف والاستعادة عند التنصيب الأول](docs/RADIUSPLUS-FIRST-INSTALL-AR.md)
+>
 > [نتائج فحص ستارلينك وطريقة ضبطه](docs/RADIUSPLUS-STARLINK-AUDIT-AR.md) · [كيف تحصل على تحديث معتمد للوحة؟](docs/RADIUSPLUS-APPROVAL-AR.md)
 >
 > [تقدّم المراحل الأربع والعشرين وحالة تحديث اللوحة وVPN وCloudflare](docs/RADIUSPLUS-PROGRESS-AR.md)
