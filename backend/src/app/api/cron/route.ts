@@ -29,7 +29,7 @@ import { pollAllOLTs } from '@/lib/olt/poller'
 import { runAcsAlert } from '@/lib/genieacs/acs-alert'
 import { runTelegramBackup } from '@/server/cron/telegram-backup'
 import { runBackupRestoreDrill } from '@/server/services/backup.service'
-import { logActivity } from '@/server/services/activity-log.service'
+import { logActivity, retainedFinancialActions } from '@/server/services/activity-log.service'
 import { statfs } from 'node:fs/promises'
 import { timingSafeEqual } from 'crypto'
 import { purgeOldPings } from '@/server/services/tracking.service'
@@ -398,7 +398,7 @@ async function runNotificationCheck() {
 
 async function runActivityLogCleanup() {
   const thirtyDaysAgo = new Date(nowWIB().getTime() - 30 * 24 * 60 * 60 * 1000)
-  const result = await prisma.activityLog.deleteMany({ where: { createdAt: { lt: thirtyDaysAgo } } })
+  const result = await prisma.activityLog.deleteMany({ where: { action: { notIn: retainedFinancialActions }, createdAt: { lt: thirtyDaysAgo } } })
   // The collector bell lists 30 days; read ones go then, unread ones after 60.
   const notices = await prisma.collectorNotification.deleteMany({
     where: { OR: [{ readAt: { not: null }, createdAt: { lt: thirtyDaysAgo } }, { createdAt: { lt: new Date(nowWIB().getTime() - 60 * 24 * 60 * 60 * 1000) } }] },
@@ -413,7 +413,13 @@ async function runActivityLogCleanup() {
 
 async function runWebhookLogCleanup() {
   const sevenDaysAgo = new Date(nowWIB().getTime() - 7 * 24 * 60 * 60 * 1000)
-  const result = await prisma.webhookLog.deleteMany({ where: { createdAt: { lt: sevenDaysAgo } } })
+  // QR receipts awaiting reconciliation are the operator's retry queue.
+  const result = await prisma.webhookLog.deleteMany({
+    where: {
+      createdAt: { lt: sevenDaysAgo },
+      NOT: { gateway: 'qris_own', status: { in: ['unmatched', 'ambiguous', 'error'] } },
+    },
+  })
   return { deleted: result.count }
 }
 

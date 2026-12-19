@@ -12,53 +12,55 @@ export async function DELETE(
   try {
     const { id } = await params;
 
-    const registration = await prisma.registrationRequest.findUnique({
-      where: { id },
-      include: {
-        pppoeUser: true,
-        invoice: true,
-      },
-    });
-
-    if (!registration) {
-      return NextResponse.json(
-        { error: 'Registration not found' },
-        { status: 404 }
-      );
-    }
-
-    if (registration.invoiceId) {
-      await prisma.invoice.delete({
-        where: { id: registration.invoiceId },
-      });
-    }
-
-    if (registration.pppoeUserId && registration.pppoeUser) {
-      await prisma.radcheck.deleteMany({
-        where: { username: registration.pppoeUser.username },
+    return await prisma.$transaction(async tx => {
+      const registration = await tx.registrationRequest.findUnique({
+        where: { id },
+        include: {
+          pppoeUser: {select: {username: true, _count: {select: {invoices: true}}}},
+        },
       });
 
-      await prisma.radusergroup.deleteMany({
-        where: { username: registration.pppoeUser.username },
+      if (!registration) {
+        return NextResponse.json(
+          { error: 'Registration not found' },
+          { status: 404 }
+        );
+      }
+
+      if (registration.invoiceId || registration.pppoeUser?._count.invoices) {
+        return NextResponse.json(
+          { error: 'يرتبط التسجيل أو المشترك بفواتير صادرة. تم الاحتفاظ بالتسجيل والخدمة والفواتير.' },
+          { status: 409 }
+        );
+      }
+
+      if (registration.pppoeUserId && registration.pppoeUser) {
+        await tx.radcheck.deleteMany({
+          where: { username: registration.pppoeUser.username },
+        });
+
+        await tx.radusergroup.deleteMany({
+          where: { username: registration.pppoeUser.username },
+        });
+
+        await tx.radreply.deleteMany({
+          where: { username: registration.pppoeUser.username },
+        });
+
+        await tx.pppoeUser.delete({
+          where: { id: registration.pppoeUserId },
+        });
+      }
+
+      await tx.registrationRequest.delete({
+        where: { id },
       });
 
-      await prisma.radreply.deleteMany({
-        where: { username: registration.pppoeUser.username },
+      return NextResponse.json({
+        success: true,
+        message: 'Registration deleted successfully',
       });
-
-      await prisma.pppoeUser.delete({
-        where: { id: registration.pppoeUserId },
-      });
-    }
-
-    await prisma.registrationRequest.delete({
-      where: { id },
-    });
-
-    return NextResponse.json({
-      success: true,
-      message: 'Registration deleted successfully',
-    });
+    }, { isolationLevel: 'Serializable' });
   } catch (error: any) {
     console.error('Delete registration error:', error);
     return NextResponse.json(

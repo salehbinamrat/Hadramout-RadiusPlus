@@ -4,6 +4,10 @@ import { NextRequest } from 'next/server';
 import { nowWIB } from '@/lib/timezone';
 import { createAdminNotification } from '@/server/services/notifications/admin-notification.service';
 
+// Log entries used as the immutable record for financial review must not
+// disappear with the rolling window for operational activity.
+export const retainedFinancialActions = ['COLLECTOR_TRANSFER_SUBMITTED', 'INVOICE_TOPUP_REVERSED'];
+
 export type ActivityModule = 
   | 'pppoe'
   | 'hotspot'
@@ -222,6 +226,7 @@ export async function cleanOldActivities(daysToKeep: number = 30) {
 
     const result = await prisma.activityLog.deleteMany({
       where: {
+        action: { notIn: retainedFinancialActions },
         createdAt: {
           lt: cutoffDate,
         },

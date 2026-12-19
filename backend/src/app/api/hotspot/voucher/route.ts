@@ -114,7 +114,9 @@ export async function DELETE(request: Request) {
     const id = searchParams.get('id') ?? undefined;
     const batchCode = searchParams.get('batchCode') ?? undefined;
 
-    if (!id && !batchCode) return badRequest('معرّف الكرت أو رمز الدفعة مطلوب');
+    if ((!id && !batchCode) || (id && batchCode) || searchParams.getAll('id').length > 1 || searchParams.getAll('batchCode').length > 1) {
+      return badRequest('حدّد معرّف كرت واحدًا أو رمز دفعة واحدًا');
+    }
 
     const operatorScope = await resolveSessionOperatorScope(authCheck.session);
     if (operatorScope.isDenied) {
@@ -126,6 +128,9 @@ export async function DELETE(request: Request) {
     const err = error as { code?: string; message?: string };
     if (err.code === 'FORBIDDEN') return NextResponse.json({ success: false, error: err.message }, { status: 403 });
     if (err.code === 'NOT_FOUND') return notFound(err.message);
+    if (err.code === 'VALIDATION') return badRequest(err.message!);
+    if (err.code === 'PROTECTED') return NextResponse.json({ error: err.message }, { status: 409 });
+    if (err.code === 'CONFLICT' || err.code === 'P2034') return NextResponse.json({ error: 'تعذر تأكيد نطاق الحذف. راجع القائمة.' }, { status: 409 });
     console.error('Delete voucher error:', error);
     return serverError();
   }

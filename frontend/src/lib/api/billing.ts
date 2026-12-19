@@ -2,7 +2,7 @@
  * Invoice & Billing API client.
  */
 import { apiAdmin } from './client';
-import type { Invoice, InvoiceListResponse, InvoiceResponse, InvoiceDeleteResponse, InvoiceGenerateResponse, InvoiceSendReminderResponse, InvoicePdfResponse, ManualPaymentListResponse, ManualPaymentResponse, TransactionListResponse } from '@/types/api';
+import type { Invoice, InvoiceListResponse, InvoiceResponse, InvoiceGenerateResponse, InvoiceSendReminderResponse, InvoicePdfResponse, ManualPaymentListResponse, ManualPaymentResponse, TransactionListResponse } from '@/types/api';
 
 export type { Invoice };
 
@@ -21,11 +21,6 @@ export const invoiceApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
-  },
-
-  /** Delete invoice */
-  delete(id: string): Promise<InvoiceDeleteResponse & { error?: string }> {
-    return apiAdmin<InvoiceDeleteResponse & { error?: string }>(`/api/invoices?id=${id}`, { method: 'DELETE' });
   },
 
   /** Send invoice reminder */

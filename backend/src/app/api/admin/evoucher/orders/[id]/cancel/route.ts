@@ -29,14 +29,17 @@ export async function POST(
       );
     }
 
-    await prisma.voucherOrder.update({
-      where: { id },
+    // A simultaneous settlement must never be overwritten by a stale cancellation.
+    const changed = await prisma.voucherOrder.updateMany({
+      where: { id, status: 'PENDING', paidAt: null, updatedAt: order.updatedAt, vouchers: { none: {} } },
       data: {
         status: 'CANCELLED',
       },
     });
 
-    console.log(`✅ Order ${order.orderNumber} cancelled by admin`);
+    if (!changed.count) {
+      return NextResponse.json({ success: false, error: 'تغيّر الطلب. حدّث القائمة ثم أعد المحاولة.' }, { status: 409 });
+    }
 
     return NextResponse.json({
       success: true,

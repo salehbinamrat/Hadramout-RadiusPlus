@@ -12,9 +12,7 @@ import { randomInt } from 'node:crypto';
 import { prisma } from '@/server/db/client';
 import { hotspotRateReply } from '@/lib/hotspot-speed';
 import { logActivity } from '@/server/services/activity-log.service';
-import {
-  removeVoucherFromRadius,
-} from '@/server/services/radius/hotspot-sync.service';
+import { deleteVoucherSelection, voucherInputError, escapeVoucherSearch } from '@/server/services/voucher-deletion';
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service';
 import { formatInTimeZone } from 'date-fns-tz';
 import { WIB_TIMEZONE } from '@/lib/timezone';
@@ -140,13 +138,13 @@ export async function listVouchers(params: ListVouchersParams) {
     if (params.search && params.search.trim()) {
       where.AND = [
         { code: { in: rejectedCodes } },
-        { code: { contains: params.search.trim() } },
+        { code: { contains: escapeVoucherSearch(params.search.trim()) } },
       ];
     } else {
       where.code = { in: rejectedCodes };
     }
   } else if (params.search && params.search.trim()) {
-    where.code = { contains: params.search.trim() };
+    where.code = { contains: escapeVoucherSearch(params.search.trim()) };
   }
 
   // Stats use same filters minus status
@@ -200,7 +198,7 @@ export async function listVouchers(params: ListVouchersParams) {
   if (params.agentId && params.agentId !== 'all') { conditions.push('v.agentId = ?'); sqlArgs.push(params.agentId); }
   if (params.status && params.status !== 'all' && ['WAITING', 'ACTIVE', 'EXPIRED'].includes(params.status)) { conditions.push('v.status = ?'); sqlArgs.push(params.status); }
   if (isDisabledFilter) { conditions.push("EXISTS (SELECT 1 FROM radcheck rc WHERE rc.username = v.code AND rc.attribute = 'Auth-Type' AND rc.value = 'Reject')"); }
-  if (params.search && params.search.trim()) { conditions.push('v.code LIKE ?'); sqlArgs.push('%' + params.search.trim() + '%'); }
+  if (params.search && params.search.trim()) { conditions.push('v.code LIKE ?'); sqlArgs.push('%' + escapeVoucherSearch(params.search.trim()) + '%'); }
   const whereClause = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
 
   // Use raw SQL with CASE for reliable status ordering: ACTIVE=0, EXPIRED=1, WAITING=2
@@ -459,30 +457,18 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
 
 export async function deleteVouchers(params: { id?: string; batchCode?: string; operatorScope?: OperatorScope | null }) {
   const { id, batchCode, operatorScope } = params;
-  const scopeWhere = operatorScope && !operatorScope.isGlobal
-    ? intersectRouterScope(operatorScope, null, 'routerId')
-    : { allowed: true, where: {} };
-
-  if (operatorScope && !operatorScope.isGlobal && !scopeWhere.allowed) {
+  if (!operatorScope) throw voucherInputError('لم يتحدد نطاق الكروت.', 'FORBIDDEN');
+  const scopeWhere = intersectRouterScope(operatorScope, null, 'routerId');
+  if (!scopeWhere.allowed) {
     throw Object.assign(new Error('ليس لديك صلاحية حذف الكروت في هذا النطاق'), { code: 'FORBIDDEN' });
   }
 
   if (batchCode) {
     const batchWhere = { batchCode, ...(scopeWhere.where as Record<string, unknown>) };
-    const vouchersToDelete = await prisma.hotspotVoucher.findMany({
-      where: batchWhere,
-      select: {
-        code: true,
-        agentId: true,
-        routerId: true,
-        profile: { select: { name: true } },
-      },
-    });
+    const vouchersToDelete = await deleteVoucherSelection(prisma, batchWhere);
     if (vouchersToDelete.length === 0) {
       throw Object.assign(new Error('الدفعة غير موجودة أو خارج نطاق صلاحيتك'), { code: 'NOT_FOUND' });
     }
-
-    const result = await prisma.hotspotVoucher.deleteMany({ where: batchWhere });
 
     // Notify agents
     const agentIds = [...new Set(vouchersToDelete.filter((v) => v.agentId).map((v) => v.agentId))];
@@ -502,46 +488,23 @@ export async function deleteVouchers(params: { id?: string; batchCode?: string; 
       }
     }
 
-    // RADIUS cleanup - fire and forget so DB delete is not blocked
-    for (const v of vouchersToDelete) {
-      removeVoucherFromRadius(v.code).catch(err => {
-        console.error(`Failed to remove ${v.code} from RADIUS:`, err);
-      });
-    }
-
-    return { count: result.count };
+    return { count: vouchersToDelete.length };
   }
 
   if (id) {
-    const voucher = await prisma.hotspotVoucher.findUnique({ where: { id } });
-    if (!voucher) throw Object.assign(new Error('Voucher not found'), { code: 'NOT_FOUND' });
-    if (operatorScope && !operatorScope.isGlobal && !canAccessRouter(operatorScope, voucher.routerId)) {
-      throw Object.assign(new Error('ليس لديك صلاحية حذف هذا الكرت'), { code: 'FORBIDDEN' });
-    }
-
-    await prisma.hotspotVoucher.delete({ where: { id } });
-
-    // Notify agent
+    const [voucher] = await deleteVoucherSelection(prisma, { id, ...scopeWhere.where });
+    if (!voucher) throw Object.assign(new Error('الكرت غير موجود أو خارج نطاقك'), { code: 'NOT_FOUND' });
     if (voucher.agentId) {
       try {
-        const withProfile = await prisma.hotspotVoucher
-          .findFirst({ where: { code: voucher.code }, include: { profile: { select: { name: true } } } })
-          .catch(() => null);
         await createAgentNotificationAndPush(voucher.agentId, {
           type: 'voucher_deleted',
           title: 'تم حذف الكرت',
-          message: `حذف المسؤول الكرت ${voucher.code} (${withProfile?.profile.name ?? 'Unknown'}).`,
+          message: 'حذف المسؤول الكرت ' + voucher.code + ' (' + voucher.profile.name + ').',
         });
       } catch (err) {
-        console.error('Failed to create agent notification:', err);
+        console.error('Failed to notify agent about voucher deletion', err);
       }
     }
-
-    // RADIUS cleanup - fire and forget so DB delete is not blocked
-    removeVoucherFromRadius(voucher.code).catch(err => {
-      console.error('Failed to remove from RADIUS:', err);
-    });
-
     return { count: 1 };
   }
 

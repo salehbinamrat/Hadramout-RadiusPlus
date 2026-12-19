@@ -8,7 +8,6 @@ import '../../core/widgets/detail.dart';
 import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
 import '../../models/invoice.dart';
-import 'invoice_tools.dart';
 import '../pppoe/pppoe_detail_screen.dart';
 import '../../core/guides/guides.dart';
 
@@ -34,14 +33,14 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
       context,
       title: 'تعيين كمدفوعة',
       message:
-          'سيتم تعليم الفاتورة ${_invoice.invoiceNumber} (${formatCurrency(_invoice.amount)}) كمدفوعة وتمديد الصلاحية واستعادة الاتصال إن كان معزولًا.',
+          'سيتم تعليم الفاتورة ${_invoice.invoiceNumber} (${formatCurrency(_invoice.amount)}) كمدفوعة وتطبيق أثرها حسب نوع الفاتورة. يُضاف الشحن للرصيد ولا يمدد الاشتراك.',
       confirmLabel: 'تعيين كمدفوعة',
     );
     if (!ok || !mounted) return;
     setState(() => _acting = true);
     final done = await runAction(
       context,
-      () => ApiClient.instance.put('/api/invoices', data: {'id': _invoice.id, 'status': 'PAID'}),
+      () => ApiClient.instance.put('/api/invoices', data: {'id': _invoice.id, 'status': 'PAID', 'expectedAmount': _invoice.amount, if (_invoice.updatedAt != null) 'expectedUpdatedAt': _invoice.updatedAt}),
       success: 'تم تعليم الفاتورة كمدفوعة.',
     );
     if (!mounted) return;
@@ -103,13 +102,6 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
         actions: [
           const GuideAction(),
           if (unpaid) IconButton(tooltip: 'إرسال تذكير', icon: const Icon(Icons.notifications_active_outlined), onPressed: _sendReminder),
-          IconButton(
-            tooltip: 'حذف',
-            icon: const Icon(Icons.delete_outline_rounded),
-            onPressed: () async {
-              if (await InvoiceTools.delete(context, [inv.id], label: inv.invoiceNumber) && context.mounted) _finish();
-            },
-          ),
         ],
       ),
       bottomNavigationBar: unpaid
@@ -137,10 +129,11 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
             rows: [
               InfoRow('تاريخ الاستحقاق', formatDate(inv.dueDate), valueColor: inv.status.toUpperCase() == 'OVERDUE' ? context.tone(Tone.danger) : null),
               InfoRow('تاريخ الإنشاء', formatDateOrNull(inv.createdAt)),
-              InfoRow('تم السداد', formatDateTimeOrNull(inv.paidAt)),
+              if (inv.isPaid) InfoRow('تم السداد', formatDateTimeOrNull(inv.paidAt)),
               InfoRow('الطريقة', inv.paymentMethod),
+              if (inv.activationLabel != null) InfoRow('التفعيل', inv.activationLabel),
               InfoRow('قبل الضريبة', inv.baseAmount != null && inv.baseAmount != inv.amount ? formatCurrency(inv.baseAmount!) : null),
-              InfoRow('رابط الدفع', inv.paymentLink, copyable: true),
+              if (unpaid) InfoRow('رابط الدفع', inv.paymentLink, copyable: true),
               InfoRow('ملاحظة', inv.notes),
             ],
           ),

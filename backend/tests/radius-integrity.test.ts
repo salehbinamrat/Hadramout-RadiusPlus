@@ -142,73 +142,45 @@ describe('Phase 3 — FreeRADIUS Synchronization Hardening', () => {
     });
   });
 
-  describe('mark-paid route — must scope by nas_identifier', () => {
-    it('radcheck deleteMany for Auth-Type must include nas_identifier', () => {
-      const content = readFile('app/api/pppoe/users/[id]/mark-paid/route.ts');
-      // Find the Auth-Type deleteMany block
-      const authTypeBlock = content.match(/radcheck\.deleteMany\(\{[\s\S]*?Auth-Type[\s\S]*?\}\)/g);
-      expect(authTypeBlock).not.toBeNull();
-      for (const block of authTypeBlock!) {
-        expect(block).toContain('nas_identifier');
-      }
+  describe('mark-paid route — defer scoped activation', () => {
+    const route = readFile('app/api/pppoe/users/[id]/mark-paid/route.ts');
+    it('uses the common invoice settlement transaction', () => {
+      expect(route).toContain('settleInvoice(');
     });
-
-    it('DELETE FROM radusergroup must include nas_identifier filter', () => {
-      const content = readFile('app/api/pppoe/users/[id]/mark-paid/route.ts');
-      const deletes = content.match(/DELETE FROM radusergroup[^`]*`/g);
-      expect(deletes).not.toBeNull();
-      for (const del of deletes!) {
-        expect(del).toContain('nas_identifier');
-      }
+    it('has no alternate direct RADIUS write', () => {
+      expect(route).not.toMatch(/rad(?:check|usergroup|reply)\.(?:create|update|delete)|(?:DELETE FROM|INSERT INTO) rad/i);
     });
   });
 
-  describe('extend route — must scope by nas_identifier', () => {
-    it('radcheck deleteMany for Auth-Type must include nas_identifier', () => {
-      const content = readFile('app/api/pppoe/users/[id]/extend/route.ts');
-      const authTypeBlock = content.match(/radcheck\.deleteMany\(\{[\s\S]*?Auth-Type[\s\S]*?\}\)/g);
-      expect(authTypeBlock).not.toBeNull();
-      for (const block of authTypeBlock!) {
-        expect(block).toContain('nas_identifier');
-      }
+  describe('extend route — defer scoped activation', () => {
+    const route = readFile('app/api/pppoe/users/[id]/extend/route.ts');
+    it('settles the renewal with its selected profile', () => {
+      expect(route).toContain('await settleInvoice(');
+      expect(route).toContain('manualRenewalProfileId');
+      expect(readFile('server/finance/payment-tasks.ts')).toContain('snapshot.profileChanged === true');
     });
-
-    it('DELETE FROM radusergroup must include nas_identifier filter', () => {
-      const content = readFile('app/api/pppoe/users/[id]/extend/route.ts');
-      const deletes = content.match(/DELETE FROM radusergroup[^`]*`/g);
-      expect(deletes).not.toBeNull();
-      for (const del of deletes!) {
-        expect(del).toContain('nas_identifier');
-      }
+    it('has no alternate direct RADIUS write', () => {
+      expect(route).not.toMatch(/rad(?:check|usergroup|reply)\.(?:create|update|delete)|(?:DELETE FROM|INSERT INTO) rad/i);
     });
   });
 
-  describe('manual-payments route — must scope by nas_identifier', () => {
-    it('DELETE FROM radusergroup must include nas_identifier filter', () => {
-      const content = readFile('app/api/manual-payments/[id]/route.ts');
-      const deletes = content.match(/DELETE FROM radusergroup[^`]*`/g);
-      expect(deletes).not.toBeNull();
-      for (const del of deletes!) {
-        expect(del).toContain('nas_identifier');
-      }
+  describe('manual-payments route — defer scoped activation', () => {
+    const route = readFile('app/api/manual-payments/[id]/route.ts');
+    it('delegates the decision and service effect to settlement', () => {
+      expect(route).toContain('decideManualReceipt(');
+      expect(readFile('server/finance/manual-receipt.ts')).toContain('await settleInvoice(');
     });
-
-    it('radcheck deleteMany for Auth-Type must include nas_identifier', () => {
-      const content = readFile('app/api/manual-payments/[id]/route.ts');
-      const authTypeBlock = content.match(/radcheck\.deleteMany\(\{[\s\S]*?Auth-Type[\s\S]*?\}\)/g);
-      expect(authTypeBlock).not.toBeNull();
-      for (const block of authTypeBlock!) {
-        expect(block).toContain('nas_identifier');
-      }
+    it('has no alternate direct RADIUS write', () => {
+      expect(route).not.toMatch(/rad(?:check|usergroup|reply)\.(?:create|update|delete)|(?:DELETE FROM|INSERT INTO) rad/i);
     });
   });
 
   describe('payment webhook — reactivation must scope by nas_identifier', () => {
     const webhook = readFile('app/api/payment/webhook/route.ts');
     const order = readFile('server/services/payment/order-settlement.service.ts');
-    const service = readFile('server/services/payment/invoice-payment.service.ts');
+    const service = readFile('server/finance/payment-tasks.ts');
     // Anchor on the transaction itself. Operational log text can be translated or removed.
-    const tree = ts.createSourceFile('invoice-payment.service.ts', service, ts.ScriptTarget.Latest, true);
+    const tree = ts.createSourceFile('payment-tasks.ts', service, ts.ScriptTarget.Latest, true);
     const transactions: string[] = [];
     function collect(node: ts.Node) {
       if (ts.isAwaitExpression(node) && ts.isCallExpression(node.expression) &&
@@ -221,6 +193,10 @@ describe('Phase 3 — FreeRADIUS Synchronization Hardening', () => {
     it('delegates to the invoice settlement service and scopes Auth-Type deletes even for NULL NAS', () => {
       expect(webhook).toContain('await settleOrder(');
       expect(order).toContain('await handleInvoicePayment(');
+      expect(readFile('server/services/payment/invoice-payment.service.ts')).toContain('await postGatewayInvoice(');
+      expect(readFile('server/finance/gateway-invoice.ts')).toContain('await settleInvoice(');
+      expect(readFile('server/finance/settle-invoice.ts')).toContain("operations.push('payment_activate')");
+      expect(readFile('server/services/external-task-processor.service.ts')).toContain('executePaymentTask(task)');
       expect(transactions).toHaveLength(1);
       expect(section).toContain('await prisma.$transaction(async (tx)');
       const blocks = section.match(/tx\.radcheck\.deleteMany\(\{[\s\S]*?\}\);/g);
@@ -229,12 +205,11 @@ describe('Phase 3 — FreeRADIUS Synchronization Hardening', () => {
       for (const b of blocks!) expect(b).toContain('nas_identifier: nasIdentifier');
       expect(section).not.toContain('...(nasIdentifier ?');
     });
-    it('uses NULL-safe equality, never a wildcard delete for radusergroup or radreply', () => {
-      const deletes = section.match(/DELETE FROM (?:radusergroup|radreply)[^\n]*/g);
-      expect(deletes).not.toBeNull();
-      expect(deletes!.length).toBe(2);
-      for (const d of deletes!) expect(d).toContain('nas_identifier <=> ${nasIdentifier}');
-      expect(section).not.toContain('IS NULL OR nas_identifier');
+    it('uses explicit NAS values on every scoped create and delete, including NULL', () => {
+      const writes = section.match(/tx\.rad(?:check|usergroup|reply)\.(?:deleteMany|create)\(\{[\s\S]*?\}\);/g);
+      expect(writes).toHaveLength(8);
+      for (const write of writes!) expect(write).toContain('nas_identifier: nasIdentifier');
+      expect(section).not.toMatch(/IS NULL OR nas_identifier|DELETE FROM rad|\.radacct\.(?:update|delete)/);
     });
   });
 

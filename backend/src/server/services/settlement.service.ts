@@ -67,7 +67,7 @@ export async function setInvoiceConfirmation(invoiceIds: string[], confirm: bool
       await tx.invoice.updateMany({ where: { id: { in: ids } }, data: { settlementConfirmedById: null, settlementConfirmedAt: null } });
     } else {
       await tx.invoice.updateMany({
-        where: { id: { in: ids }, settlementConfirmedAt: null },
+        where: { id: { in: ids }, status: 'PAID', settlementConfirmedAt: null },
         data: { settlementConfirmedById: adminId, settlementConfirmedAt: new Date() },
       });
     }

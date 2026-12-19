@@ -1,4 +1,5 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { invoicePaymentSource } from '@/server/finance/payment-source';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 
 export async function GET(request: NextRequest) {
@@ -65,7 +66,7 @@ export async function GET(request: NextRequest) {
         paymentToken: true,
         paymentLink: true,
         createdAt: true,
-        invoiceType: true,
+        invoiceType: true, paymentMethod: true, paidById: true,
         user: {
           select: {
             profile: { select: { name: true, price: true } },
@@ -103,18 +104,8 @@ export async function GET(request: NextRequest) {
       success: true,
       data: {
         invoices: invoices.map(inv => {
-          const gatewayPayment = inv.payments[0] ?? null;
-          const manualPayment = inv.manualPayments[0] ?? null;
-
-          // Determine payment source
-          let paymentSource: string | null = null;
-          if (gatewayPayment && inv.status === 'PAID') {
-            paymentSource = 'gateway';
-          } else if (manualPayment?.status === 'APPROVED') {
-            paymentSource = 'manual';
-          } else if (inv.status === 'PAID' && !gatewayPayment && !manualPayment) {
-            paymentSource = 'admin';
-          }
+          const paymentSource = invoicePaymentSource(inv);
+          const manualPayment = !paymentSource || paymentSource === 'manual' ? inv.manualPayments[0] : null;
 
           return {
             id: inv.id,

@@ -73,11 +73,6 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
             icon: const Icon(Icons.send_rounded),
             onPressed: () => _after(InvoiceTools.broadcast(context, _selected.toList())),
           ),
-          IconButton(
-            tooltip: 'حذف',
-            icon: const Icon(Icons.delete_outline_rounded),
-            onPressed: () => _after(InvoiceTools.delete(context, _selected.toList())),
-          ),
         ],
       );
     }
@@ -254,7 +249,7 @@ class _InvoiceTile extends StatelessWidget {
       icon: Icons.receipt_long_rounded,
       tone: statusTone(invoice.status),
       title: invoice.customerName ?? invoice.invoiceNumber,
-      subtitle: invoice.invoiceNumber,
+      subtitle: invoice.activationLabel == null ? invoice.invoiceNumber : '${invoice.invoiceNumber} · ${invoice.activationLabel}',
       meta: invoice.isPaid && invoice.paidAt != null ? 'تم السداد ${formatDate(invoice.paidAt!)}' : 'الاستحقاق ${formatDate(invoice.dueDate)}',
       onLongPress: onToggle,
       leading: selecting ? Checkbox(value: selected, onChanged: (_) => onToggle()) : null,

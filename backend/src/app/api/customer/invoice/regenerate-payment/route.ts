@@ -1,5 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { canOpenGatewayCheckout } from '@/server/finance/gateway-invoice';
+import { reserveInvoicePayment, saveGatewayLink } from '@/server/finance/payment-reservation';
 import { createMidtransPayment } from '@/server/services/payment/midtrans.service';
 import { createXenditInvoice } from '@/server/services/payment/xendit.service';
 import { createDuitkuClient } from '@/server/services/payment/duitku.service';
@@ -26,6 +28,9 @@ async function verifyCustomerToken(request: NextRequest) {
       select: {
         id: true,
         username: true,
+        status: true,
+        profileId: true,
+        balance: true,
         name: true,
         email: true,
         phone: true,
@@ -47,7 +52,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { invoiceId, gateway } = body;
 
-    if (!invoiceId || !gateway) {
+    if (!invoiceId || !['midtrans', 'xendit', 'duitku', 'tripay'].includes(gateway)) {
       return NextResponse.json(
         { error: 'يجب تحديد رقم الفاتورة وبوابة الدفع' },
         { status: 400 }
@@ -69,6 +74,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (!canOpenGatewayCheckout(invoice, pppoeUser)) {
+      return NextResponse.json({ error: 'تحتاج الفاتورة إلى مراجعة الإدارة قبل السداد.' }, { status: 409 });
+    }
+
     const gatewayConfig = await prisma.paymentGateway.findFirst({
       where: {
         provider: gateway,
@@ -85,6 +94,15 @@ export async function POST(request: NextRequest) {
 
     let paymentUrl: string | null = null;
     const orderId = `${invoice.invoiceNumber}-${Date.now()}`;
+    const reservation = await reserveInvoicePayment(prisma, {
+      invoiceId: invoice.id, orderId, gateway, amount: invoice.amount, paymentToken: invoice.paymentToken || '',
+    });
+    if (reservation.state === 'resume') {
+      return NextResponse.json({ success: true, paymentUrl: reservation.paymentUrl, orderId: reservation.orderId });
+    }
+    if (reservation.state !== 'reserved') {
+      return NextResponse.json({ error: 'يوجد طلب دفع قيد المراجعة أو تغيّرت بيانات الفاتورة.' }, { status: 409 });
+    }
     const customerEmail = pppoeUser.email || `${pppoeUser.username}@customer.com`;
 
     // Compute base URL with localhost check + request header fallback
@@ -188,12 +206,10 @@ export async function POST(request: NextRequest) {
         throw new Error('لم تُرجع بوابة الدفع رابط الدفع');
       }
 
-      await prisma.invoice.update({
-        where: { id: invoice.id },
-        data: { paymentLink: paymentUrl }
-      });
-
-      console.log('[Regenerate Payment] Success! Payment URL:', paymentUrl);
+      const linked = await saveGatewayLink(prisma, invoice.id, orderId, gateway, paymentUrl);
+      if (!linked) {
+        return NextResponse.json({ error: 'تغيّرت حالة الدفع. راجع الفاتورة.' }, { status: 409 });
+      }
 
       return NextResponse.json({
         success: true,

@@ -29,8 +29,12 @@ const INVOICE_TYPE_LABEL: Record<string, string> = {
 
 // Payment source config
 const PAYMENT_SOURCE_CONFIG: Record<string, { label: string; color: string }> = {
-  gateway: { label: 'Payment Gateway', color: 'text-cyan-600 dark:text-cyan-400' },
-  manual:  { label: 'تحويل بنكي Bank',   color: 'text-primary' },
+  cash: { label: 'سداد نقدي', color: 'text-primary' },
+  collector_cash: { label: 'نقدًا عبر المحصّل', color: 'text-primary' },
+  collector_transfer: { label: 'تحويل عبر المحصّل', color: 'text-primary' },
+  wallet: { label: 'رصيد المحفظة', color: 'text-primary' },
+  gateway: { label: 'بوابة الدفع', color: 'text-cyan-600 dark:text-cyan-400' },
+  manual:  { label: 'تحويل مصرفي',   color: 'text-primary' },
   admin:   { label: 'اعتمدته الإدارة', color: 'text-success' },
 };
 

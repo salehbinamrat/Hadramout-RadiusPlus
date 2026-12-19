@@ -103,8 +103,10 @@ export async function GET(
     })();
 
     // Determine how the invoice was paid
-    const paidVia: 'gateway' | 'transfer' | 'admin' | null = (() => {
-      if (!invoice.paidAt) return null;
+    const paidVia: 'gateway' | 'cash' | 'transfer' | 'admin' | null = (() => {
+      if (invoice.status !== 'PAID' || !invoice.paidAt) return null;
+      if (invoice.paymentMethod === 'cash') return 'cash';
+      if (invoice.paymentMethod === 'transfer') return 'transfer';
       if ((invoice as any).payments?.length > 0) return 'gateway';
       if ((invoice as any).manualPayments?.length > 0) return 'transfer';
       return 'admin';
@@ -126,7 +128,7 @@ export async function GET(
         date: formatDateExport(invoice.createdAt, 'long'),
         dueDate: formatDateExport(invoice.dueDate, 'long'),
         status: invoice.status,
-        paidAt: invoice.paidAt ? formatDateExport(invoice.paidAt, 'long') : null
+        paidAt: invoice.status === 'PAID' && invoice.paidAt ? formatDateExport(invoice.paidAt, 'long') : null
       },
       customer: {
         name: invoice.user?.name || invoice.customerName || 'المشترك',
@@ -139,7 +141,7 @@ export async function GET(
       },
       items: [
         {
-          description: `باقة الإنترنت - ${invoice.user?.profile?.name || 'N/A'}`,
+          description: invoice.invoiceType === 'TOPUP' ? 'شحن رصيد' : `باقة الإنترنت - ${invoice.user?.profile?.name || 'N/A'}`,
           quantity: 1,
           price: baseAmt,
           total: baseAmt
@@ -155,7 +157,7 @@ export async function GET(
       subtotal: baseAmt,
       total: invoice.amount,
       amountFormatted: formatCurrencyExport(invoice.amount),
-      paymentLink: invoice.paymentLink,
+      paymentLink: ['PENDING', 'OVERDUE'].includes(invoice.status) ? invoice.paymentLink : null,
       paidVia,
     };
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
+import { receiveQris } from '@/server/finance/qris-receipt';
 import { settleOrder } from '@/server/services/payment/order-settlement.service';
 
 export const dynamic = 'force-dynamic';
@@ -52,12 +53,14 @@ export async function POST(request: NextRequest) {
     // Same path as a real listener notification, so the simulation tests
     // what customers will actually get: payment record, Keuangan, isolation
     // lifted, notifications.
-    const claimed = await prisma.qrisPending.updateMany({
-      where: { id: pending.id, status: 'pending' },
-      data: { status: 'paid', sourceApp: sourceApp || 'test.simulation', paidAt: now },
-    });
-    if (claimed.count === 0) {
-      return NextResponse.json({ success: true, message: 'تمت معالجته مسبقاً', invoiceId: pending.invoiceId });
+    const claimed = await receiveQris(prisma, pending, String(sourceApp || 'test.simulation'), now);
+    if (!claimed) {
+      const current = await prisma.qrisPending.findUnique({ where: { id: pending.id } });
+      const paid = current?.status === 'paid';
+      return NextResponse.json({
+        success: true, paid, message: paid ? 'تمت معالجة الدفعة.' : 'تغيّرت حالة الدفعة، راجع تفاصيل الطلب.',
+        invoiceId: pending.invoiceId,
+      }, { status: paid ? 200 : 202 });
     }
     await settleOrder(pending.orderId, 'settlement', 'qris_own', 'simulation', now, pending.id, pending.baseAmount);
 

@@ -74,6 +74,7 @@ export async function GET(req: NextRequest) {
     if (proofInvoiceIds.length > 0) {
       const proofs = await prisma.paymentProof.findMany({
         where: { invoiceId: { in: proofInvoiceIds } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], // latest decision wins per invoice
         select: { invoiceId: true, status: true, rejectReason: true },
       });
       proofMap = new Map(proofs.map(p => [p.invoiceId, { status: p.status, rejectReason: p.rejectReason }]));

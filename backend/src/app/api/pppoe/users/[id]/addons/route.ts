@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { AddonConflict, changeSubscriptionAddon } from '@/server/finance/subscription-addons';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 
 export const dynamic = 'force-dynamic';
@@ -20,7 +23,9 @@ export async function GET(
 
     const { id } = await params;
 
-    const user = await prisma.pppoeUser.findUnique({ where: { id }, select: { id: true } });
+    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
+    if (!scope.allowed) return NextResponse.json({ error: 'غير مصرح.' }, { status: 403 });
+    const user = await prisma.pppoeUser.findFirst({ where: { id, ...scope.where }, select: { id: true } });
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
@@ -62,7 +67,7 @@ export async function GET(
  * POST /api/pppoe/users/[id]/addons
  * Assign an addon to a customer.
  * Body: { addonTypeId, priceOverride?, startDate?, notes? }
- * If addon is recurring, also update all UNPAID invoices for this user with
+ * If recurring, update only open MONTHLY and RENEWAL invoices with
  * period >= startDate month: add invoiceAddon record + update invoice.addonAmount + invoice.amount.
  */
 export async function POST(
@@ -75,95 +80,20 @@ export async function POST(
 
     const { id } = await params;
 
-    const user = await prisma.pppoeUser.findUnique({ where: { id }, select: { id: true, username: true } });
-    if (!user) {
-      return NextResponse.json({ error: 'User not found' }, { status: 404 });
+    const { addonTypeId, priceOverride, startDate, notes } = await request.json().catch(() => null) ?? {};
+    if (typeof addonTypeId !== 'string' || !addonTypeId ||
+        (notes != null && (typeof notes !== 'string' || notes.length > 255)) ||
+        (startDate != null && typeof startDate !== 'string')) {
+      return NextResponse.json({ error: 'راجع نوع الإضافة وتاريخها والملاحظات.' }, { status: 400 });
     }
-
-    const body = await request.json();
-    const { addonTypeId, priceOverride, startDate, notes } = body as {
-      addonTypeId?: string;
-      priceOverride?: number | null;
-      startDate?: string;
-      notes?: string;
-    };
-
-    if (!addonTypeId) {
-      return NextResponse.json({ error: 'addonTypeId is required' }, { status: 400 });
-    }
-
-    const addonType = await prisma.addonType.findUnique({ where: { id: addonTypeId } });
-    if (!addonType) {
-      return NextResponse.json({ error: 'Addon type not found' }, { status: 404 });
-    }
-    if (!addonType.isActive) {
-      return NextResponse.json({ error: 'Addon type is not active' }, { status: 400 });
-    }
-
-    const effectivePrice = priceOverride !== undefined && priceOverride !== null ? priceOverride : addonType.price;
-    const start = startDate ? new Date(startDate) : new Date();
-
-    const customerAddon = await prisma.customerAddon.create({
-      data: {
-        pppoeUserId: id,
-        addonTypeId,
-        priceOverride: priceOverride !== undefined ? priceOverride : null,
-        startDate: start,
-        notes: notes?.trim() || null,
-        createdByAdminId: authCheck.userId || null,
-      },
-      include: { addonType: true },
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    if (scope.isDenied) return NextResponse.json({ error: 'غير مصرح.' }, { status: 403 });
+    const addon = await changeSubscriptionAddon(prisma, scope, {
+      action: 'start', userId: id, addonTypeId, priceOverride, date: startDate ? new Date(startDate) : new Date(), notes,
     });
-
-    // If recurring, update unpaid invoices for periods >= startDate month
-    if (addonType.isRecurring) {
-      const periodStart = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1, 0, 0, 0, 0));
-
-      const unpaidInvoices = await prisma.invoice.findMany({
-        where: {
-          userId: id,
-          status: { in: ['PENDING', 'OVERDUE'] },
-          dueDate: { gte: periodStart },
-        },
-      });
-
-      for (const invoice of unpaidInvoices) {
-        // Avoid duplicate invoiceAddon for the same addon on the same invoice
-        const existingInvoiceAddon = await prisma.invoiceAddon.findFirst({
-          where: { invoiceId: invoice.id, addonTypeId: addonType.id },
-        });
-        if (existingInvoiceAddon) continue;
-
-        await prisma.invoiceAddon.create({
-          data: {
-            invoiceId: invoice.id,
-            addonTypeId: addonType.id,
-            addonName: addonType.name,
-            amount: effectivePrice,
-          },
-        });
-
-        await prisma.invoice.update({
-          where: { id: invoice.id },
-          data: {
-            addonAmount: { increment: effectivePrice },
-            amount: { increment: effectivePrice },
-          },
-        });
-      }
-    }
-
-    return NextResponse.json(
-      {
-        addon: {
-          ...customerAddon,
-          effective_price: effectivePrice,
-        },
-      },
-      { status: 201 }
-    );
-  } catch (error: any) {
-    console.error('[CustomerAddons POST] error:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    return NextResponse.json({ addon }, { status: 201 });
+  } catch (error) {
+    if (error instanceof AddonConflict) return NextResponse.json({ error: error.message }, { status: error.status });
+    return NextResponse.json({ error: 'تعذر حفظ الإضافة والفواتير.' }, { status: 500 });
   }
 }

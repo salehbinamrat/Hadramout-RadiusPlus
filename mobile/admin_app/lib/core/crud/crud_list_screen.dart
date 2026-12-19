@@ -588,7 +588,7 @@ class _CrudListScreenState extends State<CrudListScreen> {
   }
 
   Future<void> _runToolbar(CrudAction a) async {
-    final reload = await _safeRun(context, a, {'items': _items});
+    final reload = await _safeRun(context, a, {'items': _items, 'query': _query(1)});
     if (reload) _load();
   }
 }

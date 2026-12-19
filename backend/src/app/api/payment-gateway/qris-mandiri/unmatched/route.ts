@@ -21,7 +21,7 @@ export async function GET() {
   try {
     const since = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
     const logs = await prisma.webhookLog.findMany({
-      where: { gateway: 'qris_own', status: { in: OPEN_STATUSES }, createdAt: { gte: since } },
+      where: { gateway: 'qris_own', status: { in: OPEN_STATUSES } },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
@@ -31,9 +31,8 @@ export async function GET() {
     const pendings = amounts.length || orderIds.length
       ? await prisma.qrisPending.findMany({
           where: {
-            createdAt: { gte: since },
             OR: [
-              ...(amounts.length ? [{ uniqueAmount: { in: amounts }, status: 'pending' }] : []),
+              ...(amounts.length ? [{ uniqueAmount: { in: amounts }, status: 'pending', createdAt: { gte: since } }] : []),
               ...(orderIds.length ? [{ orderId: { in: orderIds } }] : []),
             ],
           },

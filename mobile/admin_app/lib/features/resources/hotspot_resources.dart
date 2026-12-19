@@ -534,6 +534,15 @@ CrudConfig vouchersConfig() {
   Json profileOf(Json v) => mapOf(v, 'profile') ?? const {};
   List<Json> sel(Json s) => (s['items'] as List).cast<Json>();
 
+  Json filtersOf(Json action) {
+    final query = mapOf(action, 'query');
+    if (query == null) throw ApiException('تعذر تحديد نطاق الكروت. حدّث القائمة.');
+    return {
+      if (query['search'] != null) 'search': query['search'],
+      if (query['status'] != null) 'status': query['status'],
+    };
+  }
+
   return CrudConfig(
     title: 'كروت Hotspot',
     noun: 'الكرت',
@@ -542,9 +551,9 @@ CrudConfig vouchersConfig() {
     listKey: 'vouchers',
     pageSize: 100,
     searchParam: 'search',
-    searchHint: 'البحث برقم الكرت أو الدفعة',
+    searchHint: 'البحث برقم الكرت',
     filters: const [('all', 'الكل'), ('WAITING', 'غير مستخدم'), ('ACTIVE', 'نشط'), ('EXPIRED', 'منتهي الصلاحية')],
-    fetchLimitNote: 'استخدم البحث للوصول إلى الكروت والدفعات المطلوبة.',
+    fetchLimitNote: 'استخدم البحث للوصول إلى الكروت المطلوبة.',
     titleOf: (v) => str(v, 'code') ?? '-',
     subtitleOf: (v) => [str(profileOf(v), 'name'), str(v, 'batchCode')].whereType<String>().join(' · '),
     metaOf: (v) => [
@@ -645,7 +654,7 @@ CrudConfig vouchersConfig() {
           final ok = await confirmAction(
             ctx,
             title: 'حذف الدفعة ${v['batchCode']}?',
-            message: 'سيتم حذف جميع كروت هذه الدفعة.',
+            message: 'سيتوقف حذف الدفعة بالكامل إذا تضمنت كروتًا مستخدمة أو مرتبطة بطلبات أو مبيعات.',
             confirmLabel: 'حذف الدفعة',
             destructive: true,
           );
@@ -772,14 +781,39 @@ CrudConfig vouchersConfig() {
         long: true,
       ),
       CommonActions.confirmPost('تحديث الحالة', Icons.update_rounded, (_) => '/api/hotspot/voucher/sync-status', long: true),
-      CommonActions.confirmPost(
-        'حذف الكروت المنتهية',
-        Icons.auto_delete_rounded,
-        (_) => '/api/hotspot/voucher/delete-expired',
-        confirm: 'سيتم حذف جميع الكروت المنتهية نهائيًا.',
-        kind: ActionKind.danger,
-        long: true,
-      ),
+      CrudAction('معاينة حذف المنتهية', Icons.auto_delete_rounded, (ctx, action) async {
+        const path = '/api/hotspot/voucher/delete-expired/scoped';
+        final filters = filtersOf(action);
+        if (filters['status'] != null && filters['status'] != 'EXPIRED') {
+          showToast(ctx, 'اختر حالة المنتهية أو الكل لمعاينة الحذف.');
+          return false;
+        }
+        filters['status'] = 'EXPIRED';
+        final preview = await _api.post(path, data: {'action': 'preview', 'filters': filters});
+        if (!ctx.mounted) return false;
+        if (preview is! Map || preview['count'] is! int || preview['snapshot'] is! String || preview['protectedCount'] is! int) {
+          throw ApiException('تعذرت معاينة الكروت المنتهية. حدّث القائمة.');
+        }
+        final count = preview['count'] as int;
+        final retained = preview['protectedCount'] as int;
+        if (count == 0) {
+          showToast(ctx, 'لا توجد كروت منتهية مؤهلة للحذف. عدد الكروت المحفوظة لسجلاتها $retained.');
+          return false;
+        }
+        final ok = await confirmAction(
+          ctx,
+          title: 'حذف $count كرت منتهٍ؟',
+          message: 'يشمل الحذف كل الشبكات المصرح بها وجميع الصفحات المطابقة ${filters['search'] == null ? 'دون بحث' : 'للبحث ${filters['search']}'}. سيُحتفظ بـ $retained كرت مرتبط بالاستخدام أو السجلات المالية.',
+          confirmLabel: 'حذف نهائي',
+          destructive: true,
+        );
+        if (!ok || !ctx.mounted) return false;
+        return runAction(
+          ctx,
+          () => _api.postLong(path, data: {'action': 'delete', 'filters': filters, 'snapshot': preview['snapshot']}),
+          success: 'تم حذف $count كرت منتهٍ.',
+        );
+      }, kind: ActionKind.danger),
     ],
   );
 }
@@ -860,7 +894,12 @@ CrudConfig evoucherOrdersConfig() => CrudConfig(
   ],
   bulkActions: [
     CrudAction('حذف', Icons.delete_outline_rounded, (ctx, s) async {
-      final ids = [for (final o in (s['items'] as List).cast<Json>()) o['id']];
+      final items = (s['items'] as List).cast<Json>();
+      if (items.isEmpty || items.length > 500 || items.any((o) => o['canDelete'] != true)) {
+        showToast(ctx, 'حدّد حتى 500 طلب ملغى أو منتهٍ بلا محاولة دفع أو كروت وضمن صلاحياتك.');
+        return false;
+      }
+      final ids = [for (final o in items) o['id']];
       final ok = await confirmAction(
         ctx,
         title: 'حذف ${ids.length} طلب؟',

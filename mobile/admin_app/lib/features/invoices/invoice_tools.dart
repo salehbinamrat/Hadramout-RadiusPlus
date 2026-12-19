@@ -140,20 +140,4 @@ class InvoiceTools {
       if (context.mounted) showToast(context, 'تم إرسال ${m['successCount'] ?? 0}، وفشل ${m['failCount'] ?? 0}.');
     },
   );
-
-  static Future<bool> delete(BuildContext context, List<String> ids, {String? label}) async {
-    final ok = await confirmAction(
-      context,
-      title: ids.length == 1 ? 'حذف الفاتورة?' : 'حذف ${ids.length} الفاتورة?',
-      message: '${label ?? 'الفاتورة المحددة'} سيتم حذفها نهائيًا مع سجل مدفوعاتها.',
-      confirmLabel: 'حذف',
-      destructive: true,
-    );
-    if (!ok || !context.mounted) return false;
-    return runAction(
-      context,
-      () => ids.length == 1 ? _api.delete('/api/invoices', query: {'id': ids.first}) : _api.delete('/api/invoices', query: {'ids': ids.join(',')}),
-      success: 'تم حذف الفاتورة.',
-    );
-  }
 }

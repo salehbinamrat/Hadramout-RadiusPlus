@@ -76,11 +76,3 @@ export async function recordInvoiceIncome(db: Db, income: InvoiceIncome): Promis
   });
   return true;
 }
-
-/** Removes the ledger row when a payment is taken back (e.g. rejected transfer proof). */
-export async function removeInvoiceIncome(db: Db, invoiceNumber: string): Promise<number> {
-  const { count } = await db.transaction.deleteMany({
-    where: { reference: { in: referencesOf(invoiceNumber) }, type: 'INCOME' },
-  });
-  return count;
-}

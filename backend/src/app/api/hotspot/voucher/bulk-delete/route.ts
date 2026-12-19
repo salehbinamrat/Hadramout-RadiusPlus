@@ -3,7 +3,8 @@ import { requirePermission } from '@/server/middleware/api-auth'
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope'
 import { intersectRouterScope } from '@/server/auth/tenant-scope'
 import { prisma } from '@/server/db/client'
-import { removeVoucherFromRadius } from '@/server/services/radius/hotspot-sync.service'
+import { deleteVoucherSelection } from '@/server/services/voucher-deletion'
+import { workloadGuard } from '@/server/runtime/workload-guard'
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service'
 
 export async function POST(request: NextRequest) {
@@ -21,8 +22,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'ليس لديك صلاحية حذف كروت هذه الشبكة.' }, { status: 403 })
     }
 
-    const body = await request.json()
-    const { ids } = body
+    const ids = (await request.json().catch(() => null))?.ids
 
     if (!ids || !Array.isArray(ids) || ids.length === 0) {
       return NextResponse.json(
@@ -31,35 +31,22 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const cleanIds = ids.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
-    if (cleanIds.length === 0) {
-      return NextResponse.json({ error: 'معرفات الكروت غير صالحة.' }, { status: 400 })
+    if (ids.length > 2000 || ids.some(id => typeof id !== 'string' || !id.trim())) {
+      return NextResponse.json({ error: 'اختر حتى 2000 كرت بمعرّفات صالحة.' }, { status: 400 })
     }
-
-    const scopedWhere = {
-      id: { in: cleanIds },
-      ...(scopeCheck.where as Record<string, unknown>),
-    }
-
-    const vouchers = await prisma.hotspotVoucher.findMany({
-      where: scopedWhere as any,
-      select: { id: true, code: true, agentId: true, profile: { select: { name: true } } }
+    const cleanIds = [...new Set<string>(ids.map(id => id.trim()))]
+    const lease = workloadGuard.acquire('voucher_bulk', operatorScope.userId)
+    if (!lease.acquired) return NextResponse.json({ error: lease.messageAr }, {
+      status: 429, headers: { 'Retry-After': String(lease.retryAfterSeconds ?? 5) },
     })
-
-    if (!operatorScope.isGlobal && vouchers.length === 0) {
-      return NextResponse.json(
-        { error: 'لا توجد كروت ضمن نطاق الشبكات المصرح لك بحذفها.' },
-        { status: 403 }
-      )
+    let vouchers
+    try {
+      vouchers = await deleteVoucherSelection(prisma, {
+        id: { in: cleanIds }, ...scopeCheck.where,
+      }, cleanIds.length)
+    } finally {
+      lease.release?.()
     }
-
-    const authorizedIds = vouchers.map((v) => v.id)
-    const result = await prisma.hotspotVoucher.deleteMany({
-      where: {
-        id: { in: authorizedIds },
-        ...(scopeCheck.where as Record<string, unknown>),
-      } as any,
-    })
 
     // Notify agents whose vouchers were deleted
     const agentVouchers = vouchers.filter(v => v.agentId);
@@ -80,40 +67,20 @@ export async function POST(request: NextRequest) {
       } catch (_) { /* non-critical */ }
     }
 
-    const radiusCleanupFailed: Array<{ code: string; error: string }> = []
-    for (const v of vouchers) {
-      try {
-        await removeVoucherFromRadius(v.code)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'RADIUS cleanup error'
-        console.error(`Failed to remove ${v.code} from RADIUS:`, error)
-        radiusCleanupFailed.push({ code: v.code, error: message })
-      }
-    }
-
-    if (radiusCleanupFailed.length > 0) {
-      return NextResponse.json(
-        {
-          success: false,
-          partialSuccess: true,
-          count: result.count,
-          radiusCleanupSucceeded: vouchers.length - radiusCleanupFailed.length,
-          radiusCleanupFailed,
-          error: `تم حذف ${result.count} كرت من قاعدة البيانات، لكن تعذر تنظيف ${radiusCleanupFailed.length} كرت من RADIUS. يلزم إعادة التنظيف لضمان عدم بقاء بيانات مصادقة نشطة.`,
-        },
-        { status: 207 },
-      )
-    }
-
     return NextResponse.json({
       success: true,
       partialSuccess: false,
-      count: result.count,
+      count: vouchers.length,
       radiusCleanupSucceeded: vouchers.length,
       radiusCleanupFailed: [],
     })
   } catch (error) {
-    console.error('Bulk delete vouchers error:', error)
+    const err = error as { code?: string; message?: string }
+    if (err.code === 'PROTECTED' || err.code === 'CONFLICT' || err.code === 'P2034') {
+      return NextResponse.json({ success: false, partialSuccess: false, count: 0, radiusCleanupFailed: [],
+        error: err.code === 'PROTECTED' ? err.message : 'تغيّر نطاق الكروت. راجع القائمة ثم أعد المحاولة.' }, { status: 409 })
+    }
+    console.error('Bulk delete vouchers error:', err.code)
     return NextResponse.json(
       { error: 'تعذر حذف الكروت المحددة.' },
       { status: 500 }

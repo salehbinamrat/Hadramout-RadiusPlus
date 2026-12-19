@@ -31,6 +31,15 @@ const BACKOFF_SCHEDULE_MS = [
 const MAX_RETRIES = BACKOFF_SCHEDULE_MS.length;
 
 export type TaskOperation =
+  | 'payment_activate'
+  | 'payment_first'
+  | 'payment_first_wa'
+  | 'payment_first_email'
+  | 'payment_wa'
+  | 'payment_push'
+  | 'payment_topup'
+  | 'payment_topup_email'
+  | 'payment_email'
   | 'sync_radius'
   | 'sync_mikrotik_create'
   | 'sync_mikrotik_update'
@@ -108,25 +117,20 @@ export async function enqueueTask(
  * Only one worker can claim a PENDING task at a time.
  */
 export async function claimTask(
-  tx: Prisma.TransactionClient | typeof prisma
-): Promise<{ id: string; entityType: string; entityId: string; operation: string; payload: any; retryCount: number; claimAt: Date } | null> {
+  tx: Prisma.TransactionClient | typeof prisma,
+  candidateId?: string,
+): Promise<{ id: string; entityType: string; entityId: string; operation: string; payload: any; retryCount: number; claimAt: Date; createdAt: Date } | null> {
   const now = new Date();
-  const dueTasks = await (tx as typeof prisma).externalTask.findMany({
-    where: {
-      status: 'PENDING',
-      nextRetryAt: { lte: now },
-    },
-    orderBy: { nextRetryAt: 'asc' },
-    take: 1,
+  const task = candidateId ? { id: candidateId } : await tx.externalTask.findFirst({
+    where: dueWhere(now),
+    orderBy: [{ nextRetryAt: 'asc' }, { id: 'asc' }],
+    select: { id: true },
   });
-
-  if (dueTasks.length === 0) return null;
-
-  const task = dueTasks[0];
+  if (!task) return null;
 
   // Atomic conditional claim: PENDING → PROCESSING
   const claimResult = await (tx as typeof prisma).externalTask.updateMany({
-    where: { id: task.id, status: 'PENDING', nextRetryAt: { lte: now } },
+    where: { id: task.id, ...dueWhere(now) },
     data: {
       status: 'PROCESSING',
       lastAttemptAt: now,
@@ -149,6 +153,7 @@ export async function claimTask(
     payload: owned.payload,
     retryCount: owned.retryCount,
     claimAt: now,
+    createdAt: owned.createdAt,
   };
 }
 
@@ -212,17 +217,51 @@ export async function markTaskFailed(taskId: string, claimAt: Date, error: strin
   return true;
 }
 
+function dueWhere(now: Date): Prisma.externalTaskWhereInput {
+  return {
+    status: 'PENDING',
+    OR: [{ entityType: 'invoice', operation: { startsWith: 'payment_' }, nextRetryAt: null }, { nextRetryAt: { lte: now } }],
+  };
+}
+
+// A payment notification must never announce activation before its task finishes.
+// Waiting for the activation is not a failed delivery attempt.
+export async function deferPaymentNotice(id: string, claimAt: Date): Promise<boolean> {
+  const updated = await prisma.externalTask.updateMany({
+    where: { id, entityType: 'invoice', status: 'PROCESSING', lastAttemptAt: claimAt },
+    data: { status: 'PENDING', nextRetryAt: new Date(Date.now() + 60_000) },
+  });
+  return updated.count === 1;
+}
+
+// A worker may disappear after claiming a payment task. Reclaim using the old
+// claim timestamp so an old worker cannot complete another worker's attempt.
+// Only apply this policy to payment operations. The older queue contains
+// unrelated operations with different side effects and timeouts.
+export async function recoverStalePaymentClaims(): Promise<number> {
+  const expired = await prisma.externalTask.findMany({
+    where: {
+      entityType: 'invoice', operation: { startsWith: 'payment_' },
+      status: 'PROCESSING', lastAttemptAt: { lt: new Date(Date.now() - 10 * 60_000) },
+    },
+    orderBy: { lastAttemptAt: 'asc' }, take: 20,
+    select: { id: true, lastAttemptAt: true },
+  });
+  let recovered = 0;
+  for (const task of expired) {
+    if (task.lastAttemptAt && await markTaskFailed(task.id, task.lastAttemptAt, 'PAYMENT_WORKER_INTERRUPTED')) recovered++;
+  }
+  return recovered;
+}
+
 /**
  * Get pending tasks that are due for processing.
  */
-export async function getDueTasks(limit = 10): Promise<Array<{ id: string; entityType: string; entityId: string; operation: string }>> {
+export async function getDueTasks(limit = 10, activationOnly = false): Promise<Array<{ id: string; entityType: string; entityId: string; operation: string }>> {
   const now = new Date();
   return prisma.externalTask.findMany({
-    where: {
-      status: 'PENDING',
-      nextRetryAt: { lte: now },
-    },
-    orderBy: { nextRetryAt: 'asc' },
+    where: { ...dueWhere(now), ...(activationOnly && { entityType: 'invoice', operation: 'payment_activate' }) },
+    orderBy: [{ nextRetryAt: 'asc' }, { id: 'asc' }],
     take: limit,
     select: { id: true, entityType: true, entityId: true, operation: true },
   });

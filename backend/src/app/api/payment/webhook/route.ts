@@ -328,6 +328,9 @@ export async function POST(request: Request) {
       });
 
       if (duplicateWebhook) {
+        if (duplicateWebhook.orderId !== orderId || duplicateWebhook.amount !== amount) {
+          return NextResponse.json({ error: 'تعارض مرجع الدفع مع عملية سابقة. يلزم التحقق.' }, { status: 409 });
+        }
         try {
           const { logPaymentDuplicateCallback } = await import('@/server/services/monitoring.service');
           logPaymentDuplicateCallback(gateway, transactionId || orderId);

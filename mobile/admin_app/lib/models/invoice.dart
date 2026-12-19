@@ -20,6 +20,8 @@ class Invoice {
     this.paymentLink,
     this.paymentMethod,
     this.invoiceType,
+    this.activationStatus,
+    this.updatedAt,
     this.baseAmount,
   });
 
@@ -42,6 +44,13 @@ class Invoice {
   final String? paymentLink;
   final String? paymentMethod;
   final String? invoiceType;
+  final String? activationStatus;
+  final String? updatedAt;
+
+  String? get activationLabel {
+    if (!isPaid || activationStatus == null || activationStatus == 'SUCCESS') return null;
+    return activationStatus == 'DEAD' ? 'سُدّدت · يلزم فحص التفعيل' : 'سُدّدت · بانتظار التفعيل';
+  }
   final int? baseAmount;
 
   bool get isPaid => status.toUpperCase() == 'PAID';
@@ -75,6 +84,8 @@ class Invoice {
       paymentLink: _s(json['paymentLink']),
       paymentMethod: _s(json['paymentMethod']),
       invoiceType: _s(json['invoiceType']),
+      activationStatus: _s(json['activationStatus']),
+      updatedAt: _s(json['updatedAt']),
       baseAmount: json['baseAmount'] is num ? (json['baseAmount'] as num).toInt() : null,
     );
   }

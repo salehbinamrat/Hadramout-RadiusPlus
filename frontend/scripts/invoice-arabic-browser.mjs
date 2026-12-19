@@ -14,11 +14,25 @@ const fixtures={
  const stats={total:1,unpaid:1,paid:0,pending:1,overdue:0,totalUnpaidAmount:250,totalPaidAmount:0};
  export function useApiQuery(p){const [mode,setMode]=useState(new URLSearchParams(location.search).get('state')||'ready');
  if(p!=='/api/invoices')return {data:{installers:[]},isLoading:false,isError:false};
- return {isLoading:mode==='loading',isError:mode==='error',data:mode==='error'||mode==='loading'?undefined:{invoices:mode==='empty'?[]:[item],total:mode==='empty'?0:1,totalPages:1,stats:mode==='empty'?{...stats,total:0,unpaid:0,pending:0,totalUnpaidAmount:0}:stats},refetch:async()=>setMode('ready')};}
- export function useApiMutation(){return {isPending:false,mutateAsync:async()=>{throw new Error('fixture mutation disabled')}};}
+ const topup={...item,invoiceType:'TOPUP',collectionKind:'TOPUP',collectionLabel:'شحن الرصيد',updatedAt:'2026-12-01T01:00:00Z'};
+ const row=mode==='topup'?topup:mode==='cash'||mode==='clerk'?{...topup,status:'PAID',paymentMethod:'cash'}:
+   mode==='waiting'||mode==='dead'?{...item,status:'PAID',activationStatus:mode==='dead'?'DEAD':'PENDING'}:item;
+ return {isLoading:mode==='loading',isError:mode==='error',data:mode==='error'||mode==='loading'?undefined:{canReviewCashTopup:mode==='cash',invoices:mode==='empty'?[]:[row],total:mode==='empty'?0:1,totalPages:1,stats:mode==='empty'?{...stats,total:0,unpaid:0,pending:0,totalUnpaidAmount:0}:stats},refetch:async()=>setMode('ready')};}
+ export function useApiMutation(p,options){return {isPending:false,mutateAsync:async data=>{
+   if(p!=='/api/invoices'||options?.method!=='PUT')throw new Error('fixture mutation disabled');
+   window.cashPayment=data;
+   return {success:true};
+ }}}
  export function useQueryClient(){return {invalidateQueries:()=>{}};}
  export function buildQueryKey(p,params){return [p,params];}`,
- '@/lib/api':"export const invoiceApi={},pppoeApi={};export const apiAdmin=async()=>{throw new Error('fixture API disabled')};export const buildUrl=p=>p;",
+ '@/lib/api':`export const invoiceApi={},pppoeApi={};export const apiAdmin=async(path,options)=>{
+   if(path==='/api/collector/setoran/collectors')return {collectors:[{id:'c',name:'المحصل',username:'c'}]};
+   if(path==='/api/invoices/reverse-cash-topup'&&options?.method==='POST'){
+     window.reversal=JSON.parse(options.body);
+     return {success:true,reference:'REV-CI-INVOICE-001'};
+   }
+   throw new Error('fixture API disabled');
+ };export const buildUrl=p=>p;`,
  '@/lib/sweetalert':"export const showSuccess=async()=>{},showError=async()=>{},showConfirm=async()=>false,showToast=()=>{};",
  'next/link':"import React from 'react';export default function Link({children,href,...props}){return React.createElement('a',{href,...props},children)}",
  '@/hooks/useTheme':"export const useTheme=()=>({theme:'light',setTheme:()=>{},resolvedTheme:'light'});"
@@ -53,8 +67,44 @@ try{
   await page.getByText(ar.common.noData,{exact:true}).filter({visible:true}).waitFor();
   await page.goto(base+'/?state=loading');
   await page.getByRole('status').waitFor({state:'attached'});
+  const dialog=page.getByRole('dialog');
+  const viewDetails=()=>page.getByTitle('عرض التفاصيل').filter({visible:true}).click();
+  for(const [state,text] of [['waiting','بانتظار التفعيل'],['dead','يلزم فحص التفعيل']]){
+   await page.goto(base+'/?state='+state);
+   await page.getByText(text).filter({visible:true}).waitFor();
+   assert.equal(await page.getByTitle('حذف').count(),0);
+   await viewDetails();
+   await dialog.getByText(text).waitFor();
+  }
+  await page.goto(base+'/?state=topup');
+  await page.getByRole('button',{name:ar.invoices.markAsPaid,exact:true}).click();
+  await dialog.getByText('تحصيل نقدي · شحن الرصيد').waitFor();
+  await dialog.getByText('دون تغيير صلاحية الاشتراك').waitFor();
+  await dialog.locator('#pay-collector').selectOption('c');
+  assert.equal(await dialog.getByRole('button',{name:/تحويل/}).count(),0);
+  await dialog.getByRole('button',{name:ar.common.confirm,exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>window.cashPayment),{id:'ci-invoice',status:'PAID',collectorId:'c',
+   paymentMethod:'cash',expectedAmount:250,expectedUpdatedAt:'2026-12-01T01:00:00Z'});
+  await page.goto(base+'/?state=clerk');
+  await viewDetails();
+  await dialog.waitFor();
+  assert.equal(await dialog.getByText('تصحيح شحن نقدي').count(),0);
+  await page.goto(base+'/?state=cash');
+  await viewDetails();
+  await dialog.getByText('تصحيح شحن نقدي').click();
+  const correct=dialog.getByRole('button',{name:'اعتماد القيد العكسي'});
+  assert.equal(await correct.isDisabled(),true);
+  const reason='سُجل التحصيل بالخطأ';
+  await dialog.getByLabel('سبب التصحيح').fill(reason);
+  assert.equal(await correct.isDisabled(),true);
+  await dialog.getByRole('checkbox').check();
+  await correct.click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>window.reversal),{
+   invoiceId:'ci-invoice',invoiceNumber:'CI-INVOICE-001',amount:250,reason});
   assert.deepEqual(errors,[]);
   await page.close();
  }
- console.log('PASS: actual invoice page with fixture API: 393 and 1440 RTL, month controls, installer filter, loading, empty, error/retry.');
+ console.log('PASS: actual invoice page with fixture API: 393 and 1440 RTL, month controls, installer filter, loading, empty, error/retry, activation states, cash topup and reviewed reversal.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

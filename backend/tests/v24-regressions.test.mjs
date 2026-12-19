@@ -45,12 +45,17 @@ test('V24 printing matches three credential modes and persisted A4 layout',()=>{
   assert.match(style,/margin: 8mm/);assert.match(style,/repeat\(4/);
 });
 test('V24 invoice channels share the atomic receipt, callback and reservation contracts',()=>{
-  for (const source of [api('invoices'),api('manual-payments/[id]'),read('backend/src/server/services/payment/invoice-payment.service.ts')]) {
-    assert.match(source,/bookInvoiceReceipt\(tx/);
-    assert.match(source,/invoice\.updateMany/);
+  const finance = name => read('backend/src/server/finance/' + name + '.ts');
+  for (const source of [api('invoices'), api('pppoe/users/[id]/mark-paid'), finance('manual-receipt'), finance('gateway-invoice')]) {
+    assert.match(source,/settleInvoice\(tx/);
   }
-  assert.match(api('manual-payments'),/FOR UPDATE/);
-  assert.match(api('manual-payments/[id]'),/manualPayment\.deleteMany/);
+  assert.match(read('backend/src/server/services/payment/invoice-payment.service.ts'), /postGatewayInvoice\(/);
+  assert.match(finance('settle-invoice'), /bookInvoiceReceipt\(tx/);
+  assert.match(finance('settle-invoice'), /invoice\.updateMany/);
+  assert.match(finance('settle-invoice'), /externalTask\.createMany/);
+  assert.match(finance('manual-receipt'), /FOR UPDATE/);
+  assert.match(api('manual-payments/[id]'), /decideManualReceipt/);
+  assert.doesNotMatch(api('manual-payments/[id]'), /manualPayment\.delete/);
   const create=api('payment/create');
   assert.match(create,/orderNumber, paymentToken, totalAmount:amount/);
   assert.ok(create.indexOf('await reserveInvoicePayment')<create.indexOf('await createMidtransPayment'));

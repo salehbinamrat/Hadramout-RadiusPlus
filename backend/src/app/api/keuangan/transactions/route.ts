@@ -3,6 +3,8 @@ import { nanoid } from "nanoid";
 import { logActivity } from "@/server/services/activity-log.service";
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere, type OperatorScope } from '@/server/auth/tenant-scope';
+import { assertManualReferences, deleteManualLedgerRows, LedgerConflict } from '@/server/finance/invoice-ledger-guard';
 import { prisma } from '@/server/db/client';
 import { z, parseBody } from '@/lib/parse-body';
 import type { Prisma } from '@prisma/client';
@@ -20,6 +22,12 @@ const createTransactionSchema = z.object({
   reference: z.string().max(100).optional(),
   notes: z.string().max(500).optional(),
 });
+
+function ledgerScope(scope: OperatorScope): Prisma.transactionWhereInput {
+  const restriction = buildPppoeScopeWhere(scope);
+  if (!restriction.allowed) return { OR: [] };
+  return scope.isGlobal ? {} : { pppoeUser: restriction.where };
+}
 
 // GET - List transactions with filters & stats
 export async function GET(request: NextRequest) {
@@ -40,16 +48,9 @@ export async function GET(request: NextRequest) {
 
     const operatorScope = await resolveSessionOperatorScope(authCheck.session);
     const { list: rawWhere, stats: rawStatsWhere } = buildTransactionFilters(searchParams);
-    const scopeFilter: Prisma.transactionWhereInput | null =
-      !operatorScope.isGlobal
-        ? operatorScope.allowedRouterIds && operatorScope.allowedRouterIds.length > 0
-          ? { pppoeUser: { routerId: { in: operatorScope.allowedRouterIds } } }
-          : operatorScope.allowedAreaId
-            ? { pppoeUser: { areaId: operatorScope.allowedAreaId } }
-            : { id: '__no_scoped_access__' }
-        : null;
-    const where: Prisma.transactionWhereInput = scopeFilter ? { AND: [rawWhere, scopeFilter] } : rawWhere;
-    const statsWhere: Prisma.transactionWhereInput = scopeFilter ? { AND: [rawStatsWhere, scopeFilter] } : rawStatsWhere;
+    const scopeFilter = ledgerScope(operatorScope);
+    const where: Prisma.transactionWhereInput = { AND: [rawWhere, scopeFilter] };
+    const statsWhere: Prisma.transactionWhereInput = { AND: [rawStatsWhere, scopeFilter] };
     const include = {
       category: true,
       pppoeUser: { select: { id: true, name: true, username: true, installer: { select: { id: true, name: true } } } },
@@ -142,6 +143,7 @@ export async function POST(request: NextRequest) {
     if (error) return error;
     const { categoryId, type, amount, description, date, reference, notes } = data;
 
+    await assertManualReferences(prisma, [reference ?? null]);
     // Verify category exists
     const category = await prisma.transactionCategory.findUnique({
       where: { id: categoryId },
@@ -208,6 +210,7 @@ export async function POST(request: NextRequest) {
       transaction,
     });
   } catch (error) {
+    if (error instanceof LedgerConflict) return NextResponse.json({ success: false, error: error.message }, { status: 409 });
     console.error("Create transaction error:", error);
     return NextResponse.json(
       { success: false, error: "Failed to create transaction" },
@@ -233,22 +236,24 @@ export async function PUT(request: NextRequest) {
       notes,
     } = body;
 
-    if (!id) {
+    if (!id || typeof id !== 'string' || (reference != null && typeof reference !== 'string')) {
       return NextResponse.json(
         { success: false, error: "Transaction ID required" },
         { status: 400 },
       );
     }
 
+    const scope = ledgerScope(await resolveSessionOperatorScope(authCheck.session));
+    const current = await prisma.transaction.findFirst({
+      where: { id, ...scope }, select: { type: true, categoryId: true, reference: true, updatedAt: true },
+    });
+    if (!current) return NextResponse.json({ success: false, error: 'القيد غير موجود ضمن نطاقك.' }, { status: 404 });
+    await assertManualReferences(prisma, [current.reference, reference ?? null]);
     const parsedAmount = amount !== undefined && amount !== null && amount !== '' ? parseInt(String(amount), 10) : undefined;
     if (parsedAmount !== undefined && (!Number.isFinite(parsedAmount) || parsedAmount <= 0)) {
       return NextResponse.json({ success: false, error: "يجب أن يكون المبلغ أكبر من 0" }, { status: 400 });
     }
     if (categoryId || type) {
-      const current = await prisma.transaction.findUnique({ where: { id }, select: { type: true, categoryId: true } });
-      if (!current) {
-        return NextResponse.json({ success: false, error: "Transaction not found" }, { status: 404 });
-      }
       const category = await prisma.transactionCategory.findUnique({ where: { id: categoryId || current.categoryId } });
       if (!category || category.type !== (type || current.type)) {
         return NextResponse.json({ success: false, error: "الفئة لا تتطابق مع نوع المعاملة" }, { status: 400 });
@@ -256,7 +261,7 @@ export async function PUT(request: NextRequest) {
     }
 
     const transaction = await prisma.transaction.update({
-      where: { id },
+      where: { ...scope, id, updatedAt: current.updatedAt, reference: current.reference },
       data: {
         ...(categoryId && { categoryId }),
         ...(type && { type }),
@@ -277,6 +282,7 @@ export async function PUT(request: NextRequest) {
       transaction,
     });
   } catch (error) {
+    if (error instanceof LedgerConflict) return NextResponse.json({ success: false, error: error.message }, { status: 409 });
     console.error("Update transaction error:", error);
     return NextResponse.json(
       { success: false, error: "Failed to update transaction" },
@@ -299,13 +305,14 @@ export async function DELETE(request: NextRequest) {
     const idsParam = searchParams.get("ids");
     const filterDelete = searchParams.get("filterDelete") === "true";
 
+    const scope = ledgerScope(await resolveSessionOperatorScope(authCheck.session));
     // ── Bulk delete by IDs ────────────────────────────────────────────────
     if (idsParam) {
-      const ids = idsParam.split(",").filter(Boolean);
+      const ids = [...new Set(idsParam.split(",").map(s => s.trim()).filter(Boolean))];
       if (ids.length === 0) {
         return NextResponse.json({ success: false, error: "No IDs provided" }, { status: 400 });
       }
-      const result = await prisma.transaction.deleteMany({ where: { id: { in: ids } } });
+      const result = await deleteManualLedgerRows(prisma, { AND: [scope, { id: { in: ids } }] }, ids.length);
       return NextResponse.json({ success: true, message: `تم حذف ${result.count} معاملة`, count: result.count });
     }
 
@@ -318,7 +325,7 @@ export async function DELETE(request: NextRequest) {
       await linkTransactionCustomers();
       const { list: where } = buildTransactionFilters(searchParams);
 
-      const result = await prisma.transaction.deleteMany({ where });
+      const result = await deleteManualLedgerRows(prisma, { AND: [scope, where] });
       return NextResponse.json({ success: true, message: `تم حذف ${result.count} معاملة`, count: result.count });
     }
 
@@ -330,8 +337,8 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const transaction = await prisma.transaction.findUnique({
-      where: { id },
+    const transaction = await prisma.transaction.findFirst({
+      where: { id, ...scope },
       include: { category: true },
     });
 
@@ -342,9 +349,7 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    await prisma.transaction.delete({
-      where: { id },
-    });
+    await deleteManualLedgerRows(prisma, { AND: [scope, { id, updatedAt: transaction.updatedAt }] }, 1);
 
     // Log activity
     try {
@@ -373,6 +378,7 @@ export async function DELETE(request: NextRequest) {
       message: "Transaction deleted successfully",
     });
   } catch (error) {
+    if (error instanceof LedgerConflict) return NextResponse.json({ success: false, error: error.message }, { status: 409 });
     console.error("Delete transaction error:", error);
     return NextResponse.json(
       { success: false, error: "Failed to delete transaction" },

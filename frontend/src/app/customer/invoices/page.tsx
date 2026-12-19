@@ -67,6 +67,10 @@ const getStatusBadge = (inv: Invoice) => {
 
 const getPaymentSourceBadge = (src: string | null) => {
   switch (src) {
+    case 'cash': return { label: 'سداد نقدي', Icon: Banknote, cls: 'text-primary' };
+    case 'wallet': return { label: 'رصيد المحفظة', Icon: Banknote, cls: 'text-primary' };
+    case 'collector_cash': return { label: 'نقدًا عبر المحصّل', Icon: Banknote, cls: 'text-primary' };
+    case 'collector_transfer': return { label: 'تحويل عبر المحصّل', Icon: Banknote, cls: 'text-primary' };
     case 'gateway': return { label: 'بوابة الدفع',    Icon: CreditCard,   cls: 'text-cyan-600 dark:text-cyan-400' };
     case 'manual':  return { label: 'تحويل مصرفي',      Icon: Banknote,     cls: 'text-primary' };
     case 'admin':   return { label: 'أكدتها الإدارة', Icon: ShieldCheck,  cls: 'text-green-600 dark:text-green-400' };

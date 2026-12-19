@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { pendingCollectorTransfers, collectorInvoiceInfo } from '@/server/services/payment/collector-payment.service';
 import { prisma } from '@/server/db/client';
 import { verifyCollector } from '@/server/auth/collector-auth';
 import { getCollectorScope, scopeWhere } from '@/server/auth/collector-scope';
@@ -43,7 +44,7 @@ export async function GET(req: NextRequest) {
 
     // Fetch ALL invoices for these users (not just unpaid) so is_paid is accurate
     const userIds = users.map(u => u.id);
-    const allInvoices = await prisma.invoice.findMany({
+    const rows = await prisma.invoice.findMany({
       where: {
         userId: { in: userIds },
         status: { not: 'CANCELLED' },
@@ -51,6 +52,8 @@ export async function GET(req: NextRequest) {
       select: {
         id: true,
         invoiceNumber: true,
+        invoiceType: true,
+        additionalFees: true,
         amount: true,
         dueDate: true,
         status: true,
@@ -58,6 +61,11 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { dueDate: 'asc' },
     });
+
+    const pending = await pendingCollectorTransfers(rows);
+    const allInvoices = rows.map(({ additionalFees, ...i }) => ({
+      ...i, transferPending: pending.has(i.id), ...collectorInvoiceInfo({ invoiceType: i.invoiceType, additionalFees }),
+    }));
 
     // Group all invoices by userId
     // (userId is non-null here — every row came from `where: { userId: { in: userIds } }`
@@ -98,10 +106,14 @@ export async function GET(req: NextRequest) {
         unpaid_count: userUnpaidInvoices.length,
         invoices: userUnpaidInvoices.map(inv => ({
           id: inv.id,
+          userId: inv.userId,
           invoiceNumber: inv.invoiceNumber,
           amount: inv.amount,
           dueDate: inv.dueDate?.toISOString() || null,
           status: inv.status,
+          transferPending: inv.transferPending,
+          collectionKind: inv.collectionKind,
+          collectionLabel: inv.collectionLabel,
         })),
       };
     });

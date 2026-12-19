@@ -16,6 +16,7 @@
  */
 import 'server-only';
 import { prisma } from '@/server/db/client';
+import { isReconciledReversal } from '@/server/finance/invoice-reversal';
 import { nowWIB } from '@/lib/timezone';
 import { recordInvoiceIncome, invoiceReference } from '@/server/services/billing/invoice-income.service';
 import { remindRegulatoryDeadline } from '@/server/services/billing/regulatory-report.service';
@@ -93,11 +94,19 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
     where: {
       invoice: { status: { not: 'PAID' } },
     },
-    include: { invoice: { select: { invoiceNumber: true, status: true } } },
+    include: { invoice: { select: { invoiceNumber: true, status: true, amount: true, invoiceType: true } } },
+    orderBy: { status: 'asc' },
     take: 100,
   });
 
+  const refs = orphanPayments.filter(p => p.status === 'reversed').flatMap(p =>
+    ['INV-' + p.invoice.invoiceNumber, 'REV-' + p.invoice.invoiceNumber]);
+  const reversalEntries = refs.length ? await prisma.transaction.findMany({
+    where: { reference: { in: refs } },
+    select: { id: true, reference: true, categoryId: true, amount: true, type: true, notes: true, createdBy: true },
+  }) : [];
   for (const p of orphanPayments) {
+    if (isReconciledReversal(p, reversalEntries)) continue;
     issues.push({
       type: 'orphan_payment',
       entityId: p.id,

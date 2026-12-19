@@ -266,10 +266,14 @@ test('Audit hardening contracts: secrets, scope, bulk-delete, stats SQL, CSV int
   assert.match(routersRoute, /secret123/);
   assert.match(routersRoute, /canAccessRouter\(operatorScope, id\)/);
 
-  // bulk-delete surfaces partial RADIUS failure with 207
+  // A partial success is no longer possible: cleanup and voucher removal share a transaction.
   const bulkDel = readRepoFile('backend/src/app/api/hotspot/voucher/bulk-delete/route.ts');
   assert.match(bulkDel, /radiusCleanupFailed/);
-  assert.match(bulkDel, /status:\s*207/);
+  assert.match(bulkDel, /deleteVoucherSelection/);
+  assert.doesNotMatch(bulkDel, /status:\s*207/);
+  const deletion = readRepoFile('backend/src/server/services/voucher-deletion.ts');
+  assert.match(deletion, /await tx.radcheck.deleteMany/);
+  assert.match(deletion, /await tx.hotspotVoucher.deleteMany/);
 
   // dashboard/stats removes arbitrary take: 10000 on radcheck
   const statsRoute = readRepoFile('backend/src/app/api/dashboard/stats/route.ts');

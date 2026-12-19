@@ -193,7 +193,11 @@ describe('Phase 8 — Final Production Hardening', () => {
 
     it('auto-renewal balance deduction creates ledger entry', () => {
       const invoiceJobs = readSrc('server/cron/invoice-jobs.ts');
-      expect(invoiceJobs).toMatch(/transaction\.create|keuangan.*create/i);
+      expect(invoiceJobs).toContain('payRenewalFromWallet(tx, user, now)');
+      const wallet = readSrc('server/finance/wallet-renewal.ts');
+      expect(wallet).toContain('settleInvoice(tx,');
+      expect(wallet).toContain('tx.transaction.create(');
+      expect(wallet).toContain('amount: -amount');
     });
   });
 

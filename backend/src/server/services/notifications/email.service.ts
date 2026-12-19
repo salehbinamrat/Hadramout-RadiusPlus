@@ -935,15 +935,12 @@ export const EmailService = {
 </html>
         `;
 
-        await this.send({
+        return await this.send({
           to: data.email,
           toName: data.customerName,
           subject: '✅ تم تأكيد السداد بنجاح',
           html: defaultHtml,
         });
-
-        console.log(`[Email] ✅ Payment confirmation sent to ${data.email} (default template)`);
-        return { success: true };
       }
 
       // Format expiry date

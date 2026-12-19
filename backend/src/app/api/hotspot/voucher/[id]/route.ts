@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server'
 import { requirePermission } from '@/server/middleware/api-auth'
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope'
-import { canAccessRouter, intersectRouterScope } from '@/server/auth/tenant-scope'
+import { intersectRouterScope } from '@/server/auth/tenant-scope'
 import { prisma } from '@/server/db/client'
 import { WhatsAppService } from '@/server/services/notifications/whatsapp.service'
-import { removeVoucherFromRadius } from '@/server/services/radius/hotspot-sync.service'
+import { deleteVoucherSelection } from '@/server/services/voucher-deletion'
 import { removeVoucherFromAllMikrotik } from '@/server/services/mikrotik/hotspot-voucher.service'
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service'
 
@@ -23,23 +23,10 @@ export async function DELETE(
 
     const { id } = await params
 
-    const voucher = await prisma.hotspotVoucher.findUnique({
-      where: { id },
-      include: { profile: { select: { name: true } } },
-    })
-
-    if (!voucher) {
-      return NextResponse.json({ error: 'الكرت غير موجود.' }, { status: 404 })
-    }
-
-    if (!canAccessRouter(operatorScope, voucher.routerId)) {
-      return NextResponse.json(
-        { error: 'ليس لديك صلاحية حذف كرت ينتمي إلى شبكة أخرى.' },
-        { status: 403 },
-      )
-    }
-
-    await prisma.hotspotVoucher.delete({ where: { id } })
+    const scope = intersectRouterScope(operatorScope)
+    if (!scope.allowed) return NextResponse.json({ error: 'ليس لديك صلاحية حذف الكروت.' }, { status: 403 })
+    const [voucher] = await deleteVoucherSelection(prisma, { id, ...scope.where })
+    if (!voucher) return NextResponse.json({ error: 'الكرت غير موجود ضمن شبكاتك.' }, { status: 404 })
 
     if (voucher.agentId) {
       try {
@@ -53,10 +40,6 @@ export async function DELETE(
       }
     }
 
-    removeVoucherFromRadius(voucher.code).catch(error => {
-      console.error('Failed to remove from RADIUS:', error)
-    })
-
     try {
       await removeVoucherFromAllMikrotik(voucher.code, voucher.routerId)
     } catch (error) {
@@ -65,7 +48,10 @@ export async function DELETE(
 
     return NextResponse.json({ message: 'تم حذف الكرت بنجاح.' })
   } catch (error) {
-    console.error('Delete voucher [id] error:', error)
+    const code = (error as { code?: string }).code
+    if (code === 'PROTECTED') return NextResponse.json({ error: (error as Error).message }, { status: 409 });
+    if (code === 'CONFLICT' || code === 'P2034') return NextResponse.json({ error: 'تعذر تأكيد حذف الكرت. راجع القائمة.' }, { status: 409 })
+    console.error('Delete voucher [id] error:', code)
     return NextResponse.json({ error: 'حدث خطأ داخلي في الخادم.' }, { status: 500 })
   }
 }

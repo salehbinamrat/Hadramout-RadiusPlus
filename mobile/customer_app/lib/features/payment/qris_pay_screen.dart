@@ -55,7 +55,7 @@ class _QrisPayScreenState extends State<QrisPayScreen> {
       final res = await ApiClient.instance.get('/api/payment/qris-status', query: {'orderId': widget.orderId});
       final status = res['status']?.toString() ?? 'pending';
       final image = res['qrImage']?.toString();
-      if (!mounted) return;
+      if (!mounted || _status == 'paid' || (_status == 'received' && status != 'paid')) return;
       setState(() {
         _status = status;
         _error = null;
@@ -106,6 +106,14 @@ class _QrisPayScreenState extends State<QrisPayScreen> {
                         title: 'تم استلام الدفعة',
                         message: 'شكرًا لك، تم سداد فاتورتك بالكامل.',
                         action: FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('مكتمل')),
+                      )
+                    else if (_status == 'received')
+                      _Result(
+                        icon: Icons.hourglass_empty_rounded,
+                        color: scheme.primary,
+                        title: 'الدفعة قيد التسوية',
+                        message: 'استلمنا إشعار الدفع. لا تدفع مرة أخرى. ستتحدث الصفحة تلقائيًا عند اكتمال التسوية.',
+                        action: OutlinedButton(onPressed: _check, child: const Text('تحديث الحالة')),
                       )
                     else if (over)
                       _Result(

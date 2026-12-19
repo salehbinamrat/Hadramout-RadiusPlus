@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { saveGatewayLink } from '@/server/finance/payment-reservation';
 import { createMidtransPayment } from '@/server/services/payment/midtrans.service';
 import { createXenditInvoice } from '@/server/services/payment/xendit.service';
 import { createDuitkuClient } from '@/server/services/payment/duitku.service';
@@ -47,7 +48,7 @@ export async function POST(request: NextRequest) {
 
     const { newProfileId, gateway } = await request.json();
 
-    if (!newProfileId || !gateway) {
+    if (!newProfileId || !['midtrans', 'xendit', 'duitku', 'tripay', 'qris_own'].includes(gateway)) {
       return NextResponse.json({ error: 'Profile ID and gateway are required' }, { status: 400 });
     }
 
@@ -59,6 +60,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Profile not found' }, { status: 404 });
     }
 
+    if (pppoeUser.status.toLowerCase() !== 'active') {
+      return NextResponse.json({ error: 'لا يمكن تغيير الباقة قبل استعادة الاشتراك.' }, { status: 409 });
+    }
     if (pppoeUser.profileId === newProfileId) {
       return NextResponse.json({ error: 'الباقة المختارة مطابقة لباقتك الحالية' }, { status: 400 });
     }
@@ -88,6 +92,10 @@ export async function POST(request: NextRequest) {
       upgradeAmount = Math.round(upgradeBaseAmount + (upgradeBaseAmount * upgradeTaxRate / 100));
     }
 
+    if (!Number.isSafeInteger(upgradeAmount) || upgradeAmount <= 0 || upgradeAmount > 2147483647) {
+      return NextResponse.json({ error: 'راجع قيمة الباقة قبل الدفع.' }, { status: 409 });
+    }
+
     // Store package upgrade metadata in additionalFees
     const additionalFees = {
       items: [
@@ -105,6 +113,7 @@ export async function POST(request: NextRequest) {
       ]
     };
 
+    const orderId = `INV-${invoiceNumber}-${Date.now()}`;
     const invoice = await prisma.invoice.create({
       data: {
         id: `inv-${Date.now()}`,
@@ -120,14 +129,13 @@ export async function POST(request: NextRequest) {
         customerUsername: pppoeUser.username,
         invoiceType: 'ADDON',
         baseAmount: upgradeBaseAmount,
+        paymentAttempts: useQris ? undefined : { create: { orderId, gateway, amount: upgradeAmount } },
         ...(upgradeTaxRate !== null && { taxRate: upgradeTaxRate }),
         additionalFees: additionalFees
       }
     });
 
     let paymentUrl = null;
-    // Use INV- prefix so webhook can detect it properly
-    const orderId = `INV-${invoice.invoiceNumber}-${Date.now()}`;
 
     // Compute base URL with localhost check + request header fallback
     const companyForBase = await prisma.company.findFirst({ select: { baseUrl: true } });
@@ -236,16 +244,17 @@ export async function POST(request: NextRequest) {
       }
 
       if (paymentUrl) {
-        await prisma.invoice.update({
-          where: { id: invoice.id },
-          data: { paymentLink: paymentUrl }
-        });
+        const linked = await saveGatewayLink(prisma, invoice.id, orderId, gateway, paymentUrl);
+        if (!linked) paymentUrl = null;
       }
 
-    } catch (paymentError: any) {
-      console.error('Payment creation error:', paymentError);
-      // Don't fail the whole request, just log the error
-      // User can still pay manually
+    } catch {
+      paymentUrl = null;
+      // Preserve the order for a late callback without advertising a stale link.
+      await prisma.paymentAttempt.updateMany({
+        where: { invoiceId: invoice.id, orderId, status: 'CREATED' },
+        data: { status: 'PROCESSING', errorMessage: 'CHECKOUT_UNCONFIRMED' },
+      });
     }
 
     return NextResponse.json({

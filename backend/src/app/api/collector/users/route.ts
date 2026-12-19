@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { pendingCollectorTransfers, collectorInvoiceInfo } from '@/server/services/payment/collector-payment.service';
 import { prisma } from '@/server/db/client';
 import { verifyCollector } from '@/server/auth/collector-auth';
 import { getCollectorScope, scopeWhere } from '@/server/auth/collector-scope';
@@ -47,7 +48,7 @@ export async function GET(req: NextRequest) {
 
     // Get ALL invoices for these users (not just filtered) so is_paid is accurate
     const userIds = users.map(u => u.id);
-    const allInvoices = await prisma.invoice.findMany({
+    const rows = await prisma.invoice.findMany({
       where: {
         userId: { in: userIds },
         status: { not: 'CANCELLED' },
@@ -56,6 +57,8 @@ export async function GET(req: NextRequest) {
         id: true,
         userId: true,
         invoiceNumber: true,
+        invoiceType: true,
+        additionalFees: true,
         amount: true,
         status: true,
         dueDate: true,
@@ -66,6 +69,11 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { dueDate: 'desc' },
     });
+
+    const pending = await pendingCollectorTransfers(rows);
+    const allInvoices = rows.map(({ additionalFees, ...i }) => ({
+      ...i, transferPending: pending.has(i.id), ...collectorInvoiceInfo({ invoiceType: i.invoiceType, additionalFees }),
+    }));
 
     // For display: filter by the requested filter
     const displayInvoices = allInvoices.filter(inv =>
@@ -106,7 +114,7 @@ export async function GET(req: NextRequest) {
       const unpaid = userAllInvoices.filter(i => i.status === 'PENDING' || i.status === 'OVERDUE');
       const paid = userAllInvoices.filter(i => i.status === 'PAID');
       // Oldest open invoice first — that's the one the customer owes soonest.
-      const oldest = [...unpaid].sort((a, b) => +new Date(a.dueDate) - +new Date(b.dueDate))[0];
+      const oldest = unpaid.filter(i => !i.transferPending && i.collectionKind).sort((a, b) => +new Date(a.dueDate) - +new Date(b.dueDate))[0];
       let waMessage: string | null = null;
       if (oldest && reminderCtx) {
         try {
@@ -128,6 +136,9 @@ export async function GET(req: NextRequest) {
         } catch {
           waMessage = null;
         }
+      }
+      if (!waMessage && unpaid.some(i => i.transferPending)) {
+        waMessage = 'إثبات التحويل قيد المراجعة. سنبلغكم بعد اتخاذ القرار.';
       }
       return {
         ...u,

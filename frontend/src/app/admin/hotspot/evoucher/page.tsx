@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { formatWIB } from '@/lib/timezone';
-import { apiAdmin } from '@/lib/api';
+import { apiAdmin, ApiError } from '@/lib/api';
 import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
 import {
   ShoppingCart,
@@ -34,6 +34,7 @@ interface Order {
   quantity: number;
   createdAt: string;
   paidAt?: string;
+  canDelete?: boolean;
   profile: { name: string };
   vouchers: Array<Record<string, unknown>>;
 }
@@ -45,43 +46,21 @@ export default function EVoucherManagementPage() {
 
   // ─── React Query: Orders list ────────────────────────────────────────────────
   const { data: ordersData, isLoading: loading, refetch: refetchOrders } = useApiQuery<{ success: boolean; orders?: Order[] }>('/api/admin/evoucher/orders');
-  const orders = ordersData?.orders || [];
-  const [filteredOrders, setFilteredOrders] = useState<Order[]>([]);
+  const orders = useMemo(() => ordersData?.orders ?? [], [ordersData]);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedOrders, setSelectedOrders] = useState<string[]>([]);
-  const [stats, setStats] = useState({
-    total: 0,
-    pending: 0,
-    paid: 0,
-    cancelled: 0,
-    expired: 0,
-    revenue: 0,
-  });
+  const [selection, setSelectedOrders] = useState<string[]>([]);
+  const [deleting, setDeleting] = useState(false);
+  const stats = useMemo(() => ({
+      total: orders.length,
+      pending: orders.filter((o) => o.status === 'PENDING').length,
+      paid: orders.filter((o) => o.status === 'PAID').length,
+      cancelled: orders.filter((o) => o.status === 'CANCELLED').length,
+      expired: orders.filter((o) => o.status === 'EXPIRED').length,
+      revenue: orders.filter((o) => o.status === 'PAID').reduce((sum, o) => sum + o.totalAmount, 0),
+  }), [orders]);
 
-  useEffect(() => {
-    if (ordersData?.success) {
-      calculateStats(ordersData.orders || []);
-    }
-  }, [ordersData]);
-
-  useEffect(() => {
-    filterOrders();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orders, statusFilter, searchQuery]);
-
-  const calculateStats = (orderList: Order[]) => {
-    setStats({
-      total: orderList.length,
-      pending: orderList.filter((o) => o.status === 'PENDING').length,
-      paid: orderList.filter((o) => o.status === 'PAID').length,
-      cancelled: orderList.filter((o) => o.status === 'CANCELLED').length,
-      expired: orderList.filter((o) => o.status === 'EXPIRED').length,
-      revenue: orderList.filter((o) => o.status === 'PAID').reduce((sum, o) => sum + o.totalAmount, 0),
-    });
-  };
-
-  const filterOrders = () => {
+  const filteredOrders = useMemo(() => {
     let filtered = orders;
     if (statusFilter !== 'all') {
       filtered = filtered.filter((o) => o.status === statusFilter);
@@ -95,8 +74,11 @@ export default function EVoucherManagementPage() {
           o.customerPhone.includes(query)
       );
     }
-    setFilteredOrders(filtered);
-  };
+    return filtered;
+  }, [orders, statusFilter, searchQuery]);
+  const eligibleIds = new Set(filteredOrders.filter(order => order.canDelete).map(order => order.id));
+  const selectedOrders = selection.filter(id => eligibleIds.has(id));
+  const selectedSet = new Set(selectedOrders);
 
   const handleCancelOrder = async (orderId: string, orderNumber: string) => {
     const confirmed = await showConfirm(t('hotspot.cancelOrderConfirm', { number: orderNumber }));
@@ -131,14 +113,19 @@ export default function EVoucherManagementPage() {
   };
 
   const handleSelectAll = () => {
-    if (selectedOrders.length === filteredOrders.length) {
+    if (selectedOrders.length === eligibleIds.size) {
       setSelectedOrders([]);
     } else {
-      setSelectedOrders(filteredOrders.map((o) => o.id));
+      setSelectedOrders([...eligibleIds].slice(0, 500));
     }
   };
 
   const handleSelectOrder = (orderId: string) => {
+    if (!eligibleIds.has(orderId)) return;
+    if (!selectedSet.has(orderId) && selectedSet.size >= 500) {
+      void showError('يمكن تحديد 500 طلب في المرة الواحدة.');
+      return;
+    }
     setSelectedOrders((prev) =>
       prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
     );
@@ -151,11 +138,12 @@ export default function EVoucherManagementPage() {
     }
 
     const confirmed = await showConfirm(
-      `Delete ${selectedOrders.length} selected order(s)?`,
-      'This action cannot be undone'
+      `حذف ${selectedOrders.length} من الطلبات الملغاة أو المنتهية دون محاولة دفع أو إصدار كروت؟ لا يمكن التراجع.`,
+      'تأكيد حذف الطلبات'
     );
     if (!confirmed) return;
 
+    setDeleting(true);
     try {
       const data = await apiAdmin<{ success: boolean; deleted?: number; error?: string }>('/api/admin/evoucher/orders/bulk-delete', {
         method: 'POST',
@@ -169,8 +157,11 @@ export default function EVoucherManagementPage() {
       } else {
         await showError(data.error || t('evoucher.failedDeleteOrders'));
       }
-    } catch (_error) {
-      await showError(t('evoucher.failedDeleteOrders'));
+    } catch (error) {
+      await showError(error instanceof ApiError ? error.message : t('evoucher.failedDeleteOrders'));
+      await refetchOrders();
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -210,10 +201,11 @@ export default function EVoucherManagementPage() {
           {selectedOrders.length > 0 && (
             <button
               onClick={handleBulkDelete}
+              disabled={deleting}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-destructive text-destructive-foreground rounded-md hover:bg-destructive/90"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Delete ({selectedOrders.length})
+              حذف ({selectedOrders.length})
             </button>
           )}
           <button
@@ -298,13 +290,13 @@ export default function EVoucherManagementPage() {
               type="text"
               placeholder={t('evoucher.searchPlaceholder')}
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => { setSelectedOrders([]); setSearchQuery(e.target.value); }}
               className="pl-7 pr-3 py-1.5 w-full border border-border bg-muted rounded-md text-xs"
             />
           </div>
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => { setSelectedOrders([]); setStatusFilter(e.target.value); }}
             className="px-2 py-1.5 border border-border bg-muted rounded-md text-xs"
           >
             <option value="all">{t('evoucher.allStatus')}</option>
@@ -316,6 +308,9 @@ export default function EVoucherManagementPage() {
         </div>
       </div>
 
+      {eligibleIds.size > 500 && (
+        <p className="text-xs text-muted-foreground">تجاوز العدد 500 طلب مؤهل. ضيّق البحث أو حدّد حتى 500 طلب يدويًا.</p>
+      )}
       {/* Mobile Card View */}
       <div className="block md:hidden space-y-3">
         {loading ? (
@@ -331,7 +326,7 @@ export default function EVoucherManagementPage() {
                 <div className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={selectedOrders.includes(order.id)}
+                    disabled={deleting || !order.canDelete} aria-label={`تحديد الطلب ${order.orderNumber}`} checked={selectedSet.has(order.id)}
                     onChange={() => handleSelectOrder(order.id)}
                     className="rounded border-gray-300 text-primary focus:ring-primary"
                   />
@@ -394,7 +389,9 @@ export default function EVoucherManagementPage() {
                   <th className="px-3 py-2 w-10">
                     <input
                       type="checkbox"
-                      checked={selectedOrders.length === filteredOrders.length && filteredOrders.length > 0}
+                      disabled={deleting || !eligibleIds.size || eligibleIds.size > 500}
+                      aria-label="تحديد الطلبات القابلة للحذف"
+                      checked={selectedOrders.length === eligibleIds.size && eligibleIds.size > 0}
                       onChange={handleSelectAll}
                       className="rounded border-gray-300 text-primary focus:ring-primary"
                     />
@@ -420,7 +417,7 @@ export default function EVoucherManagementPage() {
                       <td className="px-3 py-2">
                         <input
                           type="checkbox"
-                          checked={selectedOrders.includes(order.id)}
+                          disabled={deleting || !order.canDelete} aria-label={`تحديد الطلب ${order.orderNumber}`} checked={selectedSet.has(order.id)}
                           onChange={() => handleSelectOrder(order.id)}
                           className="rounded border-gray-300 text-primary focus:ring-primary"
                         />

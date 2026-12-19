@@ -144,16 +144,16 @@ export default function HotspotVoucherPage() {
   }>({ open: false, phase: '', count: 0, label: '', errorMsg: '' })
 
   // ─── React Query: Voucher list (filters + pagination + 30s polling) ──────────
-  const voucherParams: Record<string, unknown> = {
+  const voucherFilters = {
     profileId: filterProfile && filterProfile !== 'all' ? filterProfile : undefined,
     batchCode: filterBatch && filterBatch !== 'all' ? filterBatch : undefined,
     status: filterStatus && filterStatus !== 'all' ? filterStatus : undefined,
     routerId: filterRouter && filterRouter !== 'all' ? filterRouter : undefined,
     agentId: filterAgent && filterAgent !== 'all' ? filterAgent : undefined,
     search: debouncedSearch.trim() || undefined,
-    page: currentPage,
-    limit: pageSize,
   }
+  const filtersPending = searchQuery.trim() !== debouncedSearch.trim()
+  const voucherParams = { ...voucherFilters, page: currentPage, limit: pageSize }
   const { data: voucherData, isLoading: loading, error: voucherError, refetch: refetchVouchers } = useApiQuery<VoucherListResponse>(
     '/api/hotspot/voucher',
     { params: voucherParams, refetchInterval: 30000 }
@@ -305,7 +305,7 @@ export default function HotspotVoucherPage() {
     const label = `Batch: ${deleteBatchCode}`;
     setDeleteOverlay({ open: true, phase: 'deleting', count: 0, label, errorMsg: '' });
     try {
-      const data = await apiAdmin<VoucherDeleteResponse>(`/api/hotspot/voucher?batchCode=${deleteBatchCode}`, { method: 'DELETE' });
+      const data = await apiAdmin<VoucherDeleteResponse>(`/api/hotspot/voucher?batchCode=${encodeURIComponent(deleteBatchCode)}`, { method: 'DELETE' });
       setDeleteOverlay({ open: true, phase: 'done', count: data.count, label, errorMsg: '' });
       queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] });
       setTimeout(() => setDeleteOverlay({ open: false, phase: '', count: 0, label: '', errorMsg: '' }), 2500);
@@ -319,6 +319,47 @@ export default function HotspotVoucherPage() {
       await apiAdmin(`/api/hotspot/voucher/${voucherId}`, { method: 'DELETE' });
       await showSuccess(t('common.deleted')); queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] });
     } catch (e: unknown) { console.error(e); await showError((e instanceof Error ? e.message : String(e)) || t('common.failed')); }
+  }
+
+  const handleDeleteExpired = async () => {
+    if (deletingVouchers || filtersPending || (voucherFilters.status && voucherFilters.status !== 'EXPIRED')) return;
+    const path = '/api/hotspot/voucher/delete-expired/scoped';
+    const filters = { ...voucherFilters, status: 'EXPIRED' };
+    setDeletingVouchers(true);
+    try {
+      const preview = await apiAdmin<{ count: number; protectedCount: number; snapshot: string }>(path, {
+        method: 'POST', body: JSON.stringify({ action: 'preview', filters }),
+      });
+      if (preview.count + preview.protectedCount !== stats.expired || !preview.snapshot) {
+        throw new Error('تغيّر عدد الكروت المنتهية. راجع القائمة وأعد المحاولة.');
+      }
+      if (!preview.count) {
+        await showSuccess('احتُفظ بكل الكروت المنتهية (' + preview.protectedCount + ') لارتباطها بالاستخدام أو الطلبات أو السجلات المالية.');
+        return;
+      }
+      const scope = [
+        filters.routerId ? 'شبكة ' + (routers.find(r => r.id === filters.routerId)?.name ?? filters.routerId) : 'جميع الشبكات المصرح بها',
+        filters.agentId && 'الوكيل ' + (agents.find(a => a.id === filters.agentId)?.name ?? filters.agentId),
+        filters.profileId && 'الباقة ' + (profiles.find(p => p.id === filters.profileId)?.name ?? filters.profileId),
+        filters.batchCode && 'الدفعة ' + filters.batchCode,
+        filters.search && 'البحث ' + filters.search,
+      ].filter(Boolean).join('، ');
+      const label = 'حذف ' + preview.count + ' كرت منتهٍ في جميع الصفحات ضمن ' + scope;
+      if (!await showConfirm(label + '؟ سيُحتفظ بـ ' + preview.protectedCount + ' كرت مرتبط بالاستخدام أو السجلات المالية. لا يمكن التراجع عن الحذف.')) return;
+      setDeleteOverlay({ open: true, phase: 'deleting', count: preview.count, label, errorMsg: '' });
+      const data = await apiAdmin<VoucherDeleteResponse>(path, {
+        method: 'POST', body: JSON.stringify({ action: 'delete', filters, snapshot: preview.snapshot }),
+      });
+      setDeleteOverlay({ open: true, phase: 'done', count: data.count, label: '', errorMsg: '' });
+      setCurrentPage(1);
+      setSelectedVouchers([]);
+      setTimeout(() => setDeleteOverlay({ open: false, phase: '', count: 0, label: '', errorMsg: '' }), 2500);
+    } catch (error) {
+      setDeleteOverlay({ open: true, phase: 'error', count: 0, label: '', errorMsg: error instanceof Error ? error.message : t('common.failed') });
+    } finally {
+      setDeletingVouchers(false);
+      queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] });
+    }
   }
 
   const handleDeleteSelected = async () => {
@@ -969,8 +1010,13 @@ export default function HotspotVoucherPage() {
               </>
             )}
             {filterBatch && filterBatch !== 'all' && <button onClick={handlePrintBatch} className="px-2 py-1 text-[11px] bg-muted-foreground text-background rounded flex items-center gap-0.5"><Printer className="h-2.5 w-2.5" />Batch</button>}
-            {stats.expired > 0 && <button onClick={async () => { const c = await showConfirm(`${t('common.delete')} ${t('hotspot.expired')}?`); if (!c) return; setDeleteOverlay({ open: true, phase: 'deleting', count: stats.expired, label: `${stats.expired} voucher expired`, errorMsg: '' }); try { const data = await apiAdmin<VoucherDeleteResponse>('/api/hotspot/voucher/delete-expired', { method: 'POST' }); setDeleteOverlay({ open: true, phase: 'done', count: data.count, label: '', errorMsg: '' }); queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] }); setTimeout(() => setDeleteOverlay({ open: false, phase: '', count: 0, label: '', errorMsg: '' }), 2500); } catch (e: unknown) { setDeleteOverlay({ open: true, phase: 'error', count: 0, label: '', errorMsg: (e instanceof Error ? e.message : String(e)) || t('common.failed') }); } }} className="px-2 py-1 text-[11px] bg-destructive text-destructive-foreground rounded flex items-center gap-0.5"><Trash2 className="h-2.5 w-2.5" />{t('hotspot.expired')} ({stats.expired})</button>}
-            {filterBatch && filterBatch !== 'all' && <button onClick={() => setDeleteBatchCode(filterBatch)} className="px-2 py-1 text-[11px] bg-destructive text-destructive-foreground rounded flex items-center gap-0.5"><Trash2 className="h-2.5 w-2.5" />{t('common.delete')} Batch</button>}
+            {stats.expired > 0 && (!voucherFilters.status || voucherFilters.status === 'EXPIRED') && (
+              <button onClick={handleDeleteExpired} disabled={deletingVouchers || filtersPending}
+                className="px-2 py-1 text-[11px] bg-destructive text-destructive-foreground rounded flex items-center gap-0.5 disabled:opacity-50">
+                <Trash2 className="h-2.5 w-2.5" />معاينة حذف المنتهية ({stats.expired})
+              </button>
+            )}
+            {voucherFilters.batchCode && !voucherFilters.search && !filtersPending && !voucherFilters.status && !voucherFilters.routerId && !voucherFilters.agentId && !voucherFilters.profileId && <button onClick={() => setDeleteBatchCode(filterBatch)} className="px-2 py-1 text-[11px] bg-destructive text-destructive-foreground rounded flex items-center gap-0.5"><Trash2 className="h-2.5 w-2.5" />حذف الدفعة كاملة</button>}
           </div>
         </div>
 

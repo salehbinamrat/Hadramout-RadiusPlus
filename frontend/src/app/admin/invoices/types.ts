@@ -11,6 +11,13 @@ export interface Invoice {
   amount: number;
   status: string;
   dueDate: string;
+  invoiceType?: string;
+  updatedAt?: string;
+  activationStatus?: string | null;
+  collectionKind?: string | null;
+  collectionLabel?: string;
+  paymentMethod?: string | null;
+  settlementConfirmedAt?: string | null;
   paidAt: string | null;
   paymentToken: string | null;
   paymentLink: string | null;

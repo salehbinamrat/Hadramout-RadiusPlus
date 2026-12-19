@@ -1,6 +1,8 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { SettlementConflict } from '@/server/finance/settle-invoice';
+import { attachManualProof } from '@/server/finance/manual-receipt';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
-import { writeFile } from 'fs/promises';
+import { writeFile, unlink } from 'fs/promises';
 import path from 'path';
 
 /**
@@ -63,6 +65,9 @@ export async function POST(
       );
     }
 
+    if (payment.status !== 'PENDING' || payment.receiptImage) {
+      return NextResponse.json({ success: false, message: 'عولجت الدفعة أو أرفق إثبات مسبقًا.' }, { status: 409 });
+    }
     const formData = await request.formData();
     const file = formData.get('file') as File;
 
@@ -90,40 +95,33 @@ export async function POST(
     }
 
     // Generate unique filename
-    const ext = file.name.split('.').pop();
-    const filename = `payment-proof-${paymentId}-${Date.now()}.${ext}`;
+    const ext = file.type.split('/')[1];
+    const filename = `payment-proof-${crypto.randomUUID()}.${ext}`;
     const { getUploadDir } = require('@/lib/upload-dir');
     const uploadDir = getUploadDir('payments');
     const filepath = path.join(uploadDir, filename);
 
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
-    await writeFile(filepath, buffer);
+    await writeFile(filepath, buffer, { flag: 'wx' });
 
     const proofUrl = `/uploads/payments/${filename}`;
-    const updatedPayment = await prisma.manualPayment.update({
-      where: { id: paymentId },
-      data: {
-        receiptImage: proofUrl,
-        status: 'PENDING', // Set to pending for admin review
-      },
-      select: {
-        id: true,
-        receiptImage: true,
-        status: true,
-      },
+    await prisma.$transaction(tx => attachManualProof(tx, {
+      id: paymentId, userId: user.id, invoiceId: payment.invoiceId, receiptImage: proofUrl,
+    })).catch(async error => {
+      if (error instanceof SettlementConflict) await unlink(filepath).catch(() => {});
+      throw error;
     });
 
     return NextResponse.json({
       success: true,
       message: 'تم رفع إيصال الدفع بنجاح وبانتظار تأكيد الإدارة.',
       data: {
-        id: updatedPayment.id,
-        proofUrl: updatedPayment.receiptImage,
-        status: updatedPayment.status.toLowerCase(),
+        id: paymentId, proofUrl, status: 'pending',
       },
     });
   } catch (error: any) {
+    if (error instanceof SettlementConflict) return NextResponse.json({ success: false, message: error.message }, { status: error.status });
     console.error('Upload payment proof error:', error);
     return NextResponse.json(
       { success: false, message: 'حدث خطأ', error: error.message },

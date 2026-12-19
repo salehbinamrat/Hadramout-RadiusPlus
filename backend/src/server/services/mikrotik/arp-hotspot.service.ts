@@ -171,6 +171,8 @@ export async function manageArpEntry(
 // ─── Hotspot User Management ─────────────────────────────────────────────────
 
 export interface HotspotUserParams {
+  /** A billing update may only restore an already managed local record. */
+  existingOnly?: boolean
   username: string
   password?: string
   profile?: string | null
@@ -292,6 +294,9 @@ export async function manageHotspotUser(
       // Same username — update in place
       const existing = matched
       if (existing.length === 0) {
+        if (params.existingOnly) {
+          return { success: false, action, message: 'Managed local Hotspot user missing' }
+        }
         // Not found — create instead
         const disabledVal = params.disabled ? 'yes' : 'no'
         const entry: string[] = [

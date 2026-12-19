@@ -77,7 +77,7 @@ export async function notifyAdminsViaWhatsApp(message: string): Promise<void> {
 /**
  * Get template from database by type
  */
-async function getTemplate(type: string): Promise<string | null> {
+async function getTemplate(type: string, propagateFailure = false): Promise<string | null> {
   try {
     const template = await prisma.whatsapp_templates.findFirst({
       where: {
@@ -88,6 +88,7 @@ async function getTemplate(type: string): Promise<string | null> {
 
     return template?.message || null;
   } catch (error) {
+    if (propagateFailure) throw error;
     console.error(`[Template] Failed to fetch template ${type}:`, error);
     return null;
   }
@@ -310,11 +311,11 @@ export async function sendAdminCreateUser(data: {
     const companyName = company?.name || 'حضرموت رايدوس';
     const companyPhone = company?.phone || '';
 
-    const templateContent = await getTemplate('admin-create-user');
+    const templateContent = await getTemplate('admin-create-user', true);
 
     if (!templateContent) {
       console.warn('[WA] No template found for admin-create-user');
-      return;
+      return 'template inactive' as const;
     }
 
     const expiredDateStr = data.expiredAt
@@ -341,12 +342,14 @@ export async function sendAdminCreateUser(data: {
     await WhatsAppService.sendMessage({
       phone: data.customerPhone,
       message,
+      sensitive: true,
     });
 
     console.log(`[WA] ✅ Admin create user notification sent to ${data.customerPhone}`);
-  } catch (error) {
-    console.error(`[WA] ❌ Failed to send admin create user notification:`, error);
-    // Don't throw - notification failure shouldn't break the flow
+    return 'whatsapp sent' as const;
+  } catch {
+    // Let the payment worker retry without writing provider details to the log.
+    return 'failed' as const;
   }
 }
 
@@ -489,11 +492,11 @@ export async function sendPaymentSuccess(data: {
     const companyName = company?.name || 'حضرموت رايدوس';
     const companyPhone = company?.phone || '';
 
-    const templateContent = await getTemplate('payment-success');
+    const templateContent = await getTemplate('payment-success', true);
 
     if (!templateContent) {
       console.warn('[WA] No template found for payment-success');
-      return;
+      return 'template inactive' as const;
     }
 
     // Format expired date for ID locale
@@ -531,8 +534,10 @@ export async function sendPaymentSuccess(data: {
     });
 
     console.log(`[WA] ✅ Payment success notification sent to ${data.customerPhone}`);
-  } catch (error) {
-    console.error(`[WA] ❌ Failed to send payment success notification:`, error);
+    return 'whatsapp sent' as const;
+  } catch {
+    // Let the payment worker retry without writing provider details to the log.
+    return 'failed' as const;
   }
 }
 

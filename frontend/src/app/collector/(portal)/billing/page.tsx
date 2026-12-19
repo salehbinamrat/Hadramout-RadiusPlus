@@ -22,8 +22,9 @@ export default function CollectorBillingPage() {
   const [scope, setScope] = useState<ScopeValue>({ areaId: '', routerId: '' });
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [expandedUser, setExpandedUser] = useState<string | null>(null);
-  const [payModal, setPayModal] = useState<{ invoiceId: string; invoiceNumber: string; amount: number; customerName: string } | null>(null);
+  const [payModal, setPayModal] = useState<{ invoiceId: string; invoiceNumber: string; amount: number; customerName: string; userId: string; kind: string; label: string } | null>(null);
   const [paymentMethod, setPaymentMethod] = useState('cash');
+  const paymentLock = useRef(false);
   const [payLoading, setPayLoading] = useState(false);
   const [proofPreview, setProofPreview] = useState<string | null>(null);
   const [proofFile, setProofFile] = useState<File | null>(null);
@@ -254,11 +255,12 @@ export default function CollectorBillingPage() {
   }, []);
 
   const handlePay = async () => {
-    if (!payModal) return;
+    if (!payModal || paymentLock.current) return;
     if (paymentMethod === 'transfer' && !proofPreview) {
       showWarning('يرجى رفع صورة إيصال التحويل أولًا');
       return;
     }
+    paymentLock.current = true;
     setPayLoading(true);
     try {
       let proofData = proofPreview;
@@ -269,19 +271,28 @@ export default function CollectorBillingPage() {
           // fallback to raw preview
         }
       }
-      await apiAdmin('/api/collector/mark-paid', {
+      const receipt = await apiAdmin<{ success: boolean; status: string; message: string }>('/api/collector/mark-paid', {
         method: 'POST',
-        body: JSON.stringify({ invoiceId: payModal.invoiceId, paymentMethod, collectorProof: proofData }),
+        body: JSON.stringify({
+          invoiceId: payModal.invoiceId, expectedAmount: payModal.amount, paymentMethod,
+          expectedKind: payModal.kind, expectedUserId: payModal.userId,
+          collectorProof: paymentMethod === 'transfer' ? proofData : null,
+        }),
       });
+      if (!receipt?.success || receipt.status !== (paymentMethod === 'transfer' ? 'pending' : 'paid')) {
+        throw new Error('تعذر تأكيد نتيجة التحصيل');
+      }
+      showSuccess(receipt.message);
       setPayModal(null);
       setPaymentMethod('cash');
       setProofPreview(null);
       setProofFile(null);
-      loadData();
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'تعذر تأكيد سداد الفاتورة';
-      showError(msg);
+      if (!(err instanceof ApiError) || err.status === 409 || err.status >= 500) setPayModal(null);
+      showError(err instanceof ApiError ? err.message : 'تعذر تأكيد التحصيل. تحقّق من القائمة قبل إعادة المحاولة.');
     } finally {
+      await loadData();
+      paymentLock.current = false;
       setPayLoading(false);
     }
   };
@@ -346,7 +357,7 @@ export default function CollectorBillingPage() {
   useEffect(() => {
     if (!payModal && !promiseModal) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || paymentLock.current) return;
       setPayModal(null);
       setPromiseModal(null);
     };
@@ -355,7 +366,7 @@ export default function CollectorBillingPage() {
   }, [payModal, promiseModal]);
 
   const openPay = (inv: any, u: any, method: 'cash' | 'transfer') => {
-    setPayModal({ invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: inv.amount, customerName: u.name });
+    setPayModal({ invoiceId: inv.id, kind: inv.collectionKind, label: inv.collectionLabel, userId: inv.userId, invoiceNumber: inv.invoiceNumber, amount: inv.amount, customerName: u.name });
     setPaymentMethod(method);
     setProofPreview(null);
     setProofFile(null);
@@ -394,10 +405,14 @@ export default function CollectorBillingPage() {
                     {paid ? 'مدفوع' : inv.status === 'OVERDUE' ? 'متأخرة' : 'غير مدفوعة'}
                   </StatusPill>
                 </div>
-                <p className="mt-0.5 text-xs text-muted-foreground break-words">#{inv.invoiceNumber} · تاريخ الاستحقاق {fmtDate(inv.dueDate)}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground break-words">#{inv.invoiceNumber} · {inv.collectionLabel} · تاريخ الاستحقاق {fmtDate(inv.dueDate)}</p>
               </div>
 
-              {!paid ? (
+              {inv.transferPending ? (
+                <StatusPill tone="amber">إيصال التحويل قيد المراجعة</StatusPill>
+              ) : !inv.collectionKind && inv.status !== 'PAID' ? (
+                <StatusPill tone="amber">التحصيل غير متاح</StatusPill>
+              ) : !paid ? (
                 <div className="mt-3 md:mt-0 grid grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-end md:shrink-0">
                   <button type="button" onClick={() => openPromiseModal(u.id, inv.id, u.name)} className={cn(ui.btnSecondary, 'h-[40px] px-3.5 pointer-coarse:h-[44px]')}>
                     <CalendarClock className="w-4 h-4 text-amber-700 dark:text-amber-400" /> وعد بالسداد
@@ -673,10 +688,10 @@ export default function CollectorBillingPage() {
       {/* Payment dialog */}
       {payModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="pay-title">
-          <button type="button" aria-label="إغلاق" className="absolute inset-0 bg-black/50" onClick={() => setPayModal(null)} />
+          <button type="button" aria-label="إغلاق" className="absolute inset-0 bg-black/50" disabled={payLoading} onClick={() => setPayModal(null)} />
           <div className="relative w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border border-border bg-card p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[90dvh] overflow-y-auto">
-            <h3 id="pay-title" className="text-base font-bold text-foreground">تأكيد السداد</h3>
-            <p className="text-sm text-muted-foreground">{payModal.customerName} · #{payModal.invoiceNumber}</p>
+            <h3 id="pay-title" className="text-base font-bold text-foreground">{paymentMethod === 'transfer' ? 'رفع إثبات التحويل' : 'تأكيد السداد النقدي'}</h3>
+            <p className="text-sm text-muted-foreground">{payModal.customerName} · #{payModal.invoiceNumber} · {payModal.label}</p>
 
             <div className="mt-4 rounded-xl bg-muted p-3">
               <p className="text-xs text-muted-foreground">المبلغ المستلم</p>
@@ -695,6 +710,7 @@ export default function CollectorBillingPage() {
                     <button
                       key={m.key}
                       type="button"
+                      disabled={payLoading}
                       aria-pressed={paymentMethod === m.key}
                       onClick={() => { setPaymentMethod(m.key); if (m.key === 'cash') { setProofPreview(null); setProofFile(null); } }}
                       className={chipClass(paymentMethod === m.key) + ' h-[40px] pointer-coarse:h-[44px] flex items-center justify-center gap-2'}
@@ -728,13 +744,15 @@ export default function CollectorBillingPage() {
             )}
 
             <p className="text-xs text-muted-foreground mt-4">
-              سيتم تعليم الفاتورة كمدفوعة ولا يمكن التراجع من هنا، وسيتلقى المشترك إيصال السداد عبر واتساب.
+              {paymentMethod === 'transfer'
+                ? 'تبقى الفاتورة مفتوحة حتى تعتمد الإدارة الإيصال. لا تُحصّل المبلغ مرة أخرى.'
+                : 'سيُسجّل السداد النقدي فورًا. تأكد من استلام المبلغ كاملًا قبل التأكيد.'}
             </p>
 
             <div className="mt-4 grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setPayModal(null)} className={ui.btnSecondary}>إلغاء</button>
-              <button type="button" onClick={handlePay} disabled={payLoading} className={ui.btnPrimary}>
-                {payLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />} تأكيد السداد
+              <button type="button" disabled={payLoading} onClick={() => setPayModal(null)} className={ui.btnSecondary}>إلغاء</button>
+              <button type="button" onClick={handlePay} disabled={payLoading || (paymentMethod === 'transfer' && !proofPreview)} className={ui.btnPrimary}>
+                {payLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />} {paymentMethod === 'transfer' ? 'إرسال للمراجعة' : 'تأكيد السداد'}
               </button>
             </div>
           </div>
