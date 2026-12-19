@@ -11,6 +11,7 @@
 | [المرحلة الثالثة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/78d6daa887b8090c6356b57a42590b3aff2f21db) | ضبط الجلسات وإجماليات التقارير والتصدير وتحديث الكروت وأداء اللوحة | [م08–م11 وم18–م19](PHASE-03-AR.md) |
 | [طلب الدمج 9](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/9) | دمج التغييرات حتى `ab0f056` في الخادم والويب وتطبيقات الهاتف | [عقود الاستجابة وإجراءات التشغيل](SETTLEMENT-AND-OPERATIONS-AR.md) |
 | [المرحلة الرابعة](PHASE-04-AR.md) | الواجهات وبحث الفني والفواتير وعقود التطبيقات الخمسة والرسوم البيانية | [م20–م24 بالصور](PHASE-04-AR.md) · [خريطة الاستدعاءات](PHASE-04-INDIRECT-AR.md) |
+| [المرحلة 5A](PHASE-05A-AR.md) | تأهيل الخادم والتشخيص المحلي والاستعادة دون إتلاف المصدر | [نتائج Debian 12 و13](https://github.com/salehbinamrat/Hadramout-RadiusPlus/actions/workflows/phase5a.yml) |
 
 ## نتيجة المرحلة الرابعة
 
