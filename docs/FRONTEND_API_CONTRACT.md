@@ -402,11 +402,22 @@ Three pagination patterns exist:
 - **Response**: `CustomerWifiResponse` = `{ success, wifi? }`
 - **Error**: `{ success: false, error }`
 
-### POST /api/customer/renewal
-- **Auth**: Bearer token
-- **Request**: `CustomerRenewPayload`
-- **Response**: `CustomerActionResponse` = `{ success, message? }`
-- **Error**: `{ success: false, error }`
+### GET /api/customer/renewal and GET /api/customer/packages
+
+Both customer endpoints use the verified customer bearer session. The renewal screen on the web and in Flutter reads one private, uncached response. The packages endpoint exposes the same current package for compatible clients. The R143 operation mapping for M12 is below.
+
+| Screen action | Request | Response and action |
+| --- | --- | --- |
+| Open or refresh | `GET /api/customer/renewal` | HTTP 200 with `success: true`. Allow submission only with `canRenew: true` and a valid `quote`. Show `reason` when unavailable. |
+| Review existing bill | `GET /api/customer/invoices?invoiceId={invoice.id}` | Read the matching item from `data.invoices`. The renewal response identifies the oldest open invoice by due date and then ID. |
+| Confirm | `POST /api/customer/renewal` with JSON `{ quoteVersion, profileId }` | HTTP 200 with `{ success, message, invoice }`. Keep the returned `invoice.id` for payment. Creation alone does not activate service. |
+| Refresh after conflict | `GET /api/customer/renewal` | A stale quote, profile mismatch, ineligible account or open bill returns HTTP 409 on submission. Refresh after a lost reply too. The existing bill may now be available. |
+
+An eligible response has a nonempty `quote.quoteVersion`, `profileId`, `name`, download and upload speeds, `validityValue`, `validityUnit`, `validityLabel`, `expiredAt`, `dueDate`, `newExpiredDate`, `subscriptionType`, `postpaidIsolirMode`, `price`, `discount`, `baseAmount`, `taxRate`, `taxAmount` and `amount`. Ineligible responses have `quote: null`, an empty `packages` array and either the blocking invoice or `invoice: null`. A missing agreed price requires review. An unpaid bill keeps its own due date. `newExpiredDate` projects service expiry if paid now. Dates are ISO instants displayed in Aden.
+
+For the weekly fixture, `price=5000`, `discount=500`, `taxRate=0`, `amount=4500`, `validityUnit=DAYS` and `validityValue=7`. The quoted total also appears in `packages[0].displayPrice`. The server recalculates the terms while holding the subscriber lock. A successfully issued invoice contains `id`, `invoiceNumber`, `amount`, `dueDate`, `paymentLink`, `newExpiredDate`, `validityUnit` and `validityValue`.
+
+Update customer clients with this API. Older submissions without a quote version need a refresh or app upgrade. A missing or malformed body returns HTTP 400 and an invalid session returns HTTP 401. Operator preview uses `GET /api/admin/users/{id}/renewal` with the operator session and customer-edit permission. The response wraps the scoped eligibility fields in `renewal`. Operator creation rechecks eligibility for that subscriber. The separate bulk generator retains its deliberate `skipExisting=false` override.
 
 ### POST /api/customer/upgrade
 - **Auth**: Bearer token

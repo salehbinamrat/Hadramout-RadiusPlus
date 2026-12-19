@@ -53,6 +53,26 @@ interface Profile {
   validityUnit: string;
 }
 
+interface VoucherQuote {
+  id: string;
+  agentId: string;
+  routerId: string;
+  profileId: string;
+  profileName: string;
+  version: string;
+  quantity: number;
+  sellingPrice: number;
+  costPrice: number;
+  margin: number;
+  resellerFee: number;
+  totalCost: number;
+  balance: number;
+  minBalance: number;
+  remaining: number;
+  deficit: number;
+  eligible: boolean;
+}
+
 interface Voucher {
   id: string;
   code: string;
@@ -95,10 +115,54 @@ export default function AgentDashboardPage() {
   const [selectedProfile, setSelectedProfile] = useState<string>('');
   const [quantity, setQuantity] = useState(1);
   const [generatedVouchers, setGeneratedVouchers] = useState<Voucher[]>([]);
+  const [receipt, setReceipt] = useState<{batchCode: string; cost: number; newBalance: number; replayed: boolean} | null>(null);
   const [showVouchersModal, setShowVouchersModal] = useState(false);
   const [codeLength, setCodeLength] = useState(6);
   const [codeType, setCodeType] = useState('alpha-upper');
   const [voucherPrefix, setVoucherPrefix] = useState('');
+
+  const [offer, setOffer] = useState<VoucherQuote | null>(null);
+  const [quoteError, setQuoteError] = useState('');
+  const [quoteRevision, setQuoteRevision] = useState(0);
+  const quote = offer?.profileId === selectedProfile && offer.quantity === quantity && offer.agentId === agent?.id
+    ? offer : null;
+
+  function refreshQuote() {
+    setOffer(null);
+    setQuoteRevision(previous => previous + 1);
+  }
+
+  useEffect(() => {
+    setOffer(null);
+    setQuoteError('');
+    if (!selectedProfile || !agent?.id) return;
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 500) {
+      setQuoteError('اختر عددًا صحيحًا من 1 إلى 500 كرت.');
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      const params = new URLSearchParams({ profileId: selectedProfile, quantity: String(quantity) });
+      try {
+        const { quote: current } = await apiAgent<{ quote: VoucherQuote }>(
+          `/api/agent/generate-voucher?${params}`,
+          { signal: controller.signal, cache: 'no-store' },
+        );
+        if (controller.signal.aborted) return;
+        if (!current?.id || !current.routerId || !current.version || !current.profileName ||
+            current.agentId !== agent.id || current.quantity !== quantity || current.profileId !== selectedProfile ||
+            typeof current.eligible !== 'boolean' || ![current.sellingPrice, current.costPrice, current.margin,
+              current.resellerFee, current.totalCost, current.balance, current.minBalance, current.remaining,
+              current.deficit].every(Number.isSafeInteger)) {
+          throw new Error('لم يصل عرض السعر المطلوب.');
+        }
+        setOffer(current);
+      } catch (error) {
+        if (!controller.signal.aborted) setQuoteError(error instanceof ApiError ? error.message : 'تعذر تحميل عرض السعر.');
+      }
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [selectedProfile, quantity, agent?.id, quoteRevision]);
 
   // Deposit functionality
   const [showDepositModal, setShowDepositModal] = useState(false);
@@ -216,9 +280,7 @@ export default function AgentDashboardPage() {
       if (data.paymentGateways && data.paymentGateways.length > 0) {
         setDepositGateway(data.paymentGateways[0].provider);
       }
-      if (data.profiles && data.profiles.length > 0 && !selectedProfile) {
-        setSelectedProfile(data.profiles[0].id);
-      }
+      setSelectedProfile(current => data.profiles?.some(p => p.id === current) ? current : data.profiles?.[0]?.id || '');
     } catch (error) {
       console.error('Load dashboard error:', error);
       setLoadError(error instanceof Error ? error.message : 'تعذر تحميل لوحة التحكم');
@@ -317,92 +379,53 @@ export default function AgentDashboardPage() {
   };
 
   const handleGenerate = async () => {
-    if (!agent || !selectedProfile) return;
-
-    const profile = profiles.find(p => p.id === selectedProfile);
-    if (!profile) return;
-
-    const totalCost = profile.costPrice * quantity;
-
-    if (agent.balance < totalCost) {
-      const deficit = totalCost - agent.balance;
-      const result = await showConfirm(
-        t('agent.portal.insufficientBalanceMessage', {
-          current: formatCurrency(agent.balance),
-          required: formatCurrency(totalCost),
-          deficit: formatCurrency(deficit)
-        }),
-        t('agent.portal.insufficientBalanceTitle')
-      );
-      if (result) {
-        setShowDepositModal(true);
-        setDepositAmount(Math.ceil(deficit / 10000) * 10000 + '');
-      }
+    if (generating || !agent || !quote?.eligible) return;
+    if (voucherPrefix.length >= codeLength) {
+      await showError('يجب أن تكون البادئة أقصر من طول الرمز.');
       return;
     }
-
-    const confirmed = await showConfirm(
-      t('agent.portal.generateVoucherConfirm', {
-        quantity: quantity.toString(),
-        profile: profile.name,
-        cost: formatCurrency(totalCost),
-        balance: formatCurrency(agent.balance),
-        after: formatCurrency(agent.balance - totalCost)
-      }),
-      t('agent.portal.generateVoucherTitle')
-    );
-
-    if (!confirmed) return;
-
     setGenerating(true);
     try {
-      const data = await apiAgent<{
-        vouchers: Voucher[];
-        newBalance?: number;
-      }>('/api/agent/generate-voucher', {
-        method: 'POST',
-        body: JSON.stringify({
-          agentId: agent.id,
-          profileId: selectedProfile,
-          quantity,
-          codeLength,
-          codeType,
-          prefix: voucherPrefix,
+      const confirmed = await showConfirm(
+        t('agent.portal.generateVoucherConfirm', {
+          quantity: quote.quantity.toString(),
+          profile: quote.profileName,
+          cost: formatCurrency(quote.totalCost),
+          balance: formatCurrency(quote.balance),
+          after: formatCurrency(quote.remaining)
         }),
-      });
-
+        t('agent.portal.generateVoucherTitle')
+      );
+      if (!confirmed) return;
+      const data = await apiAgent<{ vouchers: Voucher[]; batchCode: string; cost: number; newBalance: number; replayed: boolean }>(
+        '/api/agent/generate-voucher', {
+          method: 'POST',
+          body: JSON.stringify({
+            agentId: agent.id, profileId: quote.profileId, quantity: quote.quantity, quote,
+            codeLength, codeType, prefix: voucherPrefix,
+          }),
+        }
+      );
+      if (data.vouchers?.length !== quote.quantity || !data.batchCode || data.cost !== quote.totalCost || data.newBalance !== quote.remaining) {
+        await showError('تعذّر التحقق من الإيصال. راجع كروتك أو أعد المحاولة بنفس العرض.');
+        return;
+      }
+      setReceipt({ batchCode: data.batchCode, cost: data.cost, newBalance: data.newBalance, replayed: data.replayed });
       setGeneratedVouchers(data.vouchers);
       setShowVouchersModal(true);
-      if (data.newBalance !== undefined && agent) {
-        setAgent({ ...agent, balance: data.newBalance });
-      }
-      loadDashboard();
-      await showSuccess(t('agent.portal.vouchersGeneratedSuccess', {
+      if (!data.replayed) setAgent({ ...agent, balance: data.newBalance });
+      refreshQuote();
+      void loadDashboard();
+      await showSuccess(data.replayed ? 'تم استرجاع الدفعة السابقة دون خصم جديد.' : t('agent.portal.vouchersGeneratedSuccess', {
         count: data.vouchers.length.toString(),
-        balance: formatCurrency(data.newBalance || 0)
+        balance: formatCurrency(data.newBalance)
       }));
     } catch (error) {
-      if (error instanceof ApiError && error.message === 'Insufficient balance') {
-        const body = error.body as { deficit?: number; current?: number; required?: number } | undefined;
-        const deficit = body?.deficit || 0;
-        const result = await showConfirm(
-          t('agent.portal.insufficientBalanceMessage', {
-            current: formatCurrency(body?.current || 0),
-            required: formatCurrency(body?.required || 0),
-            deficit: formatCurrency(deficit)
-          }),
-          t('agent.portal.insufficientBalanceTitle')
-        );
-        if (result) {
-          setShowDepositModal(true);
-          setDepositAmount(Math.ceil(deficit / 10000) * 10000 + '');
-        }
-      } else if (error instanceof ApiError) {
-        await showError(t('common.error') + ': ' + error.message);
-      } else {
-        console.error('Generate error:', error);
-        await showError(t('agent.portal.voucherGenerateError'));
+      if (error instanceof ApiError && [403, 409].includes(error.status)) {
+        refreshQuote();
+        void loadDashboard();
       }
+      await showError(error instanceof ApiError ? error.message : 'تعذّر تأكيد الإصدار. أعد المحاولة بنفس العرض لاسترجاع الدفعة.');
     } finally {
       setGenerating(false);
     }
@@ -584,7 +607,7 @@ export default function AgentDashboardPage() {
     return `${Math.round(Number(amount || 0) || 0).toLocaleString('en-US')} ر.ي`;
   };
 
-  const selectedProfileData = profiles.find(p => p.id === selectedProfile);
+
 
   if (loading) {
     return (
@@ -625,9 +648,9 @@ export default function AgentDashboardPage() {
             </span>
             <div className="min-w-0">
               <p className="text-sm text-muted-foreground">{t('agent.portal.yourBalance')}</p>
-              <p className="text-2xl font-bold tabular-nums text-foreground lg:text-3xl">{formatCurrency(agent.balance || 0)}</p>
-              {agent.minBalance > 0 && (
-                <p className="mt-0.5 text-xs text-muted-foreground">{t('agent.portal.minBalance')}: {formatCurrency(agent.minBalance)}</p>
+              <p className="text-2xl font-bold tabular-nums text-foreground lg:text-3xl">{formatCurrency(quote?.balance ?? agent.balance)}</p>
+              {(quote?.minBalance ?? agent.minBalance) > 0 && (
+                <p className="mt-0.5 text-xs text-muted-foreground">{t('agent.portal.minBalance')}: {formatCurrency(quote?.minBalance ?? agent.minBalance)}</p>
               )}
             </div>
           </div>
@@ -640,7 +663,8 @@ export default function AgentDashboardPage() {
               {t('agent.portal.deposit')}
             </button>
             <button
-              onClick={() => loadDashboard()}
+              onClick={() => { refreshQuote(); void loadDashboard(); }}
+              disabled={generating}
               aria-label="إعادة التحميل"
               className="ao-focus flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-foreground transition-colors hover:border-primary/40 hover:text-primary"
             >
@@ -668,103 +692,120 @@ export default function AgentDashboardPage() {
             <h2 className="text-base font-bold text-foreground">{t('agent.portal.generateVoucher')}</h2>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.selectPackage')}</label>
-              <select
-                value={selectedProfile}
-                onChange={(e) => setSelectedProfile(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none hover:border-primary/40"
-              >
-                {profiles.map((profile) => (
-                  <option key={profile.id} value={profile.id} className="bg-card">
-                    {profile.name} - {formatCurrency(profile.sellingPrice)} - {profile.validityValue} {profile.validityUnit}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <fieldset className="min-w-0" disabled={generating}>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.selectPackage')}</label>
+                <select
+                  value={selectedProfile}
+                  onChange={(e) => setSelectedProfile(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none hover:border-primary/40"
+                >
+                  {profiles.map((profile) => (
+                    <option key={profile.id} value={profile.id} className="bg-card">
+                      {profile.name} - {profile.validityValue} {profile.validityUnit}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.quantity')}</label>
-              <NumberInput
-                type="number"
-                min="1"
-                max="50"
-                value={quantity}
-                onChange={(e) => setQuantity(parseInt(e.target.value) || 1)}
-                className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none hover:border-primary/40"
-              />
-            </div>
-          </div>
-
-          {/* Code Options */}
-          <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.codeType')}</label>
-              <select
-                value={codeType}
-                onChange={(e) => setCodeType(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none hover:border-primary/40"
-              >
-                <option value="alpha-upper" className="bg-card">{t('agent.portal.uppercase')}</option>
-                <option value="alpha-lower" className="bg-card">{t('agent.portal.lowercase')}</option>
-                <option value="alpha-mixed" className="bg-card">أحرف كبيرة وصغيرة</option>
-                <option value="numeric" className="bg-card">{t('agent.portal.numeric')}</option>
-                <option value="alphanumeric-upper" className="bg-card">{t('agent.portal.alphaNum')}</option>
-                <option value="alphanumeric-lower" className="bg-card">أحرف صغيرة وأرقام</option>
-                <option value="alphanumeric-mixed" className="bg-card">أحرف كبيرة وصغيرة وأرقام</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.codeLength')} (4-12)</label>
-              <NumberInput
-                type="number"
-                min="4"
-                max="12"
-                value={codeLength}
-                onChange={(e) => setCodeLength(Math.min(12, Math.max(4, parseInt(e.target.value) || 6)))}
-                className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none hover:border-primary/40"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.voucherPrefix')}</label>
-              <input
-                type="text"
-                maxLength={5}
-                value={voucherPrefix}
-                onChange={(e) => setVoucherPrefix(e.target.value)}
-                placeholder="مثل HS-"
-                className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none placeholder:text-muted-foreground/60 hover:border-primary/40"
-              />
-            </div>
-          </div>
-
-          {selectedProfileData && (
-            <div className="mt-3 p-4 bg-violet-50 dark:bg-violet-900/20 rounded-xl border border-violet-200 dark:border-violet-700/30">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                <div>
-                  <p className="text-xs text-muted-foreground">{t('agent.portal.costPrice')}</p>
-                  <p className="font-semibold text-foreground whitespace-nowrap">{formatCurrency(selectedProfileData.costPrice)}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">{t('agent.portal.profitPerPiece')}</p>
-                  <p className="font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">{formatCurrency(selectedProfileData.resellerFee)}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">{t('agent.portal.validity')}</p>
-                  <p className="font-semibold text-foreground whitespace-nowrap">{selectedProfileData.validityValue} {selectedProfileData.validityUnit}</p>
-                </div>
-                <div>
-                  <p className="text-xs text-muted-foreground">{t('agent.portal.totalPayment')}</p>
-                  <p className="font-semibold text-cyan-700 dark:text-cyan-400 whitespace-nowrap">{formatCurrency(selectedProfileData.costPrice * quantity)}</p>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.quantity')}</label>
+                <NumberInput
+                  type="number"
+                  aria-label="الكمية"
+                  min="1"
+                  max="500"
+                  value={quantity}
+                  onChange={(e) => setQuantity(Number(e.target.value))}
+                  className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none hover:border-primary/40"
+                />
               </div>
             </div>
-          )}
+
+            {/* Code Options */}
+            <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.codeType')}</label>
+                <select
+                  value={codeType}
+                  onChange={(e) => setCodeType(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none hover:border-primary/40"
+                >
+                  <option value="alpha-upper" className="bg-card">{t('agent.portal.uppercase')}</option>
+                  <option value="alpha-lower" className="bg-card">{t('agent.portal.lowercase')}</option>
+                  <option value="alpha-mixed" className="bg-card">أحرف كبيرة وصغيرة</option>
+                  <option value="numeric" className="bg-card">{t('agent.portal.numeric')}</option>
+                  <option value="alphanumeric-upper" className="bg-card">{t('agent.portal.alphaNum')}</option>
+                  <option value="alphanumeric-lower" className="bg-card">أحرف صغيرة وأرقام</option>
+                  <option value="alphanumeric-mixed" className="bg-card">أحرف كبيرة وصغيرة وأرقام</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.codeLength')} (4-12)</label>
+                <NumberInput
+                  type="number"
+                  min="4"
+                  max="12"
+                  value={codeLength}
+                  onChange={(e) => setCodeLength(Math.min(12, Math.max(4, parseInt(e.target.value) || 6)))}
+                  className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none hover:border-primary/40"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-muted-foreground mb-1.5">{t('agent.portal.voucherPrefix')}</label>
+                <input
+                  type="text"
+                  maxLength={5}
+                  value={voucherPrefix}
+                  onChange={(e) => setVoucherPrefix(e.target.value)}
+                  placeholder="مثل HS-"
+                  className="w-full px-3 py-2.5 text-sm bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 outline-none placeholder:text-muted-foreground/60 hover:border-primary/40"
+                />
+              </div>
+            </div>
+
+          </fieldset>
+
+          <div aria-live="polite" className="mt-3 p-4 bg-muted rounded-xl border border-border">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-sm">عرض السعر {quote && `· ${quote.profileName} × ${quote.quantity}`}</h3>
+              <button type="button" disabled={generating || !selectedProfile}
+                onClick={refreshQuote} className="min-h-11 px-2 text-sm text-primary font-bold">
+                تحديث العرض
+              </button>
+            </div>
+            {quote ? (
+              <>
+                <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                  {([
+                    ['سعر بيع الكرت', quote.sellingPrice], ['تكلفة الكرت', quote.costPrice],
+                    ['هامش الكرت', quote.margin], ['إجمالي الخصم', quote.totalCost],
+                    ['الرصيد الحالي', quote.balance], ['الحد الأدنى للرصيد', quote.minBalance],
+                    ['الرصيد بعد الخصم', quote.remaining], ['عمولة الكرت المسجلة', quote.resellerFee],
+                  ] as const).map(([label, amount]) => (
+                    <div key={label} className="min-w-0">
+                      <dt className="text-xs text-muted-foreground">{label}</dt>
+                      <dd className="font-semibold text-foreground break-words">{formatCurrency(amount)}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {!quote.eligible && (
+                  <div className="mt-3 flex items-center justify-between gap-2 flex-wrap text-sm">
+                    <p className="text-destructive">ينقصك {formatCurrency(quote.deficit)} للحفاظ على الحد الأدنى.</p>
+                    <button type="button" className="min-h-11 px-3 font-bold text-primary" onClick={() => {
+                      setShowDepositModal(true);
+                      setDepositAmount(String(Math.ceil(quote.deficit / 10000) * 10000));
+                    }}>شحن الرصيد</button>
+                  </div>
+                )}
+              </>
+            ) : <p className="text-sm">{quoteError || (selectedProfile ? 'جارٍ حساب التكلفة…' : 'لا توجد باقات متاحة.')}</p>}
+          </div>
 
           <button
             onClick={handleGenerate}
-            disabled={generating || !selectedProfile}
+            disabled={generating || !quote?.eligible}
             className="mt-4 w-full flex items-center justify-center px-4 py-3 ao-gradient-primary hover:brightness-110 text-white text-sm font-bold rounded-xl transition disabled:opacity-50 disabled:cursor-not-allowed shadow-md"
           >
             {generating ? (
@@ -788,7 +829,7 @@ export default function AgentDashboardPage() {
             <div className="px-5 py-4 border-b border-border flex items-center justify-between">
               <h2 className="text-base font-bold text-foreground flex items-center gap-2">
                 <Zap className="h-5 w-5 text-cyan-600 dark:text-cyan-400" />
-                {t('agent.portal.voucherCreated')}
+                {receipt?.replayed ? 'تم استرجاع الدفعة دون خصم جديد' : t('agent.portal.voucherCreated')}
               </h2>
               <button
                 onClick={() => setShowVouchersModal(false)}
@@ -798,6 +839,12 @@ export default function AgentDashboardPage() {
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-5">
+              {receipt && (
+                <div className="text-sm mb-3">
+                  <p className="break-all">رقم الدفعة <bdi>{receipt.batchCode}</bdi></p>
+                  <p>إجمالي الخصم {formatCurrency(receipt.cost)} · الرصيد بعد الإصدار {formatCurrency(receipt.newBalance)}</p>
+                </div>
+              )}
               <p className="text-xs text-muted-foreground mb-3">{t('agent.portal.copyVoucherCode')}</p>
               <div className="space-y-2">
                 {generatedVouchers.map((v) => (

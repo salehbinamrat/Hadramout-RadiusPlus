@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { prisma } from '@/server/db/client';
 import { rateLimit, RateLimitPresets } from '@/server/middleware/rate-limit';
 import { verifyQrisSignature, claimNonce } from '@/lib/qris-signature';
+import { receiveQris } from '@/server/finance/qris-receipt';
 import { settleOrder } from '@/server/services/payment/order-settlement.service';
 
 export const dynamic = 'force-dynamic';
@@ -173,9 +174,12 @@ export async function POST(request: NextRequest) {
       // The same payment notified twice (Android repeats notifications) is
       // not a missing payment.
       const recent = await prisma.qrisPending.findFirst({
-        where: { uniqueAmount: amount, status: 'paid', paidAt: { gt: new Date(now.getTime() - 30 * 60 * 1000) } },
-        select: { invoiceId: true },
+        where: { uniqueAmount: amount, status: { in: ['received', 'paid'] }, paidAt: { gt: new Date(now.getTime() - 30 * 60 * 1000) } },
+        select: { invoiceId: true, status: true },
       });
+      if (recent?.status === 'received') {
+        return NextResponse.json({ success: true, paid: false, message: 'استلمنا الدفعة وننتظر إتمام التسوية.' }, { status: 202 });
+      }
       if (recent) {
         return NextResponse.json({ success: true, paid: true, message: 'تمت معالجة هذه الدفعة مسبقًا', invoiceId: recent.invoiceId });
       }
@@ -194,12 +198,14 @@ export async function POST(request: NextRequest) {
     const pending = candidates[0];
 
     // Claim the pending row first: only one concurrent notification wins.
-    const claimed = await prisma.qrisPending.updateMany({
-      where: { id: pending.id, status: 'pending' },
-      data: { status: 'paid', sourceApp: typeof source_app === 'string' ? source_app.slice(0, 100) : 'unknown', paidAt: now },
-    });
-    if (claimed.count === 0) {
-      return NextResponse.json({ success: true, paid: true, message: 'تمت معالجة هذه الدفعة مسبقًا', invoiceId: pending.invoiceId });
+    const claimed = await receiveQris(prisma, pending, String(source_app || 'listener'), now);
+    if (!claimed) {
+      const current = await prisma.qrisPending.findUnique({ where: { id: pending.id } });
+      const paid = current?.status === 'paid';
+      return NextResponse.json({
+        success: true, paid, message: paid ? 'تمت معالجة الدفعة.' : 'تغيّرت حالة الدفعة، راجع تفاصيل الطلب.',
+        invoiceId: pending.invoiceId,
+      }, { status: paid ? 200 : 202 });
     }
 
     // Settle exactly like a gateway payment, by order type: invoices
@@ -209,11 +215,11 @@ export async function POST(request: NextRequest) {
       await settleOrder(pending.orderId, 'settlement', 'qris_own', String(source_app || 'listener'), now, pending.id, pending.baseAmount);
     } catch (e) {
       console.error('[QRIS Notify] Settlement error:', e);
-      await logNotification('error', amount, { orderId: pending.orderId, sourceApp: source_app }, false, e instanceof Error ? e.message : String(e));
+      if (!pending.invoiceId) await logNotification('error', amount, { orderId: pending.orderId, sourceApp: source_app }, false, e instanceof Error ? e.message : String(e));
       return NextResponse.json({ success: false, error: 'تم استلام الدفعة لكن تعذرت معالجتها؛ تم تسجيلها لمراجعة الإدارة.' }, { status: 500 });
     }
 
-    await logNotification('settlement', amount, { orderId: pending.orderId, sourceApp: source_app, invoiceId: pending.invoiceId }, true);
+    if (!pending.invoiceId) await logNotification('settlement', amount, { orderId: pending.orderId, sourceApp: source_app, invoiceId: pending.invoiceId }, true);
     console.log('[QRIS Notify] OK invoiceId=' + pending.invoiceId + ' amount=' + amount);
 
     return NextResponse.json({

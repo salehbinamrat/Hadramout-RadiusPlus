@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import {
@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   RefreshCw,
   Ticket,
-  Receipt,
   TrendingUp,
   PieChart as PieChartIcon,
   Store,
@@ -38,16 +37,16 @@ import { formatWIB, getTimezoneInfo, getCurrentTimezone, nowWIB } from '@/lib/ti
 import { arabicDashboardDate } from '@/lib/hadramout-display-brand';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useApiQuery } from '@/lib/api/hooks';
-import { RevenueTrendChart, StatusDonut } from '@/components/charts';
+import { RevenueTrendChart, StatusDonut } from './_components/dashboard-charts';
 import { StatCard, SectionCard, QuickActionCard, StatusPill, EmptyState, SkeletonRows, type Tone } from '@/components/ao';
 import { useAdminPermissions } from './admin-context';
 
 /** Display label + colour for the raw PPPoE status names the analytics API returns. */
 const STATUS_DISPLAY: Record<string, { label: string; color: string }> = {
-  active: { label: 'نشط', color: '#10b981' },
-  isolated: { label: 'معزول', color: '#f59e0b' },
+  active: { label: 'نشط', color: '#087E73' },
+  isolated: { label: 'معزول', color: '#B56A15' },
   suspended: { label: 'معلق', color: '#8b5cf6' },
-  stop: { label: 'متوقف', color: '#ef4444' },
+  stop: { label: 'متوقف', color: '#9E3052' },
   blocked: { label: 'محظور', color: '#dc2626' },
   expired: { label: 'منتهي الصلاحية', color: '#64748b' },
   disabled: { label: 'غير نشط', color: '#94a3b8' },
@@ -56,9 +55,14 @@ const STATUS_DISPLAY: Record<string, { label: string; color: string }> = {
 // Retained legacy formatter for backward compatibility with existing regression checks
 const fmtIDR = (n: number) => `${Math.round(Number(n) || 0).toLocaleString('en-US')} ر.ي`;
 // Primary Hadramout currency formatter with English numerals (en-US)
-const fmtYER = (n: number) => `${new Intl.NumberFormat('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(Math.round(n))} ر.ي`;
+const numberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const percentFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const monthFormat = new Intl.DateTimeFormat('ar-YE-u-nu-latn-ca-gregory', { year: 'numeric', month: 'long', timeZone: 'UTC' });
+const statusColors = Object.fromEntries(Object.values(STATUS_DISPLAY).map(v => [v.label, v.color]));
+const emptySeries: never[] = [];
+const fmtYER = (n: number) => `${numberFormat.format(Math.round(n))} ر.ي`;
 const fmtNum = (n: number | undefined | null, isError: boolean): string => {
-  if (typeof n === 'number' && Number.isFinite(n)) return n.toLocaleString('en-US');
+  if (typeof n === 'number' && Number.isFinite(n)) return numberFormat.format(n);
   return isError ? 'غير متاح' : '—';
 };
 
@@ -197,6 +201,19 @@ interface DashboardStatsResponse {
   stats: DashboardStats;
   routers?: ScopedRouterOption[];
   selectedRouterId?: string;
+  unavailable?: string[];
+  sessionFreshness?: {
+    expected: number;
+    ready: number;
+    pending: number;
+    failed: number;
+    oldestAgeMs: number | null;
+    oldestSampleAt: string | null;
+    ttlMs: number;
+    observations: { type: 'hotspot' | 'pppoe'; status: 'ready' | 'failed' | 'pending' }[];
+  } | null;
+  scope?: { isGlobal: boolean };
+  quality?: { unavailable: string[]; incompleteRouters: number; measuredAt: string };
   activities: RecentActivity[];
   agentSales: AgentSaleEntry[];
   agentSalesTotal: { count: number; revenue: number };
@@ -208,22 +225,109 @@ interface AnalyticsResponse {
   data: AnalyticsData;
 }
 
-export default function AdminDashboard() {
-  const tzInfo = getTimezoneInfo();
-  const [currentTime, setCurrentTime] = useState('');
-  const [currentDate, setCurrentDate] = useState('');
+// Keep the two ticking labels independent of the charts, tables and polling.
+function useVisibleClock() {
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    let timer: number | undefined;
+    const tick = () => setNow(nowWIB());
+    const visible = () => {
+      clearInterval(timer);
+      if (document.hidden) return;
+      tick();
+      timer = window.setInterval(tick, 1000);
+    };
+    visible();
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, []);
+  return now;
+}
 
+const WelcomeClock = React.memo(function WelcomeClock({ displayName, roleLabel, username }: {
+  displayName: string; roleLabel: string; username?: string;
+}) {
+  const now = useVisibleClock();
+  const zone = getCurrentTimezone();
+  const { tzInfo, timeFormat, dayFormat } = useMemo(() => ({
+    tzInfo: getTimezoneInfo(),
+    timeFormat: new Intl.DateTimeFormat('en-GB', {
+      timeZone: zone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }),
+    dayFormat: new Intl.DateTimeFormat('en-GB', { timeZone: zone }),
+  }), [zone]);
+  const currentTime = now ? timeFormat.format(now) : '';
+  const dayKey = now ? dayFormat.format(now) : '';
+  const currentDate = useMemo(() => {
+    const now = nowWIB();
+    return dayKey ? arabicDashboardDate(now, getCurrentTimezone()) : '';
+  }, [dayKey]);
+  const hour = currentTime ? Number(currentTime.slice(0, 2)) : null;
+  const greeting = hour === null ? 'مرحبًا،'
+    : hour >= 4 && hour < 11 ? 'صباح الخير،'
+    : hour >= 11 && hour < 15 ? 'طاب نهارك،'
+    : 'مساء الخير،';
+
+  return (
+    <div className="min-w-0">
+      <p className="text-sm text-muted-foreground">{greeting}</p>
+      <h1 className="mt-0.5 truncate text-[1.625rem] font-bold leading-tight tracking-tight text-foreground sm:text-3xl" title={displayName}>{displayName}</h1>
+      {(roleLabel || username) && (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {roleLabel && <StatusPill tone="blue" dot={false}>{roleLabel}</StatusPill>}
+          {username && <span className="font-mono">@{username}</span>}
+        </p>
+      )}
+      <p className="mt-1.5 text-sm text-muted-foreground">إدارة كروت الهوتسبوت، الإيرادات الشاملة، الشبكات والبرودباند عبر نظام RADIUS المركزي.</p>
+      <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />{currentDate}</span>
+        <span aria-hidden>·</span><span className="tabular-nums" dir="ltr" title={tzInfo.name}>{currentTime} {tzInfo.abbreviation}</span>
+      </p>
+    </div>
+  );
+});
+
+function ReadingAge({ sampledAt }: { sampledAt: number }) {
+  const now = useVisibleClock();
+  return now ? <> · أقدم قراءة معروضة منذ {Math.max(0, Math.floor((now.getTime() - sampledAt) / 1000))} ث</> : null;
+}
+
+// Only expiry changes the parent view. Re-evaluate immediately on tab resume.
+function useExpired(deadline: number | null) {
+  const subscribe = React.useCallback((update: () => void) => {
+    if (deadline === null) return () => {};
+    let timer: number | undefined;
+    const check = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const left = deadline - Date.now();
+      if (left > 0) timer = window.setTimeout(check, left);
+      else update();
+    };
+    check();
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [deadline]);
+  return React.useSyncExternalStore(subscribe, () => deadline !== null && Date.now() >= deadline, () => false);
+}
+
+export default function AdminDashboard() {
   // Month & Router filters (wired directly to /api/dashboard/stats)
   const [dashboardMonth, setDashboardMonth] = useState<string>(() => formatWIB(nowWIB(), 'yyyy-MM'));
   const [selectedRouterId, setSelectedRouterId] = useState<string>('all');
   const { t } = useTranslation();
+  // Every dashboard panel gets a distinct React Query key for each router.
+  const routerFilter = selectedRouterId === 'all' ? {} : { routerId: selectedRouterId };
 
   // ─── React Query: Dashboard stats (30s visibility-aware polling) ──────────
   const dashboardQuery = useApiQuery<DashboardStatsResponse>('/api/dashboard/stats', {
-    params: {
-      month: dashboardMonth,
-      ...(selectedRouterId !== 'all' ? { routerId: selectedRouterId } : {}),
-    },
+    params: { month: dashboardMonth, ...routerFilter },
     refetchInterval: 30000,
     staleTime: 0,
     queryOptions: { refetchIntervalInBackground: false },
@@ -231,7 +335,7 @@ export default function AdminDashboard() {
 
   // ─── React Query: Analytics (5min visibility-aware polling) ───────────────
   const analyticsQuery = useApiQuery<AnalyticsResponse>('/api/dashboard/analytics', {
-    params: { type: 'all' },
+    params: { type: 'all', ...routerFilter },
     refetchInterval: 300000,
     staleTime: 0,
     queryOptions: { refetchIntervalInBackground: false },
@@ -239,13 +343,13 @@ export default function AdminDashboard() {
 
   // ─── React Query: New customers for the selected month ────────────────────
   const newCustomersQuery = useApiQuery<NewCustomersResponse>('/api/dashboard/new-customers', {
-    params: { month: dashboardMonth },
+    params: { month: dashboardMonth, ...routerFilter },
     staleTime: 0,
   });
 
   // ─── React Query: Recent payment activity (1min visibility-aware polling) ─
   const paymentActivityQuery = useApiQuery<PaymentActivityResponse>('/api/dashboard/payment-activity', {
-    params: { limit: 15 },
+    params: { limit: 15, ...routerFilter },
     refetchInterval: 60000,
     staleTime: 0,
     queryOptions: { refetchIntervalInBackground: false },
@@ -254,34 +358,68 @@ export default function AdminDashboard() {
   // Derive state from queries
   const stats = dashboardQuery.data?.stats ?? null;
   const statsError = dashboardQuery.isError && !stats;
+  const live = dashboardQuery.data?.sessionFreshness;
+  const { dataUpdatedAt, refetch: refreshStats, isFetching: fetchingStats, isError: failedStats } = dashboardQuery;
+  // A slow router can finish just after the dashboard returns. Pick up its
+  // shared observation before expiry, without polling hidden tabs or looping.
+  const followUps = React.useRef({ key: '', count: 0, last: 0 });
+  useEffect(() => {
+    const key = JSON.stringify([dashboardMonth, selectedRouterId]);
+    const seen = followUps.current;
+    if (seen.key !== key || !live?.pending || dataUpdatedAt - seen.last >= 15000) {
+      followUps.current = { key, count: 0, last: dataUpdatedAt };
+    }
+    if (!live?.pending || fetchingStats || failedStats || followUps.current.count >= 3) return;
+    const timer = setTimeout(() => {
+      if (document.hidden) return;
+      followUps.current.count++;
+      followUps.current.last = Date.now();
+      void refreshStats({ cancelRefetch: false });
+    }, [500, 1500, 2500][followUps.current.count]);
+    return () => clearTimeout(timer);
+  }, [live?.pending, fetchingStats, failedStats, dataUpdatedAt, refreshStats, dashboardMonth, selectedRouterId]);
+
+  const quality = dashboardQuery.data?.quality;
+  const unavailable = dashboardQuery.data?.unavailable ?? [];
+  const missing = (part: string) => !!quality?.unavailable.includes(part) || unavailable.includes(part);
+  const revenueIncomplete = missing('invoiceRevenue') || missing('voucherRevenue');
+  const sessionPartial = !live && !!quality?.incompleteRouters;
+  // Live samples have their own warning and retry control below.
+  const missingIndicators = quality?.unavailable.some(key => key !== 'sessions' && key !== 'mikrotik');
+  const showExpenses = selectedRouterId === 'all' && dashboardQuery.data?.scope?.isGlobal === true;
+  const sessionError = failedStats || sessionPartial || missing('sessions') || (!live && unavailable.includes('mikrotik'));
+  const incomplete = !!live && live.ready < live.expected;
+  // Never reset a sample's age on HTTP arrival. Include delivery time when
+  // the device clock allows, with the server's age as a lower bound.
+  const oldest = live?.oldestSampleAt ? Date.parse(live.oldestSampleAt) : NaN;
+  const sampledAt = live?.oldestAgeMs == null ? null : Math.min(
+    dataUpdatedAt - live.oldestAgeMs,
+    Number.isFinite(oldest) ? oldest : Infinity,
+  );
+  const expired = useExpired(sampledAt !== null && live ? sampledAt + live.ttlMs : null);
+  const sessionStatus = sessionError ? 'error' : live?.failed ? 'partial' : live?.pending ? 'pending' : expired ? 'stale' : 'ready';
+  const protocolMissing = (kind: 'hotspot' | 'pppoe') => sessionError || (incomplete &&
+    (!live.observations?.length || live.observations.some(o => o.type === kind && o.status !== 'ready')));
+  const hotspotMissing = protocolMissing('hotspot');
+  const pppoeMissing = protocolMissing('pppoe');
+  const pppoeValue = pppoeMissing ? 'غير متاح' : fmtNum(stats?.activeSessionsPPPoE, statsError);
+  const hotspotValue = hotspotMissing ? 'غير متاح' : fmtNum(stats?.activeSessionsHotspot, statsError);
+  const sessionLabel = expired ? 'آخر رصد' : 'متصل';
   const routers = dashboardQuery.data?.routers ?? [];
   const agentSales = dashboardQuery.data?.agentSales ?? [];
   const agentSalesTotal = dashboardQuery.data?.agentSalesTotal ?? { count: 0, revenue: 0 };
-  const periodLabel = new Intl.DateTimeFormat('ar-YE-u-nu-latn-ca-gregory', { year: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${dashboardMonth}-01T00:00:00Z`));
+  const periodLabel = useMemo(() => monthFormat.format(new Date(`${dashboardMonth}-01T00:00:00Z`)), [dashboardMonth]);
   const analyticsData = analyticsQuery.data?.data ?? null;
   const loading = dashboardQuery.isPending;
   const analyticsLoading = analyticsQuery.isFetching;
-  const newCustomers = newCustomersQuery.data?.customers ?? [];
+  const newCustomers = useMemo(() => (newCustomersQuery.data?.customers ?? []).map(c => ({
+    ...c, createdLabel: formatWIB(c.createdAt, 'dd MMM yyyy'),
+  })), [newCustomersQuery.data?.customers]);
   const newCustomersLoading = newCustomersQuery.isFetching;
-  const paymentActivities = paymentActivityQuery.data?.activities ?? [];
+  const paymentActivities = useMemo(() => (paymentActivityQuery.data?.activities ?? []).map(a => ({
+    ...a, paidLabel: formatWIB(a.paidAt, 'dd MMM, HH:mm'),
+  })), [paymentActivityQuery.data?.activities]);
   const paymentActivityLoading = paymentActivityQuery.isFetching;
-
-  // Visibility-aware clock tick (pauses when tab is hidden)
-  useEffect(() => {
-    const updateClock = () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const now = nowWIB();
-      setCurrentTime(formatWIB(now, 'HH:mm:ss'));
-      setCurrentDate(arabicDashboardDate(now, getCurrentTimezone()));
-    };
-    updateClock();
-    const timeInterval = setInterval(updateClock, 1000);
-    document.addEventListener('visibilitychange', updateClock);
-    return () => {
-      clearInterval(timeInterval);
-      document.removeEventListener('visibilitychange', updateClock);
-    };
-  }, []);
 
   // Navigate months
   const shiftMonth = (delta: number) => {
@@ -306,7 +444,7 @@ export default function AdminDashboard() {
   // Revenue trend: monthly (analytics) or daily from /api/dashboard/revenue-trend.
   const [trendPeriod, setTrendPeriod] = useState<TrendPeriod>(30);
   const dailyTrendQuery = useApiQuery<RevenueTrendResponse>('/api/dashboard/revenue-trend', {
-    params: { days: trendPeriod === 'months' ? 30 : trendPeriod },
+    params: { days: trendPeriod === 'months' ? 30 : trendPeriod, ...routerFilter },
     enabled: trendPeriod !== 'months',
     refetchInterval: 300000,
     queryOptions: { retry: false, refetchIntervalInBackground: false },
@@ -319,12 +457,11 @@ export default function AdminDashboard() {
   const totalMonthRevenue = stats ? (stats.totalRevenueMonth ?? (stats.invoiceRevenue + stats.voucherRevenue)) : 0;
   const totalTodayRevenue = stats ? (stats.totalRevenueToday ?? (stats.invoiceRevenueToday + stats.voucherRevenueToday)) : 0;
   const period = periodLabel || t('dashboard.thisMonth');
-  const trend = analyticsData?.financial?.incomeExpense ?? [];
-  const statusData = (analyticsData?.users?.byStatus ?? []).map((d) => {
+  const trend = analyticsData?.financial?.incomeExpense ?? emptySeries;
+  const statusData = useMemo(() => (analyticsData?.users?.byStatus ?? []).map((d) => {
     const key = String(d.name).toLowerCase();
     return { name: STATUS_DISPLAY[key]?.label ?? String(d.name), value: d.value };
-  });
-  const statusColors = Object.fromEntries(Object.values(STATUS_DISPLAY).map((v) => [v.label, v.color]));
+  }), [analyticsData?.users?.byStatus]);
 
   const sessionUser = session?.user as { name?: string | null; username?: string; role?: string } | undefined;
   const accountName = sessionUser?.name?.trim();
@@ -333,12 +470,6 @@ export default function AdminDashboard() {
     SUPER_ADMIN: 'مدير عام', FINANCE: 'المالية', CUSTOMER_SERVICE: 'خدمة العملاء', TECHNICIAN: 'فني', MARKETING: 'التسويق',
   };
   const roleLabel = sessionUser?.role ? ROLE_LABEL[sessionUser.role] ?? sessionUser.role : '';
-  const hour = currentTime ? Number(currentTime.slice(0, 2)) : null;
-  const greeting = hour === null ? 'مرحبًا،'
-    : hour >= 4 && hour < 11 ? 'صباح الخير،'
-    : hour >= 11 && hour < 15 ? 'طاب نهارك،'
-    : 'مساء الخير،';
-
   const quickActions: { label: string; href: string; icon: React.ReactElement<{ className?: string }>; tone: Tone; perm: string }[] = [
     { label: 'توليد وطباعة كروت', href: '/admin/hotspot/voucher', icon: <Ticket />, tone: 'red', perm: 'vouchers.view' },
     { label: 'جلسات الهوتسبوت', href: '/admin/sessions/hotspot', icon: <Wifi />, tone: 'emerald', perm: 'sessions.view' },
@@ -370,37 +501,23 @@ export default function AdminDashboard() {
 
   // Compact Broadband / PPPoE summary rows
   const broadbandRows = [
-    { label: 'إجمالي المشتركين', value: fmtNum(stats?.totalPppoeUsers, statsError), href: '/admin/pppoe/users', tone: 'sky' as Tone, statusText: 'مسجل' },
-    { label: 'المشتركون النشطون', value: fmtNum(stats?.activePppoeUsers, statsError), href: '/admin/pppoe/users', tone: 'emerald' as Tone, statusText: 'ساري' },
-    { label: 'جلسات PPPoE المتصلة', value: fmtNum(stats?.activeSessionsPPPoE, statsError), href: '/admin/sessions/pppoe', tone: 'blue' as Tone, statusText: 'متصل' },
-    { label: 'المشتركون المعزولون', value: fmtNum(stats?.isolatedCount, statsError), href: '/admin/isolated-users', tone: 'amber' as Tone, statusText: 'معزول' },
-    { label: 'الموقوفون مؤقتًا', value: fmtNum(stats?.suspendedCount, statsError), href: '/admin/pppoe/stopped', tone: 'red' as Tone, statusText: 'موقوف' },
-    { label: 'الفواتير غير المسددة', value: fmtNum(stats?.unpaidInvoicesCount, statsError), href: '/admin/invoices', tone: 'red' as Tone, statusText: 'مستحقة' },
+    { label: 'إجمالي المشتركين', value: missing('users') ? 'غير متاح' : fmtNum(stats?.totalPppoeUsers, statsError), href: '/admin/pppoe/users', tone: 'sky' as Tone, statusText: 'مسجل' },
+    { label: 'المشتركون النشطون', value: missing('users') ? 'غير متاح' : fmtNum(stats?.activePppoeUsers, statsError), href: '/admin/pppoe/users', tone: 'emerald' as Tone, statusText: 'ساري' },
+    { label: 'جلسات PPPoE', value: pppoeValue, href: '/admin/sessions/pppoe', tone: 'blue' as Tone, statusText: pppoeMissing ? 'غير مكتمل' : sessionLabel },
+    { label: 'المشتركون المعزولون', value: missing('users') ? 'غير متاح' : fmtNum(stats?.isolatedCount, statsError), href: '/admin/isolated-users', tone: 'amber' as Tone, statusText: 'معزول' },
+    { label: 'الموقوفون مؤقتًا', value: missing('users') ? 'غير متاح' : fmtNum(stats?.suspendedCount, statsError), href: '/admin/pppoe/stopped', tone: 'red' as Tone, statusText: 'موقوف' },
+    { label: 'الفواتير غير المسددة', value: missing('invoiceRevenue') ? 'غير متاح' : fmtNum(stats?.unpaidInvoicesCount, statsError), href: '/admin/invoices', tone: 'red' as Tone, statusText: 'مستحقة' },
   ];
 
   // Keep reference to fmtIDR so TypeScript unused-var checks stay clean
   void fmtIDR;
 
   return (
-    <div dir="rtl" className="relative mx-auto w-full max-w-[1600px] space-y-5 pb-8">
+    <div dir="rtl" className="relative mx-auto w-full max-w-[1600px] space-y-5 pb-8 [--border:#d9e3eb] [--hr-frame:#d6e1e9] [--hr-frame-shadow:0_2px_6px_rgb(16_42_60/0.04)] dark:[--border:#455066] dark:[--hr-frame:#455066]">
       {/* Welcome Hero + Real Router & Month Filters */}
       <section className="ao-hero ao-card px-5 py-5 sm:px-6 sm:py-6">
         <div className="relative z-10 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0">
-            <p className="text-sm text-muted-foreground">{greeting}</p>
-            <h1 className="mt-0.5 truncate text-[1.625rem] font-bold leading-tight tracking-tight text-foreground sm:text-3xl" title={displayName}>{displayName}</h1>
-            {(roleLabel || sessionUser?.username) && (
-              <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                {roleLabel && <StatusPill tone="blue" dot={false}>{roleLabel}</StatusPill>}
-                {sessionUser?.username && <span className="font-mono">@{sessionUser.username}</span>}
-              </p>
-            )}
-            <p className="mt-1.5 text-sm text-muted-foreground">إدارة كروت الهوتسبوت، الإيرادات الشاملة، الشبكات والبرودباند عبر نظام RADIUS المركزي.</p>
-            <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />{currentDate}</span>
-              <span aria-hidden>·</span><span className="tabular-nums" dir="ltr" title={tzInfo.name}>{currentTime} {tzInfo.abbreviation}</span>
-            </p>
-          </div>
+          <WelcomeClock displayName={displayName} roleLabel={roleLabel} username={sessionUser?.username} />
           <div className="flex flex-wrap items-center gap-2">
             {/* Real Router/Network Scope Filter */}
             <div className="flex h-11 items-center gap-1.5 rounded-xl border border-border bg-card px-3 shadow-[var(--ao-shadow-sm)]">
@@ -412,7 +529,10 @@ export default function AdminDashboard() {
                 onChange={(e) => setSelectedRouterId(e.target.value)}
                 className="bg-transparent text-sm font-medium text-foreground focus:outline-none"
               >
-                <option value="all">جميع الشبكات ({routers.length.toLocaleString('en-US')})</option>
+                <option value="all">جميع الشبكات ({numberFormat.format(routers.length)})</option>
+                {selectedRouterId !== 'all' && !routers.some(r => r.id === selectedRouterId) && (
+                  <option value={selectedRouterId} disabled>{loading ? 'جارٍ تحميل الشبكة' : 'الشبكة غير متاحة'}</option>
+                )}
                 {routers.map((r) => (
                   <option key={r.id} value={r.id}>{r.name}</option>
                 ))}
@@ -445,10 +565,44 @@ export default function AdminDashboard() {
         </div>
       </section>
 
+      {quality && (missingIndicators || sessionPartial) && (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+          <strong>قراءة غير مكتملة</strong>
+          {sessionPartial && <span>تعذّر استكمال قراءة الجلسات في {quality.incompleteRouters} من أجهزة الشبكة. أُخفيت الأعداد حتى تكتمل القراءة.</span>}
+          {missingIndicators && <span>تعذّر جلب بعض المؤشرات. أُخفيت قيمها لحين التحديث.</span>}
+          <button type="button" disabled={dashboardQuery.isFetching} onClick={refreshAll} className="ms-auto font-semibold underline">تحديث</button>
+        </div>
+      )}
+
       {(dashboardQuery.isError || analyticsQuery.isError || newCustomersQuery.isError || paymentActivityQuery.isError) && (
         <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
           تعذر تحديث بعض بيانات لوحة التحكم. القيم غير المتوفرة تظهر كـ «غير متاح» بدلاً من أرقام تقديرية.
           <button type="button" onClick={refreshAll} className="ms-2 font-semibold underline">إعادة المحاولة</button>
+        </div>
+      )}
+
+      {(sessionError || !!live?.expected) && (
+        <div data-session-status={sessionStatus}
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-border bg-card px-4 py-2.5 text-sm">
+          <span role="status" className="flex items-center gap-2 font-semibold">
+            <Activity className="h-4 w-4 shrink-0" aria-hidden />
+            {sessionError ? 'تعذّر تحديث الجلسات' : incomplete ? 'رصد الجلسات غير مكتمل'
+              : expired ? 'آخر رصد للجلسات المحلية' : 'اكتمل رصد الجلسات المحلية'}
+          </span>
+          {!sessionError && live && (
+            <span className="tabular-nums text-muted-foreground">
+              {live.ready} من {live.expected} قراءة
+              {live.pending > 0 && ` · قيد الانتظار ${live.pending}`}
+              {live.failed > 0 && ` · تعذّر ${live.failed}`}
+              {sampledAt !== null && <ReadingAge sampledAt={sampledAt} />}
+            </span>
+          )}
+          {(sessionError || incomplete || expired) && (
+            <button type="button" disabled={fetchingStats} onClick={() => void refreshStats()}
+              className="ao-focus ms-auto py-1 font-semibold text-primary underline disabled:opacity-60">
+              تحديث الرصد
+            </button>
+          )}
         </div>
       )}
 
@@ -466,7 +620,7 @@ export default function AdminDashboard() {
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <StatCard
             title="إجمالي الكروت"
-            value={fmtNum(stats?.totalVouchers, statsError)}
+            value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.totalVouchers, statsError)}
             icon={<Layers />}
             tone="violet"
             href="/admin/hotspot/voucher"
@@ -474,17 +628,17 @@ export default function AdminDashboard() {
             hint="إجمالي المخزون ضمن النطاق"
           />
           <StatCard
-            title="المتصلون الآن"
-            value={fmtNum(stats?.onlineHotspotUsers ?? stats?.activeSessionsHotspot, statsError)}
+            title={expired || hotspotMissing ? "متصلو الهوتسبوت" : "المتصلون الآن"}
+            value={hotspotMissing ? 'غير متاح' : fmtNum(stats?.onlineHotspotUsers ?? stats?.activeSessionsHotspot, statsError)}
             icon={<Wifi />}
             tone="emerald"
             href="/admin/sessions/hotspot"
             loading={loading}
-            hint={stats ? `${stats.activeSessionsHotspot.toLocaleString('en-US')} جلسة نشطة` : 'مستخدمون متصلون حاليًا'}
+            hint={hotspotMissing ? 'تعذّر تأكيد الإجمالي' : stats ? `${hotspotValue} جلسة ${expired ? 'في آخر رصد' : 'نشطة'}` : 'مستخدمون متصلون حاليًا'}
           />
           <StatCard
             title="السارية"
-            value={fmtNum(stats?.activeVouchers, statsError)}
+            value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.activeVouchers, statsError)}
             icon={<CheckCircle2 />}
             tone="sky"
             href={`/admin/hotspot/voucher?status=ACTIVE${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}`}
@@ -493,7 +647,7 @@ export default function AdminDashboard() {
           />
           <StatCard
             title="غير المستخدمة"
-            value={fmtNum(stats?.unusedVouchers, statsError)}
+            value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.unusedVouchers, statsError)}
             icon={<Ticket />}
             tone="blue"
             href={`/admin/hotspot/voucher?status=WAITING${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}`}
@@ -502,7 +656,7 @@ export default function AdminDashboard() {
           />
           <StatCard
             title="المنتهية"
-            value={fmtNum(stats?.expiredVouchers, statsError)}
+            value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.expiredVouchers, statsError)}
             icon={<Clock />}
             tone="amber"
             href={`/admin/hotspot/voucher?status=EXPIRED${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}`}
@@ -511,7 +665,7 @@ export default function AdminDashboard() {
           />
           <StatCard
             title="الموقوفة"
-            value={fmtNum(stats?.disabledVouchers, statsError)}
+            value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.disabledVouchers, statsError)}
             icon={<Ban />}
             tone="red"
             href={`/admin/hotspot/voucher?status=DISABLED${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}`}
@@ -526,7 +680,7 @@ export default function AdminDashboard() {
         {/* Standalone Comprehensive Revenue Card */}
         <section
           aria-label="إجمالي الإيرادات الشامل"
-          className="ao-card relative overflow-hidden border-[#800020]/25 bg-gradient-to-br from-[#800020] via-[#6b001b] to-[#4a0013] p-5 text-white shadow-md xl:col-span-5"
+          className="ao-card relative overflow-hidden border-[#800020]/25 flex flex-col justify-between bg-gradient-to-br from-[#831b3b] via-[#6b1634] to-[#441022] p-5 text-white shadow-md xl:col-span-5"
         >
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -534,7 +688,7 @@ export default function AdminDashboard() {
                 إجمالي الإيرادات الشامل · {period}
               </p>
               <p className="mt-2 text-3xl font-extrabold tabular-nums tracking-tight sm:text-4xl" dir="ltr">
-                {stats ? (stats.totalRevenueMonthFormatted || fmtYER(totalMonthRevenue)) : statsError ? 'غير متاح' : '…'}
+                {revenueIncomplete ? 'غير متاح' : stats ? (stats.totalRevenueMonthFormatted || fmtYER(totalMonthRevenue)) : statsError ? 'غير متاح' : '…'}
               </p>
               <p className="mt-1 text-xs text-rose-100/80">
                 يشمل مبيعات كروت الهوتسبوت (بالتسعير التاريخي) وفواتير البرودباند المسددة بدون تكرار.
@@ -549,25 +703,25 @@ export default function AdminDashboard() {
             <div className="rounded-xl bg-white/10 p-3 backdrop-blur-sm">
               <p className="text-[11px] text-rose-100/80">إيرادات الهوتسبوت</p>
               <p className="mt-0.5 text-sm font-bold tabular-nums" dir="ltr">
-                {stats ? stats.voucherRevenueFormatted : statsError ? 'غير متاح' : '—'}
+                {missing('voucherRevenue') ? 'غير متاح' : stats ? stats.voucherRevenueFormatted : statsError ? 'غير متاح' : '—'}
               </p>
             </div>
             <div className="rounded-xl bg-white/10 p-3 backdrop-blur-sm">
               <p className="text-[11px] text-rose-100/80">إيرادات البرودباند</p>
               <p className="mt-0.5 text-sm font-bold tabular-nums" dir="ltr">
-                {stats ? stats.invoiceRevenueFormatted : statsError ? 'غير متاح' : '—'}
+                {missing('invoiceRevenue') ? 'غير متاح' : stats ? stats.invoiceRevenueFormatted : statsError ? 'غير متاح' : '—'}
               </p>
             </div>
             <div className="rounded-xl bg-white/15 p-3 backdrop-blur-sm">
               <p className="text-[11px] text-rose-100/90">تحصيل اليوم</p>
               <p className="mt-0.5 text-sm font-bold tabular-nums" dir="ltr">
-                {stats ? (stats.totalRevenueTodayFormatted || fmtYER(totalTodayRevenue)) : statsError ? 'غير متاح' : '—'}
+                {revenueIncomplete ? 'غير متاح' : stats ? (stats.totalRevenueTodayFormatted || fmtYER(totalTodayRevenue)) : statsError ? 'غير متاح' : '—'}
               </p>
             </div>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/15 pt-3 text-xs text-rose-100/90">
-            <span>الفواتير المسددة هذا الشهر: <strong className="tabular-nums">{fmtNum(stats?.invoiceCountMonth, statsError)}</strong></span>
+            <span>الفواتير المسددة هذا الشهر: <strong className="tabular-nums">{missing('invoiceRevenue') ? 'غير متاح' : fmtNum(stats?.invoiceCountMonth, statsError)}</strong></span>
             <Link href="/admin/laporan" className="font-semibold text-white underline-offset-4 hover:underline">
               التقرير المالي التفصيلي ←
             </Link>
@@ -616,7 +770,7 @@ export default function AdminDashboard() {
         <SectionCard
           className="xl:col-span-2"
           title="الاتجاهات المالية"
-          description={trendPeriod === 'months' ? 'الإيرادات والمصروفات خلال آخر 6 أشهر' : `الإيرادات والمصروفات خلال آخر ${trendPeriod} يومًا`}
+          description={`${showExpenses ? 'دفتر الشركة' : 'تحصيل الشبكة دون مصروفات الشركة'} · آخر ${trendPeriod === 'months' ? '6 أشهر' : trendPeriod + ' يومًا'} حتى اليوم`}
           icon={<LineChartIcon />}
           tone="blue"
           action={
@@ -637,7 +791,7 @@ export default function AdminDashboard() {
         >
           {trendPeriod === 'months' ? (
             <>
-              {stats && (
+              {stats && !revenueIncomplete && (
                 <div className="mb-3 flex flex-wrap items-end gap-x-6 gap-y-2">
                   <div>
                     <p className="text-xs text-muted-foreground">{t('dashboard.voucherRevenue')} · {period}</p>
@@ -653,7 +807,7 @@ export default function AdminDashboard() {
                   </div>
                 </div>
               )}
-              <RevenueTrendChart data={trend} loading={analyticsLoading && trend.length === 0} height={250} />
+              <RevenueTrendChart showExpenses={showExpenses} data={trend} loading={analyticsLoading && trend.length === 0} height={250} />
             </>
           ) : (
             <>
@@ -664,21 +818,21 @@ export default function AdminDashboard() {
                     <p className="text-xl font-bold tabular-nums text-foreground sm:text-2xl" dir="ltr">{daily ? fmtYER(daily.totals.income) : '—'}</p>
                     {incomeChange !== null && (
                       <StatusPill tone={incomeChange >= 0 ? 'emerald' : 'red'} dot={false}>
-                        {incomeChange >= 0 ? '▲' : '▼'} {Math.abs(incomeChange).toLocaleString('en-US', { maximumFractionDigits: 1 })}%
+                        {incomeChange >= 0 ? '▲' : '▼'} {percentFormat.format(Math.abs(incomeChange))}%
                       </StatusPill>
                     )}
                   </div>
                   {incomeChange !== null && <p className="text-xs text-muted-foreground">مقارنةً بـ {trendPeriod} يومًا السابقة</p>}
                 </div>
-                <div>
+                {showExpenses && <div>
                   <p className="text-xs text-muted-foreground">المصروفات خلال {trendPeriod} يومًا</p>
                   <p className="text-base font-semibold tabular-nums text-foreground" dir="ltr">{daily ? fmtYER(daily.totals.expense) : '—'}</p>
-                </div>
+                </div>}
               </div>
               {dailyTrendQuery.isError ? (
                 <EmptyState compact icon={<LineChartIcon />} title="الاتجاهات اليومية غير متاحة" description="تحقق من تحديث الخادم وتحميل البيانات اليومية." />
               ) : (
-                <RevenueTrendChart data={daily?.series ?? []} xKey="label" loading={dailyTrendQuery.isPending} height={250} />
+                <RevenueTrendChart showExpenses={showExpenses} key={trendPeriod} data={daily?.series ?? emptySeries} xKey="label" loading={dailyTrendQuery.isPending} height={250} />
               )}
             </>
           )}
@@ -691,22 +845,22 @@ export default function AdminDashboard() {
 
       {/* Network + payments + due soon */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
-        <SectionCard title="ملخص الشبكة" description="حالة الخدمة من بيانات الجلسات وRADIUS" icon={<Network />} tone="sky">
+        <SectionCard title="ملخص الشبكة" description={quality?.measuredAt ? 'حالة الجلسات عند ' + formatWIB(new Date(quality.measuredAt), 'HH:mm:ss') : 'حالة الخدمة من بيانات الجلسات وRADIUS'} icon={<Network />} tone="sky">
           <ul className="divide-y divide-border">
             <li className="flex items-center gap-3 py-2.5 first:pt-0">
               <span className="ao-tone-sky ao-tone-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"><Wifi className="h-4 w-4" /></span>
               <span className="flex-1 text-sm font-medium text-foreground">جلسات الهوتسبوت</span>
-              <span className="text-sm tabular-nums text-muted-foreground">{fmtNum(stats?.activeSessionsHotspot, statsError)} متصل</span>
+              <span className="text-sm tabular-nums text-muted-foreground">{hotspotValue} {!hotspotMissing && sessionLabel}</span>
             </li>
             <li className="flex items-center gap-3 py-2.5">
               <span className="ao-tone-sky ao-tone-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"><Activity className="h-4 w-4" /></span>
               <span className="flex-1 text-sm font-medium text-foreground">جلسات PPPoE</span>
-              <span className="text-sm tabular-nums text-muted-foreground">{fmtNum(stats?.activeSessionsPPPoE, statsError)} متصل</span>
+              <span className="text-sm tabular-nums text-muted-foreground">{pppoeValue} {!pppoeMissing && sessionLabel}</span>
             </li>
             <li className="flex items-center gap-3 py-2.5">
               <span className="ao-tone-amber ao-tone-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"><ShieldBan className="h-4 w-4" /></span>
               <span className="flex-1 text-sm font-medium text-foreground">المشتركون المعزولون</span>
-              <span className="text-sm tabular-nums text-muted-foreground">{fmtNum(stats?.isolatedCount, statsError)}</span>
+              <span className="text-sm tabular-nums text-muted-foreground">{missing('users') ? 'غير متاح' : fmtNum(stats?.isolatedCount, statsError)}</span>
             </li>
             {can('settings.view') && (
               <li className="flex items-center gap-3 py-2.5 last:pb-0">
@@ -753,7 +907,7 @@ export default function AdminDashboard() {
                   </div>
                   <div className="shrink-0 text-end">
                     <p className="text-sm font-semibold tabular-nums text-foreground" dir="ltr">{fmtYER(activity.amount)}</p>
-                    <p className="text-xs tabular-nums text-muted-foreground">{formatWIB(new Date(activity.paidAt), 'dd MMM, HH:mm')}</p>
+                    <p className="text-xs tabular-nums text-muted-foreground">{activity.paidLabel}</p>
                   </div>
                 </li>
               ))}
@@ -772,8 +926,8 @@ export default function AdminDashboard() {
         >
           {!stats && !statsError ? (
             <SkeletonRows rows={4} />
-          ) : !stats || stats.upcomingInvoices.length === 0 ? (
-            <EmptyState compact icon={<CheckCircle2 />} title={statsError ? 'تعذر تحميل الفواتير المستحقة' : 'لا توجد فواتير قريبة الاستحقاق'} />
+          ) : !stats || missing('upcoming') || stats.upcomingInvoices.length === 0 ? (
+            <EmptyState compact icon={<CheckCircle2 />} title={statsError || missing('upcoming') ? 'تعذر تحميل الفواتير المستحقة' : 'لا توجد فواتير قريبة الاستحقاق'} />
           ) : (
             <ul className="-mx-1 max-h-[296px] divide-y divide-border overflow-y-auto px-1">
               {stats.upcomingInvoices.map((inv) => {
@@ -817,10 +971,12 @@ export default function AdminDashboard() {
           description={t('dashboard.agentVoucherSalesSubtitle')}
           icon={<Store />}
           tone="violet"
-          action={<StatusPill tone="violet" dot={false}>{agentSalesTotal.count.toLocaleString('en-US')} {t('dashboard.agentVouchersSold')}</StatusPill>}
+          action={!statsError && !missing('agents') && <StatusPill tone="violet" dot={false}>{numberFormat.format(agentSalesTotal.count)} {t('dashboard.agentVouchersSold')}</StatusPill>}
           bodyClassName="pt-2 sm:pt-2"
         >
-          {agentSales.length === 0 ? (
+          {statsError || missing('agents') ? (
+            <EmptyState compact icon={<Store />} title="تعذر تحميل مبيعات الوكلاء" />
+          ) : agentSales.length === 0 ? (
             <EmptyState compact icon={<Store />} title={t('dashboard.noAgentSales')} />
           ) : (
             <>
@@ -829,7 +985,7 @@ export default function AdminDashboard() {
                   <li key={agent.agentId} className="flex items-center gap-3 py-2.5">
                     <span className="ao-gradient-primary flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white">{i + 1}</span>
                     <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{agent.agentName}</span>
-                    <span className="w-16 text-end text-sm tabular-nums text-muted-foreground">{agent.sold.toLocaleString('en-US')}</span>
+                    <span className="w-16 text-end text-sm tabular-nums text-muted-foreground">{numberFormat.format(agent.sold)}</span>
                     <span className="w-28 text-end text-sm font-semibold tabular-nums text-foreground" dir="ltr">{fmtYER(agent.revenue)}</span>
                   </li>
                 ))}
@@ -848,7 +1004,7 @@ export default function AdminDashboard() {
           description={periodLabel}
           icon={<UserPlus />}
           tone="blue"
-          action={<StatusPill tone="blue" dot={false}>{newCustomers.length.toLocaleString('en-US')} {t('dashboard.customers')}</StatusPill>}
+          action={<StatusPill tone="blue" dot={false}>{numberFormat.format(newCustomers.length)} {t('dashboard.customers')}</StatusPill>}
           bodyClassName="px-0 pb-0 sm:px-0 sm:pb-0"
         >
           {newCustomersLoading ? (
@@ -875,7 +1031,7 @@ export default function AdminDashboard() {
                         <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground sm:px-5">{c.username}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground sm:px-5">{c.profile?.name || '-'}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground sm:px-5">{c.area?.name || '-'}</td>
-                        <td className="whitespace-nowrap px-4 py-3 text-sm tabular-nums text-muted-foreground sm:px-5">{formatWIB(new Date(c.createdAt), 'dd MMM yyyy')}</td>
+                        <td className="whitespace-nowrap px-4 py-3 text-sm tabular-nums text-muted-foreground sm:px-5">{c.createdLabel}</td>
                         <td className="whitespace-nowrap px-4 py-3 sm:px-5"><StatusPill tone={tone}>{STATUS_DISPLAY[key]?.label ?? c.status}</StatusPill></td>
                       </tr>
                     );

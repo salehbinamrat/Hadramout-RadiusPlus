@@ -21,7 +21,7 @@ const jobs: Record<string, readonly [string, string]> = {
   radius_reconciliation: ['مطابقة بيانات RADIUS', 'المطابقة اليومية بين النظام وFreeRADIUS والإبلاغ عن الاختلافات'],
   external_task_processor: ['معالجة المهام الخارجية', 'معالجة قائمة مهام MikroTik وWhatsApp والبريد وCoA'],
   financial_reconciliation: ['المطابقة المالية', 'مطابقة الفواتير والمدفوعات واكتشاف الاختلافات المالية'],
-  hotspot_voucher_sync: ['مزامنة كروت الهوتسبوت', 'مزامنة حالة الكروت من راوترات MikroTik ذات الوضع المحلي'],
+  hotspot_voucher_sync: ['مزامنة كروت الهوتسبوت', 'مزامنة حالة الكروت من سجلات RADIUS'],
   olt_poll: ['استطلاع أجهزة OLT', 'استطلاع الحالة وأجهزة ONU ومستوى الإشارة الضوئية'],
   radpostauth_cleanup: ['تنظيف سجل مصادقة RADIUS', 'حذف سجلات المصادقة الأقدم من 30 يوماً'],
   telegram_backup: ['النسخ الاحتياطي عبر Telegram', 'نسخ قاعدة البيانات وفق الجدول المحدد في إعدادات Telegram'],

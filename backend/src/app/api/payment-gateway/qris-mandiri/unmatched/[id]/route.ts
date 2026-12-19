@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { receiveQris } from '@/server/finance/qris-receipt';
 import { settleOrder } from '@/server/services/payment/order-settlement.service';
 
 export const dynamic = 'force-dynamic';
@@ -32,11 +33,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const close = (status: string, note: string) =>
       prisma.webhookLog.updateMany({
-        where: { id, status: { in: ['unmatched', 'ambiguous', 'error'] } },
+        where: { id, status: { in: status === 'resolved' ? ['unmatched', 'ambiguous', 'error', 'settlement'] : ['unmatched', 'ambiguous', 'error'] } },
         data: { status, success: status === 'resolved', errorMessage: `${note} ${by}` },
       });
 
     if (action === 'dismiss') {
+      if (log.status === 'error' && await prisma.qrisPending.findFirst({
+        where: { orderId: log.orderId, status: 'received' }, select: { id: true },
+      })) {
+        return NextResponse.json({ error: 'هذه دفعة مستلمة تنتظر التسوية. أعد المعالجة.' }, { status: 409 });
+      }
       await close('dismissed', 'تم التجاهل');
       return NextResponse.json({ success: true });
     }
@@ -62,19 +68,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
       // Claim first so two admins cannot settle the same QR twice.
       const now = new Date();
-      const claimed = await prisma.qrisPending.updateMany({
-        where: { id: pending.id, status: 'pending' },
-        data: { status: 'paid', sourceApp: 'manual', paidAt: now },
-      });
-      if (claimed.count === 0) return NextResponse.json({ error: 'تم سداد طلب QRIS هذا مسبقًا' }, { status: 409 });
+      const claimed = await receiveQris(prisma, pending, 'manual', now, id);
+      if (!claimed) return NextResponse.json({ error: 'تم سداد طلب QRIS هذا مسبقًا' }, { status: 409 });
 
       try {
         await settleOrder(pending.orderId, 'settlement', 'qris_own', 'manual_reconcile', now, pending.id, pending.baseAmount);
       } catch (e) {
         // Settlement failed: keep the log open as an error so it can be retried.
-        await prisma.webhookLog.update({
-          where: { id },
-          data: { status: 'error', orderId: pending.orderId, errorMessage: e instanceof Error ? e.message : String(e) },
+        await prisma.webhookLog.updateMany({
+          where: { id, status: { in: ['unmatched', 'ambiguous', 'error'] } },
+          data: { status: 'error', orderId: pending.orderId, errorMessage: 'تعذرت التسوية. راجع العملية ثم أعد المحاولة.' },
         });
         return NextResponse.json({ error: 'تعذر معالجة الدفعة؛ يمكنك المحاولة مجدداً عبر إعادة المعالجة' }, { status: 500 });
       }

@@ -155,10 +155,12 @@ class _PrintSheetState extends State<_PrintSheet> {
   Future<String> _fetchHtml(String paper) async {
     final res = await ApiClient.instance.post('/api/hotspot/voucher/print-html', data: {
       'codes': _codes,
+      'voucherIds': [for (final v in widget.vouchers) v['id']],
       if (_templateId != null) 'templateId': _templateId,
       'paper': paper,
     });
     final html = res is Map ? res['html']?.toString() : null;
+    if (res is! Map || res['count'] != widget.vouchers.length) throw ApiException('تغيّرت الكروت. حدّث القائمة.');
     if (html == null || html.isEmpty) throw ApiException('قالب الكرت فارغ.');
     return html;
   }
@@ -223,7 +225,7 @@ class _PrintSheetState extends State<_PrintSheet> {
     await for (final page in Printing.raster(pdf, dpi: 203)) {
       final png = await page.toPng();
       var image = img.decodeImage(png);
-      if (image == null) continue;
+      if (image == null) throw ApiException('تعذر تجهيز صورة الكرت للطباعة.');
       image = _trimBottom(image);
       if (image.width != targetW) image = img.copyResize(image, width: targetW);
       out.addAll(gen.imageRaster(image, align: PosAlign.center));
@@ -255,12 +257,24 @@ class _PrintSheetState extends State<_PrintSheet> {
     final profile = await CapabilityProfile.load();
     final gen = Generator(_paper == '58' ? PaperSize.mm58 : PaperSize.mm80, profile);
     final out = <int>[...gen.reset()];
-    for (final v in widget.vouchers) {
+    final checked = await ApiClient.instance.post('/api/hotspot/voucher/print-html', data: {
+      'output': 'thermal-text',
+      'codes': _codes,
+      'voucherIds': [for (final v in widget.vouchers) v['id']],
+    });
+    final cards = checked is Map ? checked['cards'] : null;
+    if (cards is! List || cards.length != widget.vouchers.length) {
+      throw ApiException('تعذّر تأكيد الكروت. حدّث القائمة قبل الطباعة.');
+    }
+    for (var i = 0; i < cards.length; i++) {
+      final v = Map<String, dynamic>.from(cards[i] as Map);
+      if (v['id'] != widget.vouchers[i]['id'] || v['code'] != widget.vouchers[i]['code']) {
+        throw ApiException('تغيّرت بيانات أحد الكروت. حدّث القائمة.');
+      }
       final code = (v['code'] ?? '').toString();
       final pass = (v['password'] ?? '').toString();
       out.addAll(gen.text('كرت واي فاي', styles: const PosStyles(align: PosAlign.center, bold: true)));
-      final profile = mapOf(v, 'profile');
-      final pkg = (str(profile, 'name') ?? v['profileName'] ?? '').toString();
+      final pkg = (v['profileName'] ?? '').toString();
       if (pkg.isNotEmpty) out.addAll(gen.text(pkg, styles: const PosStyles(align: PosAlign.center)));
       out.addAll(gen.hr());
       if (pass.isNotEmpty && pass != code) {
@@ -273,8 +287,8 @@ class _PrintSheetState extends State<_PrintSheet> {
         out.addAll(gen.text(code, styles: const PosStyles(align: PosAlign.center, bold: true, height: PosTextSize.size2, width: PosTextSize.size2)));
       }
       out.addAll(gen.hr());
-      final validity = '${profile?['validityValue'] ?? ''} ${profile?['validityUnit'] ?? ''}'.trim();
-      final price = numOf(profile, 'sellingPrice');
+      final validity = (v['validity'] ?? '').toString();
+      final price = numOf(v, 'sellingPrice');
       if (validity.isNotEmpty) out.addAll(gen.text('الصلاحية: $validity', styles: const PosStyles(align: PosAlign.center)));
       if (price > 0) out.addAll(gen.text('السعر: ${formatCurrency(price)}', styles: const PosStyles(align: PosAlign.center)));
       out.addAll(gen.feed(2));
@@ -306,7 +320,7 @@ class _PrintSheetState extends State<_PrintSheet> {
               initialValue: _templateId,
               isExpanded: true,
               decoration: const InputDecoration(labelText: 'تصميم الكرت'),
-              items: [for (final t in _templates) DropdownMenuItem(value: t['id'].toString(), child: Text('${t['name']}${t['isDefault'] == true ? ' (default)' : ''}', overflow: TextOverflow.ellipsis))],
+              items: [for (final t in _templates) DropdownMenuItem(value: t['id'].toString(), child: Text('${t['name']}${t['isDefault'] == true ? ' (افتراضي)' : ''}', overflow: TextOverflow.ellipsis))],
               onChanged: (v) => setState(() => _templateId = v),
             )
           else
@@ -316,7 +330,7 @@ class _PrintSheetState extends State<_PrintSheet> {
             showSelectedIcon: false,
             segments: const [
               ButtonSegment(value: _Mode.a4, label: Text('A4'), icon: Icon(Icons.description_outlined, size: 18)),
-              ButtonSegment(value: _Mode.thermalTheme, label: Text('Thermal'), icon: Icon(Icons.receipt_long_outlined, size: 18)),
+              ButtonSegment(value: _Mode.thermalTheme, label: Text('حرارية'), icon: Icon(Icons.receipt_long_outlined, size: 18)),
               ButtonSegment(value: _Mode.thermalText, label: Text('نص'), icon: Icon(Icons.text_snippet_outlined, size: 18)),
             ],
             selected: {_mode},
@@ -330,7 +344,7 @@ class _PrintSheetState extends State<_PrintSheet> {
             switch (_mode) {
               _Mode.a4 => 'الطباعة على طابعة عادية أو الحفظ بصيغة PDF وفق تصميم الإدارة.',
               _Mode.thermalTheme => 'طابعة بلوتوث حرارية بتصميم الكرت المعتمد (تُطبع كصورة).',
-              _Mode.thermalText => 'طابعة بلوتوث حرارية بنص عادي — الأسرع والأكثر توافقًا.',
+              _Mode.thermalText => 'يتطلب النمط النصي دعم العربية في الطابعة. اختر النمط الحراري لطباعة التصميم ورمز QR.',
             },
             style: TextStyle(fontSize: 12, color: c.onSurfaceVariant),
           ),
@@ -348,7 +362,7 @@ class _PrintSheetState extends State<_PrintSheet> {
               onPressed: _loadingDev ? null : _loadDevices,
               icon: _loadingDev ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.bluetooth_searching_rounded, size: 20),
               label: Text(
-                _mac == null ? 'اختر printer Bluetooth' : 'Printer: ${_devices.where((d) => d.macAdress == _mac).map((d) => d.name).firstOrNull ?? _mac}',
+                _mac == null ? 'اختر طابعة بلوتوث' : 'الطابعة ${_devices.where((d) => d.macAdress == _mac).map((d) => d.name).firstOrNull ?? _mac}',
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -361,7 +375,7 @@ class _PrintSheetState extends State<_PrintSheet> {
           FilledButton.icon(
             onPressed: _busy || _loadingTpl ? null : _print,
             icon: _busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.print_rounded, size: 20),
-            label: Text(_busy ? 'Menyiapkan…' : 'طباعة'),
+            label: Text(_busy ? 'جارٍ التجهيز…' : 'طباعة'),
           ),
         ],
       ),

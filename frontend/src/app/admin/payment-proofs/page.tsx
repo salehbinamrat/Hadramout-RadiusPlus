@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Inbox, Search, Eye, ChevronDown, Loader2, X, Check, AlertCircle } from 'lucide-react';
-import { apiAdmin } from '@/lib/api';
+import { apiAdmin, ApiError } from '@/lib/api';
 import { createMonitorRequestGate } from '@/lib/monitor-request-gate';
 import { validAdminPaymentProofs } from '@/lib/admin-payment-proof-display';
 import { showError, showSuccess } from '@/lib/sweetalert';
@@ -22,6 +22,9 @@ interface ProofItem {
   username: string;
   phone: string;
   collector_name: string;
+  reviewer: string | null;
+  collection_label: string;
+  reconciliation_required: boolean;
   collector_username: string;
 }
 
@@ -62,21 +65,22 @@ export default function AdminPaymentProofsPage() {
     }
   }, [gate]);
 
-  useEffect(() => { void fetchProofs(filter); return () => gate.invalidate(); }, [filter, fetchProofs]);
+  useEffect(() => { void fetchProofs(filter); return () => gate.invalidate(); }, [filter, fetchProofs, gate]);
 
   const review = async (proof: ProofItem, action: 'approve' | 'reject') => {
     if (actionLock.current || filter !== 'pending' || proof.status !== 'pending' || !proofs.some(p => p.id === proof.id)) return;
     actionLock.current = true;
     setActionLoading(proof.id);
     try {
-      const response = await apiAdmin<{ success: boolean }>(`/api/admin/payment-proofs/${encodeURIComponent(proof.id)}/verify`, {
+      const response = await apiAdmin<{ success: boolean; message: string }>(`/api/admin/payment-proofs/${encodeURIComponent(proof.id)}/verify`, {
         method: 'PUT',
         body: JSON.stringify(action === 'reject' ? { action, rejectReason } : { action }),
       });
       if (response?.success !== true) throw new Error('Review outcome unknown');
-      showSuccess(action === 'approve' ? 'تم قبول إثبات التحويل' : 'تم رفض الإثبات وإعادة الفاتورة إلى غير مسددة');
-    } catch {
-      showError('تعذر تأكيد نتيجة المراجعة. تحقق من الحالة بعد تحديث القائمة قبل إعادة المحاولة.');
+      showSuccess(response.message);
+    } catch (err) {
+      showError(err instanceof ApiError && err.status < 500 ? err.message :
+        'تعذر تأكيد نتيجة المراجعة. تحقق من الحالة بعد تحديث القائمة قبل إعادة المحاولة.');
     } finally {
       setRejectModal(null);
       setRejectReason('');
@@ -99,7 +103,7 @@ export default function AdminPaymentProofsPage() {
   });
   const visible = filtered.slice(0, visibleCount);
 
-  const fmtRp = (v: number) => `${Number(v || 0).toLocaleString('en-US')}`;
+  const fmtRp = (v: number) => `${Number(v || 0).toLocaleString('en-US')} ر.ي`;
   const fmtDate = (d: string) => d ? formatWIB(d, 'dd MMM') : '-';
 
   return (
@@ -109,7 +113,7 @@ export default function AdminPaymentProofsPage() {
           <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground flex items-center gap-3 tracking-tight">
             <span aria-hidden className="ao-gradient-primary hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm sm:inline-flex"><Inbox className="h-5 w-5" /></span> مراجعة إثباتات التحويل
           </h1>
-          <p className="text-sm text-muted-foreground mt-1">قبول أو رفض إثباتات التحويل التي رفعها المحصلون.</p>
+          <p className="text-sm text-muted-foreground mt-1">اعتماد الإيصال يسجّل السداد ويطبّق أثر الفاتورة على الاشتراك. الرفض يحفظ السبب دون تغيير الخدمة.</p>
         </div>
         {filter === 'pending' && proofs.length > 0 && (
           <span className="bg-red-500 text-white rounded-full font-bold px-3 py-1 text-xs">
@@ -194,9 +198,11 @@ export default function AdminPaymentProofsPage() {
                         <div className="text-sm text-foreground">{proof.collector_name || '-'}</div>
                         <div className="text-xs text-muted-foreground">@{proof.collector_username}</div>
                       </td>
-                      <td className="p-3 text-xs text-muted-foreground">{proof.invoice_number}</td>
+                      <td className="p-3 text-xs text-muted-foreground">{proof.invoice_number}<div>{proof.collection_label}</div></td>
                       <td className="p-3 font-semibold text-foreground">{fmtRp(proof.amount)}</td>
                       <td className="p-3">
+                        {proof.reviewer && <div className="text-xs text-muted-foreground">المراجع · {proof.reviewer}</div>}
+                        {proof.reconciliation_required && <div className="text-xs font-medium text-amber-700 dark:text-amber-300">يلزم مطابقة القيد والخدمة يدويًا</div>}
                         {proof.status === 'pending' && (
                           <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-medium">قيد المراجعة</span>
                         )}
@@ -216,12 +222,13 @@ export default function AdminPaymentProofsPage() {
                       <td className="p-3 text-center">
                         <div className="flex gap-1.5 justify-center">
                           <button
+                            disabled={!proof.proof_image}
                             onClick={() => setViewImage(proof.proof_image)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-border rounded-lg hover:bg-muted transition"
                           >
                             <Eye className="w-3.5 h-3.5" /> عرض
                           </button>
-                          {proof.status === 'pending' && (
+                          {proof.status === 'pending' && !proof.reconciliation_required && (
                             <>
                               <button
                                 onClick={() => handleApprove(proof)}
@@ -270,6 +277,8 @@ export default function AdminPaymentProofsPage() {
               className="absolute -top-10 end-0 text-white hover:text-gray-300" aria-label="إغلاق">
               <X className="w-6 h-6" />
             </button>
+            {/* Receipts may be inline data URLs. Keep them out of the image optimizer. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={viewImage} alt="إثبات التحويل" className="w-full rounded-lg" />
           </div>
         </div>
@@ -289,6 +298,8 @@ export default function AdminPaymentProofsPage() {
               <label className="block text-sm font-medium text-foreground mb-2">سبب الرفض</label>
               <textarea
                 value={rejectReason}
+                maxLength={255}
+                required
                 onChange={e => setRejectReason(e.target.value)}
                 placeholder="مثال: الصورة غير واضحة أو المبلغ غير مطابق..."
                 className="w-full px-3 py-2 rounded-lg border border-input bg-background text-foreground text-sm outline-none focus:ring-2 focus:ring-red-500 min-h-[80px]"
@@ -304,10 +315,10 @@ export default function AdminPaymentProofsPage() {
               </button>
               <button
                 onClick={handleReject}
-                disabled={!!actionLoading}
+                disabled={!!actionLoading || !rejectReason.trim()}
                 className="flex-1 py-2 rounded-lg bg-red-500 text-white text-sm font-medium hover:bg-red-600 disabled:opacity-50 flex items-center justify-center gap-2"
               >
-                {actionLoading === rejectModal.id ? <Loader2 className="w-4 h-4 animate-spin" /> : 'رفض وإعادة الفاتورة'}
+                {actionLoading === rejectModal.id ? <Loader2 className="w-4 h-4 animate-spin" /> : 'رفض الإثبات'}
               </button>
             </div>
           </div>

@@ -114,6 +114,7 @@ export async function POST(request: NextRequest) {
       // Look up user
       const user = await prisma.pppoeUser.findFirst({
         where: { username },
+        include: { profile: { select: { name: true } } },
       });
 
       if (!user) {
@@ -132,6 +133,9 @@ export async function POST(request: NextRequest) {
             id: crypto.randomUUID(),
             invoiceNumber,
             userId: user.id,
+            issuedProfileId: user.profileId,
+            issuedProfileName: user.profile?.name,
+            issuedProfilePrice: user.snapshotMonthlyPrice,
             customerName: user.name,
             customerPhone: user.phone || null,
             customerUsername: user.username,

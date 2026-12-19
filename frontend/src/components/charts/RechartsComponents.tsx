@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import {
   LineChart, Line, BarChart, Bar, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-  Area, AreaChart
+  Area, AreaChart, ComposedChart
 } from 'recharts';
 import type { TooltipPayloadEntry, PieLabelRenderProps } from 'recharts';
 
@@ -56,13 +56,10 @@ interface BaseChartProps {
 }
 
 // Currency formatter
-const formatCurrency = (value: number) => {
-  if (value >= 1000000000) return `${(value / 1000000000).toFixed(1)}M`;
-  if (value >= 10000000) return `${Math.round(value / 1000000)}Jt`;
-  if (value >= 1000000) return `${(value / 1000000).toFixed(1).replace(/\.0$/, '')}Jt`;
-  if (value >= 1000) return `${(value / 1000).toFixed(0)}K`;
-  return value.toString();
-};
+const compactAmount = new Intl.NumberFormat('ar-YE-u-nu-latn', {
+  notation: 'compact', maximumFractionDigits: 1,
+});
+const formatCurrency = (value: number) => compactAmount.format(value);
 
 // Custom tooltip
 interface CustomTooltipProps {
@@ -76,7 +73,7 @@ interface CustomTooltipProps {
 const CustomTooltip = ({ active, payload, label, valuePrefix = '', valueSuffix = '' }: CustomTooltipProps) => {
   if (active && payload && payload.length) {
     return (
-      <div className="bg-popover text-popover-foreground border border-border rounded-xl shadow-[0_12px_32px_-12px_rgb(15_23_42/0.35)] px-3 py-2">
+      <div dir="rtl" className="bg-popover text-popover-foreground border border-border rounded-xl shadow-[0_12px_32px_-12px_rgb(15_23_42/0.35)] px-3 py-2">
         <p className="text-xs font-medium text-foreground mb-1">{label}</p>
         {payload.map((entry: TooltipPayloadEntry, index: number) => (
           <p key={index} className="text-xs" style={{ color: entry.color }}>
@@ -390,58 +387,65 @@ export function IncomeExpenseChart({ data, loading, height = 250 }: IncomeExpens
   );
 }
 
-// ==================== REVENUE TREND (Azure Ocean area) ====================
+// Daily and monthly figures share one YER scale and an accessible table.
 interface RevenueTrendChartProps extends BaseChartProps {
   xKey?: string;
-  series?: { key: string; name: string; color: string }[];
+  showExpenses?: boolean;
 }
 
-/** Smooth area chart with a soft gradient fill; used on dashboards. */
 export function RevenueTrendChart({
-  data,
-  loading,
-  height = 240,
-  xKey = 'month',
-  series = [
-    { key: 'income', name: 'الإيرادات', color: COLORS.primary },
-    { key: 'expense', name: 'المصروفات', color: COLORS.danger },
-  ],
+  data, loading, height = 240, xKey = 'month', showExpenses = false,
 }: RevenueTrendChartProps) {
   const h = useResponsiveHeight(height);
-  if (loading) return <div className="flex items-center justify-center" style={{ height: h }}><span className="text-xs text-muted-foreground">جارٍ التحميل...</span></div>;
-  if (!data || data.length === 0) return <div className="flex items-center justify-center" style={{ height: h }}><span className="text-xs text-muted-foreground">لا توجد بيانات متاحة</span></div>;
-
+  if (loading || !data?.length) {
+    return <div className="flex items-center justify-center text-xs text-muted-foreground" style={{ height: h }}>
+      {loading ? 'جارٍ التحميل…' : 'لا توجد بيانات متاحة'}
+    </div>;
+  }
+  const comparison = data.every(point => typeof point.previousIncome === 'number');
   return (
-    <ResponsiveContainer width="100%" height={h}>
-      <AreaChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-        <defs>
-          {series.map((s) => (
-            <linearGradient key={s.key} id={`ao-fill-${s.key}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={s.color} stopOpacity={0.28} />
-              <stop offset="100%" stopColor={s.color} stopOpacity={0.02} />
-            </linearGradient>
-          ))}
-        </defs>
-        <CartesianGrid strokeDasharray="4 4" stroke={GRID_STROKE} vertical={false} />
-        <XAxis dataKey={xKey} tick={AXIS_TICK} tickLine={false} axisLine={false} />
-        <YAxis tickFormatter={formatCurrency} tick={AXIS_TICK} tickLine={false} axisLine={false} width={56} />
-        <Tooltip content={<CustomTooltip valuePrefix="" />} cursor={{ stroke: 'var(--primary)', strokeOpacity: 0.25 }} />
-        {series.length > 1 && <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: '12px', color: 'var(--muted-foreground)' }} />}
-        {series.map((s) => (
-          <Area
-            key={s.key}
-            type="monotone"
-            dataKey={s.key}
-            name={s.name}
-            stroke={s.color}
-            strokeWidth={2.5}
-            fill={`url(#ao-fill-${s.key})`}
-            dot={data.length > 14 ? false : { r: 3, strokeWidth: 2, fill: 'var(--card)' }}
-            activeDot={{ r: 5, strokeWidth: 2, fill: 'var(--card)' }}
-          />
-        ))}
-      </AreaChart>
-    </ResponsiveContainer>
+    <div className="min-w-0">
+      <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-foreground">
+        <span className="flex items-center gap-1.5"><i aria-hidden className="size-2.5 rounded-sm bg-[#087E73] dark:bg-teal-400" />الإيرادات</span>
+        {comparison && <span className="flex items-center gap-1.5"><i aria-hidden className="w-5 border-t-2 border-dashed border-[#9E3052] dark:border-rose-300" />إيرادات الفترة السابقة</span>}
+        {showExpenses && <span className="flex items-center gap-1.5"><i aria-hidden className="size-2.5 rounded-sm bg-[#B56A15] dark:bg-amber-300" />المصروفات</span>}
+      </div>
+      <div dir="ltr" className="[--income:#087E73] [--comparison:#9E3052] [--expense:#B56A15] dark:[--income:#2dd4bf] dark:[--comparison:#fda4af] dark:[--expense:#fcd34d]">
+        <ResponsiveContainer width="100%" height={h}>
+          <ComposedChart data={data} margin={{ top: 10, right: 12, left: 0, bottom: 0 }} barGap={2}>
+            <CartesianGrid strokeDasharray="3 4" stroke={GRID_STROKE} vertical={false} />
+            <XAxis dataKey={xKey} minTickGap={16} tick={AXIS_TICK} tickLine={false} axisLine={false} />
+            <YAxis tickFormatter={formatCurrency} tick={AXIS_TICK} tickLine={false} axisLine={false} width={68} />
+            <Tooltip content={<CustomTooltip valueSuffix=" ر.ي" />} cursor={{ fill: 'var(--muted)', fillOpacity: 0.5 }} />
+            <Bar dataKey="income" name="الإيرادات" fill="var(--income)" radius={[3, 3, 0, 0]} maxBarSize={42} isAnimationActive={false} />
+            {showExpenses && <Bar dataKey="expense" name="المصروفات" fill="var(--expense)" radius={[3, 3, 0, 0]} maxBarSize={36} isAnimationActive={false} />}
+            {comparison && <Line dataKey="previousIncome" name="إيرادات الفترة السابقة" stroke="var(--comparison)"
+              strokeWidth={2.5} strokeDasharray="5 3" dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />}
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+      <details className="mt-2 text-xs">
+        <summary className="ao-focus inline-flex min-h-11 cursor-pointer items-center rounded-lg font-semibold text-primary underline underline-offset-4">جدول القيم بالريال اليمني</summary>
+        <div className="max-h-64 overflow-auto rounded-lg border border-border">
+          <table className="w-full whitespace-nowrap text-start tabular-nums">
+            <caption className="sr-only">القيم المالية بالريال اليمني حسب الفترة</caption>
+            <thead className="sticky top-0 bg-muted"><tr className="[&>th]:p-2 [&>th]:text-start">
+              <th scope="col">الفترة</th><th scope="col">الإيرادات</th>
+              {comparison && <th scope="col">الإيرادات السابقة</th>}
+              {showExpenses && <th scope="col">المصروفات</th>}
+            </tr></thead>
+            <tbody>{data.map(row => (
+              <tr key={row[xKey]} className="border-t border-border [&>*]:p-2">
+                <th scope="row" className="text-start font-medium">{row[xKey]}</th>
+                <td>{row.income.toLocaleString('en-US')}</td>
+                {comparison && <td>{row.previousIncome.toLocaleString('en-US')}</td>}
+                {showExpenses && <td>{row.expense.toLocaleString('en-US')}</td>}
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </details>
+    </div>
   );
 }
 
@@ -462,7 +466,8 @@ export function StatusDonut({ data, loading, height = 200, centerLabel = 'Total'
       <div className="relative shrink-0" style={{ width: height, height }}>
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
-            <Pie data={data} dataKey="value" nameKey="name" innerRadius="68%" outerRadius="100%" paddingAngle={2} stroke="var(--card)" strokeWidth={2} startAngle={90} endAngle={-270}>
+            <Pie data={data} dataKey="value" nameKey="name" innerRadius="68%" outerRadius="100%"
+              paddingAngle={1} stroke="none" startAngle={90} endAngle={-270} isAnimationActive={false}>
               {data.map((d, i) => <Cell key={String(d.name)} fill={colorOf(String(d.name), i)} />)}
             </Pie>
             <Tooltip formatter={(value) => [(Number(value) ?? 0).toLocaleString('en-US'), 'المشتركون']} />

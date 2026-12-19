@@ -35,7 +35,6 @@ interface Customer {
   area: { name: string } | null;
   router: { name: string } | null;
   unpaid_count: number;
-  wa_message?: string | null;
   unpaid_amount: number;
   pay_status?: 'paid' | 'unpaid' | 'none';
   has_overdue?: boolean;
@@ -92,15 +91,6 @@ export default function CollectorCustomersPage() {
   const [assigned, setAssigned] = useState('');
   const [view, setView] = useState<'table' | 'map'>('table');
   const [detailId, setDetailId] = useState<string | null>(null);
-  const [company, setCompany] = useState('');
-
-  useEffect(() => {
-    fetch('/api/public/company')
-      .then((r) => r.json())
-      .then((d) => { if (d.success && d.company?.name) setCompany(d.company.name); })
-      .catch(() => {});
-  }, []);
-
   useEffect(() => {
     apiAdmin<{ collector?: { scopeLabel?: string } }>('/api/collector/auth/session')
       .then((d) => setAssigned(d.collector?.scopeLabel || ''))
@@ -188,6 +178,20 @@ export default function CollectorCustomersPage() {
     );
   };
 
+  const billingUrl = (c: Customer) =>
+    `/collector/billing?q=${encodeURIComponent(c.username)}&userId=${encodeURIComponent(c.id)}`;
+  const chat = (c: Customer, className: string) => c.phone && yemenMobile(c.phone) && (
+    c.unpaid_count > 0 ? (
+      <Link href={billingUrl(c)} className={className} title="اختر فاتورة للتذكير عبر واتساب">
+        <MessageCircle className="size-3.5 shrink-0" /> تذكير
+      </Link>
+    ) : (
+      <a href={waLink(c.phone, collectorWaText(c))} target="_blank" rel="noopener noreferrer" className={className}>
+        <MessageCircle className="size-3.5 shrink-0" /> واتساب
+      </a>
+    )
+  );
+
   // Labelled buttons: an icon alone did not say what a tap would do.
   // In the table they sit in a row, and from lg up they move under the number
   // in the اتصال column; on phone cards they share a full row.
@@ -197,7 +201,7 @@ export default function CollectorCustomersPage() {
     return (
       <div className={layout === 'grid' ? 'grid grid-cols-3 gap-2' : 'flex items-center justify-end gap-1.5'}>
         {c.unpaid_count > 0 && (
-          <Link href={`/collector/billing?q=${encodeURIComponent(c.username)}`} className={cn(ui.btnPrimary, 'h-[36px] px-3 text-xs pointer-coarse:h-[44px] whitespace-nowrap', layout === 'grid' && 'w-full px-2')} title={`فتح فاتورة ${who}`}>
+          <Link href={billingUrl(c)} className={cn(ui.btnPrimary, 'h-[36px] px-3 text-xs pointer-coarse:h-[44px] whitespace-nowrap', layout === 'grid' && 'w-full px-2')} title={`اختيار فاتورة للتذكير أو التحصيل لدى ${who}`}>
             <Receipt className="w-3.5 h-3.5 shrink-0" /> تحصيل
           </Link>
         )}
@@ -206,9 +210,7 @@ export default function CollectorCustomersPage() {
             <a href={`tel:${c.phone}`} className={btn} title={`الهاتف ${who} (${c.phone})`}>
               <Phone className="w-3.5 h-3.5 shrink-0" /> اتصال
             </a>
-            {yemenMobile(c.phone) && <a href={waLink(c.phone, collectorWaText(c, company))} target="_blank" rel="noopener noreferrer" className={btn} title={`إرسال رسالة واتساب إلى ${who} (${c.phone})`}>
-              <MessageCircle className={cn('w-3.5 h-3.5 shrink-0', toneText('green'))} /> WhatsApp
-            </a>}
+            {chat(c, btn)}
           </>
         )}
       </div>
@@ -375,9 +377,7 @@ export default function CollectorCustomersPage() {
                               <a href={`tel:${c.phone}`} title={`الهاتف ${c.name || c.username}`} className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline">
                                 <Phone className="w-3 h-3" /> اتصال
                               </a>
-                              {yemenMobile(c.phone) && <a href={waLink(c.phone, collectorWaText(c, company))} target="_blank" rel="noopener noreferrer" title={`إرسال واتساب إلى ${c.name || c.username}`} className={cn('inline-flex items-center gap-1 text-xs font-medium hover:underline', toneText('green'))}>
-                                <MessageCircle className="w-3 h-3" /> WhatsApp
-                              </a>}
+                              {chat(c, cn('inline-flex items-center gap-1 text-xs font-medium hover:underline', toneText('green')))}
                             </div>
                           </>
                         ) : <span className="text-muted-foreground">-</span>}
@@ -469,10 +469,10 @@ export default function CollectorCustomersPage() {
         <CustomerDetailSheet
           customer={detail}
           onClose={() => setDetailId(null)}
-          waText={collectorWaText(detail, company)}
+          waText={collectorWaText(detail)}
           actions={detail.unpaid_count > 0 ? (
-            <Link href={`/collector/billing?q=${encodeURIComponent(detail.username)}`} className={cn(ui.btnPrimary, 'w-full')}>
-              <Receipt className="w-4 h-4" /> تحصيل {fmtRp(detail.unpaid_amount)}
+            <Link href={billingUrl(detail)} className={cn(ui.btnPrimary, 'w-full')}>
+              <Receipt className="w-4 h-4" /> اختيار فاتورة للتذكير أو التحصيل
             </Link>
           ) : undefined}
         >

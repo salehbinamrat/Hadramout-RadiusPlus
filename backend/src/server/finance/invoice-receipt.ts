@@ -1,34 +1,57 @@
 import type { Prisma } from '@prisma/client';
 
-/** The caller must win the conditional invoice transition first. A missing
- * ledger category is a setup error. All writes roll back together. */
-export async function bookInvoiceReceipt(tx: Prisma.TransactionClient,
-    invoice:{id:string; invoiceNumber:string; amount:number},method:string,paidAt:Date) {
-  const data={amount:invoice.amount,method,paidAt,status:'completed'};
-  const reference='INV-'+invoice.invoiceNumber;
-  if(!Number.isSafeInteger(invoice.amount)||invoice.amount<0||invoice.amount>2147483647)
-    throw Error('INVALID_RECEIPT_AMOUNT');
-  // A replay may verify the original receipt but cannot change its method, date or amount.
-  const payment=await tx.payment.findUnique({where:{invoiceId:invoice.id}});
-  if(payment){
-    if(payment.amount!==invoice.amount)throw Error('INVOICE_PAYMENT_CONFLICT');
-    if(payment.status==='pending'){
-      const result=await tx.payment.updateMany({where:{id:payment.id,status:'pending',amount:invoice.amount},data});
-      if(result.count!==1)throw Error('INVOICE_PAYMENT_CONFLICT');
-    } else if(payment.status!=='completed'||payment.method!==method)throw Error('INVOICE_PAYMENT_CONFLICT');
-  } else {
-    await tx.payment.create({data:{...data,id:crypto.randomUUID(),invoiceId:invoice.id}});
+interface Posting {
+  categoryId: string;
+  userId: string;
+  actorId: string | null;
+  notes: string;
+  paymentNotes: string;
+  gatewayId?: string | null;
+  ledgerId?: string;
+}
+
+/** Called under the invoice lock. Historic callers can verify a matching
+ * receipt. A fresh settlement must never adopt an existing ledger entry. */
+export async function bookInvoiceReceipt(
+  tx: Prisma.TransactionClient,
+  invoice: { id: string; invoiceNumber: string; amount: number },
+  method: string,
+  paidAt: Date,
+  posting?: Posting,
+) {
+  const { amount, invoiceNumber, id: invoiceId } = invoice;
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > 2147483647) throw Error('INVALID_RECEIPT_AMOUNT');
+  const reference = 'INV-' + invoiceNumber;
+  const payment = await tx.payment.findUnique({ where: { invoiceId } });
+  const entries = await tx.transaction.findMany({
+    where: { reference: { in: [reference, invoiceNumber, 'TOPUP-' + invoiceNumber] } },
+    select: { amount: true, type: true }, take: 2,
+  });
+  if (payment && (payment.amount !== amount || !['pending', 'completed'].includes(payment.status))) {
+    throw Error('INVOICE_PAYMENT_CONFLICT');
   }
-  const entries=await tx.transaction.findMany({where:{reference},select:{amount:true,type:true},take:2});
-  if(entries.length>1)throw Error('INVOICE_LEDGER_CONFLICT');
-  const previous=entries[0];
-  if (previous) {
-    if (Number(previous.amount)!==invoice.amount || previous.type!=='INCOME') throw Error('INVOICE_LEDGER_CONFLICT');
+  if (payment?.status === 'completed') {
+    if (posting || payment.method !== method) throw Error('INVOICE_PAYMENT_CONFLICT');
+    if (!entries.length) throw Error('INVOICE_LEDGER_MISSING');
+    if (entries.length !== 1 || entries[0].amount !== amount || entries[0].type !== 'INCOME') {
+      throw Error('INVOICE_LEDGER_CONFLICT');
+    }
     return;
   }
-  if(payment?.status==='completed')throw Error('INVOICE_LEDGER_MISSING');
-  await tx.transaction.create({data:{
-    id:crypto.randomUUID(),categoryId:'cat-income-pppoe',type:'INCOME',amount:invoice.amount,
-    description:'سداد فاتورة '+invoice.invoiceNumber,date:paidAt,reference,
-  }});
+  if (entries.length) throw Error('INVOICE_LEDGER_CONFLICT');
+  const data = {
+    amount, method, paidAt, status: 'completed',
+    ...(posting && { notes: posting.paymentNotes, gatewayId: posting.gatewayId ?? null }),
+  };
+  if (payment) {
+    const result = await tx.payment.updateMany({ where: { id: payment.id, invoiceId, status: 'pending', amount }, data });
+    if (result.count !== 1) throw Error('INVOICE_PAYMENT_CONFLICT');
+  } else {
+    await tx.payment.create({ data: { ...data, id: crypto.randomUUID(), invoiceId } });
+  }
+  await tx.transaction.create({ data: {
+    id: posting?.ledgerId ?? crypto.randomUUID(), categoryId: posting?.categoryId ?? 'cat-income-pppoe',
+    type: 'INCOME', amount, description: (posting?.categoryId === 'cat-income-topup' ? 'شحن رصيد ' : 'سداد فاتورة ') + invoiceNumber,
+    date: paidAt, reference, notes: posting?.notes, createdBy: posting?.actorId, pppoeUserId: posting?.userId,
+  } });
 }

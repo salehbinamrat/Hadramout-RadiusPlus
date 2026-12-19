@@ -184,7 +184,7 @@ export async function GET(request: NextRequest) {
         voucherStock: stats.waiting,
       },
       stats,
-      profiles: profiles.map((p) => ({ ...p, ...parseSpeed(p.speed) })),
+      profiles: profiles.map((p) => ({ ...p, usageQuota: p.usageQuota?.toString() ?? null, ...parseSpeed(p.speed) })),
       deposits: deposits.map((d) => ({
         id: d.id,
         amount: d.amount,

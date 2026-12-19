@@ -1,23 +1,19 @@
-import { bookInvoiceReceipt } from '@/server/finance/invoice-receipt';
+import { settleInvoice, SettlementConflict } from '@/server/finance/settle-invoice';
+import { collectorInvoiceInfo, pendingCollectorTransfers } from '@/server/services/payment/collector-payment.service';
+import { getCollectorScope, inScope } from '@/server/auth/collector-scope';
 import { NextRequest, NextResponse } from 'next/server';
 import { installerInvoiceWhere, parseInstallerFilter, summarizeInvoicesByInstaller } from '@/server/services/installer.service';
 import { buildInvoiceListWhere } from '@/server/services/billing/invoice-filter.service';
 import { prisma } from '@/server/db/client';
-import { disconnectPPPoEUser } from '@/server/services/radius/coa-handler.service';
-import { managePppSecret, kickPppoeSession, shouldManagePppSecretForSuspend } from '@/server/services/mikrotik/ppp-secret.service';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere, canAccessPppoeRecord, type OperatorScope } from '@/server/auth/tenant-scope';
-import { sendPaymentSuccess } from '@/server/services/notifications/whatsapp-templates.service';
-import { sendPushToUser, pushInvoiceCreated } from '@/server/services/notifications/push-templates.service';
-import { EmailService } from '@/server/services/notifications/email.service';
+import { pushInvoiceCreated } from '@/server/services/notifications/push-templates.service';
 import { randomBytes } from 'crypto';
-import { nanoid } from 'nanoid';
 import { generateInvoiceNumber } from '@/server/services/billing/invoice.service';
 import { nowWIB } from '@/lib/timezone';
 import { ok, created, badRequest, notFound, serverError } from '@/lib/api-response';
 import { notifyCollector, fmtRupiah } from '@/server/services/collector-notification.service';
-import { expiryForInvoicePayment } from '@/server/services/billing/first-period';
 function canAccessInvoiceUser(
   scope: OperatorScope,
   user: { routerId?: string | null; areaId?: string | null } | null | undefined,
@@ -30,51 +26,18 @@ function generatePaymentToken(): string {
   return randomBytes(32).toString('hex');
 }
 
-// DELETE - Delete invoice(s)
-export async function DELETE(request: NextRequest) {
+// Old web and mobile clients still send both ?id and ?ids. Every invoice
+// in this schema is issued (there is no DRAFT status). Never infer a draft
+// from PENDING, a missing payment link or a missing payment row.
+export async function DELETE(_request: NextRequest) {
   const authCheck = await requirePermission('invoices.delete');
   if (!authCheck.authorized) return authCheck.response;
   const operatorScope = await resolveSessionOperatorScope(authCheck.session);
-  if (operatorScope.isDenied) return NextResponse.json({ error: 'ليس لديك صلاحية حذف الفواتير.' }, { status: 403 });
-  const pppoeScope = buildPppoeScopeWhere(operatorScope);
-  if (!pppoeScope.allowed) return NextResponse.json({ error: 'ليس لديك صلاحية حذف فواتير هذه الشبكة.' }, { status: 403 });
-  try {
-    const { searchParams } = new URL(request.url);
-    const id = searchParams.get('id');
-    const ids = searchParams.get('ids'); // comma-separated IDs for bulk delete
-
-    if (!id && !ids) return badRequest('Invoice ID or IDs are required');
-
-    const requestedIdList = [...new Set((ids || id || '').split(',').map(s=>s.trim()).filter(Boolean))];
-    if (!requestedIdList.length || requestedIdList.length>500) return badRequest('الحد الأقصى 500 فاتورة.');
-    return await prisma.$transaction(async tx=>{
-      const where = { id: {in:requestedIdList}, ...(operatorScope.isGlobal ? {} : {user:pppoeScope.where}) };
-      const rows = await tx.invoice.findMany({where,select:{id:true,invoiceNumber:true}});
-      if (rows.length!==requestedIdList.length) return NextResponse.json({error:'تعذر مطابقة جميع الفواتير ضمن صلاحياتك.'},{status:403});
-      const idList=rows.map(r=>r.id);
-      const invoiceNumbers=rows.map(r=>r.invoiceNumber);
-      await tx.payment.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.manualPayment.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.paymentProof.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.invoiceAddon.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.paymentAttempt.deleteMany({ where: { invoiceId: { in: idList } } });
-      await tx.registrationRequest.updateMany({ where: { invoiceId: { in: idList } }, data: { invoiceId: null } });
-      await tx.qrisPending.updateMany({ where: { invoiceId: { in: idList } }, data: { invoiceId: null } });
-      if (invoiceNumbers.length > 0) {
-        await tx.transaction.deleteMany({
-          where: { reference: { in: invoiceNumbers.flatMap((n) => [n, `INV-${n}`]) } },
-        });
-      }
-
-      const result = await tx.invoice.deleteMany({ where });
-
-      if (result.count!==idList.length) throw Error('Invoice selection changed');
-      return ok({success:true,deletedCount:result.count,message:'تم حذف الفواتير المحددة.'});
-    },{isolationLevel:'Serializable'});
-  } catch (error) {
-    console.error('تعذر حذف الفواتير');
-    return serverError('Failed to delete invoice');
-  }
+  if (operatorScope.isDenied) return NextResponse.json({ error: 'غير مصرح.' }, { status: 403 });
+  return NextResponse.json({
+    success: false, deletedCount: 0,
+    error: 'لا يمكن حذف الفواتير الصادرة أو سجل مدفوعاتها. لم تُحذف أي فاتورة. راجع الحسابات لتصحيح السداد.',
+  }, { status: 409 });
 }
 
 // GET - List invoices with filters
@@ -105,6 +68,7 @@ export async function GET(request: NextRequest) {
     const [invoices, total] = await Promise.all([
       prisma.invoice.findMany({
         where,
+        omit: { collectorProof: true },
         include: {
           user: {
             select: {
@@ -130,7 +94,7 @@ export async function GET(request: NextRequest) {
         },
         orderBy: groupByInstaller
           ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'asc' }]
-          : { createdAt: 'desc' },
+          : [{ createdAt: 'desc' }, { id: 'asc' }],
         skip,
         take: limit,
       }),
@@ -155,9 +119,23 @@ export async function GET(request: NextRequest) {
     ]);
     const stats = { total: totalAll, unpaid, paid, pending, overdue, totalUnpaidAmount: totalUnpaidAgg, totalPaidAmount: totalPaidAgg };
 
+    // Batch payment review and activation states for the visible page only.
+    const paidIds = invoices.filter(i => i.status === 'PAID').map(i => i.id);
+    const [activations, pendingTransfers] = await Promise.all([
+      paidIds.length ? prisma.externalTask.findMany({
+        where: { entityType: 'invoice', entityId: { in: paidIds }, operation: 'payment_activate' },
+        select: { entityId: true, status: true },
+      }) : [],
+      pendingCollectorTransfers(invoices),
+    ]);
+    const byInvoice = new Map(activations.map(row => [row.entityId, row.status]));
     return ok({
-      invoices,
+      invoices: invoices.map(row => ({
+        ...row, ...collectorInvoiceInfo(row), activationStatus: byInvoice.get(row.id) ?? null,
+        transferPending: pendingTransfers.has(row.id),
+      })),
       total,
+      canReviewCashTopup: operatorScope.isGlobal,
       totalPages,
       page,
       limit,
@@ -168,7 +146,7 @@ export async function GET(request: NextRequest) {
         totalPaidAmount: stats.totalPaidAmount._sum.amount || 0,
       },
     });
-  } catch (error) {
+  } catch {
     console.error('Get invoices error:');
     return serverError('Failed to fetch invoices');
   }
@@ -223,6 +201,9 @@ export async function POST(request: NextRequest) {
 
     const invoice = await prisma.invoice.create({
       data: {
+        issuedProfileId: user.profile?.id,
+        issuedProfileName: user.profile?.name,
+        issuedProfilePrice: user.snapshotMonthlyPrice,
         id: crypto.randomUUID(),
         invoiceNumber,
         userId,
@@ -250,403 +231,59 @@ export async function POST(request: NextRequest) {
     pushInvoiceCreated(userId, { invoiceNumber, amount, dueDate: calculatedDueDate });
 
     return created({ invoice });
-  } catch (error) {
+  } catch {
     console.error('Create invoice error:');
     return serverError('Failed to create invoice');
   }
 }
 
-// PUT - Update invoice (mark as paid, etc)
+// The general invoice page records cash only. Transfer confirmations go through review.
 export async function PUT(request: NextRequest) {
-  const authCheck = await requirePermission('invoices.edit');
-  if (!authCheck.authorized) return authCheck.response;
-  const operatorScope = await resolveSessionOperatorScope(authCheck.session);
-  if (operatorScope.isDenied) return NextResponse.json({ error: 'ليس لديك صلاحية تعديل الفواتير.' }, { status: 403 });
+  const auth = await requirePermission('invoices.edit');
+  if (!auth.authorized) return auth.response;
+  const scope = await resolveSessionOperatorScope(auth.session);
+  if (scope.isDenied) return NextResponse.json({ error: 'ليس لديك صلاحية تعديل الفواتير.' }, { status: 403 });
   try {
-    const body = await request.json();
-    const { id, status, paidAt, collectorId, paymentMethod } = body;
-
-    if (!id) return badRequest('Invoice ID is required');
-
-    // The admin can record that a collector took the money. It is what puts
-    // the payment into that collector's Setoran; without it the invoice is
-    // paid but belongs to nobody's settlement.
-    if (collectorId) {
-      if (status !== 'PAID') return badRequest('معرّف المحصّل يُستخدم فقط عند تعليم الفاتورة كمدفوعة');
-      const collector = await prisma.adminUser.findFirst({
-        where: { id: String(collectorId), role: 'COLLECTOR', isActive: true },
-        select: { id: true },
-      });
-      if (!collector) return badRequest('المحصل غير موجود أو غير نشط');
+    const { id, status, paidAt, collectorId, paymentMethod, expectedAmount, expectedUpdatedAt } = await request.json();
+    if (typeof id !== 'string' || !id.trim() || (collectorId != null && (typeof collectorId !== 'string' || !collectorId.trim()))) {
+      return badRequest('رقم الفاتورة أو المحصّل غير صالح.');
     }
-    if (paymentMethod !== undefined && !['cash', 'transfer'].includes(paymentMethod)) {
-      return badRequest('طريقة الدفع يجب أن تكون نقدًا أو تحويلًا');
+    if (status !== 'PAID' || (paymentMethod !== undefined && paymentMethod !== 'cash')) {
+      return badRequest('هذا الإجراء لاستلام النقد. اعتمد التحويل من شاشة مراجعة الإثباتات.');
     }
-
-    const existingInvoice = await prisma.invoice.findUnique({
-      where: { id },
-      include: {
-        user: {
-          include: {
-            profile: true,
-            router: { select: { id: true, authMode: true } },
-          },
-        },
-      },
-    });
-
-    if (!existingInvoice) return notFound('Invoice');
-
-    if (!canAccessInvoiceUser(operatorScope,existingInvoice.user)) return NextResponse.json({error:'الفاتورة خارج النطاق'},{status:403});
-    if (status === 'PAID' && !['PENDING','OVERDUE','PAID'].includes(existingInvoice.status)) {
-      return NextResponse.json({error:'لا يمكن تحصيل فاتورة ملغاة'},{status:409});
+    const date = paidAt === undefined ? new Date() : new Date(paidAt);
+    if ((paidAt !== undefined && typeof paidAt !== 'string') || !Number.isFinite(date.getTime()) ||
+        date.getTime() > Date.now() || (expectedAmount !== undefined && !Number.isSafeInteger(expectedAmount))) {
+      return badRequest('راجع المبلغ وتاريخ السداد.');
     }
-    const updateData: any = {};
-
-    if (status) updateData.status = status;
-
-    // If marking as paid, set paidAt timestamp
-    if (status === 'PAID' && !paidAt) {
-      updateData.paidAt = new Date();
-    } else if (paidAt) {
-      updateData.paidAt = new Date(paidAt);
-    }
-    if (status === 'PAID') {
-      if (collectorId) updateData.paidById = String(collectorId);
-      if (paymentMethod) updateData.paymentMethod = paymentMethod;
-      else if (collectorId) updateData.paymentMethod = 'cash';
-    }
-
-    // Update invoice — for PAID use atomic updateMany so only ONE concurrent request
-    // proceeds with side-effects (WA, RADIUS, Keuangan sync).
-    let invoice;
-    let paidUpdateCount = 0;
-
-    if (status === 'PAID') {
-      paidUpdateCount = await prisma.$transaction(async tx=>{
-        const claimed=await tx.invoice.updateMany({
-          where:{id,updatedAt:existingInvoice.updatedAt,status:{in:['PENDING','OVERDUE']}},
-          data:updateData,
-        });
-        if (claimed.count===1) await bookInvoiceReceipt(tx,existingInvoice,updateData.paymentMethod||'manual',updateData.paidAt);
-        return claimed.count;
-      });
-      if (!paidUpdateCount && existingInvoice.status!=='PAID') return NextResponse.json({error:'تغيّرت الفاتورة. أعد تحميلها.'},{status:409});
-      // Re-fetch so the response contains the current state
-      invoice = await prisma.invoice.findUnique({
-        where: { id },
-        include: { user: { select: { name: true, phone: true, email: true } } },
-      });
-      if (!invoice) return notFound('Invoice');
-    } else {
-      invoice = await prisma.invoice.update({
-        where: { id },
-        data: updateData,
-        include: {
-          user: {
-            select: {
-              name: true,
-              phone: true,
-              email: true,
-            },
-          },
-        },
-      });
-    }
-
-    // If marking as PAID and this request was the one that actually changed the status
-    if (status === 'PAID' && paidUpdateCount > 0) {
-      const user = existingInvoice.user;
-
-      if (collectorId) {
-        await notifyCollector(String(collectorId), {
-          type: 'payment_assigned',
-          title: 'تم تسجيل الدفعة على حسابك',
-          message: `${existingInvoice.customerName || user?.name || 'المشترك'} (${existingInvoice.invoiceNumber}، ${fmtRupiah(existingInvoice.amount)}) سجّلها المشرف كتوريد في حسابك.`,
+    const collector = collectorId ? await prisma.adminUser.findFirst({
+      where: { id: collectorId, role: 'COLLECTOR', isActive: true }, select: { id: true },
+    }) : null;
+    if (collectorId && !collector) return badRequest('المحصّل غير متاح.');
+    const assignment = collector ? await getCollectorScope(collector.id) : null;
+    const result = await prisma.$transaction(tx => settleInvoice(tx, {
+      invoiceId: id, method: 'cash', paymentMethod: 'cash', paidAt: date, actorId: auth.userId,
+      expectedAmount, expectedUpdatedAt: expectedUpdatedAt === undefined ? undefined : new Date(expectedUpdatedAt),
+      paidById: collector?.id, notes: 'سداد نقدي من شاشة الفواتير',
+      canAccess: u => canAccessInvoiceUser(scope, u) && (!collector || inScope(assignment, u)),
+    }), { timeout: 15000 });
+    const { invoice, user } = result;
+    if (result.state === 'settled') {
+      try {
+        if (collector) await notifyCollector(collector.id, {
+          type: 'payment_assigned', title: 'تم تسجيل الدفعة على حسابك',
+          message: (invoice.customerName || user.name) + ' · ' + invoice.invoiceNumber + ' · ' + fmtRupiah(invoice.amount),
           link: '/collector/settlements',
         });
-      }
-
-      if (user && existingInvoice.userId) {
         const { notifyCollectorsCustomerPaid } = await import('@/server/services/collector-notification.service');
-        await notifyCollectorsCustomerPaid({
-          userId: existingInvoice.userId,
-          invoiceNumber: existingInvoice.invoiceNumber,
-          amount: existingInvoice.amount,
-          excludeCollectorId: collectorId ? String(collectorId) : null,
-        });
-      }
-
-      if (!user) {
-        return ok({ invoice });
-      }
-
-      const profile = user.profile;
-
-      if (profile) {
-        const now = nowWIB();
-
-        // Check if this is a package change invoice, update profileId accordingly
-        let targetProfileId = user.profileId;
-        let targetProfile = profile;
-        let isPackageChange = false;
-        if (existingInvoice.additionalFees && typeof existingInvoice.additionalFees === 'object') {
-          const feesObj = existingInvoice.additionalFees as any;
-          if (feesObj.items && Array.isArray(feesObj.items)) {
-            const pkgItem = feesObj.items.find((item: any) =>
-              (item.metadata?.type === 'package_change' || item.metadata?.type === 'package_upgrade') &&
-              item.metadata?.newPackageId
-            );
-            if (pkgItem) {
-              isPackageChange = true;
-              targetProfileId = pkgItem.metadata.newPackageId;
-              // targetProfileId is a string here — just reassigned from metadata.newPackageId,
-              // which the .find() predicate above already checked is truthy
-              const foundProfile = await prisma.pppoeProfile.findUnique({ where: { id: targetProfileId as string } });
-              if (foundProfile) {
-                targetProfile = foundProfile as any;
-              }
-            }
-          }
-        }
-
-        // For package change: preserve existing expiredAt, do NOT extend
-        const finalExpiry = isPackageChange ? (user.expiredAt || now) : await expiryForInvoicePayment(prisma, user, existingInvoice.id, existingInvoice.dueDate, profile, now);
-
-        // Update user expiredAt, activate if isolated/suspended/expired, and update profileId if package changed
-        // Same statuses as the gateway and collector: a customer auto-stopped or blocked is restored too.
-        const shouldActivate = ['isolated', 'suspended', 'expired', 'blocked', 'stop'].includes(user.status);
-
-        await prisma.pppoeUser.update({
-          where: { id: user.id },
-          data: {
-            expiredAt: finalExpiry,
-            status: shouldActivate ? 'active' : user.status,
-            ...(targetProfileId !== user.profileId && { profileId: targetProfileId, snapshotMonthlyPrice: existingInvoice.baseAmount }),
-          },
-        });
-
-
-        // ============================================
-        // UPDATE MANUAL PAYMENTS TO APPROVED
-        // ============================================
-        try {
-          const updatedManualPayments = await prisma.manualPayment.updateMany({
-            where: {
-              invoiceId: id,
-              status: 'PENDING',
-            },
-            data: {
-              status: 'APPROVED',
-              approvedAt: new Date(),
-            },
-          });
-          if (updatedManualPayments.count > 0) {
-          }
-        } catch (mpError) {
-          console.error('  - Manual Payment update error:');
-        }
-
-        // ============================================
-        // SEND WHATSAPP NOTIFICATION (ALWAYS)
-        // ============================================
-        if (user.phone && profile) {
-          try {
-            await sendPaymentSuccess({
-              customerName: user.name,
-              customerPhone: user.phone,
-              customerId: (user as any).customerId || undefined,
-              username: user.username,
-              password: user.password,
-              profileName: targetProfile ? targetProfile.name : profile.name,
-              invoiceNumber: existingInvoice.invoiceNumber,
-              amount: existingInvoice.amount,
-              newExpiredAt: finalExpiry,
-            });
-          } catch (waError) {
-            console.error(`  - WhatsApp: Failed to send notification:`, waError);
-            // Don't fail the payment if WhatsApp fails
-          }
-        }
-
-        // ============================================
-        // SEND EMAIL NOTIFICATION (PAYMENT CONFIRMATION)
-        // ============================================
-        const customerEmail = existingInvoice.customerEmail || user.email;
-        if (customerEmail) {
-          try {
-            const emailCompany = await prisma.company.findFirst();
-            await EmailService.sendPaymentConfirmation({
-              email: customerEmail,
-              customerName: user.name,
-              customerUsername: user.username,
-              invoiceNumber: existingInvoice.invoiceNumber,
-              amount: existingInvoice.amount,
-              paymentMethod: 'Manual',
-              companyName: emailCompany?.name || '',
-              companyPhone: emailCompany?.phone || '',
-              newExpiredAt: finalExpiry.toISOString(),
-            });
-          } catch (emailErr) {
-            console.error(`  - Email: Failed to send payment confirmation:`, emailErr);
-          }
-        }
-        // First bill of a new customer: the service is on now, so they get their account info.
-        await (await import('@/server/services/notifications/first-activation.service')).notifyFirstActivation(existingInvoice.id);
-
-        // ============================================
-        // SEND FCM PUSH NOTIFICATION TO CUSTOMER APP
-        // ============================================
-        try {
-          const pushCompany = await prisma.company.findFirst();
-          await sendPushToUser(user.id, 'payment-success', {
-            customerName: user.name,
-            username: user.username,
-            invoiceNumber: existingInvoice.invoiceNumber,
-            amount: existingInvoice.amount,
-            profileName: targetProfile ? targetProfile.name : profile.name,
-            expiredDate: finalExpiry,
-            companyName: pushCompany?.name || '',
-            companyPhone: pushCompany?.phone || '',
-          });
-        } catch (pushError) {
-          console.error(`  - FCM Push: Failed to send notification:`, pushError);
-          // Don't fail the payment if push notification fails
-        }
-
-        // Run RADIUS sync if user was isolated/suspended OR if package changed
-        const packageChanged = targetProfileId !== user.profileId;
-        if (shouldActivate || packageChanged) {
-          if (packageChanged) console.log(`  - RADIUS: Updating group to ${targetProfile?.groupName || targetProfileId}`);
-
-          const nasIdentifier = user.router?.id || null;
-          const authMode = user.router?.authMode || 'local';
-          const groupName = targetProfile?.groupName || profile.groupName;
-
-          // Restore RADIUS to active profile
-          try {
-            if (shouldActivate) {
-              // Remove forced reject (if any) from previous SUSPENDED state
-              await prisma.radcheck.deleteMany({
-                where: {
-                  username: user.username,
-                  attribute: 'Auth-Type',
-                  ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
-                }
-              });
-              // Remove NAS-IP-Address restriction
-              await prisma.radcheck.deleteMany({
-                where: {
-                  username: user.username,
-                  attribute: 'NAS-IP-Address',
-                  ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
-                }
-              });
-            }
-
-            // 1. Ensure password in radcheck (with nas_identifier)
-            await prisma.$executeRaw`
-              INSERT INTO radcheck (username, attribute, op, value, nas_identifier)
-              VALUES (${user.username}, 'Cleartext-Password', ':=', ${user.password}, ${nasIdentifier})
-              ON DUPLICATE KEY UPDATE value = ${user.password}
-            `;
-
-            // 2. Set group to target profile (with nas_identifier)
-            await prisma.$executeRaw`
-              DELETE FROM radusergroup WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
-            `;
-            await prisma.$executeRaw`
-              INSERT INTO radusergroup (username, groupname, priority, nas_identifier)
-              VALUES (${user.username}, ${groupName}, 1, ${nasIdentifier})
-            `;
-
-            if (shouldActivate) {
-              // 3. Remove isolated message from radreply
-              await prisma.radreply.deleteMany({
-                where: {
-                  username: user.username,
-                  attribute: 'Reply-Message',
-                  ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
-                }
-              });
-            }
-
-            // 4. Restore / update static IP if exists (with nas_identifier)
-            if (user.ipAddress) {
-              await prisma.$executeRaw`
-                INSERT INTO radreply (username, attribute, op, value, nas_identifier)
-                VALUES (${user.username}, 'Framed-IP-Address', ':=', ${user.ipAddress}, ${nasIdentifier})
-                ON DUPLICATE KEY UPDATE value = ${user.ipAddress}
-              `;
-            } else {
-              await prisma.$executeRaw`
-                DELETE FROM radreply WHERE username = ${user.username} AND attribute = 'Framed-IP-Address' AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
-              `;
-            }
-
-
-            // 4.5. Restore MikroTik PPP secret / hotspot user from 'isolir' → user's profile
-            // Critical: during isolation, PPP secret profile was changed to 'isolir'
-            // or hotspot user was disabled. Must restore based on connectionType.
-            if (user.router?.id && shouldManagePppSecretForSuspend(authMode)) {
-              const connType = (user as any).connectionType || 'PPPOE';
-              if (connType === 'HOTSPOT') {
-                const { manageHotspotUser, kickHotspotSession } = await import('@/server/services/mikrotik/arp-hotspot.service');
-                manageHotspotUser(user.router.id, 'update', {
-                  username: user.username,
-                  password: user.password,
-                  disabled: false,
-                })
-                  .then(r => console.log(`  - Hotspot: Re-enabled for ${user.username}: ${r.message}`))
-                  .catch(e => console.error(`  - Hotspot: Failed to re-enable for ${user.username}:`, e?.message || e));
-
-                kickHotspotSession(user.router.id, user.username)
-                  .then(k => console.log(`  - Hotspot: Kicked ${k} session(s) for ${user.username}`))
-                  .catch(e => console.error(`  - Hotspot: Kick failed for ${user.username}:`, e?.message || e));
-              } else {
-                managePppSecret(user.router.id, 'enable', {
-                  username: user.username,
-                  password: user.password,
-                  profile: groupName,
-                })
-                  .then(r => console.log(`  - PPP secret: Restored to ${groupName} for ${user.username}: ${r.message}`))
-                  .catch(e => console.error(`  - PPP secret: Failed to restore for ${user.username}:`, e?.message || e));
-
-                // Kick active session via MikroTik API (critical for local auth)
-                kickPppoeSession(user.router.id, user.username)
-                .then(kicked => console.log(`  - MikroTik: Kicked ${kicked} session(s) for ${user.username}`))
-                .catch(e => console.error(`  - MikroTik: Kick failed for ${user.username}:`, e?.message || e));
-              }
-            }
-
-            if (shouldActivate) {
-              // Update registration status to ACTIVE if this is installation invoice
-              const registration = await prisma.registrationRequest.findFirst({
-                where: { pppoeUserId: user.id, status: 'INSTALLED' }
-              });
-              if (registration) {
-                await prisma.registrationRequest.update({
-                  where: { id: registration.id },
-                  data: { status: 'ACTIVE' }
-                });
-              }
-            }
-
-            // 5. Send CoA disconnect to force re-auth with new profile
-            const coaResult = await disconnectPPPoEUser(user.username);
-            if (coaResult.success) {
-            } else {
-            }
-          } catch (radiusError) {
-            console.error(`  - RADIUS sync error:`, radiusError);
-          }
-        }
-      }
+        await notifyCollectorsCustomerPaid({ userId: user.id, invoiceNumber: invoice.invoiceNumber,
+          amount: invoice.amount, excludeCollectorId: collector?.id ?? null });
+      } catch { console.warn('[Invoices] تعذّر إشعار المحصّل بعد الحفظ'); }
     }
-
-    return ok({ invoice });
+    return ok({ invoice, state: result.state, kind: result.kind,
+      activationPending: result.state === 'settled' ? result.wasDisabled || result.kind === 'PACKAGE' : undefined });
   } catch (error) {
-    console.error('Update invoice error:');
-    return serverError('Failed to update invoice');
+    if (error instanceof SettlementConflict) return NextResponse.json({ error: error.message }, { status: error.status });
+    return serverError('تعذّرت التسوية. حدّث حالة الفاتورة قبل المحاولة مجددًا.');
   }
 }

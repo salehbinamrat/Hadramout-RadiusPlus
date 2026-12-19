@@ -36,7 +36,12 @@ async function localPrintFont() {
 }
 
 /** Server-side print rendering, scoped to the caller's agent ID when present. */
-export async function printVoucherHtml(body: any, agentId?: string, operatorScope?: OperatorScope | null) {
+export async function printVoucherHtml(
+  body: any,
+  agentId?: string,
+  operatorScope?: OperatorScope | null,
+  jobSlice?: { routerId: string | null; startOffset: number; jobId: string; part: number; totalParts: number; copy: number },
+) {
   try {
     const codes: string[] = Array.isArray(body.codes)
       ? [...new Set<string>(body.codes.filter((c: unknown): c is string => typeof c === 'string' && c.length > 0 && c.length <= 255))]
@@ -46,10 +51,11 @@ export async function printVoucherHtml(body: any, agentId?: string, operatorScop
       return NextResponse.json({ error: 'اختر من 1 إلى 500 كرت للطباعة في الطلب الواحد' }, { status: 400 });
     }
 
-    const scopeCheck = operatorScope && !operatorScope.isGlobal
-      ? intersectRouterScope(operatorScope, null, 'routerId')
+    // Only the persisted job supplies the requested router and serial offset.
+    const scopeCheck = operatorScope
+      ? intersectRouterScope(operatorScope, jobSlice?.routerId, 'routerId')
       : { allowed: true, where: {} };
-    if (operatorScope && !operatorScope.isGlobal && !scopeCheck.allowed) {
+    if (!scopeCheck.allowed) {
       return NextResponse.json({ error: 'ليس لديك صلاحية طباعة هذه الكروت' }, { status: 403 });
     }
 
@@ -160,6 +166,8 @@ export async function printVoucherHtml(body: any, agentId?: string, operatorScop
         const isUserOnly = cred.mode === 'username_only';
         const passwordDisplay = cred.passwordDisplay;
         if (template.htmlTemplate.includes('class="hr-voucher-card"')) {
+          const serial = String((jobSlice?.startOffset ?? 0) + idx + 1).padStart(4, '0');
+          const copyTag = jobSlice && jobSlice.copy > 1 ? `-R${jobSlice.copy}` : '';
           const qrData = isUserOnly ? v.code : `${v.code}:${passwordDisplay}`;
           // Local QR generation; credentials never leave this server.
           const qrImage = template.htmlTemplate.includes('{{qr}}')
@@ -169,7 +177,7 @@ export async function printVoucherHtml(body: any, agentId?: string, operatorScop
             price: v.snapshotSellingPrice == null ? 'غير مثبت' : String(v.snapshotSellingPrice), quota: formatQuotaBytes(v.profile.usageQuota),
             duration: v.profile.usageDuration ? `${v.profile.usageDuration} ${unitAr[v.profile.usageDurationUnit] || v.profile.usageDurationUnit}` : 'غير محدود',
             validity: `${v.profile.validityValue} ${unitAr[v.profile.validityUnit] || v.profile.validityUnit}`,
-            serial: `${v.batchCode || 'HR'}-${String(idx + 1).padStart(4, '0')}`, network: networkName,
+            serial: `${v.batchCode || 'HR'}-${serial}${copyTag}`, network: networkName,
           }, qrImage, template.backgroundImage, {
             backgroundClassName: templateBgClass.get(template.id) ?? null,
           });
@@ -217,6 +225,13 @@ export async function printVoucherHtml(body: any, agentId?: string, operatorScop
       );
     }
 
+    if (jobSlice) {
+      const { jobId, part, totalParts, copy } = jobSlice;
+      const label = escapeHtml(`${jobId} · الجزء ${part} من ${totalParts} · النسخة ${copy}`);
+      html = html.replace('<title>طباعة الكروت</title>', `<title>${label}</title>`)
+        .replace('</head>', '<style>@media print{.job-receipt{display:none}}</style></head>')
+        .replace(/<body[^>]*>/, tag => tag + `<div class="job-receipt" dir="rtl">${label}</div>`);
+    }
     const budget = assertPrintHtmlBudget(html);
     if (!budget.ok) {
       return NextResponse.json(
@@ -231,6 +246,7 @@ export async function printVoucherHtml(body: any, agentId?: string, operatorScop
       template: usedTemplates.size === 1 ? [...usedTemplates.values()][0] : null,
       templates: [...usedTemplates.values()],
       count: vouchers.length,
+      printRun: jobSlice,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error('تعذر تجهيز الكروت للطباعة');

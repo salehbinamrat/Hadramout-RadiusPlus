@@ -693,7 +693,7 @@ class _UnpaidInvoiceCard extends StatelessWidget {
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  overdue ? 'فاتورة متأخرة' : 'الفاتورة غير مدفوع',
+                  invoice.isPendingReview ? 'فاتورة قيد المراجعة' : overdue ? 'فاتورة متأخرة' : 'فاتورة غير مدفوعة',
                   style: Theme.of(context).textTheme.titleSmall
                       ?.copyWith(color: accentColor),
                 ),
@@ -719,7 +719,7 @@ class _UnpaidInvoiceCard extends StatelessWidget {
                 builder: (_) => InvoiceDetailScreen(invoice: invoice),
               ),
             ),
-            child: const Text('عرض ودفع'),
+            child: Text(invoice.isPayable ? 'عرض ودفع' : 'عرض الفاتورة'),
           ),
         ],
       ),

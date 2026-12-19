@@ -4,8 +4,10 @@ import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere, intersectRouterScope } from '@/server/auth/tenant-scope';
 import { radiusTargets } from '@/server/services/radius/target';
-import { readSessionPage } from '@/server/services/radius/session-page';
-import { batchFetchMikrotikActiveSessions, parseUptime } from '@/server/services/mikrotik/active-sessions.service';
+import { readSessionPage, readSessionHistory } from '@/server/services/radius/session-page';
+import { displaySessions, localAccountKey } from '@/server/services/mikrotik/display-sampler';
+import { lastSessionObservations } from '@/server/services/session-sync-report';
+import { parseUptime } from '@/server/services/mikrotik/active-sessions.service';
 
 // ─── Formatting helpers ─────────────────────────────────────────────────────
 
@@ -45,7 +47,8 @@ export async function GET(request: NextRequest) {
 
   try {
     const searchParams = request.nextUrl.searchParams;
-    const type = searchParams.get('type'); // 'pppoe' | 'hotspot' | null (both)
+    const requestedType = searchParams.get('type');
+    const type = requestedType === 'pppoe' || requestedType === 'hotspot' ? requestedType : null;
     const routerId = searchParams.get('routerId');
     const routerScope = intersectRouterScope(operatorScope, routerId, 'id');
     if (!routerScope.allowed) {
@@ -67,15 +70,20 @@ export async function GET(request: NextRequest) {
         name: true,
         nasname: true,
         ipAddress: true,
-        username: true,
-        password: true,
-        port: true,
         authMode: true,
       },
     });
 
     const routerByNasIp = new Map([...radiusTargets(routers)].map(([ip,r])=>[ip,{id:r.id,name:r.name}]));
     const nasIpList = [...routerByNasIp.keys()];
+    if (searchParams.get('historyOnly') === '1') {
+      const totals = await readSessionHistory(prisma, operatorScope, routerId, nasIpList);
+      return NextResponse.json({ allTimeStats: {
+        ...totals,
+        totalBandwidthFormatted: formatBytes(totals.totalBandwidth),
+        totalDurationFormatted: formatDuration(totals.totalDuration),
+      } });
+    }
     const radius = await readSessionPage(prisma,operatorScope,routerId,nasIpList,type,search,offset,limit);
     const activeSessions = radius.rows;
     // ── 3. Determine session types ──────────────────────────────────────────
@@ -185,18 +193,30 @@ export async function GET(request: NextRequest) {
       };
     })];
 
-    // Local sessions stay live-only. Never enrich a local account from a RADIUS voucher.
+    // Reapply the operator's branch to each read, including cache hits.
     const localRouters = routers.filter(r => r.authMode === 'local');
-    const local = await batchFetchMikrotikActiveSessions(localRouters,type as 'pppoe' | 'hotspot' | null);
-    const localNames = [...new Set(local.map(s=>s.username))];
-    const details = localNames.length ? await prisma.pppoeUser.findMany({
-      where: { ...customerScope.where, routerId: {in:localRouters.map(r=>r.id)}, username: {in:localNames} },
-      select: { id:true,username:true,routerId:true,customerId:true,name:true,phone:true,profile:{select:{name:true}},area:{select:{id:true,name:true}} },
-    }) : [];
-    const byLocal = new Map(details.map(u=>[JSON.stringify([u.routerId,u.username]),u]));
+    const localRouterNames = new Map(localRouters.map(r => [r.id, r.name]));
+    const { sessions: local, freshness } = await displaySessions([...localRouterNames.keys()], type);
+    const localNames = [...new Set(local.filter(s => s.type === 'pppoe').map(s => s.username))];
+    const details = [];
+    for (let i = 0; i < localNames.length; i += 1000) {
+      const users = await prisma.pppoeUser.findMany({
+        where: { ...customerScope.where, routerId: { in: [...localRouterNames.keys()] }, username: { in: localNames.slice(i, i + 1000) } },
+        select: { id:true,username:true,routerId:true,customerId:true,name:true,phone:true,profile:{select:{name:true}},area:{select:{id:true,name:true}} },
+      });
+      details.push(...users);
+    }
+    const byLocal = new Map(details.map(u => [localAccountKey(u), u]));
+    const [pppoe, hotspot] = await Promise.all((['pppoe','hotspot'] as const).map(kind =>
+      lastSessionObservations(kind, freshness.observations.filter(o => o.type === kind && o.status !== 'ready').map(o => o.routerId))
+    ));
+    const observations = freshness.observations.map(o => ({
+      ...o, name: localRouterNames.get(o.routerId),
+      lastReadAt: o.status === 'ready' ? o.sampledAt : (o.type === 'pppoe' ? pppoe : hotspot).get(o.routerId) ?? o.sampledAt,
+    }));
     const radiusRows = allSessions.length;
     for (const ms of local) {
-      const pppoeUser = byLocal.get(JSON.stringify([ms.routerId, ms.username]));
+      const pppoeUser = ms.type === 'pppoe' ? byLocal.get(localAccountKey(ms)) : undefined;
       if (operatorScope.allowedAreaId && !pppoeUser) continue;
 
       // Determine session type from MikroTik source type, not from DB
@@ -220,8 +240,8 @@ export async function GET(request: NextRequest) {
         framedIpAddress: ms.ipAddress,
         macAddress: ms.macAddress || '-',
         calledStationId: '-',
-        startTime: duration > 0 ? new Date(nowUtc - duration * 1000).toISOString() : new Date().toISOString(),
-        lastUpdate: new Date(nowUtc).toISOString(),
+        startTime: new Date(Date.parse(ms.sampledAt) - duration * 1000).toISOString(),
+        lastUpdate: ms.sampledAt,
         duration,
         durationFormatted: formatDuration(duration),
         uploadBytes,
@@ -230,7 +250,7 @@ export async function GET(request: NextRequest) {
         uploadFormatted: formatBytes(uploadBytes),
         downloadFormatted: formatBytes(downloadBytes),
         totalFormatted: formatBytes(uploadBytes + downloadBytes),
-        router: { id: ms.routerId, name: ms.routerName },
+        router: { id: ms.routerId, name: localRouterNames.get(ms.routerId) ?? ms.routerName },
         user: sessionType === 'pppoe' && pppoeUser ? {
           id: pppoeUser.id,
           customerId: pppoeUser.customerId ?? null,
@@ -259,25 +279,6 @@ export async function GET(request: NextRequest) {
     const localOffset=Math.max(0,offset-radius.total);
     const paginatedSessions=allSessions.slice(0,radiusRows).concat(localSessions.slice(localOffset,localOffset+limit-radiusRows));
 
-    // ── 8. Historical all-time stats from radacct ───────────────────────────
-    const allTimeStats = await prisma.radacct.aggregate({
-      where: { nasipaddress: { in: nasIpList },
-        NOT: [{acctsessionid:{startsWith:'hs-sync-'}},{acctsessionid:{startsWith:'mt-sync-'}}],
-        ...(operatorScope.allowedAreaId ? { username: { in: (await prisma.pppoeUser.findMany({
-          where:customerScope.where,select:{username:true},
-        })).map(u=>u.username) } } : {}) },
-      _sum: {
-        acctinputoctets: true,
-        acctoutputoctets: true,
-        acctsessiontime: true,
-      },
-      _count: { radacctid: true },
-    });
-
-    const totalAllTimeBytes =
-      Number(allTimeStats._sum.acctinputoctets ?? 0) +
-      Number(allTimeStats._sum.acctoutputoctets ?? 0);
-
     return NextResponse.json({
       sessions: paginatedSessions,
       stats: {
@@ -287,15 +288,8 @@ export async function GET(request: NextRequest) {
         totalDownloadFormatted: formatBytes(stats.totalDownload),
         totalBandwidthFormatted: formatBytes(totalBandwidth),
       },
-      allTimeStats: {
-        totalSessions: allTimeStats._count.radacctid ?? 0,
-        totalBandwidth: totalAllTimeBytes,
-        totalBandwidthFormatted: formatBytes(totalAllTimeBytes),
-        totalDuration: allTimeStats._sum.acctsessiontime ?? 0,
-        totalDurationFormatted: formatDuration(
-          allTimeStats._sum.acctsessiontime ?? 0,
-        ),
-      },
+      allTimeStats: null,
+      freshness: { ...freshness, observations },
       pagination: {
         page,
         limit, total: stats.total,

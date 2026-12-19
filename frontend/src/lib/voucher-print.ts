@@ -1,6 +1,7 @@
 export interface PrintableVoucher {
   code: string;
   profileName: string;
+  password?: string;
   sellingPrice?: number;
 }
 
@@ -15,13 +16,14 @@ function esc(v: string): string {
  */
 export function printVouchersThermal(
   vouchers: PrintableVoucher[],
-  opts: { title?: string; agentName?: string; width?: '58mm' | '80mm' } = {},
+  opts: { popup?: Window; title?: string; agentName?: string; width?: '58mm' | '80mm' } = {},
 ): boolean {
   if (vouchers.length === 0) return false;
   const width = opts.width ?? '58mm';
   const title = opts.title ?? 'كرت إنترنت';
-  const win = window.open('', '_blank', 'width=420,height=640');
-  if (!win) return false;
+  const win = opts.popup ?? window.open('', '_blank', 'width=420,height=640');
+  if (!win || win.closed) return false;
+  win.opener = null;
 
   const tickets = vouchers
     .map((v) => {
@@ -35,7 +37,9 @@ export function printVouchersThermal(
   <div class="line"></div>
   <div class="row"><span>الباقة</span><b dir="auto">${esc(v.profileName)}</b></div>
   ${price ? `<div class="row"><span>السعر</span><b dir="ltr">${esc(price)}</b></div>` : ''}
-  <div class="small foot">أدخل الرمز كاسم مستخدم وكلمة مرور</div>
+  ${v.password && v.password !== v.code
+    ? `<div class="small">كلمة المرور</div><div class="code" dir="ltr">${esc(v.password)}</div>`
+    : `<div class="small foot">${v.password === '' ? 'أدخل الرمز وحده' : 'أدخل الرمز كاسم مستخدم وكلمة مرور'}</div>`}
 </section>`;
     })
     .join('\n');
@@ -46,6 +50,7 @@ export function printVouchersThermal(
   * { box-sizing: border-box; }
   body { margin: 0; width: ${width}; font-family: Tahoma, Arial, sans-serif; color: #000; }
   .ticket { padding: 3mm 3mm 5mm; page-break-after: always; break-after: page; text-align: center; }
+  .ticket:last-child { page-break-after: auto; break-after: auto; }
   .title { font-weight: bold; font-size: 13px; }
   .small { font-size: 10px; }
   .label { font-size: 10px; margin-top: 2mm; }

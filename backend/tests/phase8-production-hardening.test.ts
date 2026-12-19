@@ -193,7 +193,11 @@ describe('Phase 8 — Final Production Hardening', () => {
 
     it('auto-renewal balance deduction creates ledger entry', () => {
       const invoiceJobs = readSrc('server/cron/invoice-jobs.ts');
-      expect(invoiceJobs).toMatch(/transaction\.create|keuangan.*create/i);
+      expect(invoiceJobs).toContain('payRenewalFromWallet(tx, user, now)');
+      const wallet = readSrc('server/finance/wallet-renewal.ts');
+      expect(wallet).toContain('settleInvoice(tx,');
+      expect(wallet).toContain('tx.transaction.create(');
+      expect(wallet).toContain('amount: -amount');
     });
   });
 
@@ -206,7 +210,7 @@ describe('Phase 8 — Final Production Hardening', () => {
       // a digit before '_' and reverses two same-day historical migrations.
       const qualified = JSON.parse(readFile(path.join(ROOT, '../deploy/migrations-v24.json')));
       expect(Object.keys(qualified).slice(0, 2)).toEqual(['0_init', '20261213_p0_central_radius_and_templates']);
-      expect(Object.keys(qualified)).toHaveLength(9);
+      expect(Object.keys(qualified)).toHaveLength(12);
       expect(dirs.sort()).toEqual(Object.keys(qualified).sort());
       for (const dir of dirs) {
         const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dir, 'migration.sql'));

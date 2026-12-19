@@ -22,10 +22,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Loader2, DollarSign, FileText, CheckCircle, CheckCircle2, Clock, Eye, AlertCircle, Copy, Check, ExternalLink, MessageCircle, Trash2, Search, Download, Printer, Upload, ChevronLeft, ChevronRight, PlusSquare, Users, User as UserIcon } from 'lucide-react';
+import { Loader2, DollarSign, FileText, CheckCircle, CheckCircle2, Clock, Eye, AlertCircle, Copy, Check, ExternalLink, MessageCircle, Search, Download, Printer, Upload, ChevronLeft, ChevronRight, PlusSquare, Users, User as UserIcon } from 'lucide-react';
 import { Pagination } from '@/components/Pagination';
 import { PageHeader, StatCard, ActionButton, SearchField, Skeleton, SkeletonRows, EmptyState } from '@/components/ao';
 import { InstallerFilter, InstallerSummaryBar, groupHeading, type InstallerGroup } from '@/components/InstallerFilter';
+import { CashTopupCorrection } from './CashTopupCorrection';
 import { InvoiceLoadFailure } from '@/components/invoices/InvoiceLoadFailure';
 import Link from 'next/link';
 import { invoiceApi, pppoeApi, apiAdmin, buildUrl } from '@/lib/api';
@@ -48,10 +49,8 @@ export default function InvoicesPage() {
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false);
   const [collectors, setCollectors] = useState<{ id: string; name: string; username: string }[]>([]);
   const [payCollectorId, setPayCollectorId] = useState('');
-  const [payMethod, setPayMethod] = useState<'cash' | 'transfer'>('cash');
   const [isDetailDialogOpen, setIsDetailDialogOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<string | null>(null);
   const [printDialogInvoice, setPrintDialogInvoice] = useState<Invoice | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   // ?search=INV-… opens the list already filtered (used by the header search).
@@ -102,7 +101,7 @@ export default function InvoicesPage() {
     groupBy: groupByInstaller ? 'installer' : '',
   };
   const invoicesQueryKey = buildQueryKey('/api/invoices', invoiceParams);
-  const { data: invoicesData, isLoading: loading, isError, refetch } = useApiQuery<InvoiceListResponse & { installerSummary?: InstallerGroup[] }>('/api/invoices', {
+  const { data: invoicesData, isLoading: loading, isError, refetch } = useApiQuery<InvoiceListResponse & { installerSummary?: InstallerGroup[]; canReviewCashTopup?: boolean }>('/api/invoices', {
     params: invoiceParams,
   });
   const listFailed = !loading && (isError || !Array.isArray(invoicesData?.invoices) || !invoicesData?.stats);
@@ -122,7 +121,7 @@ export default function InvoicesPage() {
   };
 
   // ─── React Query: Mutations ──────────────────────────────────────────────────
-  const markAsPaidMutation = useApiMutation<InvoiceResponse>('/api/invoices', {
+  const markAsPaidMutation = useApiMutation<InvoiceResponse & { activationPending?: boolean }>('/api/invoices', {
     method: 'PUT',
     invalidateQueries: [invoicesQueryKey, buildQueryKey('/api/invoices/counts'), buildQueryKey('/api/pppoe/users')],
   });
@@ -172,7 +171,6 @@ export default function InvoicesPage() {
   const handleMarkAsPaid = (invoice: Invoice) => {
     setSelectedInvoice(invoice);
     setPayCollectorId('');
-    setPayMethod('cash');
     setIsPaymentDialogOpen(true);
     if (collectors.length === 0) {
       apiAdmin<{ collectors: { id: string; name: string; username: string }[] }>('/api/collector/setoran/collectors')
@@ -186,13 +184,14 @@ export default function InvoicesPage() {
     if (!selectedInvoice) return;
 
     try {
-      await markAsPaidMutation.mutateAsync({
+      const payment = await markAsPaidMutation.mutateAsync({
         id: selectedInvoice.id,
         status: 'PAID',
-        ...(payCollectorId && { collectorId: payCollectorId, paymentMethod: payMethod }),
+        paymentMethod: 'cash', expectedAmount: selectedInvoice.amount, expectedUpdatedAt: selectedInvoice.updatedAt,
+        ...(payCollectorId && { collectorId: payCollectorId }),
       });
       setIsPaymentDialogOpen(false);
-      showToast(t('invoices.markedAsPaid'), 'success');
+      showToast(payment?.activationPending ? 'سُدّدت الفاتورة وينتظر الاشتراك التفعيل' : t('invoices.markedAsPaid'), 'success');
     } catch (error: unknown) {
       await showError(error instanceof Error ? error.message : t('invoices.failedToMarkPaid'));
     }
@@ -281,31 +280,6 @@ export default function InvoicesPage() {
     } catch (error: unknown) {
       console.error('Broadcast error:', error);
       await showError(error instanceof Error ? error.message : t('common.failedSendBroadcast'));
-    }
-  };
-
-  const handleDeleteInvoice = async (invoice: Invoice) => {
-    const confirmed = await showConfirm(
-      `${t('invoices.deleteConfirm', { number: invoice.invoiceNumber })}\n\n${invoice.customerName || invoice.customerUsername || 'غير معروف'}\n${formatCurrency(Number(invoice.amount))}`,
-      t('invoices.deleteInvoice')
-    );
-    if (!confirmed) return;
-
-    setDeleting(invoice.id);
-    try {
-      const data = await invoiceApi.delete(invoice.id);
-      if (data.success) {
-        queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/invoices') });
-        queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/invoices/counts') });
-        queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/pppoe/users') });
-        showToast(t('invoices.invoiceDeleted'), 'success');
-      } else {
-        await showError(data.error || t('common.failedDelete'));
-      }
-    } catch (error: unknown) {
-      await showError(error instanceof Error ? error.message : t('invoices.failedDeleteInvoice'));
-    } finally {
-      setDeleting(null);
     }
   };
 
@@ -518,7 +492,7 @@ export default function InvoicesPage() {
         <div class="header-right">
           <div class="inv-title">فاتورة</div>
           <div class="inv-number">${inv.invoice.number}</div>
-          <div>${inv.invoice.status === 'PAID' ? '<span class="status-badge paid-badge">&#10003; مدفوعة</span>' : '<span class="status-badge pending-badge">غير مدفوعة</span>'}</div>
+          <div>${inv.invoice.status === 'CANCELLED' ? '<span class="status-badge">ملغاة</span>' : inv.invoice.status === 'PAID' ? '<span class="status-badge paid-badge">&#10003; مدفوعة</span>' : '<span class="status-badge pending-badge">غير مدفوعة</span>'}</div>
         </div>
       </div>
       <hr class="divider">
@@ -548,8 +522,8 @@ export default function InvoicesPage() {
         </div>
         <div class="meta-card">
           <div class="section-title">حالة الدفع</div>
-          <div class="info-row"><span class="info-label">الحالة: </span><strong>${inv.invoice.status === 'PAID' ? '&#10003; مدفوعة' : inv.invoice.status === 'OVERDUE' ? '&#9888; متأخرة' : '&#9203; غير مدفوعة'}</strong></div>
-          ${inv.invoice.paidAt ? `<div class="info-row"><span class="info-label">تاريخ السداد: </span>${inv.invoice.paidAt}</div><div class="info-row"><span class="info-label">طريقة الدفع </span>${inv.paidVia === 'gateway' ? 'بوابة دفع' : inv.paidVia === 'transfer' ? 'تحويل بنكي يدوي' : 'اعتمدته الإدارة'}</div>` : ''}
+          <div class="info-row"><span class="info-label">الحالة: </span><strong>${inv.invoice.status === 'CANCELLED' ? 'ملغاة' : inv.invoice.status === 'PAID' ? '&#10003; مدفوعة' : inv.invoice.status === 'OVERDUE' ? '&#9888; متأخرة' : '&#9203; غير مدفوعة'}</strong></div>
+          ${inv.invoice.paidAt ? `<div class="info-row"><span class="info-label">تاريخ السداد: </span>${inv.invoice.paidAt}</div><div class="info-row"><span class="info-label">طريقة الدفع </span>${inv.paidVia === 'cash' ? 'نقدًا' : inv.paidVia === 'gateway' ? 'بوابة دفع' : inv.paidVia === 'transfer' ? 'تحويل بنكي يدوي' : 'اعتمدته الإدارة'}</div>` : ''}
         </div>
       </div>
       <div class="section-title">تفاصيل الخدمة</div>
@@ -583,7 +557,7 @@ export default function InvoicesPage() {
           </div>
         </div>
       ` : ''}
-      ${inv.invoice.paidAt ? `<div class="paid-stamp"><div class="paid-stamp-text">مدفوعة</div><div class="paid-stamp-sub">تاريخ السداد: ${inv.invoice.paidAt}</div></div>` :
+      ${inv.invoice.status === 'CANCELLED' ? '<strong>فاتورة ملغاة • لا مبلغ مستحق</strong>' : inv.invoice.paidAt ? `<div class="paid-stamp"><div class="paid-stamp-text">مدفوعة</div><div class="paid-stamp-sub">تاريخ السداد: ${inv.invoice.paidAt}</div></div>` :
         (inv.company.bankAccounts && inv.company.bankAccounts.length > 0 ? `
         <div style="margin:18px 0;padding:16px;border:1px solid #6ee7b7;border-radius:8px;background:#f0fdfa">
           <div class="section-title" style="margin-bottom:10px">الدفع اليدوي</div>
@@ -670,10 +644,10 @@ export default function InvoicesPage() {
       <div class="row total-row"><span>الإجمالي</span><span>${inv.amountFormatted}</span></div>
       <div class="dashed"></div>
       <div class="row"><span>تاريخ الاستحقاق</span><span>${inv.invoice.dueDate}</span></div>
-      ${inv.invoice.paidAt ? `
+      ${inv.invoice.status === 'CANCELLED' ? '<strong>فاتورة ملغاة • لا مبلغ مستحق</strong>' : inv.invoice.paidAt ? `
         <div class="dashed"></div>
         <div class="row"><span>تاريخ الدفع</span><span>${inv.invoice.paidAt}</span></div>
-        <div class="row"><span>طريقة الدفع</span><span>${inv.paidVia === 'gateway' ? 'بوابة دفع' : inv.paidVia === 'transfer' ? 'تحويل بنكي' : 'اعتمدته الإدارة'}</span></div>
+        <div class="row"><span>طريقة الدفع</span><span>${inv.paidVia === 'cash' ? 'نقدًا' : inv.paidVia === 'gateway' ? 'بوابة دفع' : inv.paidVia === 'transfer' ? 'تحويل بنكي' : 'اعتمدته الإدارة'}</span></div>
         <div class="lunas-stamp">** مدفوعة بالكامل **</div>
       ` : `${inv.paymentLink ? `<div class="pay-box"><div class="center bold">رابط الدفع</div><a class="pay-link" href="${inv.paymentLink}" target="_blank" rel="noopener noreferrer">${inv.paymentLink}</a></div>` : ''}${inv.company.bankAccounts && inv.company.bankAccounts.length > 0 ? `<div style="margin:6px 0"><div class="center bold">تحويل بنكي يدوي</div>${inv.company.bankAccounts.map((ba: { bankName: string; accountNumber: string; accountName: string }) => `<div class="bank-box"><div class="bold">${ba.bankName}</div><div>${ba.accountNumber}</div><div class="sm">باسم ${ba.accountName}</div></div>`).join('')}</div>` : `<div class="center sm" style="margin:6px 0">يرجى السداد قبل تاريخ الاستحقاق</div>`}`}
       <div class="dashed"></div>
@@ -740,7 +714,14 @@ export default function InvoicesPage() {
 
   const formatDate = (dateStr: string) => formatWIB(new Date(dateStr), 'd MMM yyyy');
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (status: string, activation?: string | null, transferPending?: boolean) => {
+    if (transferPending) return <Badge className="bg-warning/10 text-warning text-xs">تحويل قيد المراجعة</Badge>;
+    if (status === 'PAID' && activation && activation !== 'SUCCESS') {
+      const needsAction = activation === 'DEAD';
+      return <Badge className={needsAction ? 'bg-destructive/10 text-destructive' : 'bg-warning/10 text-warning'}>
+        {needsAction ? 'سُدّدت · يلزم فحص التفعيل' : 'سُدّدت · بانتظار التفعيل'}
+      </Badge>;
+    }
     switch (status) {
       case 'PAID':
         return <Badge className="bg-success/10 text-success text-[11px] px-1.5 py-0.5">{t('invoices.paid')}</Badge>;
@@ -960,11 +941,11 @@ export default function InvoicesPage() {
                         </TableCell>
                       )}
                       <TableCell className="py-2 text-end font-medium text-xs">{formatCurrency(Number(invoice.amount))}</TableCell>
-                      <TableCell className="py-2">{getStatusBadge(invoice.status)}</TableCell>
+                      <TableCell className="py-2">{getStatusBadge(invoice.status, invoice.activationStatus, invoice.transferPending)}</TableCell>
                       <TableCell className="py-2 hidden sm:table-cell text-[11px] text-muted-foreground">{formatDate(invoice.dueDate)}</TableCell>
                       <TableCell className="py-2 text-end">
                         <div className="flex items-center justify-end gap-1">
-                          {invoice.paymentLink && (
+                          {!invoice.transferPending && ['PENDING', 'OVERDUE'].includes(invoice.status) && invoice.paymentLink && (
                             <button onClick={() => handleCopyPaymentLink(invoice)} className="p-1 hover:bg-muted rounded" title="نسخ رابط الدفع">
                               {copiedId === invoice.id ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3 text-muted-foreground" />}
                             </button>
@@ -975,19 +956,16 @@ export default function InvoicesPage() {
                           <button onClick={() => handleViewDetail(invoice)} className="p-1 hover:bg-muted rounded" title="عرض التفاصيل">
                             <Eye className="h-3 w-3 text-muted-foreground" />
                           </button>
-                          {(invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && invoice.customerPhone && (
+                          {!invoice.transferPending && (invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && invoice.customerPhone && (
                             <button onClick={() => handleSendWhatsApp(invoice)} disabled={isSendingWA(invoice.id)} className="p-1 hover:bg-muted rounded" title="WhatsApp">
                               {isSendingWA(invoice.id) ? <Loader2 className="h-3 w-3 animate-spin" /> : <MessageCircle className="h-3 w-3 text-muted-foreground" />}
                             </button>
                           )}
-                          {(invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && (
+                          {!invoice.transferPending && (invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && (
                             <button onClick={() => handleMarkAsPaid(invoice)} className="px-1.5 py-0.5 text-[11px] font-medium bg-success text-success-foreground rounded hover:bg-success/90">
                               {t('invoices.markAsPaid')}
                             </button>
                           )}
-                          <button onClick={() => handleDeleteInvoice(invoice)} disabled={deleting === invoice.id} className="p-1 hover:bg-destructive/10 rounded text-destructive" title="حذف">
-                            {deleting === invoice.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
-                          </button>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -1022,7 +1000,7 @@ export default function InvoicesPage() {
                       <div className="min-w-0">
                         <span className="font-mono text-[11px] font-medium text-foreground">{invoice.invoiceNumber}</span>
                         <div className="flex items-center gap-1.5 mt-0.5">
-                          {getStatusBadge(invoice.status)}
+                          {getStatusBadge(invoice.status, invoice.activationStatus, invoice.transferPending)}
                         </div>
                       </div>
                     </div>
@@ -1067,7 +1045,7 @@ export default function InvoicesPage() {
                     </div>
                   </div>
                   <div className="flex items-center justify-end gap-1 mt-2 ml-6">
-                    {invoice.paymentLink && (
+                    {!invoice.transferPending && ['PENDING', 'OVERDUE'].includes(invoice.status) && invoice.paymentLink && (
                       <button onClick={() => handleCopyPaymentLink(invoice)} className="p-1.5 hover:bg-muted rounded" title="نسخ رابط الدفع">
                         {copiedId === invoice.id ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5 text-muted-foreground" />}
                       </button>
@@ -1078,19 +1056,16 @@ export default function InvoicesPage() {
                     <button onClick={() => handleViewDetail(invoice)} className="p-1.5 hover:bg-muted rounded" title="عرض التفاصيل">
                       <Eye className="h-3.5 w-3.5 text-muted-foreground" />
                     </button>
-                    {(invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && invoice.customerPhone && (
+                    {!invoice.transferPending && (invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && invoice.customerPhone && (
                       <button onClick={() => handleSendWhatsApp(invoice)} disabled={isSendingWA(invoice.id)} className="p-1.5 hover:bg-muted rounded" title="WhatsApp">
                         {isSendingWA(invoice.id) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageCircle className="h-3.5 w-3.5 text-muted-foreground" />}
                       </button>
                     )}
-                    {(invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && (
+                    {!invoice.transferPending && (invoice.status === 'PENDING' || invoice.status === 'OVERDUE') && (
                       <button onClick={() => handleMarkAsPaid(invoice)} className="px-2 py-1 text-[11px] font-medium bg-success text-success-foreground rounded hover:bg-success/90">
                         {t('invoices.markAsPaid')}
                       </button>
                     )}
-                    <button onClick={() => handleDeleteInvoice(invoice)} disabled={deleting === invoice.id} className="p-1.5 hover:bg-destructive/10 rounded text-destructive" title="حذف">
-                      {deleting === invoice.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                    </button>
                   </div>
                 </div>
                 </Fragment>
@@ -1130,7 +1105,7 @@ export default function InvoicesPage() {
                   </div>
                   <div>
                     <p className="text-[11px] text-muted-foreground">{t('invoices.status')}</p>
-                    <div className="mt-0.5">{getStatusBadge(selectedInvoice.status)}</div>
+                    <div className="mt-0.5">{getStatusBadge(selectedInvoice.status, selectedInvoice.activationStatus, selectedInvoice.transferPending)}</div>
                   </div>
                 </div>
                 <div className="border-t pt-3 border-border">
@@ -1161,7 +1136,17 @@ export default function InvoicesPage() {
                     <p>{formatDate(selectedInvoice.dueDate)}</p>
                   </div>
                 </div>
-                {selectedInvoice.paymentLink && (
+                {invoicesData?.canReviewCashTopup && selectedInvoice.invoiceType === 'TOPUP' &&
+                 selectedInvoice.status === 'PAID' && selectedInvoice.paymentMethod === 'cash' && !selectedInvoice.settlementConfirmedAt && (
+                  <CashTopupCorrection key={selectedInvoice.id} invoice={selectedInvoice} onComplete={reference => {
+                    setIsDetailDialogOpen(false);
+                    for (const path of ['/api/invoices', '/api/invoices/counts', '/api/pppoe/users', '/api/keuangan/transactions', '/api/collector/setoran']) {
+                      void queryClient.invalidateQueries({ queryKey: buildQueryKey(path) });
+                    }
+                    showToast('تم عكس الشحن. مرجع القيد ' + reference, 'success');
+                  }} />
+                )}
+                {!selectedInvoice.transferPending && ['PENDING', 'OVERDUE'].includes(selectedInvoice.status) && selectedInvoice.paymentLink && (
                   <div className="border-t pt-3 border-border">
                     <p className="text-[11px] text-muted-foreground mb-1.5">{t('invoices.paymentLink')}</p>
                     <div className="flex items-center gap-1">
@@ -1262,6 +1247,7 @@ export default function InvoicesPage() {
               </DialogHeader>
 
               <form onSubmit={confirmPayment} className="space-y-3">
+                <p className="text-sm font-semibold">تحصيل نقدي · {selectedInvoice?.collectionLabel || 'سداد فاتورة'}</p>
                 <div className="rounded-xl border border-border/60 bg-muted/30 divide-y divide-border/40">
                   <div className="flex items-center justify-between px-3.5 py-2.5">
                     <span className="text-[11px] text-muted-foreground">{t('invoices.customer')}</span>
@@ -1285,36 +1271,28 @@ export default function InvoicesPage() {
                       <option value="">{t('invoices.receivedByNone')}</option>
                       {collectors.map((c) => <option key={c.id} value={c.id}>{c.name || c.username}</option>)}
                     </select>
-                    {payCollectorId ? (
-                      <div className="flex gap-1.5" role="group" aria-label={t('invoices.paymentMethodLabel')}>
-                        {([['cash', 'invoices.methodCash'], ['transfer', 'invoices.methodTransfer']] as const).map(([key, label]) => (
-                          <button
-                            key={key}
-                            type="button"
-                            aria-pressed={payMethod === key}
-                            onClick={() => setPayMethod(key)}
-                            className={`flex-1 h-8 rounded-lg border text-xs font-medium transition-colors ${payMethod === key ? 'border-success bg-success/15 text-success' : 'border-border text-muted-foreground hover:bg-muted'}`}
-                          >
-                            {t(label)}
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-[11px] text-muted-foreground leading-snug">{t('invoices.receivedByHint')}</p>
-                    )}
+                    <p className="text-[11px] text-muted-foreground leading-snug">للتحويل البنكي، اعتمد الإثبات من شاشة المراجعة.</p>
                   </div>
                 )}
 
                 <div className="flex items-start gap-2 bg-info/10 border border-info/20 rounded-xl px-3 py-2.5">
                   <CheckCircle className="w-3.5 h-3.5 text-info flex-shrink-0 mt-0.5" />
-                  <p className="text-[11px] text-info leading-snug">{t('invoices.expiryExtendedNote')}</p>
+                  <p className="text-[11px] text-info leading-snug">{selectedInvoice?.collectionKind === 'TOPUP'
+                    ? 'سيُضاف المبلغ إلى الرصيد مرة واحدة دون تغيير صلاحية الاشتراك.'
+                    : selectedInvoice?.collectionKind === 'PACKAGE'
+                      ? 'ستتغيّر الباقة مع بقاء تاريخ الانتهاء كما هو.'
+                      : selectedInvoice?.collectionKind === 'INSTALLATION'
+                        ? 'تُحتسب رسوم التركيب حسب فترة الاشتراك الأولى.'
+                        : selectedInvoice?.collectionKind === null
+                          ? 'تحتاج هذه الفاتورة إلى مراجعة الإدارة قبل السداد.'
+                          : 'تُحتسب الصلاحية حسب دورة الفوترة. يظهر تأخر تفعيل الخدمة في حالة الفاتورة.'}</p>
                 </div>
 
                 <div className="flex gap-2 pt-1">
                   <Button type="button" variant="outline" onClick={() => setIsPaymentDialogOpen(false)} disabled={markAsPaidMutation.isPending} size="sm" className="flex-1 h-9 text-xs">
                     {t('common.cancel')}
                   </Button>
-                  <Button type="submit" disabled={markAsPaidMutation.isPending} size="sm" className="flex-1 h-9 text-xs bg-success hover:bg-success/90 text-white">
+                  <Button type="submit" disabled={markAsPaidMutation.isPending || selectedInvoice?.collectionKind === null} size="sm" className="flex-1 h-9 text-xs bg-success hover:bg-success/90 text-white">
                     {markAsPaidMutation.isPending ? <Loader2 className="h-3.5 w-3.5 me-1.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5 me-1.5" />}
                     {t('common.confirm')}
                   </Button>

@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
+import { submissionId, submissionAction } from '@/server/finance/collector-receipt';
+import { collectorInvoiceInfo } from '@/server/services/payment/collector-payment.service';
 import { checkAuth } from '@/server/middleware/api-auth';
 
 // GET - list all payment proofs for admin
@@ -7,8 +11,9 @@ export async function GET(req: NextRequest) {
   const authCheck = await checkAuth();
   if (!authCheck.authorized) return authCheck.response;
 
-  const role = (authCheck.session.user as any).role;
-  if (role !== 'SUPER_ADMIN' && role !== 'FINANCE') {
+  const scope = await resolveSessionOperatorScope(authCheck.session);
+  const userScope = buildPppoeScopeWhere(scope);
+  if (!userScope.allowed || !['SUPER_ADMIN', 'FINANCE'].includes(scope.role)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
@@ -17,8 +22,16 @@ export async function GET(req: NextRequest) {
   const filter = ['pending', 'approved', 'rejected'].includes(rawFilter) ? rawFilter : 'pending';
 
   try {
+    // payment_proofs has no Prisma relation to invoices. Resolve authorized
+    // invoice IDs before loading any image data for a scoped reviewer.
+    const rows = scope.isGlobal ? [] : await prisma.paymentProof.findMany({
+      where: { status: filter }, select: { invoiceId: true },
+    });
+    const allowed = scope.isGlobal ? null : await prisma.invoice.findMany({
+      where: { id: { in: rows.map(row => row.invoiceId) }, user: userScope.where }, select: { id: true },
+    });
     const proofs = await prisma.paymentProof.findMany({
-      where: { status: filter },
+      where: { status: filter, ...(allowed ? { invoiceId: { in: allowed.map(row => row.id) } } : {}) },
       select: {
         id: true,
         invoiceId: true,
@@ -28,6 +41,7 @@ export async function GET(req: NextRequest) {
         status: true,
         rejectReason: true,
         reviewedAt: true,
+        reviewedById: true,
         collectorId: true,
         createdAt: true,
       },
@@ -37,7 +51,7 @@ export async function GET(req: NextRequest) {
     const invoiceIds = proofs.map(p => p.invoiceId);
     const invoices = await prisma.invoice.findMany({
       where: { id: { in: invoiceIds } },
-      select: { id: true, invoiceNumber: true, customerName: true, userId: true },
+      select: { id: true, invoiceNumber: true, customerName: true, userId: true, status: true, paymentMethod: true, invoiceType: true, additionalFees: true },
     });
     const invoiceMap = new Map(invoices.map(i => [i.id, i]));
 
@@ -48,7 +62,12 @@ export async function GET(req: NextRequest) {
     });
     const userMap = new Map(users.map(u => [u.id, u]));
 
-    const collectorIds = proofs.map(p => p.collectorId).filter(Boolean) as string[];
+    const submitted = filter !== 'pending' ? [] : await prisma.activityLog.findMany({
+      where: { action: submissionAction, id: { in: proofs.map(p => submissionId(p.id)) } },
+      select: { id: true },
+    });
+    const submissions = new Set(submitted.map(log => log.id));
+    const collectorIds = proofs.flatMap(p => [p.collectorId, p.reviewedById]).filter(Boolean) as string[];
     const collectors = await prisma.adminUser.findMany({
       where: { id: { in: collectorIds } },
       select: { id: true, name: true, username: true },
@@ -68,7 +87,12 @@ export async function GET(req: NextRequest) {
           status: p.status,
           reject_reason: p.rejectReason,
           reviewed_at: p.reviewedAt,
-          proof_image: p.proofImage,
+          proof_image: p.proofImage ?? '',
+          reviewer: p.reviewedById ? collectorMap.get(p.reviewedById)?.name || p.reviewedById : null,
+          collection_label: inv ? collectorInvoiceInfo(inv).collectionLabel : '',
+          reconciliation_required: p.status === 'pending' && (
+            !inv || !submissions.has(submissionId(p.id)) || (inv.status === 'PAID' && inv.paymentMethod === 'transfer')
+          ),
           submitted_at: p.createdAt,
           fullname: inv?.customerName || usr?.name || p.username,
           username: p.username,

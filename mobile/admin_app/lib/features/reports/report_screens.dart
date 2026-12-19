@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -104,8 +104,7 @@ Widget _filterMenu(
 // Laporan (web /admin/laporan)
 // ---------------------------------------------------------------------------
 
-/// Billing, payment, customer and per-package reports for a date range,
-/// with CSV export of exactly the rows on screen.
+/// Display a page and export the complete filtered report from the same snapshot.
 class LaporanScreen extends StatefulWidget {
   const LaporanScreen({super.key});
 
@@ -114,8 +113,9 @@ class LaporanScreen extends StatefulWidget {
 }
 
 class _LaporanScreenState extends State<LaporanScreen> {
-  static const _types = [('invoice', 'الفاتورة'), ('payment', 'الدفع'), ('customer', 'مشتركون جدد'), ('profile', 'حسب الباقة')];
-  static const _invoiceStatus = [('all', 'جميع الحالات'), ('paid', 'مدفوع'), ('pending', 'غير مدفوعة'), ('overdue', 'تاريخ الاستحقاق'), ('cancelled', 'ملغى')];
+  static const _types = [('invoice', 'الفاتورة'), ('payment', 'الدفع'), ('customer', 'مشتركون جدد'), ('profile', 'حسب الباقة'), ('installer', 'حسب الفني')];
+  static const _invoiceStatus = [('all', 'جميع الحالات'), ('paid', 'مدفوع'), ('pending', 'معلّقة'), ('overdue', 'متأخرة'), ('cancelled', 'ملغى')];
+  static const _paymentStatus = [('completed', 'المدفوعات المكتملة'), ('all', 'كل محاولات الدفع')];
   static const _customerStatus = [('all', 'جميع الحالات'), ('active', 'نشط'), ('isolated', 'معزول'), ('stopped', 'متوقف'), ('expired', 'منتهي')];
 
   String _type = 'invoice';
@@ -126,9 +126,20 @@ class _LaporanScreenState extends State<LaporanScreen> {
   Json? _summary;
   bool _loading = true;
   String? _error;
+  bool _exporting = false;
+  int _request = 0;
+  int _page = 1;
+  int _pages = 0;
+  String? _snapshot;
+  late DateTimeRange _loadedRange;
+
+  DateTime get _today {
+    final aden = DateTime.now().toUtc().add(const Duration(hours: 3));
+    return DateTime(aden.year, aden.month, aden.day);
+  }
 
   DateTimeRange get _range {
-    final now = DateTime.now();
+    final now = _today;
     return switch (_period) {
       'lastMonth' => DateTimeRange(start: DateTime(now.year, now.month - 1, 1), end: DateTime(now.year, now.month, 0)),
       'quarter' => DateTimeRange(start: DateTime(now.year, now.month - 2, 1), end: now),
@@ -143,25 +154,56 @@ class _LaporanScreenState extends State<LaporanScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  Future<Json> _readPage(int page, int limit, String? snapshot) async {
+    final r = _loadedRange;
+    final type = _type;
+    final expectedTotal = _summary?['total'];
+    final res = await _api.get('/api/admin/laporan', query: {
+      'type': type, 'status': _status, 'dateFrom': formatDate(r.start), 'dateTo': formatDate(r.end),
+      'page': page, 'limit': limit, if (snapshot != null) 'snapshot': snapshot,
+    });
+    if (res is! Json || res['type'] != type || res['success'] != true || res['rows'] is! List) {
+      throw ApiException('استجابة التقرير غير صالحة.');
+    }
+    final meta = mapOf(res, 'meta');
+    final total = meta?['total'];
+    if (meta == null || total is! int || total < 0 || meta['page'] != page || meta['limit'] != limit ||
+        meta['truncated'] != false || str(meta, 'snapshot') == null || meta['totalPages'] != (total / limit).ceil() ||
+        meta['hasMore'] != (page * limit < total) || mapOf(res, 'summary')?['total'] != total ||
+        (snapshot != null && (snapshot != meta['snapshot'] || expectedTotal != total)) ||
+        _list(res['rows']).length != (total - (page - 1) * limit).clamp(0, limit)) {
+      throw ApiException('لم تكتمل بيانات التقرير. حدّث التقرير ثم أعد المحاولة.');
+    }
+    return res;
+  }
+
+  Future<void> _load({int? page}) async {
+    final request = ++_request;
+    final target = page ?? 1;
     setState(() {
-      _loading = _rows.isEmpty;
+      _loading = true;
       _error = null;
+      if (page == null) {
+        _loadedRange = _range;
+        _snapshot = null;
+        _pages = 0;
+      }
     });
     try {
-      final r = _range;
-      final res = await _api.get(
-        '/api/admin/laporan',
-        query: {'type': _type, 'status': _status, 'dateFrom': _ymd.format(r.start), 'dateTo': _ymd.format(r.end)},
-      );
-      if (res is Map<String, dynamic>) {
-        _rows = _list(res['rows']);
-        _summary = mapOf(res, 'summary');
+      final res = await _readPage(target, 100, _snapshot);
+      if (!mounted || request != _request) return;
+      final meta = mapOf(res, 'meta')!;
+      _rows = _list(res['rows']);
+      _summary = mapOf(res, 'summary');
+      _page = target;
+      _pages = meta['totalPages'] as int;
+      _snapshot = meta['snapshot'] as String;
+    } catch (e) {
+      if (mounted && request == _request) {
+        _error = e is ApiException ? e.message : 'تعذّر تحميل التقرير.';
       }
-    } on ApiException catch (e) {
-      _error = e.message;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _request) setState(() => _loading = false);
     }
   }
 
@@ -176,7 +218,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
 
   Future<void> _pickPeriod(String v) async {
     if (v != 'custom') return _reset(() => _period = v);
-    final now = DateTime.now();
+    final now = _today;
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(now.year - 5),
@@ -184,7 +226,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
       initialDateRange: _custom ?? _range,
       helpText: 'نطاق التقرير',
     );
-    if (picked != null) {
+    if (mounted && picked != null) {
       _reset(() {
         _period = 'custom';
         _custom = picked;
@@ -193,27 +235,55 @@ class _LaporanScreenState extends State<LaporanScreen> {
   }
 
   Future<void> _exportCsv() async {
-    if (_rows.isEmpty) return showToast(context, 'لا توجد صفوف للتصدير.');
+    final snapshot = _snapshot;
+    if (_rows.isEmpty || snapshot == null) return showToast(context, 'لا توجد صفوف للتصدير.');
+    final request = _request;
     final headers = _rows.first.keys.toList();
+    final r = _loadedRange;
+    final name = 'laporan-$_type-${formatDate(r.start)}_${formatDate(r.end)}.csv';
+    final total = numOf(_summary, 'total').toInt();
     String cell(Object? v) {
-      final s = '${v ?? ''}';
-      return s.contains(RegExp('[",\n;]')) ? '"${s.replaceAll('"', '""')}"' : s;
+      var value = '${v ?? ''}';
+      if (v is String && RegExp(r'^\s*[=+@-]').hasMatch(value)) value = "'$value";
+      return '"${value.replaceAll('"', '""')}"';
     }
 
-    final csv = StringBuffer()..writeln(headers.map(cell).join(','));
-    for (final row in _rows) {
-      csv.writeln(headers.map((h) => cell(row[h])).join(','));
+    setState(() => _exporting = true);
+    try {
+      final dir = await (await getTemporaryDirectory()).createTemp('report-');
+      final file = File('${dir.path}/$name');
+      var complete = false;
+      try {
+        await file.writeAsString('\uFEFF${headers.map(cell).join(',')}\r\n');
+        const limit = 1000;
+        for (var page = 1; (page - 1) * limit < total; page++) {
+          if (!mounted || request != _request) return;
+          final res = await _readPage(page, limit, snapshot);
+          if (!mounted || request != _request) return;
+          final csv = StringBuffer();
+          for (final row in _list(res['rows'])) {
+            csv.write(headers.map((h) => cell(row[h])).join(','));
+            csv.write('\r\n');
+          }
+          await file.writeAsString(csv.toString(), mode: FileMode.append);
+        }
+        if (!mounted || request != _request) return;
+        await Share.shareXFiles([XFile(file.path)], subject: name);
+        complete = true;
+      } finally {
+        if (!complete) await dir.delete(recursive: true);
+      }
+    } catch (e) {
+      if (mounted && request == _request) {
+        showToast(context, e is ApiException ? e.message : 'تعذّر تصدير التقرير بالكامل.');
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
-    final r = _range;
-    final name = 'laporan-$_type-${_ymd.format(r.start)}_${_ymd.format(r.end)}.csv';
-    final file = File('${(await getTemporaryDirectory()).path}/$name');
-    // BOM so Excel opens the file as UTF-8 instead of mangling names.
-    await file.writeAsString('﻿$csv');
-    await Share.shareXFiles([XFile(file.path)], subject: name);
   }
 
   Tone _statusTone(String? s) => switch (s?.toUpperCase()) {
-    'PAID' || 'ACTIVE' || 'SUCCESS' => Tone.success,
+    'PAID' || 'ACTIVE' || 'COMPLETED' || 'SUCCESS' => Tone.success,
     'PENDING' || 'ISOLATED' => Tone.warning,
     'OVERDUE' || 'EXPIRED' || 'FAILED' => Tone.danger,
     _ => Tone.neutral,
@@ -221,44 +291,45 @@ class _LaporanScreenState extends State<LaporanScreen> {
 
   String _statusLabel(String? s) => switch (s?.toUpperCase()) {
     'PAID' => 'مدفوع',
-    'PENDING' => 'غير مدفوعة',
+    'PENDING' => 'معلّقة',
     'OVERDUE' => 'متأخرة',
     'CANCELLED' => 'إلغاء',
     'ACTIVE' => 'نشط',
     'ISOLATED' => 'معزول',
-    'STOPPED' => 'متوقف',
+    'STOP' || 'STOPPED' => 'متوقف',
     'EXPIRED' => 'منتهية الصلاحية',
-    'SUCCESS' => 'ناجح',
+    'SUCCESS' || 'COMPLETED' => 'ناجح',
+    'REVERSED' => 'معكوس',
+    'FAILED' => 'فاشلة',
     _ => s ?? '-',
   };
 
   Widget? _header() {
     final s = _summary;
     if (s == null) return null;
-    final r = _range;
+    final r = _loadedRange;
     final caption = '${_rangeLabel.format(r.start)} إلى ${_rangeLabel.format(r.end)}';
-    final capped = _rows.length >= 5000 ? ' · بحد أقصى 5,000 صف' : '';
     return switch (_type) {
       'invoice' => _Summary(
-        caption: caption + capped,
+        caption: caption,
         label: 'مدفوعة',
         value: formatCurrency(numOf(s, 'paidAmount')),
         figures: [
           ('إجمالي الفواتير', formatCurrency(numOf(s, 'totalAmount')), null),
           ('الفاتورة', '${numOf(s, 'total')}', null),
           ('مدفوع', '${numOf(s, 'paid')}', Tone.success),
-          ('غير مدفوعة', '${numOf(s, 'pending')}', Tone.warning),
+          ('معلّقة', '${numOf(s, 'pending')}', Tone.warning),
           ('متأخرة', '${numOf(s, 'overdue')}', Tone.danger),
         ],
       ),
       'payment' => _Summary(
-        caption: caption + capped,
-        label: 'المبالغ الواردة',
-        value: formatCurrency(numOf(s, 'totalAmount')),
-        figures: [('المعاملة', '${numOf(s, 'total')}', null)],
+        caption: caption,
+        label: 'المبالغ المحصّلة',
+        value: formatCurrency(numOf(s, 'collectedAmount')),
+        figures: [(_status == 'all' ? 'كل محاولات الدفع' : 'المدفوعات المكتملة', '${numOf(s, 'total')}', null)],
       ),
       'customer' => _Summary(
-        caption: caption + capped,
+        caption: caption,
         label: 'المشتركون المسجلون',
         value: '${numOf(s, 'total')}',
         figures: [
@@ -268,14 +339,15 @@ class _LaporanScreenState extends State<LaporanScreen> {
           ('منتهية الصلاحية', '${numOf(s, 'expired')}', Tone.danger),
         ],
       ),
-      // Older responses use totalAmount for collected and paidAmount for outstanding.
       _ => _Summary(
         caption: caption,
         label: 'الإيرادات المحصّلة',
-        value: formatCurrency(numOf(s, s['collectedAmount'] == null ? 'totalAmount' : 'collectedAmount')),
+        value: formatCurrency(numOf(s, 'collectedAmount')),
         figures: [
-          ('المبالغ المتبقية', formatCurrency(numOf(s, s['outstandingAmount'] == null ? 'paidAmount' : 'outstandingAmount')), Tone.warning),
-          ('الباقة', '${numOf(s, 'total')}', null),
+          ('إجمالي غير المدفوع', formatCurrency(numOf(s, 'outstandingAmount')), null),
+          ('معلّقة', formatCurrency(numOf(s, 'pendingAmount')), Tone.warning),
+          ('متأخرة', formatCurrency(numOf(s, 'overdueAmount')), Tone.danger),
+          (_type == 'profile' ? 'الباقات' : 'الفنيون', '${numOf(s, 'total')}', null),
         ],
       ),
     };
@@ -289,7 +361,12 @@ class _LaporanScreenState extends State<LaporanScreen> {
       'invoice' => (v('اسم المشترك'), [v('رقم الفاتورة'), v('النوع')].whereType<String>().join(' · '), v('تاريخ الاستحقاق') == null ? null : 'الاستحقاق ${v('تاريخ الاستحقاق')}', v('المبلغ (ر.ي)'), Icons.receipt_long_rounded),
       'payment' => (v('اسم المشترك'), [v('رقم الفاتورة'), v('طريقة الدفع')].whereType<String>().join(' · '), v('تاريخ الدفع'), v('المبلغ (ر.ي)'), Icons.payments_rounded),
       'customer' => (v('الاسم'), [v('اسم المستخدم'), v('الباقة')].whereType<String>().join(' · '), v('تاريخ التسجيل') == null ? null : 'مسجل في ${v('تاريخ التسجيل')}', null, Icons.person_rounded),
-      _ => (v('الباقة'), '${v('عدد المشتركين') ?? 0} مشترك · ${v('مدفوع') ?? 0} من ${v('إجمالي الفواتير') ?? 0} فاتورة مدفوعة', (v('المتأخرات (ر.ي)') ?? v('متأخرة (ر.ي)')) == null ? null : 'متأخرة ${v('المتأخرات (ر.ي)') ?? v('متأخرة (ر.ي)')}', v('الإيرادات (ر.ي)'), Icons.speed_rounded),
+      _ => (
+        _type == 'installer' ? v('الفني المركّب') : [v('الباقة'), v('السعر (ر.ي)')].whereType<String>().join(' · '),
+        '${v('عدد المشتركين') ?? 0} مشترك · ${v('مدفوع') ?? 0} من ${v('إجمالي الفواتير') ?? 0} فاتورة مدفوعة',
+        'معلّقة ${v('المعلّقة (ر.ي)')} · متأخرة ${v('المتأخرات (ر.ي)')}',
+        v('الإيرادات (ر.ي)'), _type == 'installer' ? Icons.engineering_rounded : Icons.speed_rounded,
+      ),
     };
     return EntityTile(
       icon: icon,
@@ -316,7 +393,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
             rows: [
               // The raw numeric columns duplicate their "(ر.ي)" twins.
               for (final e in r.entries)
-                if (e.key != 'المبلغ' && e.key != 'السعر') InfoRow(e.key == 'Status' ? 'الحالة' : e.key, e.key == 'Status' ? _statusLabel(status) : (e.value == '-' ? null : '${e.value}'), copyable: e.key == 'رقم الفاتورة' || e.key == 'الهاتف'),
+                if (!r.containsKey('${e.key} (ر.ي)') && !{'متأخرة', 'معلّقة'}.contains(e.key)) InfoRow(e.key == 'Status' ? 'الحالة' : e.key, e.key == 'Status' ? _statusLabel(status) : (e.value == '-' ? null : '${e.value}'), copyable: e.key == 'رقم الفاتورة' || e.key == 'الهاتف'),
             ],
           ),
         ],
@@ -328,10 +405,11 @@ class _LaporanScreenState extends State<LaporanScreen> {
   Widget build(BuildContext context) {
     final statusOptions = switch (_type) {
       'invoice' => _invoiceStatus,
+      'payment' => _paymentStatus,
       'customer' => _customerStatus,
       _ => null,
     };
-    final r = _range;
+    final r = _loadedRange;
     return Scaffold(
       appBar: AppBar(
         title: const Text('التقرير'),
@@ -339,17 +417,18 @@ class _LaporanScreenState extends State<LaporanScreen> {
           const GuideAction(),
           if (statusOptions != null)
             _filterMenu(context, tooltip: 'الحالة', selected: _status, options: statusOptions, onSelected: (v) => _reset(() => _status = v)),
-          IconButton(tooltip: 'تصدير CSV', icon: const Icon(Icons.ios_share_rounded), onPressed: _loading ? null : _exportCsv),
+          IconButton(tooltip: 'تصدير CSV', icon: const Icon(Icons.ios_share_rounded), onPressed: _loading || _exporting || _error != null ? null : _exportCsv),
         ],
       ),
       body: Column(
         children: [
+          if (_exporting) const LinearProgressIndicator(semanticsLabel: 'جارٍ تصدير التقرير'),
           FilterChipRow(
             options: _types,
             selected: _type,
             onSelected: (v) => _reset(() {
               _type = v;
-              _status = 'all';
+              _status = v == 'payment' ? 'completed' : 'all';
             }),
           ),
           FilterChipRow(
@@ -378,6 +457,18 @@ class _LaporanScreenState extends State<LaporanScreen> {
               ),
             ),
           ),
+          if (!_loading && _error == null && _pages > 1)
+            SafeArea(
+              top: false,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  TextButton(onPressed: _page <= 1 || _exporting ? null : () => _load(page: _page - 1), child: const Text('السابق')),
+                  Text('$_page / $_pages', textDirection: TextDirection.ltr),
+                  TextButton(onPressed: _page >= _pages || _exporting ? null : () => _load(page: _page + 1), child: const Text('التالي')),
+                ],
+              ),
+            ),
         ],
       ),
     );

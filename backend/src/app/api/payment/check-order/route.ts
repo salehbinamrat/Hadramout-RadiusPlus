@@ -1,29 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 
-function parseInvoiceNumberFromOrder(orderId: string): string {
-  let result = orderId;
-
-  // Strip trailing hex segment (8-char hex from randomBytes)
-  const hexMatch = result.match(/-([a-f0-9]{8})$/);
-  if (hexMatch) {
-    result = result.substring(0, result.length - hexMatch[0].length);
-  }
-
-  // Strip trailing timestamp (≥10 digit number after last hyphen)
-  const lastHyphenIdx = result.lastIndexOf('-');
-  const potentialTs = lastHyphenIdx >= 0 ? result.substring(lastHyphenIdx + 1) : '';
-  if (potentialTs && /^\d{10,}$/.test(potentialTs)) {
-    return result.substring(0, lastHyphenIdx);
-  }
-
-  if (result.startsWith('TOPUP-')) {
-    const parts = result.split('-');
-    return parts.slice(0, 3).join('-');
-  }
-
-  return result;
-}
+import { gatewayInvoiceId } from '@/server/finance/gateway-invoice';
 
 function mapInvoiceStatus(status: string): 'settlement' | 'pending' | 'cancel' {
   if (status === 'PAID') return 'settlement';
@@ -61,37 +39,13 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    let invoiceNumber = parseInvoiceNumberFromOrder(orderId);
-    let invoice = await prisma.invoice.findFirst({
-      where: { invoiceNumber },
+    const invoiceId = await gatewayInvoiceId(prisma, orderId);
+    const invoice = invoiceId ? await prisma.invoice.findUnique({
+      where: { id: invoiceId },
       include: {
-        user: {
-          select: { name: true, phone: true, username: true, expiredAt: true },
-        },
+        user: { select: { name: true, phone: true, username: true, expiredAt: true } },
       },
-    });
-
-    // Backward compatibility: old TOPUP-TEMP-{timestamp} order ids
-    if (!invoice && orderId.startsWith('TOPUP-TEMP-')) {
-      const ts = parseInt(orderId.replace('TOPUP-TEMP-', ''), 10);
-      if (!Number.isNaN(ts)) {
-        const searchWindow = new Date(ts);
-        searchWindow.setMinutes(searchWindow.getMinutes() - 5);
-
-        invoice = await prisma.invoice.findFirst({
-          where: {
-            invoiceType: 'TOPUP',
-            createdAt: { gte: searchWindow },
-          },
-          orderBy: { createdAt: 'desc' },
-          include: {
-            user: {
-              select: { name: true, phone: true, username: true, expiredAt: true },
-            },
-          },
-        });
-      }
-    }
+    }) : null;
 
     if (invoice) {
       return NextResponse.json({
@@ -122,7 +76,7 @@ export async function GET(request: NextRequest) {
 
     // Last fallback: inspect webhook logs for raw status only
     const webhook = await prisma.webhookLog.findFirst({
-      where: { orderId },
+      where: { orderId, success: true },
       orderBy: { createdAt: 'desc' },
     });
 

@@ -64,21 +64,18 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const series = keys.map((k) => {
+    const series = keys.map((k, i) => {
       const [, mm, dd] = k.split('-').map(Number);
       return {
         date: k,
         label: `${dd} ${MONTHS[mm - 1]}`,
         income: income.get(k) || 0,
+        previousIncome: income.get(dayKey(new Date(now.getTime() - (2 * days - 1 - i) * DAY_MS))) || 0,
         expense: expense.get(k) || 0,
       };
     });
 
-    const prevKeys = new Set<string>();
-    for (let i = 2 * days - 1; i >= days; i--) prevKeys.add(dayKey(new Date(now.getTime() - i * DAY_MS)));
-    let prevIncome = 0;
-    for (const [k, v] of income) if (prevKeys.has(k)) prevIncome += v;
-
+    const prevIncome = series.reduce((sum, point) => sum + point.previousIncome, 0);
     const totalIncome = series.reduce((s, d) => s + d.income, 0);
     const totalExpense = series.reduce((s, d) => s + d.expense, 0);
 

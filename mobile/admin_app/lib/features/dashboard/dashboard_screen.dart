@@ -334,10 +334,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Expanded(
                 child: _MetricCard(
                   icon: Icons.wifi_tethering_rounded,
-                  tone: Tone.success,
-                  value: '${s.activeSessionsPPPoE + s.activeSessionsHotspot}',
-                  label: 'الجلسات المتصلة',
-                  detail: 'PPPoE ${s.activeSessionsPPPoE} · Hotspot ${s.activeSessionsHotspot}',
+                  tone: s.sessionNote == null ? Tone.success : Tone.warning,
+                  value: s.sessionNote == null ? '${s.activeSessionsPPPoE + s.activeSessionsHotspot}' : '—',
+                  label: s.oldestSampleAt == null || s.sessionNote != null
+                      ? 'جلسات آخر رصد'
+                      : 'جلسات الرصد ${formatDateTime(s.oldestSampleAt!).split(' ').last}',
+                  detail: s.sessionNote ?? 'PPPoE ${s.activeSessionsPPPoE} · Hotspot ${s.activeSessionsHotspot}',
                   onTap: () => _open(const SessionListScreen()),
                 ),
               ),

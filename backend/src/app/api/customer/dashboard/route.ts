@@ -152,6 +152,7 @@ export async function GET(request: NextRequest) {
     const unpaidInvoices = await prisma.invoice.count({
       where: {
         userId: user.id,
+        amount: { gt: 0 },
         status: {
           in: ['PENDING', 'OVERDUE'],
         },
@@ -161,6 +162,7 @@ export async function GET(request: NextRequest) {
     const unpaidTotal = await prisma.invoice.aggregate({
       where: {
         userId: user.id,
+        amount: { gt: 0 },
         status: {
           in: ['PENDING', 'OVERDUE'],
         },
@@ -173,13 +175,12 @@ export async function GET(request: NextRequest) {
     const nextInvoice = await prisma.invoice.findFirst({
       where: {
         userId: user.id,
+        amount: { gt: 0 },
         status: {
           in: ['PENDING', 'OVERDUE'],
         },
       },
-      orderBy: {
-        dueDate: 'asc',
-      },
+      orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
       select: {
         dueDate: true,
       },

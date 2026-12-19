@@ -1,4 +1,9 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { invoicePaymentSource } from '@/server/finance/payment-source';
+import { issuedPackageName } from '@/server/finance/invoice-profile';
+import { SettlementConflict } from '@/server/finance/settle-invoice';
+import { submitManualReceipt } from '@/server/finance/manual-receipt';
+import { parsePaymentAmount } from '@/server/finance/payment-amount';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 
 /**
@@ -70,12 +75,8 @@ export async function GET(request: NextRequest) {
           dueDate: true,
           paidAt: true,
           createdAt: true,
-          invoiceType: true,
-          user: {
-            select: {
-              profile: { select: { name: true, price: true } },
-            },
-          },
+          invoiceType: true, paymentMethod: true, paidById: true,
+          issuedProfileName: true, additionalFees: true,
           // Gateway payments
           payments: {
             orderBy: { paidAt: 'desc' },
@@ -117,51 +118,17 @@ export async function GET(request: NextRequest) {
     ]);
 
     const mapped = invoices.map(inv => {
-      const manual = inv.manualPayments[0] ?? null;
-      const gateway = inv.payments[0] ?? null;
-      const isPaid = inv.status === 'PAID';
-
-      // Determine exact payment source (used for display label)
-      // gateway: paid via payment gateway (Midtrans/Xendit/etc)
-      // manual: paid via manual transfer approved by admin
-      // admin: mark-paid directly by admin (no gateway/manual record)
-      let paymentSource: string;
-      let methodLabel: string;
-      let bankNameDisplay: string | null = null;
-
-      if (gateway && isPaid) {
-        paymentSource = 'gateway';
-        methodLabel = gateway.method
-          ? gateway.method.charAt(0).toUpperCase() + gateway.method.slice(1).replace(/_/g, ' ')
-          : 'Payment Gateway';
-      } else if (manual && (manual.status === 'APPROVED' || isPaid)) {
-        paymentSource = 'manual';
-        methodLabel = manual.bankName || 'تحويل بنكي Bank';
-        bankNameDisplay = manual.bankName || null;
-      } else if (manual) {
-        // Still pending/rejected
-        paymentSource = 'manual';
-        methodLabel = manual.bankName || 'تحويل بنكي Bank';
-        bankNameDisplay = manual.bankName || null;
-      } else if (isPaid) {
-        paymentSource = 'admin';
-        methodLabel = 'اعتمدته الإدارة';
-      } else {
-        paymentSource = 'unknown';
-        methodLabel = 'تحويل بنكي Bank';
-      }
-
-      // Determine display status
-      let status: string;
-      if (isPaid && (paymentSource === 'gateway' || paymentSource === 'admin')) {
-        status = 'paid';
-      } else if (isPaid && manual?.status === 'APPROVED') {
-        status = 'approved';
-      } else if (manual) {
-        status = manual.status.toLowerCase();
-      } else {
-        status = 'pending';
-      }
+      const channel = invoicePaymentSource(inv);
+      const manual = !channel || channel === 'manual' ? inv.manualPayments[0] : null;
+      const paymentSource = channel ?? 'manual';
+      const bankNameDisplay = manual?.bankName ?? null;
+      const methods = {
+        manual: bankNameDisplay || 'تحويل مصرفي', admin: 'اعتمدته الإدارة', cash: 'سداد نقدي',
+        collector_cash: 'نقدًا عبر المحصّل', collector_transfer: 'تحويل عبر المحصّل',
+        wallet: 'رصيد المحفظة', gateway: inv.payments[0]?.method || 'بوابة الدفع',
+      };
+      const methodLabel = methods[paymentSource];
+      const status = channel ? (channel === 'manual' ? 'approved' : 'paid') : manual?.status.toLowerCase() ?? 'pending';
 
       return {
         id: manual?.id || inv.id,
@@ -178,7 +145,7 @@ export async function GET(request: NextRequest) {
         invoicePaidAt: inv.paidAt?.toISOString() || null,
         invoiceDueDate: inv.dueDate?.toISOString() || null,
         invoiceType: inv.invoiceType || null,
-        packageName: inv.user?.profile?.name || null,
+        packageName: issuedPackageName(inv),
         notes: manual?.notes || null,
         proofUrl: manual?.receiptImage || null,
         createdAt: (manual?.createdAt || inv.createdAt).toISOString(),
@@ -224,7 +191,8 @@ export async function POST(request: NextRequest) {
 
     const { invoiceId, amount, method, accountNumber, accountName, notes } = await request.json();
 
-    if (!invoiceId || !amount || !method) {
+    const paid = parsePaymentAmount(amount);
+    if (typeof invoiceId !== 'string' || !invoiceId || !paid || !method) {
       return NextResponse.json(
         { success: false, message: 'رقم الفاتورة والمبلغ وطريقة الدفع مطلوبة' },
         { status: 400 }
@@ -238,50 +206,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Verify invoice belongs to user
-    const invoice = await prisma.invoice.findFirst({
-      where: {
-        id: invoiceId,
-        userId: user.id,
-      },
-    });
-
-    if (!invoice) {
-      return NextResponse.json(
-        { success: false, message: 'Invoice غير موجود' },
-        { status: 404 }
-      );
-    }
-
-    const payment = await prisma.manualPayment.create({
-      data: {
-        userId: user.id,
-        invoiceId,
-        amount: parseFloat(amount),
-        bankName: method || 'Bank تحويل بنكي',
-        accountNumber: accountNumber || null,
-        accountName: accountName || user.name || 'Customer',
-        paymentDate: new Date(),
-        status: 'PENDING',
-        notes: notes || null,
-      },
-      select: {
-        id: true,
-        invoiceId: true,
-        amount: true,
-        bankName: true,
-        accountNumber: true,
-        accountName: true,
-        status: true,
-        notes: true,
-        createdAt: true,
-        invoice: {
-          select: {
-            invoiceNumber: true,
-          },
-        },
-      },
-    });
+    const payment = await prisma.$transaction(tx => submitManualReceipt(tx, {
+      userId: user.id, invoiceId, amount: paid, bankName: method,
+      accountNumber: accountNumber || null, accountName, paymentDate: new Date(), notes: notes || null,
+    }, { id: user.id }));
 
     return NextResponse.json({
       success: true,
@@ -298,6 +226,7 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (error: any) {
+    if (error instanceof SettlementConflict) return NextResponse.json({ success: false, message: error.message }, { status: error.status });
     console.error('Create payment error:', error);
     return NextResponse.json(
       { success: false, message: 'حدث خطأ', error: error.message },

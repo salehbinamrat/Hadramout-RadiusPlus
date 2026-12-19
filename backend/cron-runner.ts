@@ -111,7 +111,7 @@ const CRON_JOB_DEFS: CronJobDef[] = [
   { type: 'radius_reconciliation', name: 'RADIUS Reconciliation',  description: 'المطابقة اليومية بين النظام وFreeRADIUS', defaultSchedule: '0 6 * * *' },
   { type: 'external_task_processor', name: 'External Task Processor', description: 'Process external task outbox (MikroTik, WhatsApp, Email, CoA)', defaultSchedule: '* * * * *' },
   { type: 'financial_reconciliation', name: 'Financial Reconciliation', description: 'Reconcile invoice-payment consistency', defaultSchedule: '0 5 * * *' },
-  { type: 'hotspot_voucher_sync',  name: 'Hotspot Voucher Sync',  description: 'مزامنة حالة الكروت من MikroTik وRADIUS', defaultSchedule: '*/5 * * * *' },
+  { type: 'hotspot_voucher_sync',  name: 'Hotspot Voucher Sync',  description: 'مزامنة حالة الكروت من سجلات RADIUS', defaultSchedule: '*/5 * * * *' },
   { type: 'tracking_cleanup',      name: 'Tracking Cleanup',      description: 'تنظيف نقاط تتبع الموظفين الأقدم من 90 يوماً', defaultSchedule: '15 4 * * *' },
   { type: 'radpostauth_cleanup',   name: 'RADIUS Auth Log Cleanup', description: 'تنظيف سجلات مصادقة RADIUS الأقدم من 30 يوماً', defaultSchedule: '30 3 * * *' },
   { type: 'telegram_backup',       name: 'Telegram Backup',       description: 'النسخ الاحتياطي لقاعدة البيانات عبر تيليجرام حسب الجدول', defaultSchedule: '*/5 * * * *' },

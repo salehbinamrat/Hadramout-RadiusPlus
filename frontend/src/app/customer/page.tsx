@@ -12,6 +12,7 @@ import { CyberCard } from '@/components/cyberpunk';
 import { formatWIB, nowWIB } from '@/lib/timezone';
 import { formatCurrency } from '@/lib/utils';
 import { apiCustomer, ApiError } from '@/lib/api';
+import { canPayOnline, canSubmitProof, isOpenInvoice, withOldestFirst, type InvoiceActions } from '@/lib/customer-invoice';
 import PromoBannerSlider from '@/components/customer/PromoBannerSlider';
 
 // Arabic display labels for the customer dashboard
@@ -107,7 +108,7 @@ interface CustomerUser {
   };
 }
 
-interface Invoice {
+interface Invoice extends InvoiceActions {
   id: string;
   invoiceNumber: string;
   amount: number;
@@ -116,7 +117,6 @@ interface Invoice {
   paidAt: string | null;
   paymentLink: string | null;
   paymentToken: string | null;
-  manualPaymentStatus: string | null;
 }
 
 interface ConnectedDevice {
@@ -148,6 +148,7 @@ export default function CustomerDashboard() {
   const [user, setUser] = useState<CustomerUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [oldest, setOldest] = useState<Invoice | null>(null);
   const [ontDevice, setOntDevice] = useState<{
     _id?: string;
     manufacturer?: string;
@@ -301,8 +302,11 @@ export default function CustomerDashboard() {
     const token = localStorage.getItem('customer_token');
     if (!token) return;
     try {
-      const data = await apiCustomer<{ success: boolean; data?: { invoices?: Invoice[] } }>('/api/customer/invoices');
-      if (data.success) setInvoices(data.data?.invoices || []);
+      const data = await apiCustomer<{ success: boolean; data?: { invoices?: Invoice[]; oldestOpenInvoice?: Invoice | null } }>('/api/customer/invoices');
+      if (data.success) {
+        setInvoices(data.data?.invoices || []);
+        setOldest(data.data?.oldestOpenInvoice ?? null);
+      }
     } catch (error) { console.error('Load invoices error:', error); }
   };
 
@@ -314,6 +318,7 @@ export default function CustomerDashboard() {
     const finalBankName = selectedAdminBank ? selectedAdminBank.bankName : manualForm.bankName.trim();
     try {
       const body = new FormData();
+      body.append('expectedAmount', String(manualPayModal.amount));
       body.append('bankName', finalBankName);
       body.append('accountName', manualForm.accountName.trim());
       if (manualForm.notes.trim()) body.append('notes', manualForm.notes.trim());
@@ -409,6 +414,7 @@ export default function CustomerDashboard() {
   if (loading) return <div className="min-h-dvh flex items-center justify-center"><Loader2 className="w-6 h-6 animate-spin text-primary" /></div>;
   if (!user) return null;
 
+  const openInvoices = withOldestFirst(invoices, oldest).filter(isOpenInvoice);
   const expiredDate = new Date(user.expiredAt);
   const isExpired = expiredDate < nowWIB();
   const daysLeft = Math.ceil((expiredDate.getTime() - nowWIB().getTime()) / (1000 * 60 * 60 * 24));
@@ -469,10 +475,10 @@ export default function CustomerDashboard() {
       </section>
 
       {/* -- Pending Invoice Alert --------------------------------------- */}
-      {invoices.filter(inv => inv.status === 'PENDING' || inv.status === 'OVERDUE').length > 0 && (
+      {openInvoices.length > 0 && (
         <div className="space-y-2">
           <p className="text-sm font-semibold text-foreground px-1">الفواتير غير المسددة</p>
-          {invoices.filter(inv => inv.status === 'PENDING' || inv.status === 'OVERDUE').slice(0, 3).map(invoice => (
+          {openInvoices.slice(0, 3).map(invoice => (
             <div key={invoice.id} className={`ao-stat rounded-2xl p-3 flex items-center gap-3 ${invoice.status === 'OVERDUE' ? 'ao-tone-red' : 'ao-tone-amber'}`}>
               <div className={`p-2 rounded-lg flex-shrink-0 ${invoice.status === 'OVERDUE' ? 'bg-destructive/20' : 'bg-warning/20'}`}>
                 <Receipt className={`w-4 h-4 ${invoice.status === 'OVERDUE' ? 'text-destructive' : 'text-warning'}`} />
@@ -484,9 +490,11 @@ export default function CustomerDashboard() {
               <div className="flex flex-col gap-1 flex-shrink-0">
                 {invoice.manualPaymentStatus === 'pending' ? (
                   <span className="text-[11px] text-warning font-medium">بانتظار التأكيد...</span>
+                ) : !canPayOnline(invoice) && !canSubmitProof(invoice) ? (
+                  <span className="text-[11px] text-muted-foreground">الدفع غير متاح حاليًا</span>
                 ) : (
                   <>
-                    {invoice.paymentLink && !invoice.paymentLink.includes('localhost') ? (
+                    {canPayOnline(invoice) && (invoice.paymentLink && !invoice.paymentLink.includes('localhost') ? (
                       <button onClick={() => window.open(invoice.paymentLink ?? undefined, '_blank', 'noopener,noreferrer')}
                         className="px-3 py-2.5 min-h-[40px] ao-gradient-primary text-white text-xs font-semibold rounded-xl flex items-center gap-1">
                         دفع <ExternalLink className="w-3 h-3" />
@@ -498,17 +506,17 @@ export default function CustomerDashboard() {
                         {generatingPayment === invoice.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
                         إنشاء رابط
                       </button>
-                    )}
-                    <button onClick={() => setManualPayModal({ id: invoice.id, invoiceNumber: invoice.invoiceNumber, amount: invoice.amount })}
+                    ))}
+                    {canSubmitProof(invoice) && <button onClick={() => setManualPayModal({ id: invoice.id, invoiceNumber: invoice.invoiceNumber, amount: invoice.amount })}
                       className="px-3 py-2.5 min-h-[40px] border border-border bg-card text-foreground text-xs font-semibold rounded-xl flex items-center gap-1 hover:border-primary/40">
                       <Banknote className="w-3 h-3" /> إثبات الدفع
-                    </button>
+                    </button>}
                   </>
                 )}
               </div>
             </div>
           ))}
-          {invoices.filter(inv => inv.status === 'PENDING' || inv.status === 'OVERDUE').length > 3 && (
+          {openInvoices.length > 3 && (
             <button onClick={() => router.push('/customer/invoices')} className="w-full text-center text-xs text-primary py-1 hover:underline">
               عرض جميع الفواتير
             </button>
@@ -675,7 +683,7 @@ export default function CustomerDashboard() {
                       </div>
                       {!isPaid && !isCancelled && invoice.manualPaymentStatus !== 'pending' && (isPending || isOverdue) && (
                         <div className="flex flex-col gap-1 ml-1 flex-shrink-0">
-                          {invoice.paymentLink && !invoice.paymentLink.includes('localhost') ? (
+                          {canPayOnline(invoice) && (invoice.paymentLink && !invoice.paymentLink.includes('localhost') ? (
                             <button onClick={() => window.open(invoice.paymentLink ?? undefined, '_blank', 'noopener,noreferrer')} className="px-2.5 py-2 min-h-[36px] ao-gradient-primary text-white text-[11px] font-bold rounded-lg flex items-center gap-0.5">
                               دفع <ExternalLink className="w-3 h-3" />
                             </button>
@@ -683,10 +691,10 @@ export default function CustomerDashboard() {
                             <button onClick={() => handleRegeneratePayment(invoice.id, invoice.invoiceNumber)} disabled={generatingPayment === invoice.id} className="px-2.5 py-2 min-h-[36px] bg-yellow-500 text-black text-[11px] font-bold rounded-lg disabled:opacity-50">
                               {generatingPayment === invoice.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
                             </button>
-                          )}
-                          <button onClick={() => setManualPayModal({ id: invoice.id, invoiceNumber: invoice.invoiceNumber, amount: invoice.amount })} className="px-2.5 py-2 min-h-[36px] ao-gradient-primary text-white text-[11px] font-bold rounded-xl">
+                          ))}
+                          {canSubmitProof(invoice) && <button onClick={() => setManualPayModal({ id: invoice.id, invoiceNumber: invoice.invoiceNumber, amount: invoice.amount })} className="px-2.5 py-2 min-h-[36px] ao-gradient-primary text-white text-[11px] font-bold rounded-xl">
                             <Banknote className="w-3 h-3" />
-                          </button>
+                          </button>}
                         </div>
                       )}
                       {!isPaid && !isCancelled && invoice.manualPaymentStatus === 'pending' && (

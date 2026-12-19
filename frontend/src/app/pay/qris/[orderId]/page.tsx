@@ -5,7 +5,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { CheckCircle2, Clock, Copy, Loader2, AlertTriangle } from 'lucide-react';
 
 interface QrisStatus {
-  status: 'pending' | 'paid' | 'expired';
+  status: 'pending' | 'received' | 'paid' | 'expired';
   qrImage: string | null;
   baseAmount: number;
   uniqueAmount: number;
@@ -38,7 +38,11 @@ function QrisPayment() {
       const res = await fetch(`/api/payment/qris-status?orderId=${encodeURIComponent(orderId)}`, { cache: 'no-store' });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'QRIS غير موجود');
-      setData((prev) => ({ ...json, qrImage: json.qrImage ?? prev?.qrImage ?? null }));
+      setData((prev) => {
+        // An older poll must not show a payable QR after a payment was received.
+        if (prev?.status === 'paid' || (prev?.status === 'received' && json.status !== 'paid')) return prev;
+        return { ...json, qrImage: json.status === 'pending' ? json.qrImage ?? prev?.qrImage ?? null : null };
+      });
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'تعذر تحميل QRIS');
@@ -46,12 +50,13 @@ function QrisPayment() {
   }, [orderId]);
 
   useEffect(() => {
+    setData(null);
     load();
   }, [load]);
 
   // Follow the payment while it is waiting.
   useEffect(() => {
-    if (data?.status !== 'pending') return;
+    if (data?.status !== 'pending' && data?.status !== 'received') return;
     const t = setInterval(load, 4000);
     return () => clearInterval(t);
   }, [data?.status, load]);
@@ -61,7 +66,7 @@ function QrisPayment() {
     const tick = () => {
       const s = Math.max(0, Math.floor((new Date(data.expiresAt).getTime() - Date.now()) / 1000));
       setLeft(s);
-      if (s === 0) setData((d) => (d ? { ...d, status: 'expired' } : d));
+      if (s === 0) setData((d) => (d?.status === 'pending' ? { ...d, status: 'expired' } : d));
     };
     tick();
     const t = setInterval(tick, 1000);
@@ -113,12 +118,25 @@ function QrisPayment() {
     );
   }
 
+  if (data.status === 'received') {
+    return (
+      <Shell>
+        <Clock className="mx-auto h-10 w-10 text-amber-600 dark:text-amber-400" />
+        <h1 className="mt-3 text-xl font-bold text-foreground">الدفعة قيد التسوية</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          استلمنا إشعار الدفع. لا تدفع مرة أخرى. ستتحدث الصفحة تلقائيًا عند اكتمال التسوية.
+        </p>
+        {backLink}
+      </Shell>
+    );
+  }
+
   if (data.status === 'paid') {
     return (
       <Shell>
         <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600 dark:text-emerald-400" />
         <h1 className="mt-3 text-xl font-bold text-foreground">تم استلام الدفعة</h1>
-        <p className="mt-1 text-sm text-muted-foreground">تم تسجيل مبلغ {rupiah(data.uniqueAmount)} بنجاح، وأُرسلت التفاصيل عبر واتساب وإشعارات التطبيق.</p>
+        <p className="mt-1 text-sm text-muted-foreground">تم تسجيل مبلغ {rupiah(data.uniqueAmount)} بنجاح.</p>
         {backLink}
       </Shell>
     );

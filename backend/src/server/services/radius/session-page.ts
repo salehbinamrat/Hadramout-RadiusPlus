@@ -2,10 +2,9 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { buildPppoeScopeWhere, intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
 import { customerPredicate, routerPredicate } from '@/server/finance/revenue-series';
 
-/** RADIUS pages precede live local-router results. Count and page share a snapshot.
- * One row per accounting id, even if more than one account has the same name. */
-export async function readSessionPage(db: PrismaClient, scope: OperatorScope, routerId: string | null,
-  ips: string[], type: string | null, search: string | null, offset: number, limit: number) {
+// Both the KPI and the paginated list must classify the same open rows.
+function sessionSource(scope: OperatorScope, routerId: string | null,
+    ips: string[], type: string | null, search: string | null) {
   const customers = buildPppoeScopeWhere(scope,routerId);
   const cards = intersectRouterScope(scope,routerId);
   const conditions = [
@@ -17,10 +16,33 @@ export async function readSessionPage(db: PrismaClient, scope: OperatorScope, ro
   ];
   if (search) conditions.push(Prisma.sql`(LOCATE(${search},a.username)>0 OR LOCATE(${search},a.framedipaddress)>0
     OR LOCATE(${search},a.callingstationid)>0 OR LOCATE(${search},u.name)>0 OR LOCATE(${search},u.phone)>0)`);
-  const joins = Prisma.sql`FROM radacct a
+  return Prisma.sql`FROM radacct a
     LEFT JOIN pppoe_users u ON u.username=a.username AND ${customerPredicate(customers)}
     LEFT JOIN hotspot_vouchers v ON v.code=a.username AND ${routerPredicate(cards, Prisma.sql`v.routerId`)}
     WHERE ${Prisma.join(conditions,' AND ')}`;
+}
+
+export async function readSessionCounts(db: PrismaClient, scope: OperatorScope, routerId: string | null, ips: string[]) {
+  if (!ips.length) return { pppoe: 0, hotspot: 0, pppoeUsers: 0, hotspotUsers: 0 };
+  const joins = sessionSource(scope, routerId, ips, null, null);
+  const [row] = await db.$queryRaw<Array<{
+    qty: bigint; ppp: bigint; pppUsers: bigint; hotspotUsers: bigint;
+  }>>`
+    SELECT COUNT(*) AS qty, COUNT(u.id) AS ppp,
+      COUNT(DISTINCT u.id) AS pppUsers,
+      COUNT(DISTINCT CASE WHEN u.id IS NULL THEN v.id END) AS hotspotUsers
+    ${joins}`;
+  return {
+    pppoe: Number(row.ppp), hotspot: Number(row.qty) - Number(row.ppp),
+    pppoeUsers: Number(row.pppUsers), hotspotUsers: Number(row.hotspotUsers),
+  };
+}
+
+/** RADIUS pages precede live local-router results. Count and page share a snapshot.
+ * One row per accounting id, even if more than one account has the same name. */
+export async function readSessionPage(db: PrismaClient, scope: OperatorScope, routerId: string | null,
+  ips: string[], type: string | null, search: string | null, offset: number, limit: number) {
+  const joins = sessionSource(scope, routerId, ips, type, search);
   return db.$transaction(async tx => {
     const [t] = await tx.$queryRaw<Array<{ qty:bigint; ppp:bigint; up:bigint; down:bigint }>>`
       SELECT COUNT(*) AS qty, COUNT(u.id) AS ppp, SUM(a.acctinputoctets) AS up, SUM(a.acctoutputoctets) AS down ${joins}`;
@@ -33,4 +55,22 @@ export async function readSessionPage(db: PrismaClient, scope: OperatorScope, ro
     }) : [];
     return { rows,total,pppoe:Number(t.ppp),hotspot:total-Number(t.ppp),upload:Number(t.up??0),download:Number(t.down??0) };
   }, { isolationLevel:'RepeatableRead' });
+}
+
+/** Expensive all-time totals are fetched only on explicit request.
+ * Keep the historical NAS and branch filters in SQL, including closed rows. */
+export async function readSessionHistory(db: PrismaClient, scope: OperatorScope, routerId: string | null, ips: string[]) {
+  if (!ips.length) return { totalSessions: 0, totalBandwidth: 0, totalDuration: 0 };
+  const area = scope.allowedAreaId ? Prisma.sql`AND EXISTS (
+    SELECT 1 FROM pppoe_users u WHERE u.username=a.username AND ${customerPredicate(buildPppoeScopeWhere(scope, routerId))}
+  )` : Prisma.empty;
+  const [row] = await db.$queryRaw<Array<{qty:bigint; up:bigint|null; down:bigint|null; duration:bigint|null}>>`
+    SELECT COUNT(*) AS qty, SUM(a.acctinputoctets) AS up, SUM(a.acctoutputoctets) AS down, SUM(a.acctsessiontime) AS duration
+    FROM radacct a WHERE a.nasipaddress IN (${Prisma.join(ips)})
+    AND a.acctsessionid NOT LIKE 'hs-sync-%' AND a.acctsessionid NOT LIKE 'mt-sync-%' ${area}`;
+  return {
+    totalSessions: Number(row.qty),
+    totalBandwidth: Number(row.up ?? 0) + Number(row.down ?? 0),
+    totalDuration: Number(row.duration ?? 0),
+  };
 }

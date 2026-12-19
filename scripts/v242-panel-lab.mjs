@@ -149,7 +149,7 @@ try {
  }
  assert.equal(runs,2);assert.equal(version(),'24.0.2');assert.equal(status().phase,'done');
  await page.reload();await page.getByText('الحالي 24.0.2',{exact:false}).first().waitFor();
- console.log('PASS: real panel, two confirmations, refresh, local signed download, nine migrations checked, database dump, failed gate with recovery, retry and healthy new version.');
+ console.log('PASS: real panel, two confirmations, refresh, local signed download, migration history checked, database dump, failed gate with recovery, retry and healthy new version.');
 } finally {
  await worker;await stop();await browser?.close();server?.close();release.close();
  await db.adminUser.deleteMany({where:{id}});await db.$disconnect();rmSync(dir,{recursive:true,force:true});

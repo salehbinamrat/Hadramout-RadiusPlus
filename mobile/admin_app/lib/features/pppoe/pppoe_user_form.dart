@@ -1,3 +1,5 @@
+import 'dart:math' show Random, max;
+
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -254,17 +256,51 @@ class _PasswordConfirmDialogState extends State<_PasswordConfirmDialog> {
 
 /// Extend the subscription one period, optionally switching package.
 Future<bool> extendCustomer(BuildContext context, Map<String, dynamic> user) {
+  // One ID per form, preserved if submission is retried after a timeout.
+  final random = Random.secure();
+  final key = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  final quotes = <String, Map<String, dynamic>>{};
+  Future<FieldOptions> extensionPlans() async {
+    final result = await _api.get('/api/pppoe/profiles');
+    final plans = extractList(result, listKey: 'profiles');
+    final options = <(String, String)>[];
+    quotes.clear();
+    for (final plan in plans) {
+      final id = str(plan, 'id');
+      if (id == null || plan['isActive'] == false) continue;
+      final base = max(0, numOf(plan, 'price') - numOf(user, 'discount'));
+      final tax = plan['ppnActive'] == true ? max(0, numOf(plan, 'ppnRate')) : 0;
+      final amount = (base + base * tax / 100).round();
+      if (amount <= 0) continue;
+      quotes[id] = {
+        'expectedAmount': amount,
+        if (plan['updatedAt'] != null) 'expectedProfileUpdatedAt': plan['updatedAt'],
+      };
+      options.add((id, '${plan['name']} · ${formatCurrency(amount)}'));
+    }
+    return options;
+  }
+
   return openForm(
     context,
     title: 'تجديد الاشتراك',
     submitLabel: 'تجديد',
     fields: [
-      FieldSpec.note('سيتم تمديد صلاحية ${str(user, 'username') ?? ''} لفترة واحدة حسب الباقة المحددة.'),
-      FieldSpec('profileId', 'الباقة', type: FieldType.select, required: true, loadOptions: Lookups.pppoeProfiles),
+      FieldSpec.note('سيُسجّل تجديد نقدي للمشترك ${str(user, 'username') ?? ''} لفترة واحدة. تأكد من استلام المبلغ بعد الخصم والضريبة.'),
+      FieldSpec('profileId', 'الباقة', type: FieldType.select, required: true, loadOptions: extensionPlans),
     ],
     initial: {'profileId': mapOf(user, 'profile')?['id'] ?? user['profileId']},
-    success: 'تم تمديد الاشتراك.',
-    onSubmit: (v) => _api.post('/api/pppoe/users/${user['id']}/extend', data: v),
+    success: 'سُجّل التجديد. راجع حالة التفعيل في الفاتورة.',
+    onSubmit: (v) async {
+      final quote = quotes[v['profileId']];
+      if (quote == null) throw ApiException('حدّث الباقات وراجع السعر قبل التجديد.');
+      await _api.post('/api/pppoe/users/${user['id']}/extend', data: {
+        ...v,
+        ...quote,
+        'idempotencyKey': key,
+        if (user.containsKey('expiredAt')) 'expectedExpiredAt': user['expiredAt'],
+      });
+    },
   );
 }
 

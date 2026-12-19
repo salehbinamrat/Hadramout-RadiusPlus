@@ -1,0 +1,70 @@
+#!/bin/bash
+# Dedicated MariaDB maintenance rehearsal inside the disposable Debian runtime.
+# The running apps and the separate build-switch fixture keep their original DB.
+set -Eeuo pipefail
+umask 077
+[[ $# = 2 && $EUID = 0 && -f /etc/debian_version ]] || exit 2
+[[ ${GITHUB_ACTIONS:-} = true && ${GITHUB_REPOSITORY:-} = salehbinamrat/Hadramout-RadiusPlus ]] || exit 2
+[[ ! -e /var/www/salfanet-radius && $(ps -p 1 -o comm=) != systemd ]] || exit 2
+[[ -d .git && $(pwd -P) = "$(realpath "${GITHUB_WORKSPACE:?}")" ]] || exit 2
+[[ $(git rev-parse HEAD) = "${GITHUB_SHA:?}" && $1 = aca57e0bfa2b108edb16fb09172c85d16fb10c08 ]] || exit 2
+[[ -d $2 && ! -L $2 && ${PM2_HOME:-} = "$2/pm2" && $(stat -c %u "$2") = 0 ]] || exit 2
+[[ ${DATABASE_URL:-} = mysql://fixture:fixture@127.0.0.1:3306/hadramout_runtime ]] || exit 2
+readonly baseline=$1 scratch=$2
+readonly db=hadramout_maintenance_lab
+readonly base_dir="$scratch/maintenance-base" backup="$scratch/maintenance-backup"
+readonly socket=/run/mysqld/mysqld.sock
+[[ -S $socket ]] || exit 2
+export DATABASE_URL="${DATABASE_URL%/*}/$db"
+db_client=(mariadb --no-defaults --protocol=socket --socket="$socket" -uroot --batch --skip-column-names)
+sql() { "${db_client[@]}" "$db" --execute="$1"; }
+prisma() { pnpm --filter @salfanet/backend exec prisma "$@"; }
+check_history() {
+  sql "SELECT migration_name,checksum,IF(finished_at IS NULL,0,1),DATE_FORMAT(started_at,'%Y%m%d%H%i%s.%f')
+       FROM _prisma_migrations WHERE rolled_back_at IS NULL ORDER BY started_at" |
+    node deploy/check-migration-history.mjs "$1"
+}
+
+# Refuse reuse: the baseline must start with an empty, newly created database.
+mkdir -m 700 "$base_dir" "$backup"
+git archive "$baseline" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+node deploy/check-migration-history.mjs files
+"${db_client[@]}" <<'SQL'
+CREATE DATABASE hadramout_maintenance_lab;
+GRANT ALL PRIVILEGES ON hadramout_maintenance_lab.* TO 'fixture'@'127.0.0.1';
+SQL
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history 24.0.3
+sql "INSERT INTO radreply (username,attribute,op,value)
+       VALUES ('maintenance_lab','Reply-Message','=','retained');
+     INSERT INTO radacct (acctsessionid,acctuniqueid,username,nasipaddress,acctstarttime,
+       acctstoptime,acctinputoctets,acctsessiontime,calledstationid,callingstationid,acctterminatecause,framedipaddress)
+       VALUES ('lab-01','maintenance-closed','maintenance_lab','192.0.2.10','2026-01-01 11:00:00',
+       '2026-01-01 11:01:00',7200,60,'','','User-Request','192.0.2.11')"
+
+# The verifier drops privileges to mysql for its isolated, network-disabled restore.
+# Permit traversal of the runtime scratch parent only while that instance runs.
+(
+  original_mode=$(stat -c %a "$scratch")
+  trap 'chmod "$original_mode" "$scratch"' EXIT
+  chmod 711 "$scratch"
+  bash frontend/vps-install/safe-update/db-backup-verify.sh "$db" "$backup" "$scratch/maintenance-verify"
+)
+(cd "$backup" && sha256sum -c database.sha256)
+[[ $(cat "$backup/database-restored-tables") -gt 0 ]]
+
+prisma migrate deploy
+check_history complete
+prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
+[[ $(sql "SELECT COUNT(*) FROM radreply WHERE username='maintenance_lab' AND attribute='Reply-Message' AND value='retained'") = 1 ]]
+[[ $(sql "SELECT COUNT(*) FROM information_schema.TRIGGERS
+          WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE='radacct' AND ACTION_TIMING='BEFORE'
+          AND EVENT_MANIPULATION='UPDATE' AND TRIGGER_NAME IN ('hadramout_radacct_counters','hadramout_radacct_closed_start')") = 2 ]]
+
+# Replay a delayed Start on the old closed identity. Both triggers must still act.
+sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,acctinputoctets=1,acctsessiontime=1
+     WHERE acctuniqueid='maintenance-closed'"
+[[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
+          AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
+          AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 12 migrations, schema parity, retained data and both accounting triggers.'

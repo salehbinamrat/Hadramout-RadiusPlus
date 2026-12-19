@@ -16,6 +16,7 @@
  */
 import 'server-only';
 import { prisma } from '@/server/db/client';
+import { isReconciledReversal } from '@/server/finance/invoice-reversal';
 import { nowWIB } from '@/lib/timezone';
 import { recordInvoiceIncome, invoiceReference } from '@/server/services/billing/invoice-income.service';
 import { remindRegulatoryDeadline } from '@/server/services/billing/regulatory-report.service';
@@ -52,7 +53,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   const paidInvoicesWithoutPayment = await prisma.invoice.findMany({
     where: {
       status: 'PAID',
-      payments: { none: {} },
+      payments: { none: { status: 'completed' } },
     },
     select: { id: true, invoiceNumber: true, amount: true, userId: true },
     take: 100,
@@ -63,7 +64,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
       type: 'paid_without_payment',
       entityId: inv.id,
       entityLabel: inv.invoiceNumber,
-      details: `Invoice ${inv.invoiceNumber} is PAID but has no payment record (amount: ${inv.amount})`,
+      details: `Invoice ${inv.invoiceNumber} is PAID but has no completed payment record (amount: ${inv.amount})`,
       severity: 'critical',
     });
   }
@@ -71,7 +72,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   // ── Check 2: Payment amount mismatches ──────────────────────────────────
   const paidInvoices = await prisma.invoice.findMany({
     where: { status: 'PAID' },
-    include: { payments: { select: { id: true, amount: true } } },
+    include: { payments: { where: { status: 'completed' }, select: { id: true, amount: true } } },
     take: 5000,
   });
 
@@ -91,13 +92,24 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   // ── Check 3: Orphaned payments (payment for non-PAID invoice) ───────────
   const orphanPayments = await prisma.payment.findMany({
     where: {
+      // Pending attempts are not receipts. A reversal is exempt only after
+      // both ledger entries and the independent review have been verified.
+      status: { in: ['completed', 'reversed'] },
       invoice: { status: { not: 'PAID' } },
     },
-    include: { invoice: { select: { invoiceNumber: true, status: true } } },
+    include: { invoice: { select: { invoiceNumber: true, status: true, amount: true, invoiceType: true } } },
+    orderBy: { status: 'asc' },
     take: 100,
   });
 
+  const refs = orphanPayments.filter(p => p.status === 'reversed').flatMap(p =>
+    ['INV-' + p.invoice.invoiceNumber, 'REV-' + p.invoice.invoiceNumber]);
+  const reversalEntries = refs.length ? await prisma.transaction.findMany({
+    where: { reference: { in: refs } },
+    select: { id: true, reference: true, categoryId: true, amount: true, type: true, notes: true, createdBy: true },
+  }) : [];
   for (const p of orphanPayments) {
+    if (isReconciledReversal(p, reversalEntries)) continue;
     issues.push({
       type: 'orphan_payment',
       entityId: p.id,
@@ -115,7 +127,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   // type-check (see paymentScalarWhereWithAggregatesInput). Filter in JS instead.
   const paymentCounts = await prisma.payment.groupBy({
     by: ['invoiceId'],
-    where: { status: 'PAID' },
+    where: { status: 'completed' },
     _count: { _all: true },
     orderBy: { _count: { invoiceId: 'desc' } },
     take: 200,

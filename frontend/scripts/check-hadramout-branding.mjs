@@ -1747,7 +1747,11 @@ test('Arabic customer billing pages preserve payment states, forms and print act
     for (const label of expected) assert.ok(source.includes(label), path + ': ' + label);
   }
   const renewal = read('frontend/src/app/customer/renewal/page.tsx');
-  for (const term of ['if (!proofFile)', '30 * 86400000', '5 MB']) assert.ok(renewal.includes(term), term);
+  for (const term of ['if (!proofFile)', 'renewData.canRenew === true', 'quote.newExpiredDate', 'quote.validityLabel',
+    'formatCurrency(quote.amount)', 'quoteVersion: quote.quoteVersion', 'blocking.invoiceNumber', '5 MB']) {
+    assert.ok(renewal.includes(term), term);
+  }
+  assert.doesNotMatch(renewal, /30 \* 86400000|\+30 يوم/);
   const invoices = read('frontend/src/app/customer/invoices/page.tsx');
   for (const term of ["inv.status === 'PAID'", "inv.manualPaymentStatus === 'pending'", "if (manualForm.file) body.append('file', manualForm.file)", 'handlePrintStandard(invoiceId)', 'handlePrintThermal(invoiceId)']) assert.ok(invoices.includes(term), term);
   const topup = read('frontend/src/app/customer/topup-direct/page.tsx');
@@ -1808,7 +1812,7 @@ test('Arabic customer dashboard and navigation preserve route and payment identi
 
 test('Arabic agent dashboard preserves voucher generation and deposit contracts', () => {
   const dashboard = read('frontend/src/app/agent/dashboard/page.tsx');
-  for (const term of ['تعذر تحميل لوحة التحكم', 'أحرف كبيرة وصغيرة وأرقام', 'تم إرسال طلب الإيداع اليدوي إلى الإدارة', 'اختر قناة الدفع', 'رفع إثبات التحويل', "error.message === 'Insufficient balance'", "v.status === 'WAITING'", 'profile.costPrice * quantity', 'agent.balance < totalCost', "value=\"alpha-mixed\"", "value=\"alphanumeric-lower\"", "value=\"alphanumeric-mixed\"", 'min="1"', 'max="50"', 'Math.min(12, Math.max(4,', '/api/agent/generate-voucher', 'prefix: voucherPrefix', '/api/agent/deposit/create', '/api/agent/deposit/manual-request', '/api/upload/payment-proof', "uploadForm.append('file', proofFile)", "senderAccountNumber: senderAccountNumber.trim() || undefined", "receiptImage: uploadData.url", 'amount < 10000', "toLocaleString('en-US')} ر.ي"]) assert.ok(dashboard.includes(term), term);
+  for (const term of ['تعذر تحميل لوحة التحكم', 'أحرف كبيرة وصغيرة وأرقام', 'تم إرسال طلب الإيداع اليدوي إلى الإدارة', 'اختر قناة الدفع', 'رفع إثبات التحويل', "v.status === 'WAITING'", 'quote.costPrice', 'quote.totalCost', 'quote.margin', 'quote.remaining', 'quote.minBalance', 'quote.deficit', '!quote?.eligible', 'quantity: quote.quantity, quote', "cache: 'no-store'", "value=\"alpha-mixed\"", "value=\"alphanumeric-lower\"", "value=\"alphanumeric-mixed\"", 'min="1"', 'max="500"', 'Math.min(12, Math.max(4,', '/api/agent/generate-voucher', 'prefix: voucherPrefix', '/api/agent/deposit/create', '/api/agent/deposit/manual-request', '/api/upload/payment-proof', "uploadForm.append('file', proofFile)", "senderAccountNumber: senderAccountNumber.trim() || undefined", "receiptImage: uploadData.url", 'amount < 10000', "toLocaleString('en-US')} ر.ي"]) assert.ok(dashboard.includes(term), term);
   const layout = read('frontend/src/app/agent/AgentLayoutClient.tsx');
   for (const term of ['التنقل الرئيسي', 'فتح القائمة', '/agent/dashboard', '/agent/vouchers', '/agent/sessions', '/agent/tickets', "localStorage.removeItem('agentToken')"]) assert.ok(layout.includes(term), term);
   const login = read('frontend/src/app/agent/page.tsx');
@@ -2548,7 +2552,10 @@ test('Arabic locale covers every original dictionary key and guards translated s
 test('voucher list errors cannot masquerade as empty inventory; daylight styling stays admin-only',()=>{
  const service=read('backend/src/server/services/hotspot.service.ts');
  const list=service.slice(service.indexOf('export async function listVouchers'),service.indexOf('// ─── Generate'));
- assert.ok(list.includes('rawVouchers.map(mapVoucherListRow)'));
+ assert.ok(list.includes('voucherRows(tx, selection, limit,'));
+ const filters=read('backend/src/server/services/voucher-list-filters.ts');
+ assert.ok(filters.includes('return rows.map(mapVoucherListRow);'));
+ assert.ok(filters.includes('v.snapshot_selling_price as'));
  const page=read('frontend/src/app/admin/hotspot/voucher/page.tsx');
  for(const term of ['تعذر تحميل قائمة الكروت','هذا لا يعني عدم وجود كروت','عرض جميع الكروت','setFilterBatch(lastBatchCode)','voucherData?.stats','refetchVouchers()'])assert.ok(page.includes(term),term);
  assert.ok(!page.includes('setStats(data.stats'));

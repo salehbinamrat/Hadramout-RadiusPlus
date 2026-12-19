@@ -60,3 +60,14 @@ test('V24 daily report and subscription agree on the end of day in Aden',()=>{
   assert.equal(recapRange(new URLSearchParams('date=2026-02-29')),false);
   assert.equal(recapRange(new URLSearchParams('month=2026-12&date=2026-12-02')),false);
 });
+
+test('Aden day for voucher orders is usable offline without scheduling database refresh', async t => {
+  const previous=process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  t.after(()=>{ if (previous!==undefined) process.env.DATABASE_URL=previous; });
+  const { formatWIB, refreshTimezoneFromDB }=await import('../src/lib/timezone');
+  assert.equal(await refreshTimezoneFromDB(),'Asia/Aden');
+  assert.equal(formatWIB('2026-12-19T20:59:59.999Z','yyyyMMdd'),'20261219');
+  assert.equal(formatWIB('2026-12-19T21:00:00.000Z','yyyyMMdd'),'20261220');
+  if (previous===undefined) assert.equal(globalThis.__salfanetTimezoneAutoRefreshStarted,undefined);
+});

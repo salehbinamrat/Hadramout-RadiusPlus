@@ -6,7 +6,8 @@ import { formatInTimeZone } from 'date-fns-tz';
 import { generateInvoiceNumber } from '@/server/services/billing/invoice.service';
 import { nanoid } from 'nanoid';
 import { randomBytes } from 'crypto';
-import { shouldManagePppSecretForSuspend } from '@/server/services/mikrotik/ppp-secret.service';
+import { payRenewalFromWallet } from '@/server/finance/wallet-renewal';
+import { hasOpenGatewayPayment, hasPendingProof } from '@/server/finance/payment-reservation';
 import { sendPushToUser, pushInvoiceCreated } from '@/server/services/notifications/push-templates.service';
 import {
   companyDate,
@@ -15,7 +16,6 @@ import {
   prepaidDueDate,
   prepaidIsDue,
   postpaidShouldIsolate,
-  extendedExpiry,
   isPostpaidGenerateDay,
 } from '@/server/services/billing/invoice-schedule';
 import { dueBeforeSignup, hasFirstPeriodInvoice, isInitialInvoice } from '@/server/services/billing/first-period';
@@ -92,7 +92,8 @@ export async function runInvoiceGenerate(opts: { manual?: boolean } = {}): Promi
 
   for (const user of users) {
     try {
-      if (!user.profile) {
+      const issuedProfile = user.profile;
+      if (!issuedProfile) {
         errors.push(`${user.username}: profile not found`);
         continue;
       }
@@ -137,8 +138,8 @@ export async function runInvoiceGenerate(opts: { manual?: boolean } = {}): Promi
       const baseAmount = Math.max(0, monthly - (user.discount || 0));
       let amount = baseAmount;
       let taxRate: number | null = null;
-      if (user.profile.ppnActive && user.profile.ppnRate > 0) {
-        taxRate = Number(user.profile.ppnRate);
+      if (issuedProfile.ppnActive && issuedProfile.ppnRate > 0) {
+        taxRate = Number(issuedProfile.ppnRate);
         amount = Math.round(baseAmount + (baseAmount * taxRate / 100));
       }
 
@@ -159,15 +160,14 @@ export async function runInvoiceGenerate(opts: { manual?: boolean } = {}): Promi
       const paymentToken = randomBytes(32).toString('hex');
       const paymentLink = `${baseUrl}/pay/${paymentToken}`;
 
-      // ─── Idempotency: atomic create with conditional check ───────────────
-      // Use a transaction to atomically check + create.
-      // If another instance created the invoice between our findMany and now,
-      // the unique check inside the transaction will catch it.
+      // Take the same per-subscriber lock as interactive renewal before
+      // rechecking. A random invoice number cannot prevent two bills for one cycle.
       let created = false;
       try {
         await prisma.$transaction(async (tx) => {
-          // Re-check inside transaction — if another instance already created
-          // an invoice for this user+month+type, skip (idempotency).
+          const [locked] = await tx.$queryRaw<{ updatedAt: Date }[]>
+            `SELECT updatedAt FROM pppoe_users WHERE id = ${user.id} FOR UPDATE`;
+          if (!locked || locked.updatedAt.getTime() !== user.updatedAt.getTime()) return;
           const existing = await tx.invoice.findFirst({
             where: {
               userId: user.id,
@@ -184,6 +184,9 @@ export async function runInvoiceGenerate(opts: { manual?: boolean } = {}): Promi
 
           await tx.invoice.create({
             data: {
+              issuedProfileId: issuedProfile.id,
+              issuedProfileName: issuedProfile.name,
+              issuedProfilePrice: monthly,
               id: invoiceId,
               invoiceNumber,
               userId: user.id,
@@ -315,15 +318,22 @@ export async function runInvoiceAutoCancel(): Promise<{ cancelled: number; total
     return { cancelled: 0, total: staleInvoices.length, details: [] };
   }
 
-  // Cancel the stale invoices
-  const ids = toCancel.map((inv) => inv.id);
-  const result = await prisma.invoice.updateMany({
-    where: { id: { in: ids } },
-    data: { status: 'CANCELLED' },
-  });
-
-  // Log each cancellation
+  // An earlier scan is not authority to cancel a bill after payment or proof submission.
+  const ids: string[] = [];
   for (const inv of toCancel) {
+    const cancelled = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM invoices WHERE id = ${inv.id} FOR UPDATE`;
+      if (await hasPendingProof(tx, inv.id) || await hasOpenGatewayPayment(tx, inv.id)) return false;
+      const result = await tx.invoice.updateMany({
+        where: { id: inv.id, userId: inv.userId, status: { in: ['PENDING','OVERDUE'] },
+          invoiceType: 'RENEWAL', paidAt: null, dueDate: inv.dueDate, payments: { none: {} },
+          user: { status: 'active', expiredAt: inv.user?.expiredAt, subscriptionType: 'PREPAID' } },
+        data: { status: 'CANCELLED' },
+      });
+      return result.count === 1;
+    });
+    if (!cancelled) continue;
+    ids.push(inv.id);
     const detail = `${inv.invoiceNumber} (${inv.customerName || inv.user?.username || 'unknown'}, due ${formatInTimeZone(inv.dueDate, WIB_TIMEZONE, 'yyyy-MM-dd')}, user expired ${inv.user?.expiredAt ? formatInTimeZone(inv.user.expiredAt, WIB_TIMEZONE, 'yyyy-MM-dd') : 'null'})`;
     details.push(detail);
     console.log(`[INVOICE_AUTO_CANCEL] Cancelled ${detail}`);
@@ -335,16 +345,16 @@ export async function runInvoiceAutoCancel(): Promise<{ cancelled: number; total
     await logActivity({
       username: 'system',
       action: 'auto_cancel_stale_invoice',
-      description: `Auto-cancelled ${result.count} stale invoice(s): ${details.join('; ').slice(0, 500)}`,
+      description: `Auto-cancelled ${ids.length} stale invoice(s): ${details.join('; ').slice(0, 500)}`,
       module: 'invoice',
-      metadata: { cancelledIds: ids, count: result.count },
+      metadata: { cancelledIds: ids, count: ids.length },
     });
   } catch (e) {
     console.warn('[INVOICE_AUTO_CANCEL] Failed to log activity:', e);
   }
 
-  console.log(`[INVOICE_AUTO_CANCEL] cancelled=${result.count} of ${staleInvoices.length} checked`);
-  return { cancelled: result.count, total: staleInvoices.length, details };
+  console.log(`[INVOICE_AUTO_CANCEL] cancelled=${ids.length} of ${staleInvoices.length} checked`);
+  return { cancelled: ids.length, total: staleInvoices.length, details };
 }
 
 /**
@@ -699,129 +709,9 @@ export async function runAutoRenewal(): Promise<{ renewed: number; skipped: numb
 
       if (user.balance < amount) { skipped++; continue; }
 
-      // ─── ATOMIC: balance decrement + expiry update + invoice mark-paid ────────
-      // All operations in a single $transaction to ensure balance and ledger
-      // stay consistent. If any step fails, everything rolls back.
-      const validityValue = (user.profile as any).validityValue || 1;
-      const validityUnit = (user.profile as any).validityUnit || 'MONTHS';
-      const newExpiredAt = extendedExpiry(user.expiredAt, { validityUnit, validityValue }, now);
-
-      try {
-        await prisma.$transaction(async (tx) => {
-          // Atomic conditional balance decrement — only if balance still sufficient
-          // This prevents double-decrement if cron runs concurrently
-          const balanceResult = await tx.pppoeUser.updateMany({
-            where: { id: user.id, expiredAt: user.expiredAt, updatedAt: user.updatedAt, snapshotMonthlyPrice: monthly, balance: { gte: amount } },
-            data: {
-              balance: { decrement: amount },
-              expiredAt: newExpiredAt,
-              status: 'active',
-            },
-          });
-
-          if (balanceResult.count === 0) {
-            // Balance insufficient or user not found — skip
-            throw new Error('BALANCE_INSUFFICIENT');
-          }
-
-          // Mark unpaid invoices as PAID (atomic conditional update)
-          await tx.invoice.updateMany({
-            where: {
-              userId: user.id,
-              status: { in: ['PENDING', 'OVERDUE'] },
-            },
-            data: {
-              status: 'PAID',
-              paidAt: now,
-            },
-          });
-
-          // ─── Record in Keuangan ledger (atomic with balance decrement) ────────
-          // Ensures auto-renewal balance usage is tracked in financial reports.
-          let subscriptionCategory = await tx.transactionCategory.findFirst({
-            where: { name: 'Subscription' },
-          });
-          if (!subscriptionCategory) {
-            subscriptionCategory = await tx.transactionCategory.create({
-              data: {
-                id: `cat_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
-                name: 'Subscription',
-                type: 'INCOME',
-                description: 'سداد تجديد الاشتراك التلقائي',
-              },
-            });
-          }
-          await tx.transaction.create({
-            data: {
-              id: `txn_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
-              categoryId: subscriptionCategory.id,
-              amount: amount,
-              type: 'INCOME',
-              description: `Auto-renewal ${user.username} - ${(user.profile as any).name || 'profile'}`,
-              reference: `AUTO-RENEW-${user.id}-${now.toISOString().slice(0, 10)}`,
-              notes: `تجديد تلقائي من الرصيد، الباقة: ${(user.profile as any).name || 'غير محدد'}`,
-              createdAt: now,
-              createdBy: 'system',
-            },
-          });
-        });
-      } catch (txError: any) {
-        if (txError?.message === 'BALANCE_INSUFFICIENT') {
-          skipped++;
-          continue;
-        }
-        throw txError;
-      }
-
-      // If user was isolated, restore RADIUS + PPP secret so they reconnect normally
-      if (user.status === 'isolated') {
-        const nasIdentifier = user.router?.id || null;
-        const authMode = user.router?.authMode || 'local';
-        const groupName = (user.profile as any).groupName;
-        try {
-          // Restore radcheck password
-          await prisma.$executeRaw`
-            INSERT INTO radcheck (username, attribute, op, value, nas_identifier)
-            VALUES (${user.username}, 'Cleartext-Password', ':=', ${user.password}, ${nasIdentifier})
-            ON DUPLICATE KEY UPDATE value = ${user.password}
-          `;
-          // Restore radusergroup to original profile
-          await prisma.$executeRaw`
-            DELETE FROM radusergroup WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
-          `;
-          await prisma.$executeRaw`
-            INSERT INTO radusergroup (username, groupname, priority, nas_identifier)
-            VALUES (${user.username}, ${groupName}, 1, ${nasIdentifier})
-          `;
-          await prisma.radreply.deleteMany({
-            where: {
-              username: user.username,
-              attribute: 'Reply-Message',
-              ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
-            }
-          });
-          // Restore PPP secret in MikroTik
-          if (user.router?.id && shouldManagePppSecretForSuspend(authMode)) {
-            const { managePppSecret, kickPppoeSession } = await import('@/server/services/mikrotik/ppp-secret.service');
-            managePppSecret(user.router.id, 'enable', {
-              username: user.username,
-              password: user.password,
-              profile: groupName,
-            }).then(r => console.log(`[AUTO_RENEWAL] PPP secret restored to ${groupName} for ${user.username}: ${r.message}`))
-              .catch(e => console.error(`[AUTO_RENEWAL] PPP secret restore failed for ${user.username}:`, e?.message || e));
-            kickPppoeSession(user.router.id, user.username)
-              .then(k => console.log(`[AUTO_RENEWAL] Kicked ${k} session(s) for ${user.username}`))
-              .catch(e => console.error(`[AUTO_RENEWAL] Kick failed for ${user.username}:`, e?.message || e));
-          }
-          // CoA disconnect
-          const { disconnectPPPoEUser } = await import('@/server/services/radius/coa-handler.service');
-          await disconnectPPPoEUser(user.username);
-          console.log(`[AUTO_RENEWAL] RADIUS restored for ${user.username} (was isolated)`);
-        } catch (radiusErr: any) {
-          console.error(`[AUTO_RENEWAL] RADIUS restore error for ${user.username}:`, radiusErr?.message);
-        }
-      }
-
+      const paid = await prisma.$transaction(tx => payRenewalFromWallet(tx, user, now), { timeout: 15000 });
+      if (!paid || !paid.newExpiredAt) { skipped++; continue; }
+      const newExpiredAt = paid.newExpiredAt;
       renewed++;
       console.log(`[AUTO_RENEWAL] Renewed ${user.username} until ${newExpiredAt.toISOString()}`);
 
@@ -839,36 +729,7 @@ export async function runAutoRenewal(): Promise<{ renewed: number; skipped: numb
         console.error(`[AUTO_RENEWAL] Admin notification failed for ${user.username}:`, e?.message || e);
       }
 
-      // Send WhatsApp notification about successful auto-renewal
-      const renewalCompany = await prisma.company.findFirst({ select: { name: true, phone: true } });
-      if (user.phone) {
-        const { sendAutoRenewalSuccess } = await import('@/server/services/notifications/whatsapp-templates.service');
-        await sendAutoRenewalSuccess({
-          customerName: user.name || user.username,
-          customerPhone: user.phone,
-          customerId: user.customerId || undefined,
-          username: user.username,
-          profileName: (user.profile as any).name || '-',
-          area: (user as any).area?.name,
-          address: user.address || undefined,
-          amount,
-          newBalance: user.balance - amount,
-          expiredDate: newExpiredAt,
-        }).catch((e) => console.error(`[AUTO_RENEWAL] WhatsApp failed for ${user.username}:`, e?.message || e));
-      }
-
-      // Send push notification about successful auto-renewal
-      await sendPushToUser(user.id, 'auto-renewal-success', {
-        customerName: user.name || user.username,
-        customerAddress: user.address || undefined,
-        username: user.username,
-        amount,
-        profileName: (user.profile as any).name || '',
-        newBalance: user.balance - amount,
-        expiredDate: newExpiredAt,
-        companyName: renewalCompany?.name || '',
-        companyPhone: renewalCompany?.phone || '',
-      }).catch((e) => console.error(`[AUTO_RENEWAL] Push failed for ${user.username}:`, e?.message || e));
+      // Customer confirmation and reactivation are in the payment outbox.
     } catch (err: any) {
       errors.push(`${user.username}: ${err?.message || err}`);
     }

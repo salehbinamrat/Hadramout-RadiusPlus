@@ -1,9 +1,8 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import { useSession } from 'next-auth/react';
 import { useTranslation } from '@/hooks/useTranslation';
-import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
+import { showSuccess, showError } from '@/lib/sweetalert';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -32,7 +31,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { CheckCircle, XCircle, Eye, Trash2, Clock, RefreshCw, ChevronLeft, ChevronRight, ReceiptText } from 'lucide-react';
+import { CheckCircle, XCircle, Eye, Clock, RefreshCw, ChevronLeft, ChevronRight, ReceiptText } from 'lucide-react';
 import { PageHeader, StatCard, ActionButton, SearchField, SkeletonRows, EmptyState } from '@/components/ao';
 import { apiAdmin } from '@/lib/api';
 import { formatWIB, nowWIB } from '@/lib/timezone';
@@ -71,7 +70,6 @@ interface ManualPayment {
 }
 
 export default function ManualPaymentsPage() {
-  const { data: session } = useSession();
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -139,7 +137,6 @@ export default function ManualPaymentsPage() {
         method: 'PATCH',
         body: JSON.stringify({
           action: 'approve',
-          approvedBy: session?.user?.email || 'admin',
         }),
       });
 
@@ -167,7 +164,6 @@ export default function ManualPaymentsPage() {
         method: 'PATCH',
         body: JSON.stringify({
           action: 'reject',
-          approvedBy: session?.user?.email || 'admin',
           rejectionReason,
         }),
       });
@@ -182,23 +178,6 @@ export default function ManualPaymentsPage() {
       showError((error instanceof Error ? error.message : String(error)) || t('manualPayment.failedReject'));
     } finally {
       setProcessing(false);
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    const confirmed = await showConfirm(t('manualPayments.deleteConfirm'));
-    if (!confirmed) return;
-
-    try {
-      await apiAdmin(`/api/manual-payments/${id}`, {
-        method: 'DELETE',
-      });
-
-      showSuccess(t('manualPayment.deleteSuccess'));
-      queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/manual-payments') });
-    } catch (error: unknown) {
-      console.error('Error deleting payment:', error);
-      showError(t('manualPayment.failedDelete'));
     }
   };
 
@@ -368,15 +347,6 @@ export default function ManualPaymentsPage() {
                         </Button>
                       </>
                     )}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="p-2 h-auto text-destructive hover:bg-destructive/10"
-                      title="حذف"
-                      onClick={() => handleDelete(payment.id)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
                   </div>
                 </div>
               ))}
@@ -463,15 +433,6 @@ export default function ManualPaymentsPage() {
                               </Button>
                             </>
                           )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="text-destructive hover:bg-destructive/10"
-                            title="حذف"
-                            onClick={() => handleDelete(payment.id)}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
                         </div>
                       </TableCell>
                     </TableRow>

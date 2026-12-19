@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAgentAuth } from '@/server/middleware/agent-auth';
-import { printVoucherHtml } from '@/server/services/voucher-print.service';
+import { directVoucherPrint } from '@/server/services/voucher-print-direct';
 
 export async function POST(request: NextRequest) {
   const auth = await requireAgentAuth(request);
@@ -8,5 +8,5 @@ export async function POST(request: NextRequest) {
   if (!auth.agentId) return NextResponse.json({ error: 'غير مصرح' }, { status: 403 });
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== 'object') return NextResponse.json({ error: 'طلب غير صالح' }, { status: 400 });
-  return printVoucherHtml(body, auth.agentId);
+  return directVoucherPrint(body, { agentId: auth.agentId });
 }

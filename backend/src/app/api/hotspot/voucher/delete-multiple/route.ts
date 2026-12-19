@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { workloadGuard } from '@/server/runtime/workload-guard';
+import { deleteVoucherSelection } from '@/server/services/voucher-deletion';
+import { intersectRouterScope } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 import { removeBatchVouchersFromMikrotik } from '@/server/services/mikrotik/hotspot-voucher.service';
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service';
@@ -23,6 +25,8 @@ export async function POST(request: NextRequest) {
   if (!authCheck.authorized) return authCheck.response;
   const operatorScope = await resolveSessionOperatorScope(authCheck.session);
 
+  const scope = intersectRouterScope(operatorScope);
+  if (!scope.allowed) return NextResponse.json({ error: 'ليس لديك صلاحية حذف الكروت.' }, { status: 403 });
   let body: any;
   try {
     body = await request.json();
@@ -36,14 +40,14 @@ export async function POST(request: NextRequest) {
   }
 
   const uniqueIds = Array.from(
-    new Set(
-      rawIds
+    new Set<string>(
+      (rawIds as unknown[])
         .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
         .map((id) => id.trim()),
     ),
   );
 
-  if (uniqueIds.length === 0) {
+  if (uniqueIds.length === 0 || rawIds.some(id => typeof id !== 'string' || !id.trim())) {
     return NextResponse.json({ error: 'لا توجد معرفات كروت صالحة للحذف' }, { status: 400 });
   }
 
@@ -63,52 +67,10 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const routerScopeFilter =
-      operatorScope.allowedRouterIds !== null
-        ? { routerId: { in: operatorScope.allowedRouterIds } }
-        : {};
-
-    const vouchers = await prisma.hotspotVoucher.findMany({
-      where: {
-        id: { in: uniqueIds },
-        ...routerScopeFilter,
-      },
-      select: {
-        id: true,
-        code: true,
-        agentId: true,
-        routerId: true,
-        profile: { select: { name: true } },
-      },
-      take: MAX_DELETE_IDS,
-    });
-
-    if (vouchers.length === 0) {
-      return NextResponse.json({
-        success: true,
-        deleted: 0,
-        message: 'لم يتم العثور على كروت مطابقة ضمن صلاحياتك للحذف',
-      });
-    }
-
-    const scopedIds = vouchers.map((v) => v.id);
-    const voucherCodes = vouchers.map((v) => v.code);
-
-    // Chunked DELETE from radcheck (parameterized via Prisma, avoids locking FreeRADIUS auth)
-    for (const codeChunk of chunkArray(voucherCodes, DELETE_CHUNK_SIZE)) {
-      await prisma.radcheck.deleteMany({
-        where: { username: { in: codeChunk } },
-      });
-    }
-
-    // Chunked DELETE from hotspotVoucher
-    let totalDeleted = 0;
-    for (const idChunk of chunkArray(scopedIds, DELETE_CHUNK_SIZE)) {
-      const res = await prisma.hotspotVoucher.deleteMany({
-        where: { id: { in: idChunk } },
-      });
-      totalDeleted += res.count;
-    }
+    const vouchers = await deleteVoucherSelection(
+      prisma, { ...scope.where, id: { in: uniqueIds } }, uniqueIds.length,
+    );
+    const totalDeleted = vouchers.length;
 
     // Notify agents whose vouchers were deleted
     const agentVouchers = vouchers.filter((v) => v.agentId);
@@ -163,11 +125,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       deleted: totalDeleted,
-      chunksProcessed: Math.ceil(scopedIds.length / DELETE_CHUNK_SIZE),
+      chunksProcessed: Math.ceil(totalDeleted / DELETE_CHUNK_SIZE),
       message: `تم حذف ${totalDeleted} كرت بنجاح`,
     });
   } catch (error) {
-    console.error('Delete multiple vouchers error:', error);
+    const code = (error as { code?: string }).code;
+    if (code === 'PROTECTED') return NextResponse.json({ error: (error as Error).message }, { status: 409 });
+    if (code === 'CONFLICT' || code === 'P2034') return NextResponse.json({ error: 'تغيّرت الكروت أو تعذر تأكيد نطاق الحذف.' }, { status: 409 });
+    console.error('Delete multiple vouchers error:', code);
     return NextResponse.json({ error: 'فشل حذف الكروت المحددة' }, { status: 500 });
   } finally {
     lease.release?.();

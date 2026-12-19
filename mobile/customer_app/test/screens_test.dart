@@ -209,7 +209,16 @@ class _Fixtures implements HttpClientAdapter {
           },
         };
       case '/api/customer/renewal':
-        return {'success': true, 'canRenew': true};
+        return {
+          'success': true,
+          'canRenew': true,
+          'quote': {
+            'profileId': 'p1', 'name': 'Fiber 30 Mbps', 'quoteVersion': 'v1',
+            'price': 5000, 'discount': 500, 'taxAmount': 0, 'amount': 4500,
+            'validityLabel': '7 أيام', 'expiredAt': '2026-11-05T00:00:00Z',
+            'newExpiredDate': '2026-11-12T00:00:00Z',
+          },
+        };
       case '/api/public/payment-gateways':
         return {'success': true, 'gateways': [{'provider': 'qris_own', 'name': 'QRIS'}, {'provider': 'midtrans', 'name': 'Midtrans'}, {'provider': 'duitku', 'name': 'Duitku'}]};
       case '/api/public/profiles':
@@ -378,6 +387,13 @@ void main() {
       });
     }
   }
+
+  testWidgets('Renewal displays the agreed total and duration from the server', (tester) async {
+    await pump(tester, const RenewalScreen(), false, 360);
+    expect(find.text('مدة التجديد 7 أيام'), findsOneWidget);
+    expect(find.text('المبلغ المطلوب 4,500 ر.ي'), findsOneWidget);
+    expect(find.text('الخصم 500 ر.ي'), findsOneWidget);
+  });
 
   testWidgets('Beranda shows full action labels and speeds on narrow phones', (tester) async {
     await pump(tester, const MainShell(), false, 320, textScale: 1.3);

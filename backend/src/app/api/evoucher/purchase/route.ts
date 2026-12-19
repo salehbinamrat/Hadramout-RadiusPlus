@@ -1,19 +1,9 @@
-import { snapshotVoucherPrices } from '@/server/finance/historical-pricing';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
-import { randomBytes } from 'crypto';
 import { sendVoucherOrderMessage } from '@/server/services/notifications/voucher-order-notify.service';
-import { formatWIB } from '@/lib/timezone';
-
-// Generate secure payment token
-function generatePaymentToken(): string {
-  return randomBytes(32).toString('hex');
-}
+import { createVoucherOrder, VoucherOrderError } from '@/server/services/evoucher-order';
 
 export async function POST(request: NextRequest) {
-  const startTime = Date.now();
-  const clientIp = request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'unknown';
-  
   try {
     const body = await request.json();
     const { profileId, notificationMethod = 'both' } = body;
@@ -26,9 +16,7 @@ export async function POST(request: NextRequest) {
     const customerPhone = wantsWa ? String(body.customerPhone ?? '').trim() : '';
     const customerEmail = wantsEmail ? String(body.customerEmail ?? '').trim() : '';
 
-    console.log(`[E-Voucher] Purchase request from ${clientIp}: profile ${profileId}, qty ${quantity}, via ${notificationMethod}`);
-
-    if (!profileId || !customerName || !['whatsapp', 'email', 'both'].includes(notificationMethod)) {
+    if (typeof profileId !== 'string' || !profileId || !customerName || !['whatsapp', 'email', 'both'].includes(notificationMethod)) {
       return NextResponse.json({ error: 'الاسم والباقة مطلوبان' }, { status: 400 });
     }
     if (wantsWa && !/^\+?\d[\d\s-]{7,16}$/.test(customerPhone)) {
@@ -37,95 +25,19 @@ export async function POST(request: NextRequest) {
     if (wantsEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
       return NextResponse.json({ error: 'عنوان البريد الإلكتروني غير صالح' }, { status: 400 });
     }
-    // The total is price x quantity, so a zero, negative or fractional
-    // quantity would make a free or negative order.
-    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 20) {
-      return NextResponse.json({ error: 'عدد الكروت يجب أن يكون بين 1 و20' }, { status: 400 });
-    }
-
-    // Validate profile exists and has e-voucher access
-    const profile = await prisma.hotspotProfile.findUnique({
-      where: { id: profileId },
-    });
-
-    if (!profile) {
-      return NextResponse.json(
-        { error: 'Profile not found' },
-        { status: 404 }
-      );
-    }
-
-    if (!profile.eVoucherAccess || !profile.isActive) {
-      return NextResponse.json(
-        { error: 'Profile not available for e-voucher' },
-        { status: 403 }
-      );
-    }
-
-    // Order number EVC-yyyyMMdd-NNNN on the company's calendar day. The
-    // webhook reads the first three dash-separated parts, so the format
-    // must stay three parts.
-    const day = formatWIB(new Date(), 'yyyyMMdd');
-    const count = await prisma.voucherOrder.count({
-      where: { orderNumber: { startsWith: `EVC-${day}-` } },
-    });
-    const numberFor = (n: number) => `EVC-${day}-${String(n).padStart(4, '0')}`;
-
-    const totalAmount = profile.sellingPrice * quantity;
-
-    const company = await prisma.company.findFirst();
+    const company = await prisma.company.findFirst({select: {baseUrl: true}});
     const baseUrl = company?.baseUrl || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-
-    // Generate payment token and link
-    const paymentToken = generatePaymentToken();
-    const paymentLink = `${baseUrl}/evoucher/pay/${paymentToken}`;
-
-    // Two purchases at the same moment count the same total; on a clash
-    // (orderNumber is unique) take the next number instead of failing.
-    let order;
-    for (let attempt = 1; ; attempt++) {
-      try {
-        order = await prisma.voucherOrder.create({
-          data: {
-            id: crypto.randomUUID(),
-            orderNumber: numberFor(count + attempt),
-            profileId: profile.id,
-            ...snapshotVoucherPrices(profile),
-            quantity,
-            customerName,
-            customerPhone,
-            customerEmail: customerEmail || null,
-            totalAmount,
-            status: 'PENDING',
-            paymentToken,
-            paymentLink,
-          },
-          include: {
-            profile: {
-              select: {
-                name: true,
-                speed: true,
-                validityValue: true,
-                validityUnit: true,
-              },
-            },
-          },
-        });
-        break;
-      } catch (e) {
-        const clash = (e as { code?: string })?.code === 'P2002';
-        if (!clash || attempt >= 10) throw e;
-      }
+    const { order, replayed } = await createVoucherOrder(prisma, {
+      profileId, quantity, customerName, customerPhone, customerEmail: customerEmail || null,
+      requestKey: body.requestKey, expectedSellingPrice: body.expectedSellingPrice,
+    }, baseUrl);
+    if (!replayed) {
+      try { await sendVoucherOrderMessage('payment-link', order); }
+      catch { console.warn('Voucher order created, notification unavailable.'); }
     }
-
-    const duration = Date.now() - startTime;
-    console.log(`✅ Voucher order created: ${order.orderNumber} for ${customerName} (${duration}ms)`);
-    console.log(`Payment Link: ${paymentLink}`);
-
-    await sendVoucherOrderMessage('payment-link', order);
 
     return NextResponse.json({
-      success: true,
+      success: true, replayed,
       order: {
         id: order.id,
         orderNumber: order.orderNumber,
@@ -134,18 +46,13 @@ export async function POST(request: NextRequest) {
         totalAmount: order.totalAmount,
         profile: order.profile,
       },
-      message: 'Order created successfully. Please proceed to payment.',
-    }, { status: 201 });
-
+      message: 'الطلب جاهز للدفع.',
+    }, { status: replayed ? 200 : 201, headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
-    const duration = Date.now() - startTime;
-    console.error('❌ E-voucher purchase error:', error);
-    console.error('Duration:', duration + 'ms');
-    console.error('Client IP:', clientIp);
-    
-    return NextResponse.json(
-      { error: 'تعذر إنشاء الطلب' },
-      { status: 500 }
-    );
+    if (error instanceof VoucherOrderError) {
+      return NextResponse.json({error: error.message}, {status: error.status});
+    }
+    console.error('Voucher purchase failed', (error as {code?: string})?.code);
+    return NextResponse.json({ error: 'تعذر إنشاء الطلب' }, { status: 500 });
   }
 }

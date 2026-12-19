@@ -34,6 +34,8 @@ export async function isFirstPeriodInvoice(
     where: {
       userId: user.id,
       id: { not: invoice.id },
+      invoiceType: { in: ['MONTHLY', 'INSTALLATION', 'RENEWAL'] },
+      status: { not: 'CANCELLED' },
       OR: [{ status: 'PAID' }, { createdAt: { lt: invoice.createdAt } }],
     },
   });
@@ -73,6 +75,7 @@ export async function hasFirstPeriodInvoice(db: Db, user: { id: string; createdA
     where: {
       userId: user.id,
       status: { not: 'CANCELLED' },
+      invoiceType: { in: ['MONTHLY', 'INSTALLATION'] },
       createdAt: { gte: new Date(user.createdAt.getTime() - DAY_MS), lte: new Date(user.createdAt.getTime() + DAY_MS) },
     },
   });
@@ -88,6 +91,6 @@ export function isInitialInvoice(
   user: { createdAt: Date } | null | undefined,
 ): boolean {
   if (invoice.invoiceType === 'INSTALLATION') return true;
-  if (!user) return false;
+  if (!user || invoice.invoiceType !== 'MONTHLY') return false;
   return Math.abs(invoice.createdAt.getTime() - user.createdAt.getTime()) <= DAY_MS;
 }

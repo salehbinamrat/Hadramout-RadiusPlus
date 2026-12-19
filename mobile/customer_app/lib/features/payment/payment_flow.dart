@@ -34,6 +34,20 @@ Future<bool> openPaymentUrl(BuildContext context, String url, {String title = '�
 /// transfer. Returns true once something was paid or submitted, so the
 /// caller can reload the invoice.
 Future<bool> payInvoice(BuildContext context, {required String invoiceId, required num amount, String? invoiceNumber}) async {
+  final current = await context.read<InvoiceProvider>().fetchById(invoiceId);
+  if (!context.mounted) return false;
+  if (current.amount != amount || !current.isPayable) {
+    throw ApiException('تغيّرت حالة الفاتورة أو مبلغها. حدّث الفواتير قبل الدفع.');
+  }
+  if (!current.canSubmitProof) {
+    // Resume an existing checkout without offering another transfer.
+    return openPaymentUrl(context, current.paymentLink ?? '');
+  }
+  if (!current.canPayOnline) {
+    return await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => ManualTransferScreen(invoiceId: invoiceId, amount: amount)),
+    ) ?? false;
+  }
   final done = await Navigator.of(context).push<bool>(
     MaterialPageRoute(builder: (_) => InvoicePaymentScreen(invoiceId: invoiceId, amount: amount, invoiceNumber: invoiceNumber)),
   );

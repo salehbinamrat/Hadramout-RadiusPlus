@@ -18,6 +18,12 @@ TEST_VOUCHER_PASS="${TEST_VOUCHER_PASS:-$TEST_VOUCHER_USER}"
 
 echo "=== [02] FreeRADIUS Daemon & radtest Verification ==="
 
+if [[ -z "$RADIUS_SECRET" || -z "$TEST_VOUCHER_USER" ]]; then
+  echo "[BLOCKED] Missing RADIUS_SECRET or TEST_VOUCHER_USER — refusing to report success without a real radtest." >&2
+  echo "Usage: RADIUS_SECRET=<secret> TEST_VOUCHER_USER=<voucher_code> $0" >&2
+  exit 2
+fi
+
 if ! command -v radtest >/dev/null 2>&1; then
   echo "[BLOCKED] radtest binary not installed on this host — cannot execute live RADIUS authentication test." >&2
   exit 2
@@ -32,12 +38,6 @@ if command -v systemctl >/dev/null 2>&1; then
   fi
 else
   echo "[WARN] systemctl not available; continuing with direct radtest check."
-fi
-
-if [[ -z "$RADIUS_SECRET" || -z "$TEST_VOUCHER_USER" ]]; then
-  echo "[BLOCKED] Missing RADIUS_SECRET or TEST_VOUCHER_USER — refusing to report success without a real radtest." >&2
-  echo "Usage: RADIUS_SECRET=<secret> TEST_VOUCHER_USER=<voucher_code> $0" >&2
-  exit 2
 fi
 
 if [[ "${RADIUS_SECRET,,}" == "secret123" ]]; then

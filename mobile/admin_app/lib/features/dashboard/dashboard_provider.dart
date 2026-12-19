@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../core/api/api_client.dart';
@@ -5,6 +7,30 @@ import '../../models/dashboard_stats.dart';
 
 class DashboardProvider extends ChangeNotifier {
   DashboardStats? stats;
+  int _generation = 0;
+  Timer? _nextRead;
+  static const _readDelays = [500, 1500, 2500];
+
+  @override
+  void dispose() {
+    _generation++;
+    _nextRead?.cancel();
+    super.dispose();
+  }
+
+  // Recheck only the dashboard stats while the shared device reading settles.
+  // A new month, refresh or disposal supersedes any outstanding response.
+  void _followUp(int generation, Map<String, dynamic> query, bool? running, int index) {
+    if (stats?.pendingSessionReads != true || index >= _readDelays.length) return;
+    _nextRead = Timer(Duration(milliseconds: _readDelays[index]), () async {
+      final res = await _optional(() => ApiClient.instance.get('/api/dashboard/stats', query: query));
+      if (generation != _generation || res is! Map<String, dynamic>) return;
+      stats = DashboardStats.fromJson(res);
+      if (running != null) stats!.radiusOnline = running;
+      _followUp(generation, query, running, index + 1);
+      notifyListeners();
+    });
+  }
 
   /// Latest settled invoices, newest first (web "نشاط المدفوعات").
   List<Map<String, dynamic>> payments = const [];
@@ -30,6 +56,8 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    _nextRead?.cancel();
+    final generation = ++_generation;
     loading = stats == null;
     error = null;
     notifyListeners();
@@ -43,11 +71,13 @@ class DashboardProvider extends ChangeNotifier {
         _optional(() => ApiClient.instance.get('/api/dashboard/analytics', query: {'type': 'financial'})),
         _optional(() => ApiClient.instance.get('/api/manual-payments', query: {'status': 'PENDING'})),
       ]);
+      if (generation != _generation) return;
       final res = results[0];
       if (res is Map<String, dynamic>) {
         stats = DashboardStats.fromJson(res);
         final running = results[1] as bool?;
         if (running != null) stats!.radiusOnline = running;
+        _followUp(generation, q, running, 0);
       }
       payments = _list(results[2], 'activities');
       newCustomers = _list(results[3], 'customers');
@@ -58,10 +88,12 @@ class DashboardProvider extends ChangeNotifier {
       final manual = results[5];
       pendingManualPayments = manual is Map && manual['data'] is List ? (manual['data'] as List).length : null;
     } on ApiException catch (e) {
-      error = e.message;
+      if (generation == _generation) error = e.message;
     } finally {
-      loading = false;
-      notifyListeners();
+      if (generation == _generation) {
+        loading = false;
+        notifyListeners();
+      }
     }
   }
 

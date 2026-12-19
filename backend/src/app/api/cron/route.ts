@@ -18,18 +18,17 @@ import {
 } from '@/server/cron/invoice-jobs'
 import {
   runHotspotSync,
+  runVoucherStatusSync,
   runAgentSales,
   runSessionMonitor,
   runPppoeSessionSync,
 } from '@/server/cron/additional-jobs'
-import { fetchAllVoucherStatusesFromMikrotik } from '@/server/services/mikrotik/hotspot-voucher.service'
 import { pruneClosedRadacctHistory } from '@/server/services/radius/radacct-retention'
-import { syncVoucherStatusFromRadius } from '@/server/services/radius/hotspot-sync.service'
 import { pollAllOLTs } from '@/lib/olt/poller'
 import { runAcsAlert } from '@/lib/genieacs/acs-alert'
 import { runTelegramBackup } from '@/server/cron/telegram-backup'
 import { runBackupRestoreDrill } from '@/server/services/backup.service'
-import { logActivity } from '@/server/services/activity-log.service'
+import { logActivity, retainedFinancialActions } from '@/server/services/activity-log.service'
 import { statfs } from 'node:fs/promises'
 import { timingSafeEqual } from 'crypto'
 import { purgeOldPings } from '@/server/services/tracking.service'
@@ -242,10 +241,7 @@ export async function POST(request: NextRequest) {
           result = await runFinancialReconciliation()
           break
         case 'hotspot_voucher_sync':
-          result = {
-            mikrotik: await fetchAllVoucherStatusesFromMikrotik(),
-            radius: await syncVoucherStatusFromRadius(),
-          }
+          result = await runVoucherStatusSync() ?? { skipped: true, note: 'مزامنة الكروت قيد التنفيذ' }
           break
         case 'olt_poll':
           await pollAllOLTs()
@@ -338,16 +334,26 @@ export async function POST(request: NextRequest) {
 
       const completedAt = nowWIB()
       const duration = completedAt.getTime() - startedAt.getTime()
+      const isVoucherJob = jobType === 'hotspot_sync' || jobType === 'hotspot_voucher_sync'
+      const voucherErrors = isVoucherJob && (result.errors?.length || result.radius?.errors?.length)
+      const voucherBusy = isVoucherJob && result.skipped
+      let failure: string | null = null
+      if (voucherErrors) failure = 'تعذّر إكمال مزامنة الكروت'
+      else if (voucherBusy && recordHistory) failure = result.note
+      else if (jobType === 'pppoe_session_sync' && result.errors?.length) failure = 'تعذّر إكمال مزامنة جلسات PPPoE'
       if (recordHistory) await prisma.cronHistory.update({
         where: { id: jobId },
         data: {
-          status: 'success',
+          status: failure ? 'error' : 'success',
+          ...(failure ? { error: failure } : {}),
           completedAt,
           duration,
           result: JSON.stringify(result).slice(0, 1000),
         },
       })
 
+      if (failure) return NextResponse.json({ success: false, error: failure, result }, { status: voucherBusy ? 409 : 500 })
+      if (voucherBusy) return NextResponse.json({ success: true, skipped: true, message: result.note, result })
       return NextResponse.json({ success: true, message: `${def.name} completed${summarize(result)}`, result })
     } catch (jobError: any) {
       const completedAt = nowWIB()
@@ -398,7 +404,7 @@ async function runNotificationCheck() {
 
 async function runActivityLogCleanup() {
   const thirtyDaysAgo = new Date(nowWIB().getTime() - 30 * 24 * 60 * 60 * 1000)
-  const result = await prisma.activityLog.deleteMany({ where: { createdAt: { lt: thirtyDaysAgo } } })
+  const result = await prisma.activityLog.deleteMany({ where: { action: { notIn: retainedFinancialActions }, createdAt: { lt: thirtyDaysAgo } } })
   // The collector bell lists 30 days; read ones go then, unread ones after 60.
   const notices = await prisma.collectorNotification.deleteMany({
     where: { OR: [{ readAt: { not: null }, createdAt: { lt: thirtyDaysAgo } }, { createdAt: { lt: new Date(nowWIB().getTime() - 60 * 24 * 60 * 60 * 1000) } }] },
@@ -413,7 +419,13 @@ async function runActivityLogCleanup() {
 
 async function runWebhookLogCleanup() {
   const sevenDaysAgo = new Date(nowWIB().getTime() - 7 * 24 * 60 * 60 * 1000)
-  const result = await prisma.webhookLog.deleteMany({ where: { createdAt: { lt: sevenDaysAgo } } })
+  // QR receipts awaiting reconciliation are the operator's retry queue.
+  const result = await prisma.webhookLog.deleteMany({
+    where: {
+      createdAt: { lt: sevenDaysAgo },
+      NOT: { gateway: 'qris_own', status: { in: ['unmatched', 'ambiguous', 'error'] } },
+    },
+  })
   return { deleted: result.count }
 }
 

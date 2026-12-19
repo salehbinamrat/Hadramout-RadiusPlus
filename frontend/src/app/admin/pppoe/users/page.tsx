@@ -129,6 +129,8 @@ export default function PppoeUsersPage() {
   const [isExtendModalOpen, setIsExtendModalOpen] = useState(false);
   const [selectedUserForExtend, setSelectedUserForExtend] = useState<PppoeUser | null>(null);
   const [selectedProfileForExtend, setSelectedProfileForExtend] = useState('');
+  // Keep the same confirmation across double taps, timeouts and retries.
+  const extensionKey = useRef('');
 
   // Bulk edit states
   const [bulkEditModalOpen, setBulkEditModalOpen] = useState(false);
@@ -638,23 +640,37 @@ export default function PppoeUsersPage() {
     }
   };
 
+  const extensionProfile = profiles.find(p => p.id === selectedProfileForExtend) as
+    (Profile & { ppnActive?: boolean; ppnRate?: number; updatedAt?: string; isActive?: boolean }) | undefined;
+  const extensionBase = Math.max(0, (extensionProfile?.price ?? 0) - (selectedUserForExtend?.discount ?? 0));
+  const extensionTax = extensionProfile?.ppnActive ? Math.max(0, extensionProfile.ppnRate ?? 0) : 0;
+  const extensionAmount = Math.round(extensionBase + extensionBase * extensionTax / 100);
+
   const handleManualExtend = (user: PppoeUser) => {
+    extensionKey.current = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
     setSelectedUserForExtend(user);
     setSelectedProfileForExtend(user.profile?.id || '');
     setIsExtendModalOpen(true);
   };
 
   const handleConfirmExtend = async () => {
-    if (!selectedUserForExtend || !selectedProfileForExtend) return;
+    if (!selectedUserForExtend || !extensionProfile || extending || !extensionAmount) return;
 
     setExtending(selectedUserForExtend.id);
     try {
-      const result = await pppoeApi.extend(selectedUserForExtend.id, { profileId: selectedProfileForExtend }) as ExtendResult;
-      const profileChanged = result.profileChanged ? t('pppoe.profileChanged') : '';
-      await showSuccess(
-        `${t('pppoe.validityExtended').replace('{period}', result.extended || '')}${profileChanged}\n${t('pppoe.paymentRecorded').replace('{amount}', String(result.amount?.toLocaleString('en-US')))}`,
-        t('common.success')
-      );
+      const result = await pppoeApi.extend(selectedUserForExtend.id, {
+        profileId: selectedProfileForExtend, idempotencyKey: extensionKey.current,
+        expectedExpiredAt: selectedUserForExtend.expiredAt, expectedAmount: extensionAmount,
+        expectedProfileUpdatedAt: extensionProfile.updatedAt,
+      }) as ExtendResult & { activationPending?: boolean; replay?: boolean; invoiceNumber?: string; newExpiredAt?: string };
+      await showSuccess([
+        result.replay ? 'سبق اعتماد الطلب. لم تُسجّل دفعة إضافية.' : 'تم تسجيل التجديد.',
+        result.invoiceNumber && `الفاتورة ${result.invoiceNumber}`,
+        t('pppoe.paymentRecorded').replace('{amount}', String(result.amount?.toLocaleString('en-US'))),
+        result.newExpiredAt && `الصلاحية حتى ${formatWIB(result.newExpiredAt, 'dd/MM/yyyy HH:mm')}`,
+        result.activationPending && 'سُدّدت الفاتورة والتفعيل بانتظار تأكيد الشبكة.',
+      ].filter(Boolean).join('\n'), t('common.success'));
       setIsExtendModalOpen(false);
       invalidateUserData();
     } catch (error: unknown) {
@@ -1156,6 +1172,7 @@ export default function PppoeUsersPage() {
   const blockedUsers = summary ? summary.blocked : usersWithOnline.filter((u) => u.status === 'blocked').length;
 
   const canView = hasPermission('customers.view');
+  const canExtend = hasPermission('customers.edit') && hasPermission('invoices.edit');
   const canCreate = hasPermission(PERMISSIONS.CUSTOMERS_CREATE);
 
   if (!permLoading && !canView) {
@@ -1431,7 +1448,7 @@ export default function PppoeUsersPage() {
                         {markingPaid === user.id ? <Loader2 className="h-3 w-3 animate-spin" /> : t('pppoe.markPaid')}
                       </button>
                     ) : (
-                      <button onClick={() => handleManualExtend(user)} disabled={extending === user.id} className="compact-action p-1.5 text-warning hover:bg-warning/10 rounded disabled:opacity-50 ml-auto cursor-pointer focus:outline-none" aria-label={t('pppoe.extendManual')} title={t('pppoe.extendManual')}>
+                      <button onClick={() => handleManualExtend(user)} disabled={!canExtend || extending === user.id} className="compact-action p-1.5 text-warning hover:bg-warning/10 rounded disabled:opacity-50 ml-auto cursor-pointer focus:outline-none" aria-label={t('pppoe.extendManual')} title={t('pppoe.extendManual')}>
                         {extending === user.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Zap className="h-3.5 w-3.5 pointer-events-none" />}
                       </button>
                     )}
@@ -1634,7 +1651,7 @@ export default function PppoeUsersPage() {
                 <button onClick={() => { setPrintDialogUser(user); setActionMenuOpen(null); }} className="w-full px-3 py-2 text-xs text-left hover:bg-muted flex items-center gap-2 cursor-pointer">
                   <Printer className="h-3.5 w-3.5 text-primary" /> طباعة الفاتورة
                 </button>
-                <button onClick={() => { handleManualExtend(user); setActionMenuOpen(null); }} disabled={extending === user.id} className="w-full px-3 py-2 text-xs text-left hover:bg-muted flex items-center gap-2 cursor-pointer disabled:opacity-50">
+                <button onClick={() => { handleManualExtend(user); setActionMenuOpen(null); }} disabled={!canExtend || extending === user.id} className="w-full px-3 py-2 text-xs text-left hover:bg-muted flex items-center gap-2 cursor-pointer disabled:opacity-50">
                   {extending === user.id ? <Loader2 className="h-3.5 w-3.5 animate-spin text-warning" /> : <Zap className="h-3.5 w-3.5 text-warning" />}
                   {t('pppoe.extendManual')}
                 </button>
@@ -2326,17 +2343,20 @@ export default function PppoeUsersPage() {
               </div>
               <div>
                 <ModalLabel required>{t('pppoe.selectPackage')}</ModalLabel>
-                <ModalSelect value={selectedProfileForExtend} onChange={(e) => setSelectedProfileForExtend(e.target.value)}>
+                <ModalSelect disabled={!!extending} value={selectedProfileForExtend} onChange={(e) => setSelectedProfileForExtend(e.target.value)}>
+                  <option value="" disabled>{t('pppoe.selectPackage')}</option>
                   {profiles.map((p) => (<option key={p.id} value={p.id} className="dark:bg-card">{p.name} - {p.price.toLocaleString('en-US')} ر.ي{p.id === selectedUserForExtend.profile?.id ? ` ${t('pppoe.currentPackageLabel')}` : ''}</option>))}
                 </ModalSelect>
                 <p className="text-[11px] text-muted-foreground mt-1">{selectedProfileForExtend !== selectedUserForExtend.profile?.id ? `${t('pppoe.packageWillChange')}` : t('pppoe.extendSamePackage')}</p>
               </div>
-              <div className="bg-primary/10 dark:bg-brand-500/10 border border-primary/30 dark:border-brand-500/30 rounded-lg p-3 text-xs"><p className="text-primary dark:text-brand-300 flex items-start gap-1.5"><Info className="w-3.5 h-3.5 shrink-0" /><span>{t('pppoe.extendPaymentInfo')}</span></p></div>
+              <div className="bg-primary/10 dark:bg-brand-500/10 border border-primary/30 dark:border-brand-500/30 rounded-lg p-3 text-xs"><p className="text-primary dark:text-brand-300 flex items-start gap-1.5"><Info className="w-3.5 h-3.5 shrink-0" /><span>{extensionAmount && extensionProfile?.isActive !== false
+                  ? `سيُسجَّل سداد نقدي بمبلغ ${extensionAmount.toLocaleString('en-US')} ر.ي بعد الخصم والضريبة. تأكد من استلام المبلغ قبل التجديد.`
+                  : 'راجع الباقة والسعر قبل تسجيل السداد.'}</span></p></div>
             </ModalBody>
           )}
           <ModalFooter>
             <ModalButton variant="secondary" onClick={() => { setIsExtendModalOpen(false); setSelectedUserForExtend(null); setSelectedProfileForExtend(''); }}>{t('common.cancel')}</ModalButton>
-            <ModalButton variant="primary" onClick={handleConfirmExtend} disabled={!selectedProfileForExtend || Boolean(selectedUserForExtend && extending === selectedUserForExtend.id)}>
+            <ModalButton variant="primary" onClick={handleConfirmExtend} disabled={!canExtend || !extensionAmount || extensionProfile?.isActive === false || !!extending}>
               {selectedUserForExtend && extending === selectedUserForExtend.id ? (<><Loader2 className="h-3 w-3 animate-spin mr-1" />{t('pppoe.processing')}</>) : (<><Zap className="h-3 w-3 mr-1" />{t('pppoe.extendNow')}</>)}
             </ModalButton>
           </ModalFooter>

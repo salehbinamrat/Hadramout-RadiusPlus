@@ -1,4 +1,5 @@
 import 'server-only'
+import { hasOpenGatewayPayment, hasPendingProof } from '@/server/finance/payment-reservation';
 import crypto from 'crypto';
 import { prisma } from '@/server/db/client';
 import { staticToDynamic, generateUniqueAmountSafeAsync } from '@/lib/qris';
@@ -73,7 +74,7 @@ export async function createQrisPayment(params: {
       paymentUrl: pageUrl(existing.orderId),
     };
   }
-  if (existing?.status === 'paid') {
+  if (existing?.status === 'received' || existing?.status === 'paid') {
     throw new QrisUnavailableError('تم سداد هذا الطلب مسبقاً.');
   }
 
@@ -82,7 +83,10 @@ export async function createQrisPayment(params: {
     params.orderId,
     async (amt) =>
       !!(await prisma.qrisPending.findFirst({
-        where: { uniqueAmount: amt, status: 'pending', expiresAt: { gt: new Date() }, NOT: { orderId: params.orderId } },
+        where: { uniqueAmount: amt, NOT: { orderId: params.orderId }, OR: [
+          { status: 'pending', expiresAt: { gt: new Date() } }, { status: 'received' },
+          { status: 'paid', paidAt: { gt: new Date(Date.now() - 30 * 60 * 1000) } },
+        ] },
         select: { id: true },
       })),
     company.qrisUniqueMin ?? 1,
@@ -103,10 +107,25 @@ export async function createQrisPayment(params: {
   };
 
   // An expired QR for the same order is replaced in place (orderId is unique).
-  await prisma.qrisPending.upsert({
-    where: { orderId: params.orderId },
-    update: data,
-    create: { id: crypto.randomUUID(), orderId: params.orderId, ...data },
+  await prisma.$transaction(async tx => {
+    if (params.invoiceId) {
+      const [invoice] = await tx.$queryRaw<Array<{ amount: number; status: string; userId: string | null }>>`
+        SELECT amount, status, userId FROM invoices WHERE id = ${params.invoiceId} FOR UPDATE`;
+      if (!invoice || !['PENDING', 'OVERDUE'].includes(invoice.status) ||
+          invoice.amount !== params.baseAmount || invoice.userId !== (params.userId ?? null) ||
+          await hasPendingProof(tx, params.invoiceId) || await hasOpenGatewayPayment(tx, params.invoiceId)) {
+        throw new QrisUnavailableError('يوجد طلب دفع سابق أو تغيّرت الفاتورة.');
+      }
+    }
+    if (existing) {
+      const refreshed = await tx.qrisPending.updateMany({
+        where: { id: existing.id, status: { in: ['expired', 'pending'] }, updatedAt: existing.updatedAt },
+        data,
+      });
+      if (!refreshed.count) throw new QrisUnavailableError('تغيّرت حالة الطلب.');
+    } else {
+      await tx.qrisPending.create({ data: { id: crypto.randomUUID(), orderId: params.orderId, ...data } });
+    }
   });
 
   try {

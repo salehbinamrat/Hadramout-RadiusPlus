@@ -35,7 +35,7 @@ const MAX_STORED_JOBS = 200;
 export type PrintJobFormat = 'html' | 'csv';
 export type PrintJobPaper = 'a4' | '58' | '80';
 export type PrintJobStatus = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
-export type PrintChunkStatus = 'pending' | 'rendered' | 'failed' | 'cancelled';
+export type PrintChunkStatus = 'pending' | 'rendered' | 'opened' | 'confirmed' | 'failed' | 'cancelled';
 
 export interface PrintJobChunk {
   index: number; // 0-based
@@ -43,6 +43,14 @@ export interface PrintJobChunk {
   count: number;
   status: PrintChunkStatus;
   renderedAt: string | null;
+  /** HTML previews only. A new attempt invalidates late callbacks from another tab. */
+  attemptId?: string;
+  copy?: number;
+  // Each HTML response has its own version, including an unacknowledged transmission.
+  copies?: Array<{ copy: number; by: string; at: string; openedAt?: string; confirmedAt?: string; confirmedBy?: string }>;
+  openedAt?: string;
+  confirmedAt?: string;
+  confirmedBy?: string;
   error: string | null;
 }
 
@@ -67,9 +75,12 @@ export interface VoucherPrintJobRecord {
   chunks: PrintJobChunk[];
   /** Frozen ordered voucher codes snapshot (never mutated after creation) */
   snapshotCodes: string[];
+  stockDigests?: string[];
+  issueProgress?: { issued: number; total: number };
 }
 
-export interface VoucherPrintJobSummary extends Omit<VoucherPrintJobRecord, 'snapshotCodes'> {
+export interface VoucherPrintJobSummary extends Omit<VoucherPrintJobRecord, 'snapshotCodes' | 'stockDigests'> {
+  requiresReview: boolean;
   completedChunks: number;
   failedChunks: number;
   pendingChunks: number;
@@ -80,6 +91,8 @@ export interface CreatePrintJobInput {
   ownerUserId: string;
   operatorScope: OperatorScope;
   voucherCodes: string[];
+  stockVersions?: ReadonlyMap<string, string>;
+  issueProgress?: { issued: number; total: number };
   batchCode?: string | null;
   routerId?: string | null;
   templateId?: string | null;
@@ -111,6 +124,7 @@ function computeRequestFingerprint(params: {
   format: PrintJobFormat;
   chunkSize: number;
   snapshotCodes: string[];
+  stockVersions?: ReadonlyMap<string, string>;
 }): string {
   const scopeSignature = params.operatorScope.isGlobal
     ? 'GLOBAL'
@@ -133,9 +147,17 @@ function computeRequestFingerprint(params: {
         format: params.format,
         chunkSize: params.chunkSize,
         codesHash,
+        stock: params.stockVersions && digestOf(params.snapshotCodes, params.stockVersions),
       }),
     )
     .digest('hex');
+}
+
+function digestOf(codes: string[], versions: ReadonlyMap<string, string>): string {
+  return crypto.createHash('sha256').update(JSON.stringify(codes.map(code => {
+    if (!versions.has(code)) throw Object.assign(new Error('تعذّر التحقق من أحد الكروت.'), { code: 'CONFLICT' });
+    return [code, versions.get(code)];
+  }))).digest('hex');
 }
 
 export class VoucherPrintJobManager {
@@ -159,17 +181,25 @@ export class VoucherPrintJobManager {
     return path.join(this.storeDir!, `${jobId}.json`);
   }
 
-  private persistJob(record: VoucherPrintJobRecord): void {
-    if (!this.storeDir) return;
-    try {
+  /** Commit a copy to disk before exposing the update or reporting success. */
+  private saveJob(record: VoucherPrintJobRecord): void {
+    if (this.storeDir) {
       this.ensureStoreDir();
       const target = this.jobFilePath(record.id);
-      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(record), 'utf8');
-      fs.renameSync(tmp, target);
-    } catch (err) {
-      console.error(`[PrintJobs] Failed to persist job ${record.id}:`, err);
+      const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+      try {
+        fs.writeFileSync(tmp, JSON.stringify(record), { encoding: 'utf8', mode: 0o600 });
+        fs.renameSync(tmp, target);
+      } catch (err) {
+        fs.rmSync(tmp, { force: true });
+        throw err;
+      }
     }
+    this.jobs.set(record.id, record);
+  }
+
+  private copyForUpdate(record: VoucherPrintJobRecord): VoucherPrintJobRecord {
+    return { ...record, chunks: structuredClone(record.chunks) };
   }
 
   private removePersistedJob(jobId: string): void {
@@ -205,6 +235,12 @@ export class VoucherPrintJobManager {
           }
           if (parsed.chunkSizeAdjustedReason === undefined) {
             parsed.chunkSizeAdjustedReason = null;
+          }
+          // Older manifests treated HTML generation as completion. Those previews
+          // have no operator confirmation and must be reviewed before reprinting.
+          if (parsed.format === 'html' && parsed.status !== 'cancelled' &&
+              parsed.chunks.some((c) => c.status === 'rendered' && !c.attemptId)) {
+            this.recomputeStatus(parsed, parsed.updatedAt);
           }
           this.jobs.set(parsed.id, parsed);
           if (parsed.idempotencyKey) {
@@ -281,6 +317,7 @@ export class VoucherPrintJobManager {
       format,
       chunkSize,
       snapshotCodes,
+      stockVersions: input.stockVersions,
     });
 
     if (cleanIdempotencyKey) {
@@ -312,6 +349,9 @@ export class VoucherPrintJobManager {
       });
     }
 
+    const versions = input.stockVersions;
+    const stockDigests = versions && chunks.map(c =>
+      digestOf(snapshotCodes.slice(c.startOffset, c.startOffset + c.count), versions));
     const nowIso = new Date().toISOString();
     const id = `pj_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
@@ -335,13 +375,14 @@ export class VoucherPrintJobManager {
       updatedAt: nowIso,
       chunks,
       snapshotCodes,
+      stockDigests,
+      issueProgress: input.issueProgress,
     };
 
-    this.jobs.set(id, record);
+    this.saveJob(record);
     if (cleanIdempotencyKey) {
       this.idempotencyIndex.set(`${input.ownerUserId}:${cleanIdempotencyKey}`, id);
     }
-    this.persistJob(record);
     this.evictOldJobsIfNeeded();
 
     return { job: this.toSummary(record), reused: false };
@@ -398,39 +439,110 @@ export class VoucherPrintJobManager {
     }
     const chunk = record.chunks[chunkIndex];
     const codes = record.snapshotCodes.slice(chunk.startOffset, chunk.startOffset + chunk.count);
-    if (record.status === 'queued') {
-      record.status = 'running';
-      record.updatedAt = new Date().toISOString();
-      this.persistJob(record);
+    return { job: this.toSummary(record), chunk: structuredClone(chunk), codes };
+  }
+
+  /** Refuse pre-upgrade manifests. A code can be deleted and reassigned to a different card. */
+  verifyStock(id: string, index: number, codes: string[], versions: ReadonlyMap<string, string>) {
+    const digest = this.jobs.get(id)?.stockDigests?.[index];
+    if (!digest) throw Object.assign(new Error('مهمة قديمة بلا سجل لحالة الكروت. راجع المطبوع وأعد تجهيز المتبقي فقط.'), { code: 'CONFLICT' });
+    if (digest !== digestOf(codes, versions)) {
+      throw Object.assign(new Error('تغيّرت بيانات كرت منذ التحضير. راجع مخزون هذا الجزء قبل الطباعة.'), { code: 'CONFLICT' });
     }
-    return { job: this.toSummary(record), chunk, codes };
   }
 
   markChunkResult(
     jobId: string,
     chunkIndex: number,
     outcome: { ok: true } | { ok: false; error: string },
+    expected?: Pick<PrintJobChunk, 'status' | 'attemptId'>,
+    operatorId?: string,
   ): VoucherPrintJobSummary | null {
-    const record = this.jobs.get(jobId);
-    if (!record || !record.chunks[chunkIndex]) return null;
+    const current = this.jobs.get(jobId);
+    if (!current || !current.chunks[chunkIndex]) return null;
+    if (current.status === 'cancelled') {
+      throw Object.assign(new Error('ألغيت المهمة أثناء التجهيز.'), { code: 'CONFLICT' });
+    }
+    const previous = current.chunks[chunkIndex];
+    if (expected && (previous.status !== expected.status || previous.attemptId !== expected.attemptId)) {
+      throw Object.assign(new Error('تغيرت حالة الجزء أثناء التجهيز. راجع حالته أولاً.'), { code: 'CONFLICT' });
+    }
+    // Reprinting a confirmed chunk must not remove its original receipt.
+    if (previous.status === 'confirmed' && (!outcome.ok || !operatorId || !expected)) return this.toSummary(current);
+    const record = this.copyForUpdate(current);
     const nowIso = new Date().toISOString();
     const chunk = record.chunks[chunkIndex];
     if (outcome.ok) {
       chunk.status = 'rendered';
       chunk.renderedAt = nowIso;
       chunk.error = null;
+      if (record.format === 'html') {
+        chunk.copy = (previous.copy ?? 0) + 1;
+        chunk.copies = [...(previous.copies ?? []), { copy: chunk.copy, at: nowIso, by: operatorId ?? record.ownerUserId }];
+        chunk.attemptId = crypto.randomUUID();
+        delete chunk.confirmedAt;
+        delete chunk.confirmedBy;
+        delete chunk.openedAt;
+      }
     } else {
+      if (chunk.status === 'opened' || chunk.status === 'rendered') return this.toSummary(current);
       chunk.status = 'failed';
       chunk.error = outcome.error;
+      delete chunk.attemptId;
     }
     this.recomputeStatus(record, nowIso);
-    this.persistJob(record);
+    this.saveJob(record);
     return this.toSummary(record);
   }
 
-  markAllChunksCompleted(jobId: string): VoucherPrintJobSummary | null {
-    const record = this.jobs.get(jobId);
-    if (!record) return null;
+  acknowledgePrint(
+    jobId: string,
+    actorUserId: string,
+    actorScope: OperatorScope,
+    chunkIndex: number,
+    attemptId: string,
+    action: 'opened' | 'confirm',
+  ): VoucherPrintJobSummary {
+    const current = this.requireAuthorizedRecord(jobId, actorUserId, actorScope);
+    if (current.format !== 'html' || !Number.isInteger(chunkIndex) || !current.chunks[chunkIndex] ||
+        typeof attemptId !== 'string' || !attemptId || (action !== 'opened' && action !== 'confirm')) {
+      throw Object.assign(new Error('بيانات تأكيد الطباعة غير صالحة.'), { code: 'VALIDATION' });
+    }
+    const record = this.copyForUpdate(current);
+    const chunk = record.chunks[chunkIndex];
+    if (record.status === 'cancelled' || chunk.attemptId !== attemptId) {
+      throw Object.assign(new Error('تغيرت حالة الجزء. راجع المهمة قبل إعادة المحاولة.'), { code: 'CONFLICT' });
+    }
+    if (chunk.status === 'confirmed' || (chunk.status === 'opened' && action === 'opened')) {
+      return this.toSummary(current);
+    }
+    const nowIso = new Date().toISOString();
+    const receipt = chunk.copies?.at(-1);
+    if (!receipt) throw Object.assign(new Error('يلزم تجهيز نسخة جديدة.'), { code: 'CONFLICT' });
+    if (action === 'opened' && chunk.status === 'rendered') {
+      chunk.status = 'opened';
+      receipt.openedAt = chunk.openedAt = nowIso;
+    } else if (action === 'confirm' && chunk.status === 'opened') {
+      chunk.status = 'confirmed';
+      receipt.confirmedAt = chunk.confirmedAt = nowIso;
+      receipt.confirmedBy = chunk.confirmedBy = actorUserId;
+    } else {
+      throw Object.assign(new Error('افتح معاينة هذا الجزء أولاً.'), { code: 'CONFLICT' });
+    }
+    this.recomputeStatus(record, nowIso);
+    this.saveJob(record);
+    return this.toSummary(record);
+  }
+
+  markCsvPrepared(jobId: string): VoucherPrintJobSummary | null {
+    const current = this.jobs.get(jobId);
+    if (!current) return null;
+    if (current.status === 'cancelled') {
+      throw Object.assign(new Error('ألغيت المهمة أثناء التجهيز.'), { code: 'CONFLICT' });
+    }
+    // An auxiliary CSV export never confirms any part of an HTML print job.
+    if (current.format !== 'csv') return this.toSummary(current);
+    const record = this.copyForUpdate(current);
     const nowIso = new Date().toISOString();
     for (const c of record.chunks) {
       c.status = 'rendered';
@@ -438,12 +550,13 @@ export class VoucherPrintJobManager {
       c.error = null;
     }
     this.recomputeStatus(record, nowIso);
-    this.persistJob(record);
+    this.saveJob(record);
     return this.toSummary(record);
   }
 
   cancelJob(jobId: string, actorUserId: string, actorScope: OperatorScope): VoucherPrintJobSummary {
-    const record = this.requireAuthorizedRecord(jobId, actorUserId, actorScope);
+    const record = this.copyForUpdate(this.requireAuthorizedRecord(jobId, actorUserId, actorScope));
+    if (record.status === 'completed') return this.toSummary(record);
     const nowIso = new Date().toISOString();
     for (const c of record.chunks) {
       if (c.status === 'pending') {
@@ -452,12 +565,12 @@ export class VoucherPrintJobManager {
     }
     record.status = 'cancelled';
     record.updatedAt = nowIso;
-    this.persistJob(record);
+    this.saveJob(record);
     return this.toSummary(record);
   }
 
   retryJob(jobId: string, actorUserId: string, actorScope: OperatorScope): VoucherPrintJobSummary {
-    const record = this.requireAuthorizedRecord(jobId, actorUserId, actorScope);
+    const record = this.copyForUpdate(this.requireAuthorizedRecord(jobId, actorUserId, actorScope));
     const nowIso = new Date().toISOString();
     for (const c of record.chunks) {
       if (c.status === 'failed' || c.status === 'cancelled') {
@@ -466,7 +579,7 @@ export class VoucherPrintJobManager {
       }
     }
     this.recomputeStatus(record, nowIso);
-    this.persistJob(record);
+    this.saveJob(record);
     return this.toSummary(record);
   }
 
@@ -493,16 +606,24 @@ export class VoucherPrintJobManager {
     return record;
   }
 
-  private recomputeStatus(record: VoucherPrintJobRecord, nowIso: string): void {
-    const rendered = record.chunks.filter((c) => c.status === 'rendered').length;
-    const failed = record.chunks.filter((c) => c.status === 'failed').length;
-    const pending = record.chunks.filter((c) => c.status === 'pending').length;
+  private counts(record: VoucherPrintJobRecord) {
+    const done = record.format === 'html' ? 'confirmed' : 'rendered';
+    const completedChunks = record.chunks.filter((c) => c.status === done).length;
+    const failedChunks = record.chunks.filter((c) => c.status === 'failed').length;
+    const pendingChunks = record.chunks.filter(
+      (c) => c.status !== done && c.status !== 'failed' && c.status !== 'cancelled',
+    ).length;
+    return { completedChunks, failedChunks, pendingChunks };
+  }
 
-    if (rendered === record.chunks.length) {
+  private recomputeStatus(record: VoucherPrintJobRecord, nowIso: string): void {
+    const { completedChunks, failedChunks, pendingChunks } = this.counts(record);
+
+    if (completedChunks === record.chunks.length) {
       record.status = 'completed';
-    } else if (failed > 0 && pending === 0) {
+    } else if (failedChunks > 0 && pendingChunks === 0) {
       record.status = 'failed';
-    } else if (rendered > 0 || failed > 0) {
+    } else if (record.chunks.some((c) => c.status !== 'pending')) {
       record.status = 'running';
     } else {
       record.status = 'queued';
@@ -511,15 +632,14 @@ export class VoucherPrintJobManager {
   }
 
   private toSummary(record: VoucherPrintJobRecord): VoucherPrintJobSummary {
-    const { snapshotCodes: _omit, ...rest } = record;
-    const completedChunks = record.chunks.filter((c) => c.status === 'rendered').length;
-    const failedChunks = record.chunks.filter((c) => c.status === 'failed').length;
-    const pendingChunks = record.chunks.filter((c) => c.status === 'pending').length;
+    const { snapshotCodes: _omit, stockDigests: _private, ...rest } = record;
+    const { completedChunks, failedChunks, pendingChunks } = this.counts(record);
     const progressPercent =
-      record.totalChunks > 0 ? Math.round((completedChunks / record.totalChunks) * 100) : 0;
+      record.totalChunks > 0 ? Math.floor((completedChunks * 100) / record.totalChunks) : 0;
     return {
       ...rest,
-      chunks: record.chunks.map((c) => ({ ...c })),
+      requiresReview: !record.stockDigests || record.stockDigests.length !== record.chunks.length,
+      chunks: structuredClone(record.chunks),
       completedChunks,
       failedChunks,
       pendingChunks,

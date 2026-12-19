@@ -252,9 +252,10 @@ export async function GET(request: NextRequest) {
 
     // ==================== FINANCIAL OVERVIEW ====================
     if (type === 'all' || type === 'financial') {
-      const incomeExpenseData = months.slice(-6).map(m => ({
+      const incomeExpenseData = months.slice(-6).map((m, i) => ({
         month: MONTH_NAMES[m.monthIndex],
         income: grouped.get(m.key)?.income ?? 0,
+        previousIncome: grouped.get(months[i].key)?.income ?? 0,
         expense: grouped.get(m.key)?.expense ?? 0,
         unestablishedCount: grouped.get(m.key)?.unestablishedCount ?? 0,
       }));

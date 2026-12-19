@@ -7,6 +7,7 @@ class Invoice {
     required this.status,
     required this.dueDate,
     this.paidAt,
+    this.transferPending = false,
     this.createdAt,
     this.customerName,
     this.customerPhone,
@@ -20,6 +21,8 @@ class Invoice {
     this.paymentLink,
     this.paymentMethod,
     this.invoiceType,
+    this.activationStatus,
+    this.updatedAt,
     this.baseAmount,
   });
 
@@ -29,6 +32,7 @@ class Invoice {
   final String status;
   final DateTime dueDate;
   final DateTime? paidAt;
+  final bool transferPending;
   final DateTime? createdAt;
   final String? customerName;
   final String? customerPhone;
@@ -42,6 +46,13 @@ class Invoice {
   final String? paymentLink;
   final String? paymentMethod;
   final String? invoiceType;
+  final String? activationStatus;
+  final String? updatedAt;
+
+  String? get activationLabel {
+    if (!isPaid || activationStatus == null || activationStatus == 'SUCCESS') return null;
+    return activationStatus == 'DEAD' ? 'سُدّدت · يلزم فحص التفعيل' : 'سُدّدت · بانتظار التفعيل';
+  }
   final int? baseAmount;
 
   bool get isPaid => status.toUpperCase() == 'PAID';
@@ -61,6 +72,7 @@ class Invoice {
       amount: json['amount'] is num ? (json['amount'] as num).toInt() : int.tryParse('${json['amount']}') ?? 0,
       status: (json['status'] ?? 'PENDING').toString(),
       dueDate: DateTime.tryParse(json['dueDate']?.toString() ?? '') ?? DateTime.now(),
+      transferPending: json['transferPending'] == true,
       paidAt: json['paidAt'] != null ? DateTime.tryParse(json['paidAt'].toString()) : null,
       createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null,
       customerName: _s(json['customerName']) ?? _s(user?['name']),
@@ -75,6 +87,8 @@ class Invoice {
       paymentLink: _s(json['paymentLink']),
       paymentMethod: _s(json['paymentMethod']),
       invoiceType: _s(json['invoiceType']),
+      activationStatus: _s(json['activationStatus']),
+      updatedAt: _s(json['updatedAt']),
       baseAmount: json['baseAmount'] is num ? (json['baseAmount'] as num).toInt() : null,
     );
   }

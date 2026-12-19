@@ -1,37 +1,72 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Loader2, Download, FileText, Users, CreditCard, Filter, RefreshCw, FileSpreadsheet, BarChart3, TrendingUp, Calendar, HardHat } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB, todayWIBStr, firstOfMonthWIBStr } from '@/lib/timezone';
 import { apiAdmin } from '@/lib/api';
-import { showError } from '@/lib/sweetalert';
+import { saveReportExcel, saveReportPdf, type ReportField, type ReportRow } from '@/lib/report-export';
+import { collectReportRows, EXPORT_LIMITS, PREVIEW_SIZE, type ReportSummary } from './report-pages';
 import { InstallerFilter } from '@/components/InstallerFilter';
-import { INSTALLER_NONE, INSTALLER_UNSET_LABEL, installerApi } from '@/lib/api/installers';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 type ReportType = 'invoice' | 'payment' | 'customer' | 'profile' | 'installer';
 
-interface Summary {
-  total: number;
-  paid?: number;
-  pending?: number;
-  overdue?: number;
-  active?: number;
-  isolated?: number;
-  stopped?: number;
-  expired?: number;
-  totalAmount?: number;
-  paidAmount?: number;
-  collectedAmount?: number;
-  outstandingAmount?: number;
+interface ReportQuery {
+  type: ReportType;
+  params: string;
+  label: string;
+  filename: string;
+  filters: ReportField[];
+}
+interface ReportPage {
+  success: boolean;
+  type: ReportType;
+  rows: ReportRow[];
+  summary: ReportSummary;
+  meta: {
+    page: number; limit: number; total: number; totalPages: number;
+    hasMore: boolean; truncated: boolean; snapshot: string;
+  };
+}
+type Result = ReportPage & { query: ReportQuery };
+
+const summaryLabels: Record<string, string> = {
+  invoiceCount: 'إجمالي الفواتير', cancelledAmount: 'الملغى (ر.ي)',
+  total: 'عدد السجلات', paid: 'مدفوعة', pending: 'معلّقة', overdue: 'متأخرة', cancelled: 'ملغاة',
+  active: 'نشط', isolated: 'معزول', stopped: 'متوقف', expired: 'منتهي الصلاحية',
+  totalAmount: 'الإجمالي (ر.ي)', paidAmount: 'المدفوع (ر.ي)', collectedAmount: 'المحصّل (ر.ي)',
+  outstandingAmount: 'غير المدفوع (ر.ي)', pendingAmount: 'المعلّق (ر.ي)', overdueAmount: 'المتأخر (ر.ي)',
+};
+
+function visibleColumns(rows: ReportRow[]) {
+  const keys = Object.keys(rows[0] ?? {});
+  const twins: Record<string, string> = { 'معلّقة': 'المعلّقة', 'متأخرة': 'المتأخرات' };
+  return keys.filter(key => !keys.includes((twins[key] ?? key) + ' (ر.ي)'));
 }
 
-// Raw numbers kept for Excel; the PDF and preview show the formatted (Rp) twin.
-const RAW_NUMBER_COLUMNS = ['المبلغ', 'السعر', 'الإيرادات', 'متأخرة', 'صافي الإيراد', 'الضريبة'];
+async function readPage(query: ReportQuery, page: number, limit: number, signal: AbortSignal, expected?: ReportPage['meta']) {
+  const params = new URLSearchParams(query.params);
+  params.set('page', String(page));
+  params.set('limit', String(limit));
+  if (expected) params.set('snapshot', expected.snapshot);
+  const data = await apiAdmin<ReportPage>(`/api/admin/laporan?${params}`, { signal, cache: 'no-store' });
+  signal.throwIfAborted();
+  const meta = data?.meta;
+  if (!data?.success || data.type !== query.type || !data.summary || !Array.isArray(data.rows) ||
+      !meta?.snapshot || data.summary.total !== meta.total || meta.truncated !== false || meta.page !== page || meta.limit !== limit ||
+      !Number.isSafeInteger(meta.total) || meta.total < 0 ||
+      (meta.total > 0 && meta.totalPages !== Math.ceil(meta.total / limit)) ||
+      data.rows.length !== Math.min(limit, meta.total - (page - 1) * limit) ||
+      meta.hasMore !== (page * limit < meta.total) ||
+      (expected && (meta.total !== expected.total || meta.snapshot !== expected.snapshot))) {
+    throw new Error('تغيّر التقرير أو لم تكتمل صفوفه. أعد عرض البيانات.');
+  }
+  return data;
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-function formatRupiah(n: number): string {
+function formatNumber(n: number): string {
   return `${n.toLocaleString('en-US')}`;
 }
 
@@ -58,9 +93,14 @@ export default function LaporanPage() {
   const INVOICE_STATUSES = [
     { value: 'all', label: t('laporan.statusAll') },
     { value: 'PAID', label: t('laporan.statusPaid') },
-    { value: 'PENDING', label: t('laporan.statusPending') },
+    { value: 'PENDING', label: 'معلّقة' },
     { value: 'OVERDUE', label: t('laporan.statusOverdue') },
     { value: 'CANCELLED', label: t('laporan.statusCancelled') },
+  ];
+
+  const PAYMENT_STATUSES = [
+    { value: 'completed', label: 'المقبوضات المكتملة' },
+    { value: 'all', label: 'جميع محاولات الدفع' },
   ];
 
   const CUSTOMER_STATUSES = [
@@ -75,143 +115,96 @@ export default function LaporanPage() {
   const [dateFrom, setDateFrom] = useState(firstOfMonthStr());
   const [dateTo, setDateTo] = useState(todayStr());
   const [status, setStatus] = useState('all');
-  // '' = semua instalatur, 'none' = belum ditentukan, else installer id
   const [installerId, setInstallerId] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
-  const [rows, setRows] = useState<Record<string, unknown>[]>([]);
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const [loaded, setLoaded] = useState(false);
+
+  const [result, setResult] = useState<Result | null>(null);
+  const [busy, setBusy] = useState<'loading' | 'excel' | 'pdf' | null>(null);
   const [error, setError] = useState('');
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
 
-  // ── Fetch data from API ──────────────────────────────────────────────────
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const invalidate = () => {
+    request.current?.abort();
+    setResult(null);
+    setBusy(null);
     setError('');
-    setRows([]);
-    setSummary(null);
-    setLoaded(false);
-
-    try {
-      const params = new URLSearchParams({
-        type: reportType,
-        dateFrom,
-        dateTo,
-        status,
-      });
-      if (installerId) params.set('installerId', installerId);
-      const data = await apiAdmin<{ rows: Record<string, unknown>[]; summary: Summary | null; error?: string }>(`/api/admin/laporan?${params}`);
-
-      setRows(data.rows || []);
-      setSummary(data.summary || null);
-      setLoaded(true);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [reportType, dateFrom, dateTo, status, installerId]);
-
-  // Installer name for file names and the PDF header
-  const installerName = async (): Promise<string | null> => {
-    if (!installerId) return null;
-    if (installerId === INSTALLER_NONE) return INSTALLER_UNSET_LABEL;
-    try {
-      const { installers } = await installerApi.list();
-      return installers.find((i) => i.id === installerId)?.name ?? null;
-    } catch {
-      return null;
-    }
-  };
-  const fileSuffix = (name: string | null) => (name ? `_${name.replace(/[^\p{L}\p{N}]+/gu, '-')}` : '');
-
-  // ── Export Excel ─────────────────────────────────────────────────────────
-  const exportExcel = async () => {
-    if (!rows.length) return;
-    setExporting('excel');
-    try {
-      const XLSX = await import('xlsx');
-      const ws = XLSX.utils.json_to_sheet(rows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, TYPE_LABELS[reportType]);
-
-      // Auto column width
-      const colWidths = Object.keys(rows[0]).map(k => ({
-        wch: Math.max(k.length, ...rows.map(r => String(r[k] || '').length)) + 2,
-      }));
-      ws['!cols'] = colWidths;
-
-      const filename = `Laporan_${TYPE_LABELS[reportType]}${fileSuffix(await installerName())}_${dateFrom}_${dateTo}.xlsx`;
-      XLSX.writeFile(wb, filename);
-    } catch (err: unknown) {
-      showError('تعذر التصدير إلى Excel: ' + (err instanceof Error ? err.message : String(err)));
-    } finally {
-      setExporting(null);
-    }
   };
 
-  // ── Export PDF ───────────────────────────────────────────────────────────
-  const exportPdf = async () => {
-    if (!rows.length) return;
-    setExporting('pdf');
+  const statusOptions = reportType === 'customer' ? CUSTOMER_STATUSES
+    : reportType === 'payment' ? PAYMENT_STATUSES : INVOICE_STATUSES;
+  const captureQuery = (): ReportQuery => {
+    const params = new URLSearchParams({ type: reportType, dateFrom, dateTo, status });
+    if (installerId) params.set('installerId', installerId);
+    const installer = document.querySelector<HTMLSelectElement>('#laporan-installer');
+    const installerName = installer?.value === installerId ? installer.selectedOptions[0]?.text : installerId;
+    const suffix = installerId ? '_' + (installerName || installerId).replace(/[^\p{L}\p{N}]+/gu, '-') : '';
+    return {
+      type: reportType, params: params.toString(), label: TYPE_LABELS[reportType],
+      filename: `Laporan_${TYPE_LABELS[reportType]}${suffix}_${dateFrom}_${dateTo}`,
+      filters: [
+        { label: 'من', value: dateFrom }, { label: 'إلى', value: dateTo },
+        { label: 'الحالة', value: statusOptions.find(item => item.value === status)?.label ?? status },
+        { label: 'الفني', value: installerName || 'جميع الفنيين' },
+      ],
+    };
+  };
+
+  const run = async (mode: NonNullable<typeof busy>, work: (signal: AbortSignal) => Promise<void>) => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(mode);
+    setError('');
     try {
-      const { default: jsPDF } = await import('jspdf');
-      const { default: autoTable } = await import('jspdf-autotable');
-
-      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-
-      // Header
-      doc.setFontSize(16);
-      doc.setTextColor(30, 30, 30);
-      doc.text(`التقرير ${TYPE_LABELS[reportType]}`, 15, 18);
-
-      doc.setFontSize(10);
-      doc.setTextColor(80, 80, 80);
-      const instName = await installerName();
-      doc.text(`الفترة: ${dateFrom} إلى ${dateTo}${instName ? `   الفني المركّب: ${instName}` : ''}`, 15, 26);
-      doc.text(`تاريخ الطباعة: ${formatWIB(new Date())}`, 15, 32);
-      doc.text(`إجمالي السجلات: ${rows.length}`, 15, 38);
-
-      // Summary
-      if (summary) {
-        const summaryText = Object.entries(summary)
-          .map(([k, v]) => `${k}: ${typeof v === 'number' && k.toLowerCase().includes('amount') ? formatRupiah(v) : v}`)
-          .join('   |   ');
-        doc.text(summaryText, 15, 44, { maxWidth: 250 });
+      await work(controller.signal);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setResult(null);
+        setError(err instanceof Error ? err.message : 'تعذّر إكمال التقرير. أعد عرض البيانات.');
       }
-
-      // Exclude raw amount column (keep formatted version)
-      const headers = Object.keys(rows[0]).filter(k => !RAW_NUMBER_COLUMNS.includes(k));
-      const tableData = rows.map(row => headers.map(h => String(row[h] ?? '-')));
-
-      autoTable(doc, {
-        head: [headers],
-        body: tableData,
-        startY: 52,
-        styles: { fontSize: 8, cellPadding: 2 },
-        headStyles: { fillColor: [30, 30, 50], textColor: [200, 200, 255] },
-        alternateRowStyles: { fillColor: [245, 245, 255] },
-        margin: { left: 15, right: 15 },
-      });
-
-      const filename = `Laporan_${TYPE_LABELS[reportType]}${fileSuffix(instName)}_${dateFrom}_${dateTo}.pdf`;
-      doc.save(filename);
-    } catch (err: unknown) {
-      showError('تعذر التصدير إلى PDF: ' + (err instanceof Error ? err.message : String(err)));
     } finally {
-      setExporting(null);
+      if (!controller.signal.aborted) setBusy(null);
     }
   };
 
-  // ── Column keys to display in preview table ──────────────────────────────
-  const previewColumns = rows.length
-    ? Object.keys(rows[0]).filter(k => !RAW_NUMBER_COLUMNS.includes(k))
-    : [];
+  const fetchData = (page = 1, previous?: Result) => {
+    const query = previous?.query ?? captureQuery();
+    if (!previous) setResult(null);
+    return run('loading', async signal => {
+      if (!dateFrom || !dateTo || dateFrom > dateTo) throw new Error('حدّد فترة صحيحة للتقرير.');
+      const data = await readPage(query, page, PREVIEW_SIZE, signal, previous?.meta);
+      if (!signal.aborted) setResult({ ...data, query });
+    });
+  };
 
-  const statusOptions = reportType === 'customer' ? CUSTOMER_STATUSES : INVOICE_STATUSES;
+  const exportAll = (format: 'excel' | 'pdf') => {
+    if (!result || busy) return;
+    const { query, meta, summary } = result;
+    return run(format, async signal => {
+      const records = await collectReportRows(result, format,
+        (limit, _after, page) => readPage(query, page, limit, signal, meta));
+      const details = [
+        { label: 'التقرير', value: query.label }, ...query.filters,
+        { label: 'وقت التصدير', value: formatWIB(new Date(), 'yyyy-MM-dd HH:mm') },
+        ...Object.entries(summary).filter(([key, value]) => summaryLabels[key] && typeof value === 'number')
+          .map(([key, value]) => ({ label: summaryLabels[key], value })),
+      ];
+      if (format === 'excel') return saveReportExcel(records, details, query.filename, signal);
+      const columns = visibleColumns(records);
+      return saveReportPdf({
+        title: query.label, summary: details, headers: columns.map(key => key === 'Status' ? 'الحالة' : key),
+        rows: records.map(row => columns.map(key => key === 'Status' ? translateStatus(row[key]) : String(row[key] ?? '-'))),
+      }, query.filename, signal);
+    });
+  };
 
+  const loading = busy === 'loading';
+  const loaded = result !== null;
+  const rows = result?.rows ?? [];
+  const summary = result?.summary;
+  const previewColumns = visibleColumns(rows);
   return (
-    <div className="p-6 space-y-6">
+    <div className="min-w-0 p-3 sm:p-6 space-y-6">
       {/* ── Header ── */}
       <div className="flex items-center justify-between">
         <div>
@@ -238,7 +231,7 @@ export default function LaporanPage() {
               {(['invoice', 'payment', 'customer', 'profile', 'installer'] as ReportType[]).map((t) => (
                 <button
                   key={t}
-                  onClick={() => { setReportType(t); setStatus('all'); setLoaded(false); }}
+                  onClick={() => { setReportType(t); setStatus(t === 'payment' ? 'completed' : 'all'); invalidate(); }}
                   className={`px-3 py-2 rounded-lg text-xs font-bold transition border ${
                     reportType === t
                       ? 'bg-primary border-violet-500 text-primary-foreground '
@@ -263,8 +256,9 @@ export default function LaporanPage() {
             </label>
             <input
               type="date"
+              aria-label={t('laporan.dateFrom')}
               value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
+              onChange={(e) => { setDateFrom(e.target.value); invalidate(); }}
               className="w-full px-3 py-2.5 bg-card border border-border text-foreground rounded-[10px] text-sm focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
             />
           </div>
@@ -276,8 +270,9 @@ export default function LaporanPage() {
             </label>
             <input
               type="date"
+              aria-label={t('laporan.dateTo')}
               value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
+              onChange={(e) => { setDateTo(e.target.value); invalidate(); }}
               className="w-full px-3 py-2.5 bg-card border border-border text-foreground rounded-[10px] text-sm focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
             />
           </div>
@@ -286,15 +281,16 @@ export default function LaporanPage() {
           {/* Installer filter (every report) */}
           <div>
             <label htmlFor="laporan-installer" className="block text-xs font-bold text-brand-500 mb-2">الفني المركّب</label>
-            <InstallerFilter id="laporan-installer" value={installerId} onChange={(v) => { setInstallerId(v); setLoaded(false); }} />
+            <InstallerFilter id="laporan-installer" value={installerId} onChange={(v) => { setInstallerId(v); invalidate(); }} />
           </div>
 
-          {reportType !== 'payment' && reportType !== 'profile' && reportType !== 'installer' && (
+          {reportType !== 'profile' && reportType !== 'installer' && (
             <div>
               <label className="block text-xs font-bold text-brand-500 mb-2">{t('laporan.statusLabel')}</label>
               <select
+                aria-label={t('laporan.statusLabel')}
                 value={status}
-                onChange={(e) => setStatus(e.target.value)}
+                onChange={(e) => { setStatus(e.target.value); invalidate(); }}
                 className="w-full px-3 py-2.5 bg-card border border-border text-foreground rounded-[10px] text-sm focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
               >
                 {statusOptions.map(s => (
@@ -306,10 +302,10 @@ export default function LaporanPage() {
         </div>
 
         {/* Action buttons */}
-        <div className="flex gap-3 mt-5">
+        <div className="flex flex-wrap gap-3 mt-5">
           <button
-            onClick={fetchData}
-            disabled={loading}
+            onClick={() => fetchData()}
+            disabled={!!busy}
             className="flex items-center gap-2 px-5 py-2.5 bg-primary text-white text-sm font-bold rounded-xl disabled:opacity-50 transition"
           >
             {loading
@@ -321,26 +317,31 @@ export default function LaporanPage() {
           {loaded && rows.length > 0 && (
             <>
               <button
-                onClick={exportExcel}
-                disabled={exporting !== null}
+                onClick={() => exportAll('excel')}
+                disabled={!!busy || result.meta.total > EXPORT_LIMITS.excel}
                 className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl disabled:opacity-50 transition"
               >
-                {exporting === 'excel'
+                {busy === 'excel'
                   ? <><Loader2 className="w-4 h-4 animate-spin" />{t('laporan.exporting')}</>
                   : <><FileSpreadsheet className="w-4 h-4" />{t('laporan.exportExcel')}</>
                 }
               </button>
 
               <button
-                onClick={exportPdf}
-                disabled={exporting !== null}
+                onClick={() => exportAll('pdf')}
+                disabled={!!busy || result.meta.total > EXPORT_LIMITS.pdf}
                 className="flex items-center gap-2 px-5 py-2.5 bg-rose-600 text-white text-sm font-bold rounded-xl disabled:opacity-50 transition"
               >
-                {exporting === 'pdf'
+                {busy === 'pdf'
                   ? <><Loader2 className="w-4 h-4 animate-spin" />{t('laporan.exporting')}</>
                   : <><Download className="w-4 h-4" />{t('laporan.exportPdf')}</>
                 }
               </button>
+              {result.meta.total > EXPORT_LIMITS.pdf && (
+                <p className="text-sm text-muted-foreground">
+                  حدّ PDF هو {formatNumber(EXPORT_LIMITS.pdf)} صف، وحدّ Excel هو {formatNumber(EXPORT_LIMITS.excel)} صف. اختر فترة أقصر للتصدير عند تجاوز الحد.
+                </p>
+              )}
             </>
           )}
         </div>
@@ -348,26 +349,37 @@ export default function LaporanPage() {
 
       {/* ── Error ── */}
       {error && (
-        <div className="p-4 bg-red-500/10 border border-red-500/40 rounded-xl text-sm text-red-600 dark:text-red-400">
+        <div role="alert" className="p-4 bg-red-500/10 border border-red-500/40 rounded-xl text-sm text-red-600 dark:text-red-400">
           {error}
+        </div>
+      )}
+
+      {result && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground" aria-live="polite">
+          <strong className="text-foreground">{result.query.label}</strong>
+          {result.query.filters.map(field => (
+            <span key={field.label}>{field.label} <bdi>{field.value}</bdi></span>
+          ))}
         </div>
       )}
 
       {/* ── Summary Cards ── */}
       {loaded && summary && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {reportType === 'invoice' && (
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
+          {['invoice', 'profile', 'installer'].includes(reportType) && (
             <>
-              <SummaryCard label={t('laporan.totalInvoice')} value={summary.total} icon={<FileText className="w-5 h-5" />} color="cyan" />
-              <SummaryCard label={t('laporan.paid')} value={summary.paid ?? 0} icon={<TrendingUp className="w-5 h-5" />} color="green" />
-              <SummaryCard label={t('laporan.unpaid')} value={summary.pending ?? 0} icon={<FileText className="w-5 h-5" />} color="yellow" />
-              <SummaryCard label={t('laporan.totalBill')} value={formatRupiah(summary.totalAmount ?? 0)} icon={<CreditCard className="w-5 h-5" />} color="purple" />
+              <SummaryCard label={reportType === 'invoice' ? t('laporan.totalInvoice') : reportType === 'profile' ? 'عدد الباقات' : 'عدد الفنيين المركّبين'} value={summary.total} icon={<FileText className="w-5 h-5" />} color="cyan" />
+              <SummaryCard label={`مدفوعة (${summary.paid ?? 0}) · ر.ي`} value={formatNumber(summary.paidAmount ?? 0)} icon={<TrendingUp className="w-5 h-5" />} color="green" />
+              <SummaryCard label={`معلّقة (${summary.pending ?? 0}) · ر.ي`} value={formatNumber(summary.pendingAmount ?? 0)} icon={<CreditCard className="w-5 h-5" />} color="yellow" />
+              <SummaryCard label={`متأخرة (${summary.overdue ?? 0}) · ر.ي`} value={formatNumber(summary.overdueAmount ?? 0)} icon={<CreditCard className="w-5 h-5" />} color="red" />
+              <SummaryCard label={`ملغاة (${summary.cancelled ?? 0}) · ر.ي`} value={formatNumber(summary.cancelledAmount ?? 0)} icon={<FileText className="w-5 h-5" />} color="purple" />
+              <SummaryCard label={(reportType === 'invoice' ? 'إجمالي الفواتير بما فيها الملغاة' : 'إجمالي الفواتير دون الملغاة') + ' · ر.ي'} value={formatNumber(summary.totalAmount ?? 0)} icon={<CreditCard className="w-5 h-5" />} color="purple" />
             </>
           )}
           {reportType === 'payment' && (
             <>
               <SummaryCard label={t('laporan.totalTransaction')} value={summary.total} icon={<CreditCard className="w-5 h-5" />} color="cyan" />
-              <SummaryCard label={t('laporan.totalReceived')} value={formatRupiah(summary.collectedAmount ?? summary.totalAmount ?? 0)} icon={<TrendingUp className="w-5 h-5" />} color="green" />
+              <SummaryCard label={t('laporan.totalReceived')} value={formatNumber(summary.collectedAmount ?? summary.totalAmount ?? 0)} icon={<TrendingUp className="w-5 h-5" />} color="green" />
             </>
           )}
           {reportType === 'customer' && (
@@ -378,50 +390,41 @@ export default function LaporanPage() {
               <SummaryCard label={t('laporan.stoppedExpired')} value={(summary.stopped ?? 0) + (summary.expired ?? 0)} icon={<Users className="w-5 h-5" />} color="red" />
             </>
           )}
-          {reportType === 'installer' && (
-            <>
-              <SummaryCard label="عدد الفنيين المركّبين" value={summary.total} icon={<HardHat className="w-5 h-5" />} color="cyan" />
-              <SummaryCard label="الإيرادات (المدفوعة)" value={formatRupiah(summary.collectedAmount ?? summary.totalAmount ?? 0)} icon={<TrendingUp className="w-5 h-5" />} color="green" />
-              <SummaryCard label="متأخرة" value={formatRupiah(summary.outstandingAmount ?? summary.paidAmount ?? 0)} icon={<CreditCard className="w-5 h-5" />} color="yellow" />
-            </>
-          )}
-          {reportType === 'profile' && (
-            <>
-              <SummaryCard label="عدد الباقات" value={summary.total} icon={<BarChart3 className="w-5 h-5" />} color="cyan" />
-              <SummaryCard label="الإيرادات (المدفوعة)" value={formatRupiah(summary.collectedAmount ?? summary.totalAmount ?? 0)} icon={<TrendingUp className="w-5 h-5" />} color="green" />
-              <SummaryCard label="متأخرة" value={formatRupiah(summary.outstandingAmount ?? summary.paidAmount ?? 0)} icon={<CreditCard className="w-5 h-5" />} color="yellow" />
-            </>
-          )}
         </div>
       )}
 
       {/* ── Data Preview Table ── */}
       {loaded && rows.length > 0 && (
         <div className="bg-card dark:bg-slate-800/60 backdrop-blur border border-border/50 dark:border-slate-700/50 rounded-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-border/50 dark:border-slate-700/50 flex items-center justify-between">
+          <div className="px-5 py-4 border-b border-border/50 dark:border-slate-700/50 flex flex-wrap gap-3 items-center justify-between">
             <span className="text-sm font-semibold text-foreground dark:text-slate-300">
-              {t('laporan.previewData', { count: String(Math.min(rows.length, 100)), total: String(rows.length) })}
+              {t('laporan.previewData', { count: String(rows.length), total: String(result.meta.total) })}
             </span>
             <span className="text-xs text-slate-500">{t('laporan.exportHint')}</span>
           </div>
+          <nav aria-label="صفحات التقرير" className="px-4 py-3 flex items-center justify-between gap-2 text-sm">
+            <button className="rounded-lg border px-3 py-2 disabled:opacity-40" disabled={!!busy || result.meta.page <= 1} onClick={() => fetchData(result.meta.page - 1, result)}>السابق</button>
+            <span aria-live="polite">صفحة {result.meta.page} من {result.meta.totalPages}</span>
+            <button className="rounded-lg border px-3 py-2 disabled:opacity-40" disabled={!!busy || !result.meta.hasMore} onClick={() => fetchData(result.meta.page + 1, result)}>التالي</button>
+          </nav>
           <div className="overflow-x-auto">
             <table className="ao-table w-full text-sm">
               <thead>
                 <tr className="bg-muted/50 dark:bg-slate-900/60">
                   {previewColumns.map((col) => (
-                    <th key={col} className="px-4 py-3 text-left text-xs font-bold text-brand-500 whitespace-nowrap border-b border-slate-700/50">
-                      {col}
+                    <th key={col} className="px-4 py-3 text-start text-xs font-bold text-brand-500 whitespace-nowrap border-b border-slate-700/50">
+                      {col === 'Status' ? 'الحالة' : col}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {rows.slice(0, 100).map((row, i) => (
+                {rows.map((row, i) => (
                   <tr key={i} className={`border-b border-border/30 dark:border-slate-700/30 hover:bg-muted/30 dark:hover:bg-slate-700/30 transition-colors ${i % 2 === 0 ? 'bg-transparent' : 'bg-muted/20 dark:bg-slate-900/20'}`}>
                     {previewColumns.map((col) => (
                       <td key={col} className={`px-4 py-2.5 text-foreground dark:text-slate-300 ${
                         col === 'ملاحظة' ? 'max-w-[200px] truncate' : 'whitespace-nowrap'
-                      } ${col === 'Status' ? getStatusClass(String(row[col])) : ''}`}
+                      }`}
                         title={col === 'ملاحظة' ? String(row[col] ?? '') : undefined}
                       >
                         {col === 'Status'
@@ -447,7 +450,7 @@ export default function LaporanPage() {
       )}
 
       {/* ── Initial state ── */}
-      {!loaded && !loading && (
+      {!loaded && !loading && !error && (
         <div className="text-center py-16 text-slate-500">
           <BarChart3 className="w-12 h-12 mx-auto mb-3 opacity-20" />
           <p className="text-sm">اختر عوامل التصفية ثم اضغط <strong className="text-slate-400">{t('laporan.showData')}</strong></p>
@@ -472,7 +475,7 @@ function SummaryCard({ label, value, icon, color }: { label: string; value: Reac
         {icon}
         <span className="text-xs font-bold opacity-80">{label}</span>
       </div>
-      <p className="text-xl font-bold text-foreground">{value}</p>
+      <p className="break-words text-lg sm:text-xl font-bold text-foreground">{value}</p>
     </div>
   );
 }
@@ -480,11 +483,12 @@ function SummaryCard({ label, value, icon, color }: { label: string; value: Reac
 // ── Status translation ──────────────────────────────────────────────────────
 const STATUS_TRANSLATIONS: Record<string, string> = {
   PAID: 'مدفوع',
-  PENDING: 'غير مدفوع',
-  OVERDUE: 'تاريخ الاستحقاق',
+  PENDING: 'معلّقة',
+  OVERDUE: 'متأخرة عن السداد',
   CANCELLED: 'ملغى',
   active: 'نشط',
   isolated: 'معزول',
+  stop: 'متوقف',
   stopped: 'متوقف',
   expired: 'منتهي الصلاحية',
   SUCCESS: 'ناجح',
@@ -498,7 +502,6 @@ function translateStatus(val: unknown): string {
 }
 
 // ── Status helpers ────────────────────────────────────────────────────────────
-function getStatusClass(_s: string): string { return ''; }
 function getStatusBadge(s: string): string {
   const map: Record<string, string> = {
     PAID:    'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30',

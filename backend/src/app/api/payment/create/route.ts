@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { canOpenGatewayCheckout } from '@/server/finance/gateway-invoice';
 import { createMidtransPayment } from '@/server/services/payment/midtrans.service';
 import { createXenditInvoice } from '@/server/services/payment/xendit.service';
 import { createDuitkuClient } from '@/server/services/payment/duitku.service';
@@ -174,6 +175,10 @@ export async function POST(request: NextRequest) {
 
     if (invoice.paymentToken !== paymentToken) return NextResponse.json({error:'رابط الدفع غير صالح.'},{status:403});
     if (!['PENDING','OVERDUE'].includes(invoice.status)) return NextResponse.json({error:'الفاتورة غير قابلة للسداد.'},{status:409});
+
+    if (!canOpenGatewayCheckout(invoice, invoice.user)) {
+      return NextResponse.json({ error: 'تحتاج الفاتورة إلى مراجعة الإدارة قبل السداد.' }, { status: 409 });
+    }
 
     // Generate orderId early — used by qris_own and gateway flows
     const orderId = `${invoice.invoiceNumber}-${Date.now()}-${nodeCrypto.randomBytes(4).toString('hex')}`;

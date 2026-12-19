@@ -1,3 +1,5 @@
+import { SettlementConflict } from '@/server/finance/settle-invoice';
+import { submitManualReceipt } from '@/server/finance/manual-receipt';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { parsePaymentAmount } from '@/server/finance/payment-amount';
@@ -124,43 +126,11 @@ export async function POST(request: NextRequest) {
     }
     const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
     if (!scope.allowed) return NextResponse.json({error:'الدفعة خارج النطاق'}, {status:403});
-    const manualPayment = await prisma.$transaction(async tx => {
-      // The invoice is the shared lock for all submissions, including retries.
-      const locked = await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM invoices WHERE id=${invoiceId} AND userId=${userId} FOR UPDATE`;
-      if (!locked.length || !await tx.invoice.findFirst({
-        where:{id:invoiceId,userId,amount:paid,user:scope.where,status:{in:['PENDING','OVERDUE']}},select:{id:true},
-      })) return null;
-      if (await tx.manualPayment.findFirst({where:{invoiceId,status:'PENDING'},select:{id:true}})) return null;
-      return tx.manualPayment.create({
-      data: {
-        userId,
-        invoiceId,
-        amount: paid,
-        bankName,
-        accountNumber: normalizedAccountNumber || null,
-        accountName,
-        paymentDate: new Date(paymentDate),
-        receiptImage,
-        notes,
-        status: 'PENDING',
-      },
-      include: {
-        user: {
-          select: {
-            name: true,
-            username: true,
-          },
-        },
-        invoice: {
-          select: {
-            invoiceNumber: true,
-            amount: true,
-          },
-        },
-      },
-    });
-    });
-    if (!manualPayment) return NextResponse.json({success:false,error:'الفاتورة غير متاحة أو المبلغ مختلف أو يوجد إثبات قيد المراجعة'}, {status:409});
+    const manualPayment = await prisma.$transaction(tx => submitManualReceipt(tx, {
+      userId, invoiceId, amount: paid, bankName, accountName,
+      accountNumber: normalizedAccountNumber || null, paymentDate: new Date(paymentDate),
+      receiptImage, notes,
+    }, scope.where));
 
     await createAdminNotification({
       data: {
@@ -170,10 +140,10 @@ export async function POST(request: NextRequest) {
         link: `/admin/manual-payments`,
         createdAt: nowWIB(),
       },
-    });
+    }).catch(() => console.error('Manual submission notification failed'));
 
     // Notify all admins via WhatsApp (fire-and-forget)
-    const approvalUrl = (await prisma.company.findFirst({ select: { baseUrl: true } }))?.baseUrl || '';
+    const approvalUrl = (await prisma.company.findFirst({ select: { baseUrl: true } }).catch(() => null))?.baseUrl || '';
     const waMessage =
       `💳 *طلب دفع يدوي جديد!*\n\n` +
       `👤 المشترك: *${manualPayment.user.name}*\n` +
@@ -191,6 +161,7 @@ export async function POST(request: NextRequest) {
       data: manualPayment,
     });
   } catch (error) {
+    if (error instanceof SettlementConflict) return NextResponse.json({ success: false, error: error.message }, { status: error.status });
     console.error('Submit manual payment error:');
     return NextResponse.json(
       { success: false, error: 'Failed to submit manual payment' },

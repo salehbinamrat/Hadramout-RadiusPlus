@@ -1,10 +1,12 @@
+import { resolveVoucherFilters, voucherRows, voucherSummary, type ListVouchersParams } from '@/server/services/voucher-list-filters';
+export type { ListVouchersParams } from '@/server/services/voucher-list-filters';
+import { reserveFreeCodes, retryVoucherIssue } from '@/server/services/voucher-issue';
 import { snapshotVoucherPrices } from '@/server/finance/historical-pricing';
 import { intersectRouterScope, canAccessRouter, type OperatorScope } from '@/server/auth/tenant-scope';
-import { mapVoucherListRow } from '@/lib/voucher-list-row';
 import { normalizeVoucherCreationMode } from '@/lib/voucher-creation-mode';
 import { normalizeArabicNumerals } from '@/lib/voucher-login-policy';
 import 'server-only'
-import { randomInt } from 'node:crypto';
+import { randomInt, createHash } from 'node:crypto';
 /**
  * Hotspot Voucher service — business logic extracted from route handlers.
  */
@@ -12,9 +14,7 @@ import { randomInt } from 'node:crypto';
 import { prisma } from '@/server/db/client';
 import { hotspotRateReply } from '@/lib/hotspot-speed';
 import { logActivity } from '@/server/services/activity-log.service';
-import {
-  removeVoucherFromRadius,
-} from '@/server/services/radius/hotspot-sync.service';
+import { deleteVoucherSelection, voucherInputError } from '@/server/services/voucher-deletion';
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service';
 import { formatInTimeZone } from 'date-fns-tz';
 import { WIB_TIMEZONE } from '@/lib/timezone';
@@ -69,169 +69,31 @@ function generatePassword(length: number, codeType = 'alpha-upper'): string {
   return password;
 }
 
-function generateBatchCode(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const time =
-    String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
-  return `BATCH-${year}${month}${day}-${time}`;
-}
 
 // ─── List ─────────────────────────────────────────────────────────────────────
 
-export interface ListVouchersParams {
-  profileId?: string | null;
-  batchCode?: string | null;
-  status?: string | null;
-  routerId?: string | null;
-  agentId?: string | null;
-  search?: string | null;
-  page?: number;
-  limit?: number;
-  operatorScope?: OperatorScope | null;
-}
-
 export async function listVouchers(params: ListVouchersParams) {
   const { page = 1, limit = 100 } = params;
-
-  const where: Record<string, unknown> = {};
-  if (params.profileId && params.profileId !== 'all') where.profileId = params.profileId;
-  if (params.batchCode && params.batchCode !== 'all') where.batchCode = params.batchCode;
-  let scopedRouterIds: string[] | null = null;
-  if (params.operatorScope && !params.operatorScope.isGlobal) {
-    const scopeCheck = intersectRouterScope(params.operatorScope, params.routerId, 'routerId');
-    if (!scopeCheck.allowed) {
-      return {
-        vouchers: [],
-        batches: [],
-        pagination: { total: 0, page, limit, totalPages: 0 },
-        stats: { total: 0, waiting: 0, active: 0, expired: 0, totalValue: 0 },
-      };
-    }
-    Object.assign(where, scopeCheck.where);
-    scopedRouterIds = params.routerId && params.routerId !== 'all'
-      ? [params.routerId]
-      : (params.operatorScope.allowedRouterIds || []);
-  } else if (params.routerId && params.routerId !== 'all') {
-    where.routerId = params.routerId;
+  const selection = resolveVoucherFilters(params);
+  if (!selection) {
+    return {
+      vouchers: [], batches: [], total: 0, totalPages: 0, currentPage: page, pageSize: limit,
+      stats: { total: 0, waiting: 0, active: 0, expired: 0, sold: 0, matchedValue: 0, matchedUnknown: 0, totalValue: 0, unestablishedCount: 0 },
+    };
   }
-  if (params.agentId && params.agentId !== 'all') where.agentId = params.agentId;
-  const isDisabledFilter = params.status === 'DISABLED';
-  if (params.status && params.status !== 'all' && ['WAITING', 'ACTIVE', 'EXPIRED'].includes(params.status)) {
-    where.status = params.status;
-  }
-  if (isDisabledFilter) {
-    const rejectedRows = await prisma.radcheck.findMany({
-      where: { attribute: 'Auth-Type', value: 'Reject' },
-      select: { username: true },
-      distinct: ['username'],
-    });
-    const rejectedCodes = rejectedRows.map((r) => r.username).filter(Boolean);
-    if (rejectedCodes.length === 0) {
-      return {
-        vouchers: [],
-        batches: [],
-        pagination: { total: 0, page, limit, totalPages: 0 },
-        stats: { total: 0, waiting: 0, active: 0, expired: 0, totalValue: 0 },
-      };
-    }
-    if (params.search && params.search.trim()) {
-      where.AND = [
-        { code: { in: rejectedCodes } },
-        { code: { contains: params.search.trim() } },
-      ];
-    } else {
-      where.code = { in: rejectedCodes };
-    }
-  } else if (params.search && params.search.trim()) {
-    where.code = { contains: params.search.trim() };
-  }
-
-  // Stats use same filters minus status
-  const statsWhere = { ...where };
-  delete statsWhere.status;
-
-  // V23 C01/C03: Database-side grouped aggregation instead of 5 count/findMany scans.
-  const statusGroups = await prisma.hotspotVoucher.groupBy({
-    by: ['status'], where: statsWhere,
-    _count: { _all: true, snapshotSellingPrice: true },
-    _sum: { snapshotSellingPrice: true },
-  });
-
-  let totalAll = 0;
-  let waitingCount = 0;
-  let activeCount = 0;
-  let expiredCount = 0;
-  let totalValue = 0;
-
-  for (const row of statusGroups) {
-    const cnt = Number(row._count?._all ?? 0);
-    totalAll += cnt;
-    totalValue += Number(row._sum?.snapshotSellingPrice ?? 0);
-    if (row.status === 'WAITING') waitingCount += cnt;
-    else if (row.status === 'ACTIVE') activeCount += cnt;
-    else if (row.status === 'EXPIRED') expiredCount += cnt;
-  }
-
-  const unestablishedCount = totalAll - statusGroups.reduce((sum, row) => sum + row._count.snapshotSellingPrice, 0);
-  const total = where.status
-    ? statusGroups.find(row => row.status === where.status)?._count._all ?? 0
-    : totalAll;
-
-  const skip = (page - 1) * limit;
-
-  const conditions: string[] = [];
-  const sqlArgs: any[] = [];
-  if (params.profileId && params.profileId !== 'all') { conditions.push('v.profileId = ?'); sqlArgs.push(params.profileId); }
-  if (params.batchCode && params.batchCode !== 'all') { conditions.push('v.batchCode = ?'); sqlArgs.push(params.batchCode); }
-  if (scopedRouterIds !== null) {
-    if (scopedRouterIds.length === 0) {
-      conditions.push('1 = 0');
-    } else {
-      conditions.push(`v.routerId IN (${scopedRouterIds.map(() => '?').join(', ')})`);
-      sqlArgs.push(...scopedRouterIds);
-    }
-  } else if (params.routerId && params.routerId !== 'all') {
-    conditions.push('v.routerId = ?');
-    sqlArgs.push(params.routerId);
-  }
-  if (params.agentId && params.agentId !== 'all') { conditions.push('v.agentId = ?'); sqlArgs.push(params.agentId); }
-  if (params.status && params.status !== 'all' && ['WAITING', 'ACTIVE', 'EXPIRED'].includes(params.status)) { conditions.push('v.status = ?'); sqlArgs.push(params.status); }
-  if (isDisabledFilter) { conditions.push("EXISTS (SELECT 1 FROM radcheck rc WHERE rc.username = v.code AND rc.attribute = 'Auth-Type' AND rc.value = 'Reject')"); }
-  if (params.search && params.search.trim()) { conditions.push('v.code LIKE ?'); sqlArgs.push('%' + params.search.trim() + '%'); }
-  const whereClause = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : '';
-
-  // Use raw SQL with CASE for reliable status ordering: ACTIVE=0, EXPIRED=1, WAITING=2
-  // MySQL utf8mb4_unicode_ci collation sorts WAITING before ACTIVE, breaking alphabetical order
-  const rawVouchers = await prisma.$queryRawUnsafe<any[]>(
-    `SELECT v.*,
-       p.name as \`profile.name\`, v.snapshot_selling_price as \`profile.sellingPrice\`,
-       p.validityValue as \`profile.validityValue\`, p.validityUnit as \`profile.validityUnit\`,
-       p.usageQuota as \`profile.usageQuota\`, p.usageDuration as \`profile.usageDuration\`,
-       r.id as \`router.id\`, r.name as \`router.name\`, r.shortname as \`router.shortname\`,
-       a.id as \`agent.id\`, a.name as \`agent.name\`, a.phone as \`agent.phone\`
-     FROM hotspot_vouchers v
-     LEFT JOIN hotspot_profiles p ON v.profileId = p.id
-     LEFT JOIN nas r ON v.routerId = r.id
-     LEFT JOIN agents a ON v.agentId = a.id
-     ${whereClause}
-     ORDER BY CASE v.status WHEN 'ACTIVE' THEN 0 WHEN 'EXPIRED' THEN 1 WHEN 'WAITING' THEN 2 ELSE 9 END, v.createdAt DESC, v.id ASC
-     LIMIT ? OFFSET ?`,
-    ...sqlArgs, limit, skip
-  );
-
-  // Normalize raw query results to match Prisma's nested structure
-  const vouchers = rawVouchers.map(mapVoucherListRow);
+  const { scopedRouterIds } = selection;
+  // The selected rows and their revision must describe the same read view.
+  const { total, stats, snapshot, vouchers } = await prisma.$transaction(async tx => ({
+    ...await voucherSummary(tx, selection),
+    vouchers: await voucherRows(tx, selection, limit, (page - 1) * limit),
+  }), { isolationLevel: 'RepeatableRead', timeout: 30_000 });
 
   const batchesWhere = scopedRouterIds !== null
     ? { routerId: { in: scopedRouterIds } }
     : undefined;
-  const batches = await prisma.hotspotVoucher.findMany({
+  const batches = await prisma.hotspotVoucher.groupBy({
     where: batchesWhere,
-    select: { batchCode: true },
-    distinct: ['batchCode'],
+    by: ['batchCode'],
     orderBy: { batchCode: 'desc' },
   });
 
@@ -256,14 +118,8 @@ export async function listVouchers(params: ListVouchersParams) {
     totalPages: Math.ceil(total / limit),
     currentPage: page,
     pageSize: limit,
-    stats: {
-      total: totalAll,
-      waiting: waitingCount,
-      active: activeCount,
-      expired: expiredCount,
-      totalValue,
-      unestablishedCount,
-    },
+    stats,
+    snapshot,
   };
 }
 
@@ -279,7 +135,9 @@ export interface GenerateVouchersInput {
   voucherType?: string;
   codeType?: string;
   lockMac?: boolean;
-  batchCode?: string; // optional: reuse an existing batchCode for multi-chunk generation
+  batchCode?: string;
+  part?: number; // one-based, fixed-size 2,000-card parts
+  totalQuantity?: number;
 }
 
 export async function generateVouchers(data: GenerateVouchersInput, session: Session | null) {
@@ -291,11 +149,13 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     codeLength = 6,
     prefix = '',
     voucherType: requestedVoucherType = 'same',
-    codeType = 'alpha-upper',
+    codeType: requestedCodeType = 'alpha-upper',
     lockMac: _lockMac = false,
     batchCode: inputBatchCode,
   } = data;
 
+  const codeType = requestedCodeType === 'alpha' ? 'alpha-upper' :
+    requestedCodeType === 'alphanumeric' ? 'alphanumeric-upper' : requestedCodeType;
   const voucherType = normalizeVoucherCreationMode(requestedVoucherType);
   if (voucherType === null) throw Object.assign(new Error('نوع إنشاء الكرت غير صالح'), { code: 'VALIDATION' });
 
@@ -317,72 +177,86 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     );
   }
 
-  if (quantity > 25000) {
-    throw Object.assign(new Error('لا يمكن إنشاء أكثر من 25,000 كرت في الدفعة الواحدة'), {
-      code: 'VALIDATION',
-    });
+  // Clients that do not split large batches can still send a single request.
+  // A batch code is an idempotency key, never an instruction to append stock.
+  const chunked = data.part !== undefined || data.totalQuantity !== undefined;
+  const part = chunked ? data.part! : 1;
+  const total = chunked ? data.totalQuantity! : quantity;
+  const perPart = chunked ? 2000 : quantity;
+  const offset = (part - 1) * perPart;
+  if (!Number.isSafeInteger(total) || total < 1 || total > 25000 ||
+      !Number.isSafeInteger(part) || part < 1 || part > Math.ceil(total / perPart) ||
+      !Number.isSafeInteger(quantity) || quantity < 1 || quantity !== Math.min(perPart, total - offset) ||
+      (chunked && !normalizedBatchInput) || normalizedBatchInput.length > 191 || normalizedBatchInput.toLowerCase() === 'all') {
+    throw voucherInputError('تحقق من رقم الدفعة وترتيب أجزائها والكمية المطلوبة (حتى 25,000 كرت).');
   }
-
-  const profile = await prisma.hotspotProfile.findUnique({ where: { id: profileId } });
-  if (!profile) throw Object.assign(new Error('الباقة غير موجودة'), { code: 'NOT_FOUND' });
-
-  if (routerId) {
-    const router = await prisma.router.findUnique({ where: { id: routerId } });
-    if (!router) throw Object.assign(new Error('الراوتر غير موجود'), { code: 'NOT_FOUND' });
+  if (!Number.isSafeInteger(codeLength) || codeLength < 4 || codeLength > 16 || normalizedPrefix.length >= codeLength ||
+      !Object.hasOwn(CODE_TYPES, codeType)) {
+    throw voucherInputError('اختر نمطًا متاحًا وطولًا من 4 إلى 16 أكبر من طول البادئة.');
   }
-
-  if (agentId) {
-    const agent = await prisma.agent.findUnique({ where: { id: agentId } });
-    if (!agent) throw Object.assign(new Error('الوكيل غير موجود'), { code: 'NOT_FOUND' });
+  const alphabetSize = new Set(CODE_TYPES[codeType].chars.toLowerCase()).size;
+  if (alphabetSize ** (codeLength - normalizedPrefix.length) < total) {
+    throw voucherInputError('عدد الرموز الممكنة أقل من الكمية المطلوبة. زد طول الرمز أو قصّر البادئة.');
   }
-
-  const batchCode = normalizedBatchInput || generateBatchCode();
-  const codes = new Set<string>();
-  const voucherData: Prisma.hotspotVoucherCreateManyInput[] = [];
-
-  for (let i = 0; i < quantity; i++) {
-    let code = '';
-    let attempts = 0;
-    do {
-      code = generateVoucherCode(codeLength, normalizedPrefix, codeType);
-      attempts++;
-      if (attempts > 100) {
-        throw new Error('تعذر توليد رموز كروت فريدة؛ جرّب بادئة أو طول رمز مختلفاً.');
-      }
-    } while (codes.has(code));
-
-    codes.add(code);
-    const password = voucherType === 'different' ? generatePassword(codeLength, codeType) : null;
-
-    voucherData.push({
-      id: crypto.randomUUID(),
-      code,
-      password,
-      profileId,
-      routerId: routerId || null,
-      agentId: agentId || null,
-      voucherType,
-      codeType,
-      batchCode,
-      status: 'WAITING' as const,
-      ...snapshotVoucherPrices(profile),
-    });
-  }
-
-  // Central voucher and its RADIUS rows commit together; never report partial success.
-  const result = await prisma.$transaction(async tx => {
-    const codesToCheck = voucherData.map(v => v.code);
-    const [existingRadius, existingPppoe, existingHistory, existingArchive] = await Promise.all([
-      tx.radcheck.findFirst({ where: { username: { in: codesToCheck } }, select: { id: true } }),
-      tx.pppoeUser.findFirst({ where: { username: { in: codesToCheck } }, select: { id: true } }),
-      tx.radacct.findFirst({ where: { username: { in: codesToCheck } }, select: { radacctid: true } }),
-      tx.radacctUsageArchive.findFirst({ where: { username: { in: codesToCheck } }, select: { username: true } }),
-    ]);
-    if (existingRadius || existingPppoe || existingHistory || existingArchive) {
-      throw Object.assign(new Error('تعارض رمز كرت مع حساب أو سجل سابق. أعد إنشاء الدفعة.'), { code: 'VALIDATION' });
+  const batchCode = normalizedBatchInput || 'BATCH-' + crypto.randomUUID();
+  const fingerprint = createHash('sha256').update(JSON.stringify([
+    session?.user?.id, batchCode, total, perPart, profileId, routerId || null, agentId || null,
+    codeLength, normalizedPrefix, codeType, voucherType, _lockMac,
+  ])).digest('hex');
+  // Preserve unoccupied candidates even if a concurrent write forces a transaction retry.
+  const choices = new Map<string, string>();
+  const issue = () => prisma.$transaction(async tx => {
+    // Acquire one row lock before inspecting progress. A failed first part leaves no row.
+    await tx.$executeRaw`
+      INSERT INTO voucher_issue_batches (batch_code, fingerprint, profile_snapshot, total, parts, updated_at)
+      VALUES (${batchCode}, ${fingerprint}, '', ${total}, '[]', CURRENT_TIMESTAMP(3))
+      ON DUPLICATE KEY UPDATE batch_code = batch_code
+    `;
+    const batch = await tx.voucherIssueBatch.findUniqueOrThrow({ where: { batchCode } });
+    if (batch.fingerprint !== fingerprint || batch.total !== total) {
+      throw voucherInputError('رقم الدفعة مستخدم لطلب آخر. راجع بيانات الإصدار الأصلية.');
     }
-    const result = await tx.hotspotVoucher.createMany({ data: voucherData });
+    const parts = batch.parts as { number: number; count: number; issuedAt: string }[];
+    if (await tx.hotspotVoucher.count({ where: { batchCode } }) !== batch.issued) {
+      throw voucherInputError('تغيّر مخزون الدفعة أو استُخدم رقمها من قبل. راجع المخزون قبل المتابعة.');
+    }
+    const prior = parts[part - 1];
+    if (prior?.number === part && prior.count === quantity) {
+      return { count: prior.count, issued: batch.issued, replayed: true, profileName: '' };
+    }
+    if (offset !== batch.issued || parts.length !== part - 1) {
+      throw voucherInputError('أكمل الجزء السابق من الدفعة أولاً.');
+    }
+
+    const profile = await tx.hotspotProfile.findUnique({ where: { id: profileId } });
+    if (!profile?.isActive) throw voucherInputError('الباقة غير موجودة أو موقوفة.', 'NOT_FOUND');
+    if (routerId && !(await tx.router.findUnique({ where: { id: routerId }, select: { id: true } }))) {
+      throw voucherInputError('الراوتر غير موجود.', 'NOT_FOUND');
+    }
+    if (agentId && !(await tx.agent.findUnique({ where: { id: agentId }, select: { id: true } }))) {
+      throw voucherInputError('الوكيل غير موجود.', 'NOT_FOUND');
+    }
+    const prices = snapshotVoucherPrices(profile);
+    const profileSnapshot = JSON.stringify({
+      ...prices, name: profile.name, group: profile.groupProfile, speed: profile.speed,
+      validity: [profile.validityValue, profile.validityUnit], sharedUsers: profile.sharedUsers,
+      usage: [profile.usageQuota?.toString(), profile.usageDuration, profile.usageDurationUnit],
+    });
+    if (batch.issued && batch.profileSnapshot !== profileSnapshot) {
+      throw voucherInputError('تغيّرت الباقة أو أسعارها. حُفظت الأجزاء السابقة. راجع الباقة قبل متابعة الإصدار.');
+    }
     const profileName = profile.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const groupPrefix = 'hotspot-' + profileName + '-';
+    if (groupPrefix.length + codeLength > 64) throw voucherInputError('اسم مجموعة الباقة مع رقم الكرت يتجاوز 64 حرفًا.');
+    await reserveFreeCodes(tx, choices, quantity, groupPrefix,
+      () => generateVoucherCode(codeLength, normalizedPrefix, codeType));
+    const voucherData: Prisma.hotspotVoucherCreateManyInput[] = Array.from(choices.values(), code => ({
+      id: crypto.randomUUID(), code, password: voucherType === 'different' ? generatePassword(codeLength, codeType) : null,
+      profileId, routerId: routerId || null, agentId: agentId || null, voucherType, codeType, batchCode,
+      status: 'WAITING', ...prices,
+    }));
+    const result = await tx.hotspotVoucher.createMany({ data: voucherData });
+    if (result.count !== quantity) throw new Error('Incomplete voucher issuance');
     const mikrotikProfile = profile.groupProfile || 'HADRAMOUT';
 
     let sessionTimeout = 0;
@@ -416,9 +290,22 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     await tx.radcheck.createMany({ data: radcheckRows });
     await tx.radusergroup.createMany({ data: radusergroupRows });
     await tx.radgroupreply.createMany({ data: radgroupreplyRows });
-    return result;
+    const issued = batch.issued + result.count;
+    await tx.voucherIssueBatch.update({
+      where: { batchCode },
+      data: {
+        issued, profileSnapshot,
+        parts: [...parts, { number: part, count: result.count, issuedAt: new Date().toISOString() }],
+      },
+    });
+    return { count: result.count, issued, replayed: false, profileName: profile.name };
   }, { isolationLevel: 'Serializable', timeout: 120_000 });
-  const syncCount = result.count;
+  const result = await retryVoucherIssue(issue);
+  const response = {
+    count: result.count, syncCount: result.count, batchCode, part, totalQuantity: total,
+    issued: result.issued, remaining: total - result.issued, replayed: result.replayed,
+  };
+  if (result.replayed) return response;
 
   // Central RADIUS Policy (P0): Hadramout RADIUS + FreeRADIUS is the sole central authority for vouchers.
   // Never copy, push, or sync RADIUS vouchers to MikroTik /ip/hotspot/user or require MikroTik API.
@@ -433,7 +320,7 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       description: `Generated ${result.count} vouchers in batch ${batchCode}`,
       module: 'hotspot',
       status: 'success',
-      metadata: { batchCode, profileId, quantity: result.count },
+      metadata: { batchCode, profileId, part, total, quantity: result.count },
     });
   } catch (logError) {
     console.error('Activity log error:', logError);
@@ -445,44 +332,32 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       await createAgentNotificationAndPush(agentId, {
         type: 'voucher_generated',
         title: 'تمت إضافة كروت من الإدارة',
-        message: `أضافت الإدارة ${result.count} كرت من باقة ${profile.name} إلى حسابك (دفعة: ${batchCode}).`,
+        message: `أضافت الإدارة ${result.count} كرت من باقة ${result.profileName} إلى حسابك (دفعة: ${batchCode}).`,
       });
     } catch (notifError) {
       console.error('Failed to notify agent about voucher generation:', notifError);
     }
   }
 
-  return { count: result.count, batchCode, syncCount };
+  return response;
 }
 
 // ─── Delete ───────────────────────────────────────────────────────────────────
 
 export async function deleteVouchers(params: { id?: string; batchCode?: string; operatorScope?: OperatorScope | null }) {
   const { id, batchCode, operatorScope } = params;
-  const scopeWhere = operatorScope && !operatorScope.isGlobal
-    ? intersectRouterScope(operatorScope, null, 'routerId')
-    : { allowed: true, where: {} };
-
-  if (operatorScope && !operatorScope.isGlobal && !scopeWhere.allowed) {
+  if (!operatorScope) throw voucherInputError('لم يتحدد نطاق الكروت.', 'FORBIDDEN');
+  const scopeWhere = intersectRouterScope(operatorScope, null, 'routerId');
+  if (!scopeWhere.allowed) {
     throw Object.assign(new Error('ليس لديك صلاحية حذف الكروت في هذا النطاق'), { code: 'FORBIDDEN' });
   }
 
   if (batchCode) {
     const batchWhere = { batchCode, ...(scopeWhere.where as Record<string, unknown>) };
-    const vouchersToDelete = await prisma.hotspotVoucher.findMany({
-      where: batchWhere,
-      select: {
-        code: true,
-        agentId: true,
-        routerId: true,
-        profile: { select: { name: true } },
-      },
-    });
+    const vouchersToDelete = await deleteVoucherSelection(prisma, batchWhere);
     if (vouchersToDelete.length === 0) {
       throw Object.assign(new Error('الدفعة غير موجودة أو خارج نطاق صلاحيتك'), { code: 'NOT_FOUND' });
     }
-
-    const result = await prisma.hotspotVoucher.deleteMany({ where: batchWhere });
 
     // Notify agents
     const agentIds = [...new Set(vouchersToDelete.filter((v) => v.agentId).map((v) => v.agentId))];
@@ -502,46 +377,23 @@ export async function deleteVouchers(params: { id?: string; batchCode?: string; 
       }
     }
 
-    // RADIUS cleanup - fire and forget so DB delete is not blocked
-    for (const v of vouchersToDelete) {
-      removeVoucherFromRadius(v.code).catch(err => {
-        console.error(`Failed to remove ${v.code} from RADIUS:`, err);
-      });
-    }
-
-    return { count: result.count };
+    return { count: vouchersToDelete.length };
   }
 
   if (id) {
-    const voucher = await prisma.hotspotVoucher.findUnique({ where: { id } });
-    if (!voucher) throw Object.assign(new Error('Voucher not found'), { code: 'NOT_FOUND' });
-    if (operatorScope && !operatorScope.isGlobal && !canAccessRouter(operatorScope, voucher.routerId)) {
-      throw Object.assign(new Error('ليس لديك صلاحية حذف هذا الكرت'), { code: 'FORBIDDEN' });
-    }
-
-    await prisma.hotspotVoucher.delete({ where: { id } });
-
-    // Notify agent
+    const [voucher] = await deleteVoucherSelection(prisma, { id, ...scopeWhere.where });
+    if (!voucher) throw Object.assign(new Error('الكرت غير موجود أو خارج نطاقك'), { code: 'NOT_FOUND' });
     if (voucher.agentId) {
       try {
-        const withProfile = await prisma.hotspotVoucher
-          .findFirst({ where: { code: voucher.code }, include: { profile: { select: { name: true } } } })
-          .catch(() => null);
         await createAgentNotificationAndPush(voucher.agentId, {
           type: 'voucher_deleted',
           title: 'تم حذف الكرت',
-          message: `حذف المسؤول الكرت ${voucher.code} (${withProfile?.profile.name ?? 'Unknown'}).`,
+          message: 'حذف المسؤول الكرت ' + voucher.code + ' (' + voucher.profile.name + ').',
         });
       } catch (err) {
-        console.error('Failed to create agent notification:', err);
+        console.error('Failed to notify agent about voucher deletion', err);
       }
     }
-
-    // RADIUS cleanup - fire and forget so DB delete is not blocked
-    removeVoucherFromRadius(voucher.code).catch(err => {
-      console.error('Failed to remove from RADIUS:', err);
-    });
-
     return { count: 1 };
   }
 

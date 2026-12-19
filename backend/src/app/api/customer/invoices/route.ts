@@ -1,4 +1,5 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { customerInvoicePage } from '@/server/finance/customer-invoice-page';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 
 export async function GET(request: NextRequest) {
@@ -28,125 +29,25 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '10');
-    const status = searchParams.get('status'); // paid, unpaid, overdue
-    const skip = (page - 1) * limit;
-
-    const where: any = {
-      userId: session.userId,
-    };
-
-    if (status) {
-      const s = status.toUpperCase();
-      if (s === 'PENDING' || s === 'UNPAID') {
-        where.status = {
-          in: ['PENDING', 'OVERDUE'],
-        };
-      } else {
-        where.status = s;
-      }
+    const page = Number(searchParams.get('page') ?? 1);
+    const limit = Number(searchParams.get('limit') ?? 10);
+    const filter = searchParams.get('status')?.toUpperCase();
+    const invoiceId = searchParams.get('invoiceId')?.trim();
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || (page - 1) * limit > 2147483647 || invoiceId === '' || (invoiceId && invoiceId.length > 191)) {
+      return NextResponse.json({ success: false, error: 'تحقق من رقم الفاتورة والصفحة وحجمها.' }, { status: 400 });
     }
-
-    const invoices = await prisma.invoice.findMany({
-      where,
-      orderBy: {
-        dueDate: 'desc',
-      },
-      skip,
-      take: limit,
-      select: {
-        id: true,
-        invoiceNumber: true,
-        amount: true,
-        status: true,
-        dueDate: true,
-        paidAt: true,
-        paymentToken: true,
-        paymentLink: true,
-        createdAt: true,
-        invoiceType: true,
-        user: {
-          select: {
-            profile: { select: { name: true, price: true } },
-          },
-        },
-        payments: {
-          orderBy: { paidAt: 'desc' },
-          take: 1,
-          select: {
-            id: true,
-            amount: true,
-            method: true,
-            status: true,
-            paidAt: true,
-          },
-        },
-        manualPayments: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-          select: {
-            id: true,
-            status: true,
-            bankName: true,
-            createdAt: true,
-            approvedAt: true,
-            rejectionReason: true,
-          },
-        },
-      },
-    });
-
-    const total = await prisma.invoice.count({ where });
-
-    return NextResponse.json({
-      success: true,
-      data: {
-        invoices: invoices.map(inv => {
-          const gatewayPayment = inv.payments[0] ?? null;
-          const manualPayment = inv.manualPayments[0] ?? null;
-
-          // Determine payment source
-          let paymentSource: string | null = null;
-          if (gatewayPayment && inv.status === 'PAID') {
-            paymentSource = 'gateway';
-          } else if (manualPayment?.status === 'APPROVED') {
-            paymentSource = 'manual';
-          } else if (inv.status === 'PAID' && !gatewayPayment && !manualPayment) {
-            paymentSource = 'admin';
-          }
-
-          return {
-            id: inv.id,
-            invoiceNumber: inv.invoiceNumber,
-            amount: Number(inv.amount),
-            status: inv.status,
-            dueDate: inv.dueDate.toISOString(),
-            paidAt: inv.paidAt?.toISOString() || null,
-            paymentToken: inv.paymentToken,
-            paymentLink: inv.paymentLink,
-            createdAt: inv.createdAt.toISOString(),
-            invoiceType: inv.invoiceType || 'MONTHLY',
-            profileName: inv.user?.profile?.name || null,
-            paymentSource,
-            manualPaymentStatus: manualPayment?.status?.toLowerCase() || null,
-            manualPaymentBank: manualPayment?.bankName || null,
-            payments: inv.payments,
-          };
-        }),
-        pagination: {
-          page,
-          limit,
-          total,
-          totalPages: Math.ceil(total / limit),
-        },
-      },
-    });
-  } catch (error: any) {
+    if (filter && !['ALL', 'PENDING', 'UNPAID', 'PAID', 'OVERDUE', 'CANCELLED'].includes(filter)) {
+      return NextResponse.json({ success: false, error: 'حالة الفاتورة غير معروفة.' }, { status: 400 });
+    }
+    const data = await prisma.$transaction(tx => customerInvoicePage(tx, {
+      userId: session.userId, page, limit, invoiceId,
+      status: filter === 'PAID' || filter === 'OVERDUE' || filter === 'CANCELLED' ? filter
+        : filter === 'PENDING' || filter === 'UNPAID' ? { in: ['PENDING', 'OVERDUE'] } : undefined,
+    }), { isolationLevel: 'RepeatableRead' });
+    return NextResponse.json({ success: true, data });
+  } catch (error) {
     console.error('Get invoices error:', error);
-    return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: false, error: 'تعذر تحميل الفواتير.' }, { status: 500 });
   }
 }

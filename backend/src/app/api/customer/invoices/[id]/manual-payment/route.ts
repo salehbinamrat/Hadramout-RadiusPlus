@@ -1,6 +1,8 @@
+import { SettlementConflict } from '@/server/finance/settle-invoice';
+import { submitManualReceipt } from '@/server/finance/manual-receipt';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
-import { writeFile } from 'fs/promises';
+import { writeFile, unlink } from 'fs/promises';
 import path from 'path';
 import { getUploadDir } from '@/lib/upload-dir';
 
@@ -45,8 +47,8 @@ export async function POST(
       return NextResponse.json({ success: false, error: 'الفاتورة غير موجودة' }, { status: 404 });
     }
 
-    if (invoice.status === 'PAID') {
-      return NextResponse.json({ success: false, error: 'الفاتورة مدفوعة مسبقاً' }, { status: 400 });
+    if (invoice.status !== 'PENDING' && invoice.status !== 'OVERDUE') {
+      return NextResponse.json({ success: false, error: 'الفاتورة مدفوعة أو ملغاة' }, { status: 400 });
     }
 
     // Check for existing pending manual payment for this invoice
@@ -62,6 +64,13 @@ export async function POST(
     }
 
     const formData = await request.formData();
+    // Older apps omit expectedAmount. Current clients confirm the figure
+    // shown before the customer transferred money. submitManualReceipt
+    // checks it again under the invoice lock after processing the image.
+    const expectedAmount = formData.get('expectedAmount');
+    if (expectedAmount !== null && Number(expectedAmount) !== invoice.amount) {
+      return NextResponse.json({ success: false, error: 'تغيّر المبلغ. حدّث الفاتورة وراجع الحوالة.' }, { status: 409 });
+    }
     const bankName = (formData.get('bankName') as string | null)?.trim();
     const accountName = (formData.get('accountName') as string | null)?.trim();
     const notes = (formData.get('notes') as string | null)?.trim() || null;
@@ -75,6 +84,7 @@ export async function POST(
     }
 
     let receiptImage: string | null = null;
+    let written: string | null = null;
     if (file && file.size > 0) {
       const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
       if (!allowedTypes.includes(file.type)) {
@@ -87,26 +97,21 @@ export async function POST(
         return NextResponse.json({ success: false, error: 'الحد الأقصى لحجم الملف 5 ميجابايت' }, { status: 400 });
       }
 
-      const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
-      const filename = `manual-proof-${invoiceId}-${Date.now()}.${ext}`;
+      const ext = file.type.split('/')[1];
+      const filename = `manual-proof-${crypto.randomUUID()}.${ext}`;
       const uploadDir = getUploadDir('payment-proofs');
       const bytes = await file.arrayBuffer();
-      await writeFile(path.join(uploadDir, filename), Buffer.from(bytes));
+      written = path.join(uploadDir, filename);
+      await writeFile(written, Buffer.from(bytes), { flag: 'wx' });
       receiptImage = `/uploads/payment-proofs/${filename}`;
     }
 
-    const manualPayment = await prisma.manualPayment.create({
-      data: {
-        userId: user.id,
-        invoiceId,
-        amount: invoice.amount,
-        paymentDate: new Date(),
-        bankName,
-        accountName,
-        notes,
-        receiptImage,
-        status: 'PENDING',
-      },
+    const manualPayment = await prisma.$transaction(tx => submitManualReceipt(tx, {
+      userId: user.id, invoiceId, amount: invoice.amount, paymentDate: new Date(),
+      bankName, accountName, notes, receiptImage,
+    }, { id: user.id })).catch(async error => {
+      if (written && error instanceof SettlementConflict) await unlink(written).catch(() => {});
+      throw error;
     });
 
     return NextResponse.json({
@@ -115,6 +120,7 @@ export async function POST(
       data: { id: manualPayment.id, status: 'pending' },
     });
   } catch (error: unknown) {
+    if (error instanceof SettlementConflict) return NextResponse.json({ success: false, error: error.message }, { status: error.status });
     const msg = error instanceof Error ? error.message : 'Unknown error';
     console.error('Manual payment submit error:', msg);
     return NextResponse.json({ success: false, error: 'حدث خطأ server' }, { status: 500 });

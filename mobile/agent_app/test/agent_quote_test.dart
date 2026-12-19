@@ -1,0 +1,31 @@
+import 'package:agent_app/features/vouchers/agent_quote.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  const offer = <String, dynamic>{
+    'id': '9a1c767d-b970-4eb0-82bf-14be3b275db9',
+    'agentId': 'agent', 'routerId': 'router', 'profileId': 'plan', 'profileName': 'يومي',
+    'version': '2026-12-19T00:00:00.000Z', 'quantity': 10,
+    'sellingPrice': 200, 'costPrice': 150, 'margin': 50, 'resellerFee': 50,
+    'totalCost': 1500, 'balance': 1700, 'minBalance': 0, 'remaining': 200, 'deficit': 0, 'eligible': true,
+  };
+  AgentVoucherQuote? read(Map<String, dynamic> q) => AgentVoucherQuote.read(
+    {'quote': q}, agentId: 'agent', profileId: 'plan', quantity: 10,
+  );
+  test('uses the reviewed cost and preserves the exact quote for submission', () {
+    final quote = read(offer)!;
+    expect(quote.amount('totalCost'), 1500);
+    expect(quote.amount('remaining'), 200);
+    expect(quote.eligible, isTrue);
+    expect(quote.data, equals(offer));
+  });
+  test('honors the floor and rejects stale or partial responses', () {
+    final blocked = read({...offer, 'minBalance': 300, 'deficit': 100, 'eligible': false})!;
+    expect(blocked.eligible, isFalse);
+    expect(blocked.amount('deficit'), 100);
+    expect(read({...offer, 'quantity': 9}), isNull);
+    expect(read({...offer, 'agentId': 'other'}), isNull);
+    expect(read({...offer, 'profileId': 'changed'}), isNull);
+    expect(read({...offer}..remove('costPrice')), isNull);
+  });
+}

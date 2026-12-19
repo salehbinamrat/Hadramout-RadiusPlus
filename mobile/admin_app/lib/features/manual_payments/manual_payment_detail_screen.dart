@@ -51,26 +51,13 @@ class _ManualPaymentDetailScreenState extends State<ManualPaymentDetailScreen> {
     if (done) Navigator.pop(context);
   }
 
-  Future<void> _delete() async {
-    final ok = await confirmAction(
-      context,
-      title: 'حذف الدفعة؟',
-      message: 'سيتم حذف بيانات هذه الدفعة اليدوية نهائيًا.',
-      confirmLabel: 'حذف',
-      destructive: true,
-    );
-    if (!ok || !mounted) return;
-    final done = await runAction(context, () => ApiClient.instance.delete('/api/manual-payments/${p.id}'), success: 'تم حذف الدفعة.');
-    if (done && mounted) Navigator.pop(context, true);
-  }
-
   @override
   Widget build(BuildContext context) {
     final pending = p.status == 'PENDING';
     return Scaffold(
       appBar: AppBar(
         title: const Text('تفاصيل الدفع'),
-        actions: [const GuideAction(), IconButton(tooltip: 'حذف', icon: const Icon(Icons.delete_outline_rounded), onPressed: _acting ? null : _delete)],
+        actions: const [GuideAction()],
       ),
       bottomNavigationBar: pending
           ? ActionBar(

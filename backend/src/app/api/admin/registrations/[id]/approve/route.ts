@@ -287,6 +287,9 @@ export async function POST(
     const invoice = quote.totalAmount > 0
       ? await prisma.invoice.create({
           data: {
+            issuedProfileId: registration.profile.id,
+            issuedProfileName: registration.profile.name,
+            issuedProfilePrice: registration.profile.price,
             id: crypto.randomUUID(),
             invoiceNumber,
             userId: pppoeUser.id,

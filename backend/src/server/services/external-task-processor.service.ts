@@ -1,6 +1,6 @@
 import 'server-only';
 import { prisma } from '@/server/db/client';
-import { claimTask, markTaskSuccess, markTaskFailed } from './external-task.service';
+import { claimTask, deferPaymentNotice, getDueTasks, markTaskSuccess, markTaskFailed, recoverStalePaymentClaims } from './external-task.service';
 
 /**
  * External Task Processor
@@ -37,14 +37,19 @@ export async function processExternalTasks(): Promise<{
   let failed = 0;
   const errors: string[] = [];
   const maxPerRun = MAX_TASKS_PER_RUN;
+  await recoverStalePaymentClaims();
 
   for (let i = 0; i < maxPerRun; i += TASK_BATCH_SIZE) {
     const batchSize = Math.min(TASK_BATCH_SIZE, maxPerRun - i);
 
-    // Process batch of tasks
-    const batchResults = await Promise.allSettled(
-      Array.from({ length: batchSize }, () => processSingleTask())
-    );
+    // Give workers distinct candidates; competing cron processes still
+    // have to win the conditional claim for each individual row.
+    // Reserve the first batch for restorations so a notification backlog
+    // cannot put newly paid customers at the end of the delivery queue.
+    const priority = i === 0 ? await getDueTasks(batchSize, true) : [];
+    const candidates = priority.length ? priority : await getDueTasks(batchSize);
+    if (!candidates.length) break;
+    const batchResults = await Promise.allSettled(candidates.map(task => processSingleTask(task.id)));
 
     for (const result of batchResults) {
       if (result.status === 'fulfilled') {
@@ -67,7 +72,7 @@ export async function processExternalTasks(): Promise<{
     const noTaskCount = batchResults.filter(
       r => r.status === 'fulfilled' && r.value === 'no_task'
     ).length;
-    if (noTaskCount === batchSize) break;
+    if (!priority.length && noTaskCount === candidates.length) break;
   }
 
   return { processed, succeeded, failed, errors };
@@ -75,19 +80,26 @@ export async function processExternalTasks(): Promise<{
 
 /**
  * Claim and process a single task.
- * Returns 'success', 'failed', or 'no_task' (no pending tasks).
+ * A deferred notification waits for activation without consuming retries.
  */
-async function processSingleTask(): Promise<'success' | 'failed' | 'no_task'> {
-  const task = await claimTask(prisma);
+async function processSingleTask(id: string): Promise<'success' | 'failed' | 'no_task' | 'deferred'> {
+  const task = await claimTask(prisma, id);
   if (!task) return 'no_task';
 
   try {
     const result = await executeTask(task);
+    if (result === null) {
+      if (!await deferPaymentNotice(task.id, task.claimAt)) throw new Error('Payment claim changed');
+      return 'deferred';
+    }
     if (!await markTaskSuccess(task.id, task.claimAt, result)) throw new Error('External task claim no longer owned');
     console.log(`[ExternalTask] ✅ ${task.operation} for ${task.entityType}:${task.entityId} — ${result}`);
     return 'success';
   } catch (error: any) {
-    const errorMsg = error?.message || String(error);
+    // Never persist provider responses, contact details or credentials.
+    const errorMsg = task.operation.startsWith('payment_')
+      ? (/^PAYMENT_[A-Z_]+$/.test(error?.message) ? error.message : 'PAYMENT_TASK_FAILED')
+      : error?.message || String(error);
     await markTaskFailed(task.id, task.claimAt, errorMsg);
     console.error(`[ExternalTask] ❌ ${task.operation} for ${task.entityType}:${task.entityId} — ${errorMsg}`);
     return 'failed';
@@ -96,15 +108,21 @@ async function processSingleTask(): Promise<'success' | 'failed' | 'no_task'> {
 
 /**
  * Execute a single task based on its operation type.
- * Each handler is idempotent — safe to retry.
+ * Delivery to a provider without an idempotency key is at least once:
+ * recovery after a crash between delivery and acknowledgement may repeat it.
  */
 async function executeTask(task: {
   id: string;
   entityType: string;
   entityId: string;
   operation: string;
+  createdAt: Date;
   payload: any;
-}): Promise<string> {
+}): Promise<string | null> {
+  if (task.operation.startsWith('payment_')) {
+    const { executePaymentTask } = await import('../finance/payment-tasks');
+    return executePaymentTask(task);
+  }
   switch (task.operation) {
     case 'sync_radius':
       return executeSyncRadius(task.payload);

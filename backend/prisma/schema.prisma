@@ -257,7 +257,22 @@ model hotspotVoucher {
   @@map("hotspot_vouchers")
 }
 
+/// Latest successful observation, scoped to a router and a service.
+/// Contains no session payload. A failed poll must never advance readAt.
+model sessionObservation {
+  routerId String   @map("router_id")
+  kind     String   @db.VarChar(12)
+  readAt   DateTime @map("read_at")
+
+  @@id([routerId, kind])
+  @@map("session_observations")
+}
+
 model invoice {
+  // Immutable issuance terms. Unknown legacy values remain null.
+  issuedProfileId    String? @map("issued_profile_id")
+  issuedProfileName  String? @map("issued_profile_name")
+  issuedProfilePrice Int?    @map("issued_profile_price")
   id               String          @id
   invoiceNumber    String          @unique
   userId           String?
@@ -312,6 +327,7 @@ model invoice {
   @@index([userId, status]) // mark-paid, check-isolation: WHERE userId=? AND status=?
   @@index([status, dueDate]) // cron invoice jobs: WHERE status IN (...) AND dueDate <= ?
   @@index([paidAt]) // financial reports: WHERE paidAt BETWEEN ? AND ?
+  @@index([createdAt, id], map: "invoices_report_created_id_idx")
   @@map("invoices")
 }
 
@@ -681,6 +697,7 @@ model pppoeUser {
   @@index([status, expiredAt]) // composite: filter active+expired users
   @@index([subscriptionType, status]) // Phase 7: reporting queries
   @@index([lastPaymentDate]) // Phase 7: renewal reports
+  @@index([createdAt, id], map: "pppoe_users_report_created_id_idx")
   @@map("pppoe_users")
 }
 
@@ -846,6 +863,28 @@ model users {
   role      users_role @default(ADMIN)
   createdAt DateTime   @default(now())
   updatedAt DateTime   @updatedAt
+}
+
+/// Each receipt describes the committed range of a resumable print-stock issue.
+model voucherIssueBatch {
+  batchCode       String   @id @map("batch_code")
+  fingerprint     String   @db.VarChar(64)
+  profileSnapshot String   @map("profile_snapshot") @db.Text
+  total           Int
+  issued          Int      @default(0)
+  parts           Json
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@map("voucher_issue_batches")
+}
+
+/// The counter survives removal of expired orders. day is YYYYMMDD in Aden.
+model voucherOrderDay {
+  day        String @id @db.Char(8)
+  lastNumber BigInt @map("last_number") @db.UnsignedBigInt
+
+  @@map("voucher_order_days")
 }
 
 model voucherOrder {

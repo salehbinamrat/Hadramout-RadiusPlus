@@ -154,7 +154,12 @@ describe('V23 Package C — DB-Side Grouped Stats Verification', () => {
       path.join(repoRoot, 'backend/src/server/services/hotspot.service.ts'),
       'utf8'
     );
-    assert.match(hs, /prisma\.hotspotVoucher\.groupBy/);
+    const filters = fs.readFileSync(
+      path.join(repoRoot, 'backend/src/server/services/voucher-list-filters.ts'), 'utf8'
+    );
+    assert.match(hs, /voucherSummary\(tx, selection\)/);
+    assert.match(filters, /GROUP BY v\.status/);
+    assert.match(filters, /BIT_XOR/);
     assert.equal(hs.includes('vouchersForValue'), false);
 
     const ds = fs.readFileSync(

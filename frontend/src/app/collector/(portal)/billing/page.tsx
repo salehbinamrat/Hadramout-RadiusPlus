@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef, Fragment } from 'react';
 import { ScopeFilter, scopeQuery, type ScopeValue } from '@/components/collector/ScopeFilter';
 import { PageHeader, StatusPill, customerStatus, chipClass, LoadingState, ErrorState, EmptyState, ui, fmtRp, toneText } from '@/components/collector/ui';
+import { waLink, waNumber } from '@/components/field/whatsapp';
 import { apiAdmin, ApiError } from '@/lib/api/client';
 import { printInvoiceStandard, printInvoiceThermal } from '@/lib/invoice-print';
 import { BluetoothPrinter, type ThermalReceiptData } from '@/lib/bluetooth-printer';
@@ -10,6 +11,14 @@ import { formatWIB } from '@/lib/timezone';
 import { showError, showSuccess, showWarning } from '@/lib/sweetalert';
 import { cn } from '@/lib/utils';
 import { Users, Search, CheckCircle, Loader2, ChevronDown, X, Upload, Printer, Bluetooth, MessageCircle, FileText, Wallet, MapPin, Phone, CalendarClock, LocateFixed } from 'lucide-react';
+
+type Bill = { id: string; invoiceNumber: string; dueDate: string; amount: number; collectionKind: string };
+type Customer = { id: string; username: string; name: string | null; phone: string | null };
+type Draft = { invoiceId: string; invoiceNumber: string; message: string; phone: string };
+const selection = (user: Customer, bill: Bill) => ({
+  userId: user.id, invoiceId: bill.id, expectedAmount: bill.amount, expectedKind: bill.collectionKind,
+  expectedInvoiceNumber: bill.invoiceNumber, expectedDueDate: bill.dueDate,
+});
 
 const PAGE_SIZE = 50;
 const fmtDate = (d: string) => d ? formatWIB(d, 'dd MMM yyyy') : '-';
@@ -22,12 +31,15 @@ export default function CollectorBillingPage() {
   const [scope, setScope] = useState<ScopeValue>({ areaId: '', routerId: '' });
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [expandedUser, setExpandedUser] = useState<string | null>(null);
-  const [payModal, setPayModal] = useState<{ invoiceId: string; invoiceNumber: string; amount: number; customerName: string } | null>(null);
+  const [payModal, setPayModal] = useState<{ invoiceId: string; invoiceNumber: string; dueDate: string; amount: number; customerName: string; userId: string; kind: string; label: string } | null>(null);
   const [paymentMethod, setPaymentMethod] = useState('cash');
+  const paymentLock = useRef(false);
   const [payLoading, setPayLoading] = useState(false);
   const [proofPreview, setProofPreview] = useState<string | null>(null);
   const [proofFile, setProofFile] = useState<File | null>(null);
-  const [promiseModal, setPromiseModal] = useState<{ userId: string; invoiceId: string; customerName: string } | null>(null);
+  const [promiseModal, setPromiseModal] = useState<{ user: Customer; bill: Bill } | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [preparing, setPreparing] = useState<string | null>(null);
   const [promiseDate, setPromiseDate] = useState('');
   const [promiseNotes, setPromiseNotes] = useState('');
   const [promiseLoading, setPromiseLoading] = useState(false);
@@ -254,11 +266,12 @@ export default function CollectorBillingPage() {
   }, []);
 
   const handlePay = async () => {
-    if (!payModal) return;
+    if (!payModal || paymentLock.current) return;
     if (paymentMethod === 'transfer' && !proofPreview) {
       showWarning('يرجى رفع صورة إيصال التحويل أولًا');
       return;
     }
+    paymentLock.current = true;
     setPayLoading(true);
     try {
       let proofData = proofPreview;
@@ -269,19 +282,29 @@ export default function CollectorBillingPage() {
           // fallback to raw preview
         }
       }
-      await apiAdmin('/api/collector/mark-paid', {
+      const receipt = await apiAdmin<{ success: boolean; invoiceId: string; status: string; message: string }>('/api/collector/mark-paid', {
         method: 'POST',
-        body: JSON.stringify({ invoiceId: payModal.invoiceId, paymentMethod, collectorProof: proofData }),
+        body: JSON.stringify({
+          invoiceId: payModal.invoiceId, expectedAmount: payModal.amount, paymentMethod,
+          expectedKind: payModal.kind, expectedUserId: payModal.userId,
+          expectedInvoiceNumber: payModal.invoiceNumber, expectedDueDate: payModal.dueDate,
+          collectorProof: paymentMethod === 'transfer' ? proofData : null,
+        }),
       });
+      if (!receipt?.success || receipt.invoiceId !== payModal.invoiceId || receipt.status !== (paymentMethod === 'transfer' ? 'pending' : 'paid')) {
+        throw new Error('تعذر تأكيد نتيجة التحصيل');
+      }
+      showSuccess(receipt.message);
       setPayModal(null);
       setPaymentMethod('cash');
       setProofPreview(null);
       setProofFile(null);
-      loadData();
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'تعذر تأكيد سداد الفاتورة';
-      showError(msg);
+      if (!(err instanceof ApiError) || err.status === 409 || err.status >= 500) setPayModal(null);
+      showError(err instanceof ApiError ? err.message : 'تعذر تأكيد التحصيل. تحقّق من القائمة قبل إعادة المحاولة.');
     } finally {
+      await loadData();
+      paymentLock.current = false;
       setPayLoading(false);
     }
   };
@@ -303,35 +326,56 @@ export default function CollectorBillingPage() {
     );
   };
 
-  const openPromiseModal = (userId: string, invoiceId: string, customerName: string) => {
-    setPromiseModal({ userId, invoiceId, customerName });
+  const openDraft = async (user: Customer, bill: Bill, action: 'reminder' | 'payment-link') => {
+    if (preparing) return;
+    setPreparing(bill.id);
+    try {
+      const data = await apiAdmin<Draft>('/api/collector/invoice-draft', {
+        method: 'POST', body: JSON.stringify({ ...selection(user, bill), action }),
+      });
+      if (data.invoiceId !== bill.id || data.invoiceNumber !== bill.invoiceNumber ||
+          !user.phone || data.phone !== waNumber(user.phone) || !data.message) {
+        showError('تغيّرت بيانات الفاتورة أو رقم المشترك. حدّث القائمة.');
+        return;
+      }
+      setDraft(data);
+    } catch (err) {
+      showError(err instanceof ApiError ? err.message : 'تعذّر إعداد الرسالة.');
+      if (err instanceof ApiError && err.status === 409) await loadData();
+    } finally {
+      setPreparing(null);
+    }
+  };
+
+  const openPromiseModal = (user: Customer, bill: Bill) => {
+    setPromiseModal({ user, bill });
     setPromiseDate('');
     setPromiseNotes('');
     captureGps();
   };
 
   const handleCreatePromise = async () => {
-    if (!promiseModal) return;
+    if (!promiseModal || promiseLoading) return;
     if (!promiseDate) { showWarning('اختر تاريخ الوعد بالسداد'); return; }
-    if (new Date(promiseDate) <= new Date()) { showWarning('يجب أن يكون تاريخ التعهد في المستقبل'); return; }
+    if (new Date(promiseDate + 'T00:00:00+03:00') <= new Date()) { showWarning('يجب أن يكون تاريخ التعهد في المستقبل'); return; }
     if (gpsStatus !== 'ok' || !gpsCoords) {
       showWarning('يلزم التقاط موقع GPS أولًا. فعّل صلاحية الموقع ثم حاول مجددًا.');
       return;
     }
     setPromiseLoading(true);
     try {
-      await apiAdmin('/api/collector/promise', {
+      const saved = await apiAdmin<{success: boolean; invoiceId: string; message: string}>('/api/collector/promise', {
         method: 'POST',
         body: JSON.stringify({
-          userId: promiseModal.userId,
-          invoiceId: promiseModal.invoiceId,
-          promiseDate,
+          ...selection(promiseModal.user, promiseModal.bill),
+          promiseDate: promiseDate + 'T00:00:00+03:00',
           notes: promiseNotes || null,
           latitude: gpsCoords.latitude,
           longitude: gpsCoords.longitude,
         }),
       });
-      showSuccess('تم تسجيل تعهد السداد مع موقع GPS وإعادة فتح الإنترنت للمشترك.');
+      if (!saved?.success || saved.invoiceId !== promiseModal.bill.id) throw new Error('تعذر تأكيد الحفظ');
+      showSuccess(saved.message);
       setPromiseModal(null);
       loadData();
     } catch (err) {
@@ -344,18 +388,19 @@ export default function CollectorBillingPage() {
 
   // Escape closes whichever dialog is open.
   useEffect(() => {
-    if (!payModal && !promiseModal) return;
+    if (!payModal && !promiseModal && !draft) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || paymentLock.current || promiseLoading) return;
+      setDraft(null);
       setPayModal(null);
       setPromiseModal(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [payModal, promiseModal]);
+  }, [payModal, promiseModal, draft, promiseLoading]);
 
   const openPay = (inv: any, u: any, method: 'cash' | 'transfer') => {
-    setPayModal({ invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount: inv.amount, customerName: u.name });
+    setPayModal({ invoiceId: inv.id, dueDate: inv.dueDate, kind: inv.collectionKind, label: inv.collectionLabel, userId: inv.userId, invoiceNumber: inv.invoiceNumber, amount: inv.amount, customerName: u.name });
     setPaymentMethod(method);
     setProofPreview(null);
     setProofFile(null);
@@ -372,7 +417,8 @@ export default function CollectorBillingPage() {
   // Open that customer once the list has it.
   useEffect(() => {
     if (!linkedQuery || loading) return;
-    const match = users.find((u) => u.username === linkedQuery);
+    const userId = new URLSearchParams(window.location.search).get('userId');
+    const match = users.find((u) => u.username === linkedQuery && (!userId || u.id === userId));
     if (match) setExpandedUser(match.id);
     setLinkedQuery(null);
   }, [linkedQuery, loading, users]);
@@ -394,12 +440,26 @@ export default function CollectorBillingPage() {
                     {paid ? 'مدفوع' : inv.status === 'OVERDUE' ? 'متأخرة' : 'غير مدفوعة'}
                   </StatusPill>
                 </div>
-                <p className="mt-0.5 text-xs text-muted-foreground break-words">#{inv.invoiceNumber} · تاريخ الاستحقاق {fmtDate(inv.dueDate)}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground break-words">#{inv.invoiceNumber} · {inv.collectionLabel} · تاريخ الاستحقاق {fmtDate(inv.dueDate)}</p>
               </div>
 
-              {!paid ? (
-                <div className="mt-3 md:mt-0 grid grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-end md:shrink-0">
-                  <button type="button" onClick={() => openPromiseModal(u.id, inv.id, u.name)} className={cn(ui.btnSecondary, 'h-[40px] px-3.5 pointer-coarse:h-[44px]')}>
+              {inv.transferPending ? (
+                <p role="status" className="mt-2 text-xs text-muted-foreground md:mt-0">
+                  إيصال التحويل قيد المراجعة. لا تُحصّل المبلغ مرة أخرى.
+                </p>
+              ) : !inv.collectionKind && inv.status !== 'PAID' ? (
+                <StatusPill tone="amber">التحصيل غير متاح</StatusPill>
+              ) : !paid ? (
+                <div className="mt-3 md:mt-0 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end md:max-w-[30rem]">
+                  {u.phone && waNumber(u.phone) && <>
+                    <button type="button" disabled={!!preparing} onClick={() => openDraft(u, inv, 'reminder')} className={cn(ui.btnSecondary, 'h-11')}>
+                      {preparing === inv.id ? <Loader2 className="size-4 animate-spin" /> : <MessageCircle className="size-4" />} تذكير واتساب
+                    </button>
+                    <button type="button" disabled={!!preparing} onClick={() => openDraft(u, inv, 'payment-link')} className={cn(ui.btnSecondary, 'h-11')}>
+                      رابط الدفع
+                    </button>
+                  </>}
+                  <button type="button" onClick={() => openPromiseModal(u, inv)} className={cn(ui.btnSecondary, 'h-[40px] px-3.5 pointer-coarse:h-[44px]')}>
                     <CalendarClock className="w-4 h-4 text-amber-700 dark:text-amber-400" /> وعد بالسداد
                   </button>
                   <button type="button" onClick={() => openPay(inv, u, 'transfer')} className={cn(ui.btnSecondary, 'h-[40px] px-3.5 pointer-coarse:h-[44px]')}>
@@ -673,10 +733,10 @@ export default function CollectorBillingPage() {
       {/* Payment dialog */}
       {payModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="pay-title">
-          <button type="button" aria-label="إغلاق" className="absolute inset-0 bg-black/50" onClick={() => setPayModal(null)} />
+          <button type="button" aria-label="إغلاق" className="absolute inset-0 bg-black/50" disabled={payLoading} onClick={() => setPayModal(null)} />
           <div className="relative w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border border-border bg-card p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[90dvh] overflow-y-auto">
-            <h3 id="pay-title" className="text-base font-bold text-foreground">تأكيد السداد</h3>
-            <p className="text-sm text-muted-foreground">{payModal.customerName} · #{payModal.invoiceNumber}</p>
+            <h3 id="pay-title" className="text-base font-bold text-foreground">{paymentMethod === 'transfer' ? 'رفع إثبات التحويل' : 'تأكيد السداد النقدي'}</h3>
+            <p className="text-sm text-muted-foreground">{payModal.customerName} · #{payModal.invoiceNumber} · {payModal.label} · الاستحقاق {fmtDate(payModal.dueDate)}</p>
 
             <div className="mt-4 rounded-xl bg-muted p-3">
               <p className="text-xs text-muted-foreground">المبلغ المستلم</p>
@@ -695,6 +755,7 @@ export default function CollectorBillingPage() {
                     <button
                       key={m.key}
                       type="button"
+                      disabled={payLoading}
                       aria-pressed={paymentMethod === m.key}
                       onClick={() => { setPaymentMethod(m.key); if (m.key === 'cash') { setProofPreview(null); setProofFile(null); } }}
                       className={chipClass(paymentMethod === m.key) + ' h-[40px] pointer-coarse:h-[44px] flex items-center justify-center gap-2'}
@@ -728,14 +789,32 @@ export default function CollectorBillingPage() {
             )}
 
             <p className="text-xs text-muted-foreground mt-4">
-              سيتم تعليم الفاتورة كمدفوعة ولا يمكن التراجع من هنا، وسيتلقى المشترك إيصال السداد عبر واتساب.
+              {paymentMethod === 'transfer'
+                ? 'تبقى الفاتورة مفتوحة حتى تعتمد الإدارة الإيصال. لا تُحصّل المبلغ مرة أخرى.'
+                : 'سيُسجّل السداد النقدي فورًا. تأكد من استلام المبلغ كاملًا قبل التأكيد.'}
             </p>
 
             <div className="mt-4 grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setPayModal(null)} className={ui.btnSecondary}>إلغاء</button>
-              <button type="button" onClick={handlePay} disabled={payLoading} className={ui.btnPrimary}>
-                {payLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />} تأكيد السداد
+              <button type="button" disabled={payLoading} onClick={() => setPayModal(null)} className={ui.btnSecondary}>إلغاء</button>
+              <button type="button" onClick={handlePay} disabled={payLoading || (paymentMethod === 'transfer' && !proofPreview)} className={ui.btnPrimary}>
+                {payLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />} {paymentMethod === 'transfer' ? 'إرسال للمراجعة' : 'تأكيد السداد'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {draft && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="draft-title">
+          <button type="button" aria-label="إغلاق" className="absolute inset-0 bg-black/50" onClick={() => setDraft(null)} />
+          <div className="relative w-full max-w-md rounded-2xl border border-border bg-card p-5 max-h-[90dvh] overflow-y-auto">
+            <h3 id="draft-title" className="font-bold">مراجعة الرسالة · {draft.invoiceNumber}</h3>
+            <p className="mt-2 text-sm text-muted-foreground">رقم المشترك <bdi dir="ltr">+{draft.phone}</bdi></p>
+            <p className="my-4 rounded-xl bg-muted p-3 whitespace-pre-wrap break-words text-sm">{draft.message}</p>
+            <p className="text-xs text-muted-foreground">أكمل الإرسال داخل واتساب.</p>
+            <div className="grid grid-cols-2 gap-2 mt-4">
+              <button type="button" autoFocus onClick={() => setDraft(null)} className={ui.btnSecondary}>إلغاء</button>
+              <a href={waLink(draft.phone, draft.message)} target="_blank" rel="noopener noreferrer" onClick={() => setDraft(null)} className={ui.btnPrimary}>فتح واتساب</a>
             </div>
           </div>
         </div>
@@ -744,10 +823,11 @@ export default function CollectorBillingPage() {
       {/* Promise-to-pay dialog */}
       {promiseModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="promise-title">
-          <button type="button" aria-label="إغلاق" className="absolute inset-0 bg-black/50" onClick={() => setPromiseModal(null)} />
+          <button type="button" aria-label="إغلاق" className="absolute inset-0 bg-black/50" disabled={promiseLoading} onClick={() => setPromiseModal(null)} />
           <div className="relative w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl border border-border bg-card p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] max-h-[90dvh] overflow-y-auto">
             <h3 id="promise-title" className="text-base font-bold text-foreground">وعد بالسداد</h3>
-            <p className="text-sm text-muted-foreground">{promiseModal.customerName}</p>
+            <p className="text-sm text-muted-foreground">{promiseModal.user.name || promiseModal.user.username} · {promiseModal.bill.invoiceNumber}</p>
+            <p className="mt-2 text-sm">{fmtRp(promiseModal.bill.amount)} · الاستحقاق {fmtDate(promiseModal.bill.dueDate)}</p>
 
             {/* GPS is mandatory: it records that the visit happened here. */}
             <div
@@ -778,7 +858,7 @@ export default function CollectorBillingPage() {
                   type="date"
                   value={promiseDate}
                   onChange={e => setPromiseDate(e.target.value)}
-                  min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                  min={formatWIB(new Date(Date.now() + 86400000), 'yyyy-MM-dd')}
                   className={ui.input}
                 />
               </div>
@@ -796,11 +876,11 @@ export default function CollectorBillingPage() {
             </div>
 
             <p className="text-xs text-muted-foreground mt-3">
-              يتم تسجيل موقعك كإثبات للزيارة، ويُعاد فتح الإنترنت للمشترك حتى تاريخ التعهد.
+              يُسجّل موقعك لإثبات الزيارة، ويرتبط الوعد بالفاتورة المعروضة فقط.
             </p>
 
             <div className="mt-4 grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setPromiseModal(null)} className={ui.btnSecondary}>إلغاء</button>
+              <button type="button" disabled={promiseLoading} onClick={() => setPromiseModal(null)} className={ui.btnSecondary}>إلغاء</button>
               <button type="button" onClick={handleCreatePromise} disabled={promiseLoading || gpsStatus !== 'ok'} className={ui.btnPrimary}>
                 {promiseLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CalendarClock className="w-4 h-4" />} حفظ الوعد
               </button>

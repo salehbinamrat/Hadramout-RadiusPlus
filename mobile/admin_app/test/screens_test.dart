@@ -244,6 +244,16 @@ void main() {
   };
   AdminUser staff(String role, Set<String> perms) => AdminUser(id: '2', username: 'staf', name: 'Dewi Lestari', role: role, permissions: perms);
 
+  testWidgets('a transfer under review has no cash, reminder or payment link action', (tester) async {
+    final held = Invoice.fromJson({..._invoice(1, 'OVERDUE'), 'transferPending': true});
+    await pump(tester, InvoiceDetailScreen(invoice: held), false, 360);
+    expect(find.text('قيد مراجعة الإدارة'), findsOneWidget);
+    expect(find.byTooltip('إرسال تذكير'), findsNothing);
+    expect(find.text('تعيين كمدفوعة'), findsNothing);
+    expect(find.text('مشاركة الرابط'), findsNothing);
+    expect(find.text(held.paymentLink!), findsNothing);
+  });
+
   testWidgets('Keuangan sees billing tools, not network or customer setup', (tester) async {
     await pump(tester, const MainShell(), false, 360, user: staff('FINANCE', finance));
     expect(find.text('الدفع'), findsOneWidget);

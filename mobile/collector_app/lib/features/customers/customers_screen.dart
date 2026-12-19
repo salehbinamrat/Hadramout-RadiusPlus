@@ -40,7 +40,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
   String _routerId = '';
   List<({String id, String name})> _areas = const [];
   List<({String id, String name})> _routers = const [];
-  String _company = '';
 
   @override
   void initState() {
@@ -50,7 +49,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
   }
 
   /// Areas and routers assigned to this collector (same source as the web
-  /// ScopeFilter) and the company name used in the WhatsApp reminder.
+  /// ScopeFilter).
   Future<void> _loadScope() async {
     try {
       final res = await ApiClient.instance.get('/api/collector/auth/session');
@@ -67,13 +66,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
       }
     } on ApiException {
       // The list still works without the scope selects.
-    }
-    try {
-      final res = await ApiClient.instance.get('/api/public/company');
-      final name = res is Map && res['company'] is Map ? (res['company'] as Map)['name']?.toString() : null;
-      if (mounted && name != null) setState(() => _company = name);
-    } on ApiException {
-      // The reminder falls back to a message without the company name.
     }
   }
 
@@ -231,7 +223,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                       ),
                     );
                   }
-                  return _CustomerCard(user: shown[i], company: _company, onChanged: _load);
+                  return _CustomerCard(user: shown[i], onChanged: _load);
                 },
               ),
             ),
@@ -242,47 +234,13 @@ class _CustomersScreenState extends State<CustomersScreen> {
   }
 }
 
-/// Same message the web portal pre-fills: a payment reminder when invoices
-/// are open, otherwise a plain greeting.
-String collectorWaText(Map<String, dynamic> c, String company) {
-  // Customer name only — never the company. An empty name falls back to the username.
-  final name = '${c['name'] ?? ''}'.trim();
-  final who = name.isNotEmpty ? name : '${c['username'] ?? ''}'.trim();
-  final h = DateTime.now().hour;
-  final salam = h < 12 ? 'صباح الخير' : 'مساء الخير';
-  final hello = 'السلام عليكم، $salam أخي/أختي $who،';
-  final sign = company.isEmpty ? 'شكرًا لك.' : 'شكرًا لك.\n$company';
-  final count = num.tryParse('${c['unpaid_count']}') ?? 0;
-  // Unpaid customers get the admin's invoice template, rendered by the server.
-  final tpl = '${c['wa_message'] ?? ''}'.trim();
-  if (count > 0 && tpl.isNotEmpty) return tpl;
-  if (count > 0) {
-    final id = '${c['customerId'] ?? c['username']}';
-    final profile = c['profile'] is Map ? (c['profile'] as Map)['name'] : null;
-    final pkg = profile != null ? '، باقة $profile' : '';
-    final bills = count > 1 ? ' ($count فاتورة)' : '';
-    final amount = formatCurrency(num.tryParse('${c['unpaid_amount']}') ?? 0);
-    return [
-      hello,
-      '',
-      'نود تذكيركم بفاتورة الإنترنت الخاصة بكم (رقم المشترك $id$pkg) بقيمة $amount$bills غير مدفوعة.',
-      '',
-      'يمكن السداد عبر محصّلنا أو بالتحويل البنكي. إذا كنت قد سددت بالفعل يرجى تجاهل هذه الرسالة.',
-      '',
-      sign,
-    ].join('\n');
-  }
-  return '$hello\n\n';
-}
-
 /// wa.me wants the number with country code and no symbols.
 String _waNumber(String phone) => yemenMobile(phone);
 
 class _CustomerCard extends StatelessWidget {
-  const _CustomerCard({required this.user, required this.company, required this.onChanged});
+  const _CustomerCard({required this.user, required this.onChanged});
 
   final Map<String, dynamic> user;
-  final String company;
   final VoidCallback onChanged;
 
   num _n(dynamic v) => num.tryParse('$v') ?? 0;
@@ -396,8 +354,12 @@ class _CustomerCard extends StatelessWidget {
                   if (unpaidCount > 0) _action(Icons.receipt_long_rounded, 'تحصيل', () => openCustomerSheet(context, user, onChanged), primary: true),
                   if (phone.isNotEmpty) ...[
                     _action(Icons.call_rounded, 'الهاتف', () => launchUrl(Uri.parse('tel:$phone'))),
-                    if (_waNumber(phone).isNotEmpty) _action(Icons.chat_rounded, 'WhatsApp', () {
-                      final text = Uri.encodeComponent(collectorWaText(user, company));
+                    if (_waNumber(phone).isNotEmpty) _action(Icons.chat_rounded, unpaidCount > 0 ? 'تذكير بفاتورة' : 'واتساب', () {
+                      if (unpaidCount > 0) {
+                        openCustomerSheet(context, user, onChanged);
+                        return;
+                      }
+                      final text = Uri.encodeComponent('السلام عليكم، $name');
                       launchUrl(Uri.parse('https://wa.me/${_waNumber(phone)}?text=$text'), mode: LaunchMode.externalApplication);
                     }),
                   ],
@@ -425,43 +387,47 @@ Future<void> openCustomerSheet(BuildContext context, Map<String, dynamic> user, 
       subtitle: [user['username'], user['customerId']].whereType<String>().where((s) => s.isNotEmpty).join(' · '),
       status: StatusPill.status('${user['status'] ?? ''}'),
       figure: (num.tryParse('${user['unpaid_amount']}') ?? 0) > 0 ? formatCurrency(num.tryParse('${user['unpaid_amount']}') ?? 0) : null,
-      figureLabel: 'الفاتورة المفتوحة',
+      figureLabel: 'مجموع الفواتير المفتوحة',
     ),
-    sections: _customerSections(context, user),
-    actions: (sheetContext) => _customerActions(sheetContext, user, onChanged),
+    sections: _customerSections(user, onChanged),
+    actions: (_) => [
+      if (user['latitude'] != null && user['longitude'] != null)
+        ActionSpec(
+          'الخريطة', Icons.map_outlined,
+          () => launchUrl(Uri.parse('https://www.google.com/maps?q=${user['latitude']},${user['longitude']}'), mode: LaunchMode.externalApplication),
+          kind: ActionKind.neutral,
+        ),
+    ],
   );
 }
 
-List<Widget> _customerSections(BuildContext context, Map<String, dynamic> user) {
+List<Widget> _customerSections(Map<String, dynamic> user, VoidCallback onChanged) {
   final profile = user['profile'] is Map ? user['profile'] : const {};
   final invoices = [for (final i in user['invoices'] is List ? user['invoices'] : const []) Map<String, dynamic>.from(i as Map)];
   final unpaid = invoices.where((i) => ['PENDING', 'OVERDUE', 'pending', 'overdue'].contains('${i['status']}')).toList();
 
   return [
     DetailSection(
-      title: 'Info',
+      title: 'بيانات المشترك',
       rows: [
         InfoRow('الهاتف', str(user, 'phone')),
         InfoRow('العنوان', str(user, 'address')),
         InfoRow('الباقة', profile['name'] != null ? '${profile['name']} · ${formatCurrency(num.tryParse('${profile['price']}') ?? 0)}' : null),
-        InfoRow('Area', user['area'] is Map ? str(user['area'], 'name') : null),
-        InfoRow('Router', user['router'] is Map ? str(user['router'], 'name') : null),
+        InfoRow('المنطقة', user['area'] is Map ? str(user['area'], 'name') : null),
+        InfoRow('الراوتر', user['router'] is Map ? str(user['router'], 'name') : null),
         InfoRow('تاريخ الاستحقاق', str(user, 'expiredAt')?.split('T').first),
       ],
     ),
     if (unpaid.isNotEmpty)
       DetailSection(
-        title: 'الفاتورة مفتوحة (${unpaid.length})',
+        title: 'اختر فاتورة لعرض إجراءاتها (${unpaid.length})',
         rows: const [],
         trailing: Column(
           children: [
             for (final inv in unpaid)
-              ListTile(
-                dense: true,
-                leading: Icon(Icons.receipt_long_outlined, size: 20, color: context.tone('${inv['status']}'.toUpperCase() == 'OVERDUE' ? Tone.danger : Tone.warning)),
-                title: Text('${inv['number'] ?? inv['invoiceNumber'] ?? 'فاتورة'}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
-                subtitle: Text('${inv['period'] ?? inv['dueDate'] ?? ''}'.toString(), style: const TextStyle(fontSize: 11.5)),
-                trailing: Text(formatCurrency(num.tryParse('${inv['amount']}') ?? 0), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              Builder(
+                key: ValueKey(inv['id']),
+                builder: (sheet) => _invoiceTile(sheet, user, inv, onChanged, unpaid.length == 1),
               ),
           ],
         ),
@@ -469,42 +435,54 @@ List<Widget> _customerSections(BuildContext context, Map<String, dynamic> user) 
   ];
 }
 
-List<ActionSpec> _customerActions(BuildContext sheetContext, Map<String, dynamic> user, VoidCallback onChanged) {
-  final unpaidCount = num.tryParse('${user['unpaid_count']}') ?? 0;
-  final invoices = [for (final i in user['invoices'] is List ? user['invoices'] : const []) Map<String, dynamic>.from(i as Map)];
-  final open = invoices.where((i) => ['PENDING', 'OVERDUE', 'pending', 'overdue'].contains('${i['status']}')).toList();
-  final firstOpen = open.isNotEmpty ? open.first : null;
-  final hasCoords = user['latitude'] != null && user['longitude'] != null;
+String _billTitle(Map<String, dynamic> inv) {
+  final due = dateOf(inv, 'dueDate');
+  return 'فاتورة ${inv['invoiceNumber']} · ${formatCurrency(numOf(inv, 'amount'))}'
+      '\nالاستحقاق ${due == null ? 'غير محدد' : formatDate(due)}';
+}
 
-  return [
-    if (unpaidCount > 0 && firstOpen != null) ...[
-      ActionSpec(
-        'تعيين كمدفوعة',
-        Icons.check_circle_rounded,
-        () => _markPaid(sheetContext, user, firstOpen, onChanged),
-        kind: ActionKind.success,
-      ),
-      ActionSpec(
-        'وعد بالسداد',
-        Icons.event_rounded,
-        () => _promise(sheetContext, user, firstOpen, onChanged),
-        kind: ActionKind.warning,
-      ),
-      ActionSpec(
-        'إرسال الرابط',
-        Icons.send_rounded,
-        () => _sendInvoice(sheetContext, firstOpen),
-        kind: ActionKind.neutral,
+Map<String, dynamic> _billSelection(Map<String, dynamic> user, Map<String, dynamic> inv) => {
+  'invoiceId': inv['id'],
+  'userId': user['id'],
+  'expectedAmount': inv['amount'],
+  'expectedKind': inv['collectionKind'],
+  'expectedInvoiceNumber': inv['invoiceNumber'],
+  'expectedDueDate': inv['dueDate'],
+};
+
+// Bind each action to the same invoice row. Never infer the target from the
+// ordering or from the amount (several bills can have the same total).
+Widget _invoiceTile(BuildContext sheet, Map<String, dynamic> user, Map<String, dynamic> inv,
+    VoidCallback onChanged, bool onlyBill) {
+  final eligible = inv['id'] != null && inv['userId'] == user['id'] &&
+      inv['transferPending'] != true && inv['collectionKind'] != null && numOf(inv, 'amount') > 0;
+  final title = Text(_billTitle(inv), style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600));
+  if (!eligible) {
+    return ListTile(
+      title: title,
+      subtitle: Text(inv['transferPending'] == true ? 'إيصال التحويل قيد المراجعة' : 'تستلزم مراجعة الإدارة'),
+    );
+  }
+  return ExpansionTile(
+    initiallyExpanded: onlyBill,
+    title: title,
+    subtitle: Text('${inv['collectionLabel']} · ${inv['status'] == 'OVERDUE' ? 'متأخرة' : 'مفتوحة'}'),
+    childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+    children: [
+      Wrap(
+        spacing: Gap.sm,
+        runSpacing: Gap.sm,
+        children: [
+          FilledButton(onPressed: () => _markPaid(sheet, user, inv, onChanged), child: const Text('تحصيل الفاتورة')),
+          OutlinedButton(onPressed: () => _promise(sheet, user, inv, onChanged), child: const Text('وعد بالسداد')),
+          if (_waNumber('${user['phone'] ?? ''}').isNotEmpty) ...[
+            OutlinedButton(onPressed: () => _draft(sheet, user, inv, 'reminder'), child: const Text('تذكير واتساب')),
+            OutlinedButton(onPressed: () => _draft(sheet, user, inv, 'payment-link'), child: const Text('رابط الدفع')),
+          ],
+        ],
       ),
     ],
-    if (hasCoords)
-      ActionSpec(
-        'الخريطة',
-        Icons.map_outlined,
-        () => launchUrl(Uri.parse('https://www.google.com/maps?q=${user['latitude']},${user['longitude']}'), mode: LaunchMode.externalApplication),
-        kind: ActionKind.neutral,
-      ),
-  ];
+  );
 }
 
 Future<void> _markPaid(BuildContext context, Map<String, dynamic> user, Map<String, dynamic> inv, VoidCallback onChanged) async {
@@ -514,7 +492,8 @@ Future<void> _markPaid(BuildContext context, Map<String, dynamic> user, Map<Stri
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final m in [('cash', 'نقداً (cash)'), ('transfer', 'تحويل بنكي')])
+          ListTile(title: Text(_billTitle(inv))),
+          for (final m in [('cash', 'نقدًا'), ('transfer', 'تحويل بنكي')])
             ListTile(
               leading: Icon(m.$1 == 'cash' ? Icons.payments_outlined : Icons.account_balance_outlined),
               title: Text(m.$2),
@@ -536,18 +515,22 @@ Future<void> _markPaid(BuildContext context, Map<String, dynamic> user, Map<Stri
 
   final ok = await confirmAction(
     context,
-    title: 'تأكيد السداد؟',
-    message: '${inv['number'] ?? 'فاتورة'} ${formatCurrency(num.tryParse('${inv['amount']}') ?? 0)} — ${user['name'] ?? user['username']}\nطريقة الدفع: $method',
-    confirmLabel: 'نعم، تم السداد',
+    title: method == 'transfer' ? 'إرسال الإيصال للمراجعة؟' : 'تأكيد السداد النقدي؟',
+    message: '${inv['collectionLabel'] ?? ''} · ${inv['number'] ?? inv['invoiceNumber'] ?? 'فاتورة'} ${formatCurrency(num.tryParse('${inv['amount']}') ?? 0)} — ${user['name'] ?? user['username']}\n${method == 'transfer' ? 'تبقى الفاتورة مفتوحة حتى اعتماد الإيصال.' : 'تأكد من استلام كامل المبلغ نقدًا.'}',
+    confirmLabel: method == 'transfer' ? 'إرسال للمراجعة' : 'نعم، تم السداد',
   );
   if (!ok || !context.mounted) return;
   final done = await runAction(context, () async {
-    await ApiClient.instance.post('/api/collector/mark-paid', data: {
-      'invoiceId': inv['id'],
+    final result = await ApiClient.instance.post('/api/collector/mark-paid', data: {
+      ..._billSelection(user, inv),
       'paymentMethod': method,
+      'expectedUserId': user['id'],
       if (proof != null) 'collectorProof': proof,
     });
-  }, success: 'تم تسجيل الدفعة.');
+    if (result is! Map || result['success'] != true || result['invoiceId'] != inv['id'] || result['status'] != (method == 'transfer' ? 'pending' : 'paid')) {
+      throw ApiException('تعذر تأكيد حالة التحصيل. راجع الفاتورة قبل إعادة المحاولة.');
+    }
+  }, success: method == 'transfer' ? 'الإيصال قيد مراجعة الإدارة.' : 'تم تسجيل الدفعة النقدية.');
   if (done && context.mounted) {
     // Transfer menunggu pengecekan admin, jadi kuitansi hanya ditawarkan untuk tunai.
     if (method == 'cash') {
@@ -610,11 +593,19 @@ Future<void> _promise(BuildContext context, Map<String, dynamic> user, Map<Strin
   final picked = await showDatePicker(
     context: context,
     initialDate: DateTime.now().add(const Duration(days: 1)),
-    firstDate: DateTime.now(),
+    firstDate: DateTime.now().add(const Duration(days: 1)),
     lastDate: DateTime.now().add(const Duration(days: 60)),
-    helpText: 'تاريخ التعهد بالسداد',
+    helpText: 'وعد بسداد الفاتورة ${inv['invoiceNumber']}',
   );
   if (picked == null || !context.mounted) return;
+
+  final confirmed = await confirmAction(
+    context,
+    title: 'تأكيد وعد السداد',
+    message: '${_billTitle(inv)}\nموعد الوعد ${formatDate(picked)}',
+    confirmLabel: 'تسجيل مع موقع الزيارة',
+  );
+  if (!confirmed || !context.mounted) return;
 
   // The backend rejects promises without coordinates — GPS is the proof
   // the collector actually visited the address.
@@ -634,29 +625,46 @@ Future<void> _promise(BuildContext context, Map<String, dynamic> user, Map<Strin
   }
 
   final done = await runAction(context, () async {
-    await ApiClient.instance.post('/api/collector/promise', data: {
-      'userId': user['id'],
-      'invoiceId': inv['id'],
-      'promiseDate': picked.toIso8601String(),
+    final result = await ApiClient.instance.post('/api/collector/promise', data: {
+      ..._billSelection(user, inv),
+      'promiseDate': '${formatDate(picked)}T00:00:00+03:00',
       'latitude': pos!.latitude,
       'longitude': pos.longitude,
     });
-  }, success: 'تم تسجيل الوعد بالسداد.');
+    if (result is! Map || result['success'] != true || result['invoiceId'] != inv['id']) {
+      throw ApiException('تعذّر التحقق من رقم الفاتورة. حدّث القائمة.');
+    }
+  }, success: 'تم تسجيل وعد سداد الفاتورة ${inv['invoiceNumber']}.');
   if (done && context.mounted) {
     Navigator.of(context).maybePop();
     onChanged();
   }
 }
 
-Future<void> _sendInvoice(BuildContext context, Map<String, dynamic> inv) async {
-  final ok = await confirmAction(
-    context,
-    title: 'إرسال رابط الدفع؟',
-    message: 'سيتم إرسال الفاتورة ${inv['number'] ?? ''} إلى المشترك عبر واتساب.',
-    confirmLabel: 'إرسال',
-  );
-  if (!ok || !context.mounted) return;
+Future<void> _draft(BuildContext context, Map<String, dynamic> user, Map<String, dynamic> inv, String action) async {
   await runAction(context, () async {
-    await ApiClient.instance.post('/api/collector/send-invoice', data: {'invoiceId': inv['id']});
-  }, success: 'تم إرسال رابط الدفع.');
+    final data = await ApiClient.instance.post('/api/collector/invoice-draft', data: {
+      ..._billSelection(user, inv),
+      'action': action,
+    });
+    if (data is! Map || data['invoiceId'] != inv['id'] || data['invoiceNumber'] != inv['invoiceNumber'] ||
+        data['phone'] != _waNumber('${user['phone']}') || data['message'] is! String) {
+      throw ApiException('تغيّرت بيانات الفاتورة أو رقم المشترك. حدّث القائمة.');
+    }
+    if (!context.mounted) return;
+    final ok = await confirmAction(
+      context,
+      title: action == 'payment-link' ? 'مشاركة رابط الدفع' : 'تذكير بالسداد',
+      message: '${_billTitle(inv)}\n${user['name'] ?? user['username']} · +${data['phone']}\nراجع الرسالة في واتساب قبل إرسالها.',
+      confirmLabel: 'فتح واتساب',
+    );
+    if (!ok || !context.mounted) return;
+    final text = Uri.encodeComponent(data['message'] as String);
+    try {
+      if (await launchUrl(Uri.parse('https://wa.me/${data['phone']}?text=$text'), mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // No WhatsApp/browser handler available.
+    }
+    throw ApiException('تعذّر فتح واتساب. لم تُرسل الرسالة.');
+  });
 }

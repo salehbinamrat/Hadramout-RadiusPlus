@@ -1,4 +1,5 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { invoicePaymentSource } from '@/server/finance/payment-source';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 
 // Helper to verify customer token
@@ -51,7 +52,7 @@ export async function GET(request: NextRequest) {
         paymentToken: true,
         paymentLink: true,
         createdAt: true,
-        invoiceType: true,
+        invoiceType: true, paymentMethod: true, paidById: true,
         additionalFees: true,
         payments: {
           orderBy: { paidAt: 'desc' },
@@ -75,14 +76,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       payments: invoices.map(inv => {
-        const manual = inv.manualPayments[0] ?? null;
-        const gateway = inv.payments[0] ?? null;
-        const isPaid = inv.status === 'PAID';
-
-        let paymentSource: string | null = null;
-        if (gateway && isPaid) paymentSource = 'gateway';
-        else if (manual && (manual.status === 'APPROVED' || isPaid)) paymentSource = 'manual';
-        else if (isPaid) paymentSource = 'admin';
+        const paymentSource = invoicePaymentSource(inv);
+        const manual = !paymentSource || paymentSource === 'manual' ? inv.manualPayments[0] : null;
 
         // Detect package change from additionalFees metadata
         let isPackageChange = false;
@@ -90,7 +85,7 @@ export async function GET(request: NextRequest) {
         try {
           const fees = inv.additionalFees as any;
           const item = fees?.items?.[0];
-          if (item?.metadata?.type === 'package_change') {
+          if (['package_change', 'package_upgrade'].includes(item?.metadata?.type)) {
             isPackageChange = true;
             packageChangeDescription = item.description || `تغيير الباقة إلى ${item.metadata?.newPackageName || ''}`;
           }
