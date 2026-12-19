@@ -7,7 +7,7 @@ import { getAppDir,getAppVersion } from '@/server/app-version';
 import { isHadramoutOrigin } from '@/server/update-source';
 import { fetchServerApproval, verifyApprovedHistory, readSupervisorStatus, FULL_SHA,SERVER_ORIGIN,publicUpdateStatus } from '@/server/server-update-policy';
 
-import { routineUpgrade, updateReadiness } from '@/server/update-readiness';
+import { discoveryGitEnv, routineUpgrade, updateReadiness } from '@/server/update-readiness';
 export { REQUEST_COMMAND } from '@/server/update-readiness';
 export function readServerUpdateStatus() {
   return readSupervisorStatus(() => readFileSync('/var/lib/hadramout-update/status.json','utf8'));
@@ -18,8 +18,7 @@ export async function readApprovedUpdate() {
   let scratch='';
   // Do not update the installed repository, FETCH_HEAD, hooks or remotes during discovery.
   const git = (args:string[]) => execFileSync('git',['-c','core.hooksPath=/dev/null','-c','http.followRedirects=false',...args],
-    {cwd:scratch||cwd,timeout:15000,stdio:'pipe',env:{NODE_ENV:process.env.NODE_ENV,PATH:process.env.PATH,GIT_TERMINAL_PROMPT:'0',
-     GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_ALLOW_PROTOCOL:'https'}}).toString().trim();
+    {cwd:scratch||cwd,timeout:15000,stdio:'pipe',env:discoveryGitEnv(process.env)}).toString().trim();
   let localCommit='unknown',mainCommit='unknown';
   let source = false;
   const readiness = () => updateReadiness(localCommit, source, process.env.NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT);

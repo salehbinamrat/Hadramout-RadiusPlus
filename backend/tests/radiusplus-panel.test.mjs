@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { routineUpgrade, updateReadiness, protectedPaths, supervisorFiles } from '../src/server/update-readiness.ts';
+import { discoveryGitEnv, routineUpgrade, updateReadiness, protectedPaths, supervisorFiles } from '../src/server/update-readiness.ts';
 import { verifyApprovedHistory, SERVER_ORIGIN } from '../src/server/server-update-policy.ts';
 import { validUpdateOffer } from '../../frontend/src/lib/server-update-panel-status.ts';
 
@@ -157,4 +157,16 @@ test('installation checks both running commits, database and all four PM2 proces
   }
   writeFileSync(join(dir,'deploy.sh'),'unexpected local file');
   assert.notEqual(shell(script,fake).status,0);
+});
+
+test('Git discovery retains the service HTTPS proxy while keeping the protocol and origin policy', () => {
+  const url = 'http://proxy.example.invalid';
+  const env = discoveryGitEnv({HTTPS_PROXY:url, NO_PROXY:'localhost', GIT_CONFIG_GLOBAL:'user-config',
+    GIT_ALLOW_PROTOCOL:'file', OTHER_VARIABLE:'ignored'});
+  assert.equal(env.https_proxy,url);
+  assert.equal(env.no_proxy,'localhost');
+  assert.equal(env.GIT_ALLOW_PROTOCOL,'https');
+  assert.equal(env.GIT_CONFIG_GLOBAL,'/dev/null');
+  assert.equal(env.OTHER_VARIABLE,undefined);
+  assert.equal(discoveryGitEnv({}).https_proxy,undefined);
 });

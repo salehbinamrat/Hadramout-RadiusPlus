@@ -35,3 +35,13 @@ export function routineUpgrade(git: (args: string[]) => string, local: string, t
   if (!FULL_SHA.test(local) || !FULL_SHA.test(target) || local === target) return false;
   return git(['diff', '--name-only', '--no-renames', '-z', local, target, '--', ...protectedPaths]) === '';
 }
+
+// Keep Git independent of local user configuration. Only pass the service's HTTPS transport settings.
+export function discoveryGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    NODE_ENV: env.NODE_ENV, PATH: env.PATH, GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'https',
+    https_proxy: env.https_proxy || env.HTTPS_PROXY,
+    no_proxy: env.no_proxy || env.NO_PROXY,
+  };
+}
