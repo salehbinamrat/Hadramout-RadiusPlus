@@ -17,6 +17,7 @@ const required = [
   'backend/tests/payment-concurrency-db.test.ts','frontend/scripts/starlink-browser.mjs',
   'frontend/public/android-template/gradle-wrapper.jar','frontend/public/pwa/apple-touch-icon.png',
   'frontend/public/pwa/icon-192.png','frontend/public/pwa/icon-512.png',
+  'scripts/publisher-repository.mjs','scripts/prepare-publisher-release.mjs',
   'scripts/verify-publisher-release.mjs','scripts/verify-publisher-release.test.mjs',
   'docs/RADIUSPLUS-APPROVAL-AR.md','docs/RADIUSPLUS-STARLINK-AUDIT-AR.md',
   'mobile/shared_ui/lib/src/yemen_phone.dart',
