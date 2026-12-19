@@ -183,6 +183,7 @@ export default function NewPppoeUserPage() {
     try {
       const payload = {
         ...formData,
+        email: formData.email.trim() || undefined,
         username: hasPppoeAccount ? formData.username : '',
         password: hasPppoeAccount ? formData.password : '',
         noPppoeAccount: !hasPppoeAccount,
