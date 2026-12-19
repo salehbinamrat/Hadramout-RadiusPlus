@@ -1,5 +1,5 @@
 'use client';
-import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
+import { showSuccess, showWarning, showError, showConfirm } from '@/lib/sweetalert';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useEffect, useMemo, useState } from 'react';
@@ -8,8 +8,9 @@ import {
 } from 'lucide-react';
 import { Pagination } from '@/components/Pagination';
 import { formatWIB } from '@/lib/timezone';
-import { pppoeApi } from '@/lib/api';
-import { apiAdmin } from '@/lib/api/client';
+import { pppoeApi } from '@/lib/api/pppoe';
+import { useSession } from 'next-auth/react';
+import { apiAdmin, ApiError } from '@/lib/api/client';
 import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
 
 interface StoppedUser {
@@ -25,7 +26,7 @@ interface StoppedUser {
   createdAt: string;
   note: string | null;
   subscriptionType?: string;
-  profile: { id: string; name: string; groupName: string };
+  profile: { id: string; name: string; groupName: string } | null;
   area?: { id: string; name: string } | null;
 }
 
@@ -59,28 +60,34 @@ function stoppedFor(date: string): string {
 export default function StoppedSubscriptionsPage() {
   const { hasPermission, loading: permLoading } = usePermissions();
   const { t } = useTranslation();
+  const { data: session } = useSession();
+  const canView = !permLoading && hasPermission('customers.view');
+  const canDelete = canView && session?.user?.role === 'SUPER_ADMIN' && hasPermission('customers.delete');
   const queryClient = useQueryClient();
   const usersQueryKey = buildQueryKey('/api/pppoe/users', LIST_PARAMS);
-  const { data: usersData, isLoading: loading, isFetching } = useApiQuery<{ users: StoppedUser[]; total: number }>(
+  const { data: usersData, isLoading: loading, isFetching, isError } = useApiQuery<{ users: StoppedUser[]; total: number }>(
     '/api/pppoe/users',
-    { params: LIST_PARAMS },
+    { params: LIST_PARAMS, enabled: canView },
   );
   const users = useMemo(() => usersData?.users ?? [], [usersData]);
-  const canEdit = hasPermission('customers.edit');
+  const canEdit = canView && hasPermission('customers.edit');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pageSize, setPageSize] = useState(25);
   const [currentPage, setCurrentPage] = useState(1);
-  const [deleteUserId, setDeleteUserId] = useState<string | null>(null);
+  const [deleteIds, setDeleteIds] = useState<string[]>([]);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleting, setDeleting] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [activating, setActivating] = useState(false);
+  const [outcome, setOutcome] = useState<string>('');
 
   const [repairList, setRepairList] = useState<RepairCandidate[]>([]);
   const [repairOpen, setRepairOpen] = useState(false);
   const [repairSelected, setRepairSelected] = useState<Set<string>>(new Set());
   const [repairBusy, setRepairBusy] = useState(false);
+
+  const busy = activating || deleting || repairBusy;
 
   // Customers the old Auto Stop job may have stopped by mistake. Checked on
   // load so the admin sees it without having to know a button exists.
@@ -99,105 +106,112 @@ export default function StoppedSubscriptionsPage() {
     if (!permLoading && canEdit) loadRepairCandidates();
   }, [permLoading, canEdit]);
 
-  const removeFromList = (ids: Set<string>) => {
-    queryClient.setQueryData<{ users: StoppedUser[]; total: number }>(usersQueryKey, (old) => ({
-      users: (old?.users ?? []).filter((u) => !ids.has(u.id)),
-      total: Math.max(0, (old?.total ?? 0) - ids.size),
-    }));
-    setSelected((prev) => new Set(Array.from(prev).filter((id) => !ids.has(id))));
+  const refreshAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['/api/pppoe/users'] }),
+      canEdit && loadRepairCandidates(),
+    ]);
   };
 
-  const refreshAll = () => {
-    queryClient.invalidateQueries({ queryKey: usersQueryKey });
-    if (canEdit) loadRepairCandidates();
+  // Never infer success from HTTP 200, a requested count, or a missing result.
+  const report = async (
+    action: string,
+    ids: string[],
+    results: { id: string; done?: boolean; error?: string }[],
+  ) => {
+    const confirmed = new Set<string>();
+    let failed = 0;
+    let reason = '';
+    const unique = new Map<string, typeof results[number] | null>();
+    for (const row of results) unique.set(row.id, unique.has(row.id) ? null : row);
+    for (const id of ids) {
+      const row = unique.get(id);
+      if (row?.done === true) confirmed.add(id);
+      if (row?.done === false) {
+        failed++;
+        reason ||= row.error || '';
+      }
+    }
+    const unknown = ids.length - confirmed.size - failed;
+    const message = action + (unknown === ids.length ? '' : ' · نجح ' + confirmed.size + ' من ' + ids.length + '، تعذّر ' + failed) +
+      (unknown ? '، غير مؤكّد ' + unknown + '. راجع القائمة قبل إعادة المحاولة.' : '.') +
+      (reason ? ' ' + reason : '');
+    setOutcome(message);
+    if (confirmed.size) {
+      queryClient.setQueryData<{ users: StoppedUser[]; total: number }>(usersQueryKey, old => {
+        if (!old) return old;
+        const remaining = old.users.filter(u => !confirmed.has(u.id));
+        return { ...old, users: remaining, total: Math.max(0, old.total - (old.users.length - remaining.length)) };
+      });
+      setSelected(prev => new Set([...prev].filter(id => !confirmed.has(id))));
+    }
+    if (unknown || failed) showWarning(message);
+    else showSuccess(message);
+    await refreshAll();
   };
 
   const applyRepair = async () => {
-    if (repairSelected.size === 0) return;
-    const confirmed = await showConfirm(`إعادة تفعيل ${repairSelected.size} مشترك؟`);
-    if (!confirmed) return;
+    if (busy || !canEdit || !repairSelected.size) return;
+    const ids = Array.from(repairSelected);
+    if (!await showConfirm(`إعادة تفعيل ${ids.length} مشترك؟`)) return;
     setRepairBusy(true);
     try {
-      const res = await apiAdmin<{ success: boolean; restored: number }>('/api/admin/pppoe/repair-auto-stop', {
-        method: 'POST',
-        body: JSON.stringify({ userIds: Array.from(repairSelected) }),
+      const res = await apiAdmin<{ results: { id: string; restored: boolean }[] }>('/api/admin/pppoe/repair-auto-stop', {
+        method: 'POST', body: JSON.stringify({ userIds: ids }),
       });
-      await showSuccess(`تمت إعادة تفعيل ${res.restored} مشترك`);
       setRepairOpen(false);
-      refreshAll();
-    } catch (error: unknown) {
-      await showError((error instanceof Error ? error.message : String(error)) || t('common.failedActivate'));
+      await report('مراجعة الإيقاف', ids, res.results.map(row => ({ id: row.id, done: row.restored })));
+    } catch {
+      await report('مراجعة الإيقاف', ids, []);
     } finally {
       setRepairBusy(false);
     }
   };
 
-  const handleReactivate = async (user: StoppedUser) => {
-    const confirmed = await showConfirm(`إعادة تفعيل ${user.name}؟`);
-    if (!confirmed) return;
-    setBusyId(user.id);
+  const reactivate = async (ids: string[]) => {
+    if (busy || !canEdit || !ids.length) return;
+    if (!await showConfirm(`إعادة تفعيل ${ids.length} مشترك؟`)) return;
+    setActivating(true);
     try {
-      await pppoeApi.updateStatus(user.id, 'active');
-      removeFromList(new Set([user.id]));
-      await showSuccess(`تمت إعادة تفعيل ${user.name}`);
-      refreshAll();
-    } catch (error: unknown) {
-      await showError((error instanceof Error ? error.message : String(error)) || t('common.failedActivate'));
+      const results = [];
+      for (const id of ids) {
+        try {
+          const result = await pppoeApi.updateStatus(id, 'active', 'stop');
+          if (result?.success === false) results.push({ id, done: false });
+          else if (result?.success && result.user?.id === id && result.user.status === 'active') {
+            results.push({ id, done: true });
+          }
+        } catch (error) {
+          if (error instanceof ApiError && error.status < 500) results.push({ id, done: false });
+        }
+      }
+      await report('إعادة التفعيل', ids, results);
     } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleBulkReactivate = async () => {
-    if (selected.size === 0) return;
-    const confirmed = await showConfirm(`إعادة تفعيل ${selected.size} مشترك؟`);
-    if (!confirmed) return;
-    const ids = new Set(selected);
-    try {
-      await pppoeApi.bulkUpdateStatus(Array.from(ids), 'active');
-      removeFromList(ids);
-      await showSuccess(`تمت إعادة تفعيل ${ids.size} مشترك`);
-      refreshAll();
-    } catch (error: unknown) {
-      await showError((error instanceof Error ? error.message : String(error)) || t('common.failedActivate'));
-    }
-  };
-
-  const handleBulkDelete = async () => {
-    if (selected.size === 0) return;
-    const confirmed = await showConfirm(t('common.deleteCustomersConfirm').replace('{count}', selected.size.toString()));
-    if (!confirmed) return;
-    const ids = new Set(selected);
-    try {
-      const result = await pppoeApi.bulkDelete(Array.from(ids));
-      removeFromList(ids);
-      await showSuccess(`تم حذف ${result.deleted ?? ids.size} مشترك`);
-      refreshAll();
-    } catch (error: unknown) {
-      await showError((error instanceof Error ? error.message : String(error)) || t('common.failedDelete'));
+      setActivating(false);
     }
   };
 
   const closeDeleteModal = () => {
-    setDeleteUserId(null);
+    setDeleteIds([]);
     setDeletePassword('');
   };
 
   const handleDelete = async () => {
-    if (!deleteUserId) return;
-    if (!deletePassword.trim()) {
-      await showError('يرجى إدخال كلمة مرور المدير العام لحذف المشترك.');
-      return;
-    }
+    if (busy || !canDelete || !deleteIds.length || !deletePassword.trim()) return;
     setDeleting(true);
     try {
-      await pppoeApi.deleteUser(deleteUserId, deletePassword);
-      removeFromList(new Set([deleteUserId]));
-      await showSuccess(t('common.customerDeleted'));
-      refreshAll();
+      const result = await pppoeApi.deleteStopped(deleteIds, deletePassword);
       closeDeleteModal();
-    } catch (error: unknown) {
-      await showError((error instanceof Error ? error.message : String(error)) || t('common.failedDelete'));
+      await report('الحذف', deleteIds, result.results.map(row => ({
+        id: row.id, done: row.deleted, error: row.error,
+      })));
+    } catch (error) {
+      closeDeleteModal();
+      if (error instanceof ApiError && error.status < 500) {
+        await report('الحذف', deleteIds, deleteIds.map(id => ({ id, done: false, error: error.message })));
+      } else {
+        await report('الحذف', deleteIds, []);
+      }
     } finally {
       setDeleting(false);
     }
@@ -225,13 +239,19 @@ export default function StoppedSubscriptionsPage() {
       u.username.toLowerCase().includes(q) ||
       u.name.toLowerCase().includes(q) ||
       (u.phone ?? '').includes(q) ||
-      u.profile.name.toLowerCase().includes(q) ||
+      (u.profile?.name ?? '').toLowerCase().includes(q) ||
       (u.area?.name ?? '').toLowerCase().includes(q),
     );
   }, [users, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
-  const startIndex = (currentPage - 1) * pageSize;
+  const page = Math.min(currentPage, totalPages);
+  const startIndex = (page - 1) * pageSize;
+  useEffect(() => {
+    if (isFetching || !usersData) return;
+    const present = new Set(usersData.users.map(row => row.id));
+    setSelected(prev => new Set([...prev].filter(id => present.has(id))));
+  }, [isFetching, usersData]);
   const pageUsers = filteredUsers.slice(startIndex, startIndex + pageSize);
   const total = usersData?.total ?? users.length;
   const allPageSelected = pageUsers.length > 0 && pageUsers.every((u) => selected.has(u.id));
@@ -256,15 +276,15 @@ export default function StoppedSubscriptionsPage() {
   });
 
   const renderRowActions = (user: StoppedUser, compact: boolean) => {
-    const busy = busyId === user.id;
     const icon = compact ? 'w-3 h-3' : 'w-3.5 h-3.5';
     return (
       <div className={`flex items-center gap-1 ${compact ? 'justify-end' : 'gap-2'}`}>
         {canEdit && (
           <button
-            onClick={() => handleReactivate(user)}
+            onClick={() => reactivate([user.id])}
+            aria-label={`تفعيل ${user.name}`}
             disabled={busy}
-            className={`flex items-center gap-1.5 font-medium bg-success/10 border border-success/30 text-success hover:bg-success/20 disabled:opacity-50 transition ${
+            className={`min-h-[44px] flex items-center gap-1.5 font-medium bg-success/10 border border-success/30 text-success hover:bg-success/20 disabled:opacity-50 transition ${
               compact ? 'px-2.5 py-1 text-[11px] rounded-md' : 'px-3 py-1.5 text-xs rounded-lg'
             }`}
           >
@@ -272,16 +292,17 @@ export default function StoppedSubscriptionsPage() {
             تفعيل
           </button>
         )}
-        <button
-          onClick={() => setDeleteUserId(user.id)}
+        {canDelete && <button
+          disabled={busy}
+          onClick={() => setDeleteIds([user.id])}
           aria-label={`حذف ${user.name} نهائيًا`}
           title={t('pppoe.permanentDelete')}
-          className={`p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition ${
+          className={`min-h-[44px] min-w-[44px] grid place-items-center p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition ${
             compact ? 'rounded-md' : 'ml-auto rounded-lg'
           }`}
         >
           <Trash2 className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
-        </button>
+        </button>}
       </div>
     );
   };
@@ -307,13 +328,14 @@ export default function StoppedSubscriptionsPage() {
             المشتركون الموقوفون
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5 max-w-xl">
-            {loading ? 'جاري التحميل…' : `${total} مشترك.`} الخدمة متوقفة ولا يمكن تسجيل الدخول، مع الاحتفاظ بالفواتير والسجل. يمكن إعادة تفعيل المشترك في أي وقت.
+            {isError && !usersData ? 'العدد غير متاح.' : loading ? 'جاري التحميل…' : `${total} مشترك.`} الخدمة متوقفة ولا يمكن تسجيل الدخول، مع الاحتفاظ بالفواتير والسجل. يمكن إعادة تفعيل المشترك في أي وقت.
           </p>
         </div>
         <button
+          aria-label="تحديث القائمة"
           onClick={refreshAll}
-          disabled={isFetching}
-          className="flex items-center gap-2 px-3 py-1.5 bg-primary/10 border border-primary/30 rounded-lg hover:bg-primary/20 transition text-sm text-primary shrink-0 disabled:opacity-60"
+          disabled={isFetching || busy}
+          className="min-h-[44px] min-w-[44px] justify-center flex items-center gap-2 px-3 py-1.5 bg-primary/10 border border-primary/30 rounded-lg hover:bg-primary/20 transition text-sm text-primary shrink-0 disabled:opacity-60"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
           <span className="hidden sm:inline">{t('common.refresh')}</span>
@@ -336,7 +358,7 @@ export default function StoppedSubscriptionsPage() {
             <button
               onClick={() => setRepairOpen((v) => !v)}
               aria-expanded={repairOpen}
-              className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-warning/40 text-warning hover:bg-warning/10 transition shrink-0"
+              className="min-h-[44px] flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg border border-warning/40 text-warning hover:bg-warning/10 transition shrink-0"
             >
               {repairOpen ? 'إغلاق' : 'فحص'}
               {repairOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -352,6 +374,7 @@ export default function StoppedSubscriptionsPage() {
                       <input
                         type="checkbox"
                         className="mt-1 w-3.5 h-3.5 rounded border-border accent-primary"
+                        disabled={busy}
                         checked={repairSelected.has(c.id)}
                         onChange={(e) => toggleRepair(c.id, e.target.checked)}
                       />
@@ -369,7 +392,7 @@ export default function StoppedSubscriptionsPage() {
                           )}
                         </div>
                         <p className="text-[11px] text-muted-foreground mt-1">
-                          Di-stop {formatWIB(c.stoppedAt, 'dd MMM yyyy, HH:mm')}
+                          تاريخ المراجعة {formatWIB(c.stoppedAt, 'dd MMM yyyy, HH:mm')}
                           {c.expiredAt && <>, صالح حتى {formatWIB(c.expiredAt, 'dd MMM yyyy')}</>}
                         </p>
                         <ul className="mt-1 space-y-0.5">
@@ -390,8 +413,8 @@ export default function StoppedSubscriptionsPage() {
                 </p>
                 <button
                   onClick={applyRepair}
-                  disabled={repairBusy || repairSelected.size === 0}
-                  className="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-success text-white hover:bg-success/90 disabled:opacity-50 transition shrink-0"
+                  disabled={busy || repairSelected.size === 0}
+                  className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-success text-white hover:bg-success/90 disabled:opacity-50 transition shrink-0"
                 >
                   {repairBusy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Power className="w-3.5 h-3.5" />}
                   تفعيل {repairSelected.size} مشترك
@@ -410,24 +433,27 @@ export default function StoppedSubscriptionsPage() {
             <div className="flex gap-2">
               {canEdit && (
                 <button
-                  onClick={handleBulkReactivate}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-success/10 border border-success/30 text-success hover:bg-success/20 transition"
+                  disabled={busy}
+                  onClick={() => reactivate(Array.from(selected))}
+                  className="min-h-[44px] flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-success/10 border border-success/30 text-success hover:bg-success/20 transition"
                 >
                   <Power className="w-3.5 h-3.5" />
                   تفعيل
                 </button>
               )}
-              <button
-                onClick={handleBulkDelete}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-destructive/10 border border-destructive/30 text-destructive hover:bg-destructive/20 transition"
+              {canDelete && <button
+                disabled={busy}
+                onClick={() => setDeleteIds(Array.from(selected))}
+                className="min-h-[44px] flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-destructive/10 border border-destructive/30 text-destructive hover:bg-destructive/20 transition"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 حذف
-              </button>
+              </button>}
               <button
+                disabled={busy}
                 onClick={() => setSelected(new Set())}
                 aria-label="إلغاء التحديد"
-                className="p-1.5 rounded-lg border border-border text-muted-foreground hover:text-foreground hover:bg-muted transition"
+                className="min-h-[44px] min-w-[44px] grid place-items-center p-1.5 rounded-lg border border-border text-muted-foreground hover:text-foreground hover:bg-muted transition"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -439,7 +465,7 @@ export default function StoppedSubscriptionsPage() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
               <input
                 type="search"
-                placeholder="بحث في اسم, username, ID مشترك, هاتف, باقة, أو area"
+                placeholder="ابحث بالاسم أو المعرّف أو الهاتف أو الباقة أو المنطقة"
                 value={searchQuery}
                 onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
                 className="w-full pl-9 pr-4 py-2 bg-card border border-border rounded-[10px] text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary hover:border-primary/40"
@@ -456,6 +482,9 @@ export default function StoppedSubscriptionsPage() {
         )}
       </div>
 
+      {outcome && <p role="status" className="rounded-xl border border-border bg-card p-3 text-sm text-foreground">{outcome}</p>}
+      {isError && <p role="alert" className="text-sm text-destructive">تعذّر تحديث القائمة. راجع الاتصال وحدّث البيانات قبل تكرار الإجراء.</p>}
+
       {/* List */}
       <div className="bg-card border border-border rounded-xl overflow-hidden">
         {loading ? (
@@ -463,7 +492,7 @@ export default function StoppedSubscriptionsPage() {
             <RefreshCw className="w-4 h-4 animate-spin" />
             {t('pppoe.loadingData')}
           </div>
-        ) : pageUsers.length === 0 ? (
+        ) : isError && !usersData ? null : pageUsers.length === 0 ? (
           <div className="py-12 px-6 text-center">
             <UserX className="w-8 h-8 mx-auto mb-2 text-muted-foreground/40" />
             <p className="text-sm text-foreground">
@@ -485,7 +514,7 @@ export default function StoppedSubscriptionsPage() {
                     <input
                       type="checkbox"
                       aria-label={`اختيار ${u.name}`}
-                      checked={selected.has(u.id)}
+                      disabled={busy || (!canEdit && !canDelete)} checked={selected.has(u.id)}
                       onChange={() => toggle(u.id)}
                       className="mt-1 w-3.5 h-3.5 rounded border-border accent-primary shrink-0"
                     />
@@ -503,8 +532,8 @@ export default function StoppedSubscriptionsPage() {
                         </div>
                       </div>
                       <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
-                        <div><dt className="text-muted-foreground">الباقة</dt><dd className="text-foreground">{u.profile.name}</dd></div>
-                        <div><dt className="text-muted-foreground">Area</dt><dd className="text-foreground">{u.area?.name || '-'}</dd></div>
+                        <div><dt className="text-muted-foreground">الباقة</dt><dd className="text-foreground">{u.profile?.name || 'دون باقة'}</dd></div>
+                        <div><dt className="text-muted-foreground">المنطقة</dt><dd className="text-foreground">{u.area?.name || '-'}</dd></div>
                         <div><dt className="text-muted-foreground">الهاتف</dt><dd className="text-foreground">{u.phone || '-'}</dd></div>
                         {u.note && <div className="col-span-2"><dt className="text-muted-foreground">ملاحظة</dt><dd className="text-foreground line-clamp-2">{u.note}</dd></div>}
                       </dl>
@@ -526,14 +555,14 @@ export default function StoppedSubscriptionsPage() {
                       <input
                         type="checkbox"
                         aria-label="تحديد الكل في هذه الصفحة"
-                        checked={allPageSelected}
+                        disabled={busy || (!canEdit && !canDelete)} checked={allPageSelected}
                         onChange={togglePage}
                         className="w-3.5 h-3.5 rounded border-border accent-primary"
                       />
                     </th>
                     <th className="px-3 py-2.5 font-medium">المشترك</th>
                     <th className="px-3 py-2.5 font-medium">الباقة</th>
-                    <th className="px-3 py-2.5 font-medium hidden lg:table-cell">Area</th>
+                    <th className="px-3 py-2.5 font-medium hidden lg:table-cell">المنطقة</th>
                     <th className="px-3 py-2.5 font-medium hidden lg:table-cell">الهاتف</th>
                     <th className="px-3 py-2.5 font-medium">متوقف</th>
                     <th className="px-3 py-2.5 font-medium hidden xl:table-cell">ملاحظة</th>
@@ -547,7 +576,7 @@ export default function StoppedSubscriptionsPage() {
                         <input
                           type="checkbox"
                           aria-label={`اختيار ${u.name}`}
-                          checked={selected.has(u.id)}
+                          disabled={busy || (!canEdit && !canDelete)} checked={selected.has(u.id)}
                           onChange={() => toggle(u.id)}
                           className="w-3.5 h-3.5 rounded border-border accent-primary"
                         />
@@ -558,7 +587,7 @@ export default function StoppedSubscriptionsPage() {
                           {u.username}{u.customerId ? ` / ${u.customerId}` : ''}
                         </p>
                       </td>
-                      <td className="px-3 py-2.5 text-foreground">{u.profile.name}</td>
+                      <td className="px-3 py-2.5 text-foreground">{u.profile?.name || 'دون باقة'}</td>
                       <td className="px-3 py-2.5 text-foreground hidden lg:table-cell">{u.area?.name || '-'}</td>
                       <td className="px-3 py-2.5 text-foreground hidden lg:table-cell">{u.phone || '-'}</td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
@@ -581,7 +610,7 @@ export default function StoppedSubscriptionsPage() {
 
         <div className="px-3 py-2 border-t border-border">
           <Pagination
-            page={currentPage}
+            page={page}
             totalPages={totalPages}
             total={filteredUsers.length}
             limit={pageSize}
@@ -600,10 +629,10 @@ export default function StoppedSubscriptionsPage() {
       )}
 
       {/* Delete confirmation */}
-      {deleteUserId && (
+      {canDelete && deleteIds.length > 0 && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm p-4"
-          onClick={closeDeleteModal}
+          onClick={deleting ? undefined : closeDeleteModal}
         >
           <div
             role="dialog"
@@ -614,34 +643,41 @@ export default function StoppedSubscriptionsPage() {
           >
             <h2 id="delete-title" className="text-base font-semibold text-foreground flex items-center gap-2">
               <Trash2 className="w-4 h-4 text-destructive" />
-              حذف المشترك نهائيًا
+              حذف نهائي · {deleteIds.length} مشترك
             </h2>
             <p className="text-xs text-muted-foreground mt-1.5">
-              سيتم حذف بيانات المشترك وفواتيره نهائيًا ولا يمكن التراجع عن ذلك. لإيقاف الخدمة فقط، اترك المشترك في قائمة الموقوفين.
+              لا يمكن التراجع عن الحذف. سيبقى أي مشترك له رصيد أو سجل مالي، وكذلك من تغيّرت حالته.
+            </p>
+            <p className="text-sm text-foreground mt-2">
+              {deleteIds.slice(0, 3).map(id => users.find(u => u.id === id)?.name ?? id).join('، ')}
+              {deleteIds.length > 3 ? ' وآخرون' : ''}
             </p>
             <label htmlFor="delete-password" className="block text-xs font-medium text-foreground mt-4 mb-1">
-              Password superadmin
+              كلمة مرور المدير العام
             </label>
             <input
               id="delete-password"
               type="password"
+              autoComplete="current-password"
+              disabled={deleting}
               value={deletePassword}
               onChange={(e) => setDeletePassword(e.target.value)}
               className="w-full px-3 py-2 text-sm bg-card border border-border rounded-[10px] focus:outline-none focus:border-destructive/50 hover:border-primary/40"
               autoFocus
-              onKeyDown={(e) => { if (e.key === 'Enter' && !deleting && deletePassword.trim()) handleDelete(); }}
+              onKeyDown={(e) => { if (e.key === 'Escape' && !deleting) closeDeleteModal(); if (e.key === 'Enter' && !deleting && deletePassword.trim()) handleDelete(); }}
             />
             <div className="flex justify-end gap-2 mt-5">
               <button
+                disabled={deleting}
                 onClick={closeDeleteModal}
-                className="px-3 py-1.5 text-xs rounded-lg border border-border hover:bg-muted transition"
+                className="min-h-[44px] px-3 py-1.5 text-xs rounded-lg border border-border hover:bg-muted transition"
               >
                 {t('common.cancel')}
               </button>
               <button
                 onClick={handleDelete}
                 disabled={deleting || !deletePassword.trim()}
-                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-destructive text-white hover:bg-destructive/90 disabled:opacity-50 transition"
+                className="min-h-[44px] px-3 py-1.5 text-xs font-semibold rounded-lg bg-destructive text-white hover:bg-destructive/90 disabled:opacity-50 transition"
               >
                 {deleting ? 'جاري الحذف…' : 'حذف نهائي'}
               </button>

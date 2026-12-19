@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/api/api_client.dart';
 import '../../models/wifi_device.dart';
+import '../auth/auth_provider.dart';
 import 'wifi_provider.dart';
 
 Future<void> showWifiEditSheet(BuildContext context, WlanConfig wlan) {
@@ -50,6 +51,7 @@ class _WifiEditSheetState extends State<_WifiEditSheet> {
     });
     try {
       await context.read<WifiProvider>().updateWifi(
+            auth: context.read<AuthProvider>(),
             wlanIndex: widget.wlan.index,
             ssid: _ssidController.text.trim(),
             password: _passwordController.text,
@@ -59,9 +61,9 @@ class _WifiEditSheetState extends State<_WifiEditSheet> {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تحديث إعدادات الواي فاي بنجاح')));
       }
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     } catch (_) {
-      setState(() => _error = 'تعذر تحديث WiFi. حاول مرة أخرى.');
+      if (mounted) setState(() => _error = 'تعذر تحديث WiFi. حاول مرة أخرى.');
     } finally {
       if (mounted) setState(() => _saving = false);
     }

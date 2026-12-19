@@ -3,9 +3,8 @@ import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere, intersectRouterScope } from '@/server/auth/tenant-scope';
-import { ADEN_TIMEZONE } from '@/server/finance/aden-period';
+import { ADEN_TIMEZONE, dashboardPeriodEnd, parseAdenMonthRange, startOfAdenDayUtc } from '@/server/finance/aden-period';
 import { readRevenueSeries } from '@/server/finance/revenue-series';
-import { startOfAdenDayUtc } from '@/server/finance/aden-period';
 import { formatInTimeZone } from 'date-fns-tz';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +14,7 @@ const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'ماي�
 const DAY_MS = 86_400_000;
 
 /**
- * GET /api/dashboard/revenue-trend?days=7|30|90&routerId=...
+ * GET /api/dashboard/revenue-trend?days=7|30|90&routerId=...&month=YYYY-MM
  *
  * - Global SUPER_ADMIN (no routerId): reads daily income/expense from the company ledger.
  * - Scoped operator or specific routerId: aggregates strictly scoped hotspot voucher sales +
@@ -40,7 +39,11 @@ export async function GET(request: NextRequest) {
     const requestedRouterId = searchParams.get('routerId');
     const cleanRouterId = requestedRouterId && requestedRouterId !== 'all' ? requestedRouterId.trim() : null;
 
-    const now = new Date();
+    const measuredAt = new Date();
+    const period = parseAdenMonthRange(searchParams.get('month'), measuredAt);
+    if (!period.valid) return NextResponse.json({ success: false, error: period.error }, { status: 400 });
+    const end = dashboardPeriodEnd(period, measuredAt);
+    const now = new Date(+end - 1);
     const dayKey = (d: Date) => formatInTimeZone(d, ADEN_TIMEZONE, 'yyyy-MM-dd');
     const keys: string[] = [];
     for (let i = days - 1; i >= 0; i--) keys.push(dayKey(new Date(now.getTime() - i * DAY_MS)));
@@ -51,7 +54,13 @@ export async function GET(request: NextRequest) {
     if (!routerScope.allowed && !pppoeScope.allowed) {
       return NextResponse.json({ success: false, error: 'ليس لديك صلاحية عرض الإيرادات.' }, { status: 403 });
     }
-    const groups = await readRevenueSeries(prisma, operatorScope, cleanRouterId, from, new Date(now.getTime() + 1), 'day');
+    // The monthly dashboard compares equal elapsed windows. Keep the
+    // unfiltered legacy feed's previous full days for existing consumers.
+    const comparison = period.isCurrentMonth && searchParams.get('month') ? {
+      previousEnd: new Date(+end - days * DAY_MS),
+      currentStart: new Date(+from + days * DAY_MS),
+    } : undefined;
+    const groups = await readRevenueSeries(prisma, operatorScope, cleanRouterId, from, end, 'day', comparison);
     const income = new Map<string, number>();
     const expense = new Map<string, number>();
     let historicalSnapshots = 0, unestablishedCount = 0;
@@ -81,6 +90,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      monthKey: period.monthKey,
       days,
       series,
       totals: { income: totalIncome, expense: totalExpense, previousIncome: prevIncome },

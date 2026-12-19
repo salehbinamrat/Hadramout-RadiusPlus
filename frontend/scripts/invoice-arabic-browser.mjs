@@ -35,10 +35,19 @@ const fixtures={
    throw new Error('fixture API disabled');
  };export const buildUrl=p=>p;`,
  '@/lib/sweetalert':"export const showSuccess=async()=>{},showError=async()=>{},showConfirm=async()=>false,showToast=()=>{};",
+ // Static fixtures here cover rendering and actions. invoice-navigation-browser.mjs
+ // exercises the real App Router, API client, login, history and reload.
+ 'next/navigation':`import {useSyncExternalStore} from 'react';
+ const subscribe=notify=>{window.addEventListener('popstate',notify);return ()=>window.removeEventListener('popstate',notify)};
+ for(const name of ['pushState','replaceState']){
+   const change=history[name].bind(history);
+   history[name]=(...args)=>{change(...args);dispatchEvent(new Event('popstate'))};
+ }
+ export function useSearchParams(){return new URLSearchParams(useSyncExternalStore(subscribe,()=>location.search))}`,
  'next/link':"import React from 'react';export default function Link({children,href,...props}){return React.createElement('a',{href,...props},children)}",
  '@/hooks/useTheme':"export const useTheme=()=>({theme:'light',setTheme:()=>{},resolvedTheme:'light'});"
 };
-const bundle=await build({stdin:{contents:"import React from 'react';import {createRoot} from 'react-dom/client';import Page from './src/app/admin/invoices/page';createRoot(document.getElementById('root')).render(<Page/>);",resolveDir:frontend,loader:'tsx'},bundle:true,write:false,jsx:'automatic',platform:'browser',format:'iife',tsconfig:path.join(frontend,'tsconfig.json'),nodePaths:[path.join(frontend,'node_modules'),path.join(tmp,'node_modules')],define:{'process.env.NODE_ENV':'"production"','process.env.NEXT_PUBLIC_TIMEZONE':'"Asia/Jakarta"','process.env.NEXT_PUBLIC_API_URL':'""'},plugins:[{name:'fixture-apis',setup(b){b.onResolve({filter:/^(?:@\/lib\/api(?:\/hooks)?|@\/lib\/sweetalert|next\/link|@\/hooks\/useTheme)$/},args=>({path:args.path,namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:fixtures[args.path],loader:'js',resolveDir:frontend}));}}]});
+const bundle=await build({stdin:{contents:"import React from 'react';import {createRoot} from 'react-dom/client';import Page from './src/app/admin/invoices/page';createRoot(document.getElementById('root')).render(<Page/>);",resolveDir:frontend,loader:'tsx'},bundle:true,write:false,jsx:'automatic',platform:'browser',format:'iife',tsconfig:path.join(frontend,'tsconfig.json'),nodePaths:[path.join(frontend,'node_modules'),path.join(tmp,'node_modules')],define:{'process.env.NODE_ENV':'"production"','process.env.NEXT_PUBLIC_TIMEZONE':'"Asia/Jakarta"','process.env.NEXT_PUBLIC_API_URL':'""'},plugins:[{name:'fixture-apis',setup(b){b.onResolve({filter:/^(?:@\/lib\/api(?:\/hooks)?|@\/lib\/sweetalert|next\/(?:link|navigation)|@\/hooks\/useTheme)$/},args=>({path:args.path,namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:fixtures[args.path],loader:'js',resolveDir:frontend}));}}]});
 const chunkDir=path.join(frontend,'.next/static/chunks');
 const styles=(await readdir(chunkDir,{recursive:true})).filter(p=>p.endsWith('.css'));
 assert.ok(styles.length,'production CSS must exist');

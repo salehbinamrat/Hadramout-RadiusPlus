@@ -4,10 +4,11 @@ export const dynamic = 'force-dynamic';
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Wifi, Search, RefreshCw, Loader2, Signal, ArrowDown, ArrowUp } from 'lucide-react';
+import { monitorDuration, validMonitorPage } from '@/lib/monitor-summary';
 import { createMonitorRequestGate } from '@/lib/monitor-request-gate';
 import { useToast } from '@/components/cyberpunk/CyberToast';
 import { useTranslation } from '@/hooks/useTranslation';
-import { apiAdmin } from '@/lib/api/client';
+import { apiAdmin, ApiError } from '@/lib/api/client';
 import { Pagination } from '@/components/Pagination';
 import CustomerDetailSheet, { type DetailCustomer } from '@/components/field/CustomerDetailSheet';
 import { ConnectionBadge, SourceBadge, UnreachableNotice } from '@/components/field/ConnectionBadge';
@@ -48,6 +49,7 @@ export default function TechnicianOnlinePage() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [routers, setRouters] = useState<Router[]>([]);
   const [loading, setLoading] = useState(true);
+  const [denied, setDenied] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const requestGate = useRef(createMonitorRequestGate()).current;
   const [search, setSearch] = useState('');
@@ -57,17 +59,6 @@ export default function TechnicianOnlinePage() {
   const [detail, setDetail] = useState<Session | null>(null);
   const [pagination, setPagination] = useState<Pagination>({ total: 0, page: 1, limit: 20, totalPages: 1 });
   const pageRef = useRef(1);
-
-  const formatUptime = (seconds: number) => {
-    const d = Math.floor(seconds / 86400);
-    const h = Math.floor((seconds % 86400) / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = seconds % 60;
-    if (d > 0) return `${d}d ${h}h ${m}m ${s}s`;
-    if (h > 0) return `${h}h ${m}m ${s}s`;
-    if (m > 0) return `${m}m ${s}s`;
-    return `${s}s`;
-  };
 
   const fetchSessions = useCallback(async (page: number = 1, isPoll = false) => {
     const request = requestGate.begin(isPoll);
@@ -82,15 +73,22 @@ export default function TechnicianOnlinePage() {
       if (sourceFilter) params.set('source', sourceFilter);
       if (search) params.set('search', search);
 
-      const data = await apiAdmin<{ sessions?: Session[]; pagination?: Pagination; summary?: Summary }>(`/api/technician/sessions?${params}`, { cache: 'no-store' });
+      const data = await apiAdmin<{ sessions?: Session[]; routers?: Router[]; pagination?: Pagination; summary?: Summary }>(`/api/technician/sessions?${params}`, { cache: 'no-store' });
       if (!requestGate.current(request)) return;
-      if (!Array.isArray(data.sessions)) throw new Error('استجابة المراقبة غير صالحة');
+      if (!Array.isArray(data.sessions) || !validMonitorPage(data.pagination, data.sessions.length)) throw new Error('استجابة المراقبة غير صالحة');
       setSessions(data.sessions);
+      setRouters(data.routers || []);
+      setDenied(false);
       setLoadError(false);
       if (data.summary) setSummary(data.summary);
       if (data.pagination) { setPagination(data.pagination); pageRef.current = data.pagination.page; }
-    } catch {
+    } catch (error) {
       if (!requestGate.current(request)) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        setDenied(error.status === 403);
+        setDetail(null);
+        setSessions([]); setRouters([]); setSummary(null);
+      }
       setLoadError(true);
       if (!isPoll) addToast({ type: 'error', title: 'تعذر تحميل بيانات المراقبة' });
     } finally {
@@ -100,16 +98,17 @@ export default function TechnicianOnlinePage() {
   }, [routerFilter, sourceFilter, search]);
 
   useEffect(() => {
-    apiAdmin<{ routers?: Router[] }>('/api/technician/form-data').then(d => setRouters(d.routers || [])).catch(() => {});
-  }, []);
-
-  useEffect(() => {
     requestGate.invalidate();
     pageRef.current = 1;
-    fetchSessions(1);
+    setDetail(null);
+    setSummary(null);
+    setSessions([]);
+    setLoadError(false);
+    setLoading(true);
+    const timer = setTimeout(() => fetchSessions(1), search ? 300 : 0);
     const interval = setInterval(() => fetchSessions(pageRef.current, true), 5000);
-    return () => { clearInterval(interval); requestGate.invalidate(); };
-  }, [fetchSessions]);
+    return () => { clearTimeout(timer); clearInterval(interval); requestGate.invalidate(); };
+  }, [fetchSessions, requestGate, search]);
 
   return (
     <div className="p-4 lg:p-6 space-y-4">
@@ -127,25 +126,25 @@ export default function TechnicianOnlinePage() {
             </p>
           </div>
         </div>
-        <button onClick={() => fetchSessions(pagination.page)} title="تحديث البيانات" aria-label="تحديث البيانات" className="p-2 bg-slate-100 dark:bg-muted border border-border rounded-xl hover:bg-slate-200 dark:hover:bg-primary/10 transition">
+        <button onClick={() => fetchSessions(pagination.page)} title="تحديث البيانات" aria-label="تحديث البيانات" className="touch-target inline-flex items-center justify-center p-2 bg-slate-100 dark:bg-muted border border-border rounded-xl hover:bg-slate-200 dark:hover:bg-primary/10 transition">
           <RefreshCw className={`w-4 h-4 text-muted-foreground ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
       <UnreachableNotice routers={summary?.unreachableRouters} />
-      {loadError && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">تعذر تحديث بيانات المراقبة. قد تكون النتائج السابقة قديمة. <button type="button" onClick={() => fetchSessions(pageRef.current)} className="ms-2 font-semibold underline">إعادة المحاولة</button></div>}
+      {loadError && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{denied ? 'تحقّق من منطقة العمل والراوترات المخصصة لحسابك.' : 'تعذر تحديث بيانات المراقبة. قد تكون النتائج السابقة قديمة.'} <button type="button" onClick={() => fetchSessions(pageRef.current)} className="touch-target ms-2 font-semibold underline">إعادة المحاولة</button></div>}
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('techPortal.search')} className="w-full pl-10 pr-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500/30 transition" />
+          <input maxLength={191} type="search" aria-label="بحث في جميع الصفحات" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('techPortal.search')} className="touch-target w-full pl-10 pr-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500/30 transition" />
         </div>
-        <select value={routerFilter} onChange={(e) => setRouterFilter(e.target.value)} className="px-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground">
+        <select value={routerFilter} onChange={(e) => setRouterFilter(e.target.value)} className="touch-target px-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground">
           <option value="">{t('techPortal.allRouters')}</option>
           {routers.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
         </select>
-        <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className="px-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground">
+        <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} className="touch-target px-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground">
           <option value="">جميع المصادر</option>
           <option value="radius">RADIUS</option>
           <option value="mikrotik">محلي (MikroTik)</option>
@@ -190,7 +189,7 @@ export default function TechnicianOnlinePage() {
                     <td className="px-4 py-3 text-muted-foreground/80">{s.user?.name || '-'}</td>
                     <td className="px-4 py-3 text-muted-foreground/80 font-mono text-xs">{s.framedIpAddress}</td>
                     <td className="px-4 py-3 text-muted-foreground/80 font-mono text-xs">{s.macAddress}</td>
-                    <td className="px-4 py-3 text-green-600 dark:text-green-400 font-mono text-xs">{formatUptime(s.duration)}</td>
+                    <td className="px-4 py-3 text-green-600 dark:text-green-400 font-mono text-xs">{monitorDuration(s.duration)}</td>
                     <td className="px-4 py-3 text-blue-600 dark:text-blue-400 text-xs">{s.downloadFormatted}</td>
                     <td className="px-4 py-3 text-purple-600 dark:text-primary text-xs">{s.uploadFormatted}</td>
                     <td className="px-4 py-3 text-muted-foreground/80">{s.router?.name || '-'}</td>
@@ -212,7 +211,7 @@ export default function TechnicianOnlinePage() {
                   </div>
                   <div className="flex items-center gap-1 px-2 py-1 bg-green-500/10 rounded-lg">
                     <Signal className="w-3 h-3 text-green-500" />
-                    <span className="text-xs font-bold text-green-600 dark:text-green-400">{formatUptime(s.duration)}</span>
+                    <span className="text-xs font-bold text-green-600 dark:text-green-400">{monitorDuration(s.duration)}</span>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -241,7 +240,7 @@ export default function TechnicianOnlinePage() {
           </div>
 
           {/* Pagination */}
-          <Pagination
+          <Pagination touch
             page={pagination.page}
             totalPages={pagination.totalPages}
             total={pagination.total}

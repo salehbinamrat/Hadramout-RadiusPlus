@@ -1,7 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { checkAuth } from '@/server/middleware/api-auth';
 import { getUserPermissions, isSuperAdmin } from '@/server/auth/permissions';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 
 export const dynamic = 'force-dynamic';
@@ -19,7 +20,8 @@ export async function GET(request: NextRequest) {
   const auth = await checkAuth();
   if (!auth.authorized) return auth.response;
 
-  const q = (new URL(request.url).searchParams.get('q') || '').trim().slice(0, 64);
+  const { searchParams } = new URL(request.url);
+  const q = (searchParams.get('q') || '').trim().slice(0, 64);
   if (q.length < 2) {
     return NextResponse.json({ success: true, query: q, customers: [], invoices: [], tickets: [] });
   }
@@ -32,19 +34,17 @@ export async function GET(request: NextRequest) {
     const perms = superAdmin ? [] : await getUserPermissions(auth.userId);
     const can = (p: string) => superAdmin || perms.includes(p);
 
-    const allowedRouterIds = operatorScope.allowedRouterIds;
-    const hasScopedRouters = allowedRouterIds !== null;
-    if (hasScopedRouters && allowedRouterIds.length === 0) {
+    // Use the same area / router intersection as the destination invoice list.
+    const scope = buildPppoeScopeWhere(operatorScope, searchParams.get('routerId'));
+    if (!scope.allowed) {
       return NextResponse.json({ success: true, query: q, customers: [], invoices: [], tickets: [] });
     }
-
-    const routerFilter = hasScopedRouters ? { routerId: { in: allowedRouterIds } } : {};
 
     const [customers, invoices] = await Promise.all([
       can('customers.view')
         ? prisma.pppoeUser.findMany({
             where: {
-              ...routerFilter,
+              ...scope.where,
               OR: [
                 { name: { contains: q } },
                 { username: { contains: q } },
@@ -60,7 +60,7 @@ export async function GET(request: NextRequest) {
       can('invoices.view')
         ? prisma.invoice.findMany({
             where: {
-              ...(hasScopedRouters ? { user: { routerId: { in: allowedRouterIds } } } : {}),
+              ...(Object.keys(scope.where).length ? { user: scope.where } : {}),
               OR: [
                 { invoiceNumber: { contains: q } },
                 { customerName: { contains: q } },

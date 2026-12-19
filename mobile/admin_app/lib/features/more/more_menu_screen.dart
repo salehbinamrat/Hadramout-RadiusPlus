@@ -18,6 +18,7 @@ import '../resources/settings_resources.dart';
 import '../resources/team_resources.dart';
 import '../agents/agent_deposit_list_screen.dart';
 import '../auth/auth_provider.dart';
+import '../../models/admin_user.dart';
 import '../approvals/approval_list_screen.dart';
 import '../collector_settlements/collector_settlement_screen.dart';
 import '../invoices/invoice_list_screen.dart';
@@ -199,7 +200,7 @@ class _MoreMenuScreenState extends State<MoreMenuScreen> {
     final user = context.watch<AuthProvider>().user;
     // Only what this account's role can open (same keys as the web sidebar).
     final categories = [
-      for (final c in _sections) (c, [for (final e in c.entries) if (user?.can(_permissions[e.label]) ?? true) e]),
+      for (final c in _sections) (c, [for (final e in c.entries) if (user?.can(adminRoutePermissions[_guidePaths[e.label]] ?? _permissions[e.label]) == true) e]),
     ].where((c) => c.$2.isNotEmpty).toList();
 
     final q = _query.trim().toLowerCase();
@@ -233,7 +234,7 @@ class _MoreMenuScreenState extends State<MoreMenuScreen> {
                 : ListView(
                     padding: EdgeInsets.fromLTRB(Gap.page, Gap.md, Gap.page, listBottomPadding(context)),
                     children: [
-                      if (user?.can('invoices.view') ?? true) ...[
+                      if (user?.can('invoices.view') == true) ...[
                         Card(clipBehavior: Clip.antiAlias, child: _Row(entry: _invoices)),
                         const SizedBox(height: Gap.sm),
                       ],

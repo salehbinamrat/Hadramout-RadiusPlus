@@ -5,6 +5,7 @@ import '../../core/theme/feature_colors.dart';
 import '../../core/widgets/state_views.dart';
 import '../../models/wifi_device.dart';
 import 'wifi_edit_sheet.dart';
+import '../auth/auth_provider.dart';
 import 'wifi_provider.dart';
 
 class WifiScreen extends StatefulWidget {
@@ -19,18 +20,32 @@ class _WifiScreenState extends State<WifiScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<WifiProvider>().load();
+      if (mounted && context.read<AuthProvider>().wifiAvailable) _load();
     });
   }
 
+  Future<void> _load() => context.read<WifiProvider>().load(context.read<AuthProvider>());
+
   @override
   Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+    if (!auth.wifiAvailable) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('شبكة واي فاي الخاصة بي')),
+        body: ScrollableCenter(child: AppEmptyState(
+          icon: Icons.wifi_off_rounded,
+          accent: FeatureColors.wifi,
+          title: 'الخدمة غير متاحة',
+          message: auth.wifiReason,
+        )),
+      );
+    }
     final provider = context.watch<WifiProvider>();
 
     return Scaffold(
       appBar: AppBar(title: const Text('شبكة واي فاي الخاصة بي')),
       body: RefreshIndicator(
-        onRefresh: provider.load,
+        onRefresh: _load,
         child: _buildBody(provider),
       ),
     );
@@ -41,7 +56,7 @@ class _WifiScreenState extends State<WifiScreen> {
       return const ScrollableCenter(child: AppLoadingState(label: 'جاري الاتصال بجهازك...'));
     }
     if (provider.error != null) {
-      return ScrollableCenter(child: AppErrorState(message: provider.error!, onRetry: provider.load));
+      return ScrollableCenter(child: AppErrorState(message: provider.error!, onRetry: _load));
     }
     if (provider.device == null) {
       // Not an error: GenieACS may be unconfigured, or the ONT simply offline.
@@ -53,7 +68,7 @@ class _WifiScreenState extends State<WifiScreen> {
           title: 'لم تتم قراءة الجهاز بعد',
           message: provider.infoMessage ?? 'معلومات الواي فاي غير متوفرة حاليًا.',
           action: OutlinedButton.icon(
-            onPressed: provider.load,
+            onPressed: _load,
             icon: const Icon(Icons.refresh_rounded, size: 18),
             label: const Text('إعادة التحميل'),
           ),
@@ -70,7 +85,9 @@ class _WifiScreenState extends State<WifiScreen> {
         Text('شبكة الواي فاي', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 4),
         Text(
-          'اضغط على تعديل لتغيير الاسم أو كلمة المرور.',
+          !device.isOnline || device.id.isEmpty || device.wlanConfigs.isEmpty
+              ? 'لا يمكن التعديل حتى يتصل الجهاز وتتوفّر إعدادات الشبكة.'
+              : 'اضغط على تعديل لتغيير الاسم أو كلمة المرور.',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -224,7 +241,9 @@ class _WlanCard extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             OutlinedButton(
-              onPressed: () => showWifiEditSheet(context, wlan),
+              onPressed: context.watch<WifiProvider>().canEdit(context.watch<AuthProvider>(), wlan.index)
+                  ? () => showWifiEditSheet(context, wlan)
+                  : null,
               style: OutlinedButton.styleFrom(
                 // 44dp is the floor for something a thumb has to hit.
                 minimumSize: const Size(68, 48),

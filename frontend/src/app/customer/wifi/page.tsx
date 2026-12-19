@@ -2,10 +2,11 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { Wifi, WifiOff, Router, RefreshCw, Pencil, Save, Eye, EyeOff, Monitor, ServerCrash, Info, Radio, Power } from 'lucide-react';
+import { Wifi, WifiOff, Router, RefreshCw, Pencil, Save, Eye, EyeOff, Monitor, ServerCrash, Info, Radio } from 'lucide-react';
 import { CyberCard, CyberButton } from '@/components/cyberpunk';
 import { useToast } from '@/components/cyberpunk/CyberToast';
 import { showConfirm } from '@/lib/sweetalert';
+import { useDeviceAccess } from '../device-access';
 import { apiCustomer, ApiError } from '@/lib/api';
 
 interface WLANConfig {
@@ -63,6 +64,7 @@ interface EditState {
 }
 
 export default function CustomerWiFiPage() {
+  const access = useDeviceAccess();
   const router = useRouter();
   const { addToast } = useToast();
 
@@ -75,7 +77,6 @@ export default function CustomerWiFiPage() {
   const [noDevice, setNoDevice] = useState(false);
   const [editing, setEditing] = useState<EditState | null>(null);
   const [saving, setSaving] = useState(false);
-  const [rebooting, setRebooting] = useState(false);
   const [pwdFieldUnlocked, setPwdFieldUnlocked] = useState(false);
 
   const toast = (type: 'success' | 'error' | 'info', title: string, desc?: string) =>
@@ -120,35 +121,12 @@ export default function CustomerWiFiPage() {
       router.push('/customer/login');
       return;
     }
-    loadDevice();
-  }, [loadDevice, router]);
+    if (access?.available) void loadDevice();
+  }, [access, loadDevice, router]);
 
   const handleRefresh = () => {
     setRefreshing(true);
     loadDevice();
-  };
-
-  const handleReboot = async () => {
-    const confirmed = await showConfirm(
-      'إعادة تشغيل المودم / ONT؟\n\nسيُعاد تشغيل الجهاز وينقطع الإنترنت مؤقتًا لمدة 1-2 دقيقة.'
-    );
-    if (!confirmed) return;
-    setRebooting(true);
-    try {
-      const data = await apiCustomer<{ success: boolean; message?: string; error?: string }>('/api/customer/ont/reboot', {
-        method: 'POST',
-      });
-      if (data.success) {
-        toast('success', 'تم إرسال أمر إعادة التشغيل', data.message || 'سيُعاد تشغيل الجهاز خلال بضع ثوانٍ.');
-      } else {
-        toast('error', 'فشل', data.error || 'تعذر إرسال أمر إعادة التشغيل.');
-      }
-    } catch (error) {
-      if (error instanceof ApiError) toast('error', 'فشل', error.message);
-      else toast('error', 'خطأ', 'حدث خطأ. يرجى المحاولة مجددًا.');
-    } finally {
-      setRebooting(false);
-    }
   };
 
   const startEdit = (wlan: WLANConfig) => {
@@ -215,7 +193,16 @@ export default function CustomerWiFiPage() {
   };
 
   // --- Loading state -----------------------------------------------------------
-  if (loading) {
+  if (access && !access.available) {
+    return (
+      <section className="ao-card m-4 p-5 space-y-3" dir="rtl" role="status">
+        <h1 className="text-lg font-bold">إدارة الشبكة اللاسلكية</h1>
+        <p>{access.reason}</p><p className="text-sm text-muted-foreground">{access.restartReason}</p>
+        <button className="min-h-11 font-bold text-primary" onClick={() => router.push('/customer/tickets')}>تواصل مع الدعم</button>
+      </section>
+    );
+  }
+  if (!access || loading) {
     return (
       <div className="p-4 lg:p-6 flex items-center justify-center py-20">
         <div className="text-center">
@@ -274,14 +261,6 @@ export default function CustomerWiFiPage() {
           <p className="text-xs text-slate-400 mt-0.5">إدارة اسم شبكة WiFi وكلمة مرورها على جهازك</p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={handleReboot}
-            disabled={rebooting}
-            title="إعادة تشغيل المودم / ONT"
-            className="p-2 rounded-lg border border-slate-700 text-slate-400 hover:text-red-400 hover:border-red-400 transition-colors disabled:opacity-40"
-          >
-            <Power className={`w-4 h-4 ${rebooting ? 'animate-pulse text-red-600 dark:text-red-400' : ''}`} />
-          </button>
           <button
             onClick={handleRefresh}
             disabled={refreshing}

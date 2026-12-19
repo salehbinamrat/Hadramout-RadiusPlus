@@ -51,3 +51,18 @@ test('Client accepts a later committed checkpoint, rejects a partial or mismatch
   assert.deepEqual(quantities,[...Array(12).fill(2000),1000]);
   assert.equal(checkpoints.at(-1),25000);
 });
+
+test('requested first-device binding stops before submitting a saved batch', async () => {
+  let calls = 0;
+  const submit = async body => {
+    calls++;
+    assert.ok(!('lockMac' in body));
+    return receipt(body, 4000);
+  };
+  for (const lockMac of [true, 'false', null]) {
+    await assert.rejects(issueVoucherParts({ ...draft, options: { ...draft.options, lockMac } }, submit, () => {}), /ربط الكرت/);
+  }
+  assert.equal(calls, 0);
+  await issueVoucherParts({ ...draft, options: { ...draft.options, lockMac: false } }, submit, () => {});
+  assert.equal(calls, 1);
+});

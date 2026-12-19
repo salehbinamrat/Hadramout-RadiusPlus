@@ -38,3 +38,29 @@ class AdminUser {
     );
   }
 }
+
+
+/// Supported destinations shared by the menu and notification links.
+const adminRoutePermissions = <String, String>{
+  '/admin/network/routers': 'routers.view',
+  '/admin/hotspot/voucher': 'vouchers.view',
+  '/admin/hotspot/agent': 'hotspot.view',
+  '/admin/hotspot/agent/deposits': 'invoices.approve',
+  '/admin/manual-payments': 'invoices.edit',
+  '/admin/session': 'sessions.view',
+  '/admin/sessions': 'sessions.view',
+  '/admin/sessions/pppoe': 'sessions.view',
+  '/admin/sessions/hotspot': 'sessions.view',
+  '/admin/pppoe/registrations': 'registrations.view',
+  '/admin/pppoe/approvals': 'registrations.approve',
+  '/admin/pppoe/users': 'customers.view',
+  '/admin/logs/activity': 'settings.view',
+  '/admin/invoices': 'invoices.view',
+};
+
+String? adminLinkReason(AdminUser? user, String path) {
+  final permission = adminRoutePermissions[path];
+  if (permission == null) return 'هذا الخيار غير متاح في تطبيق الإدارة.';
+  if (user?.can(permission) != true) return 'صلاحيات هذا الحساب لا تسمح بفتح هذا الخيار.';
+  return null;
+}

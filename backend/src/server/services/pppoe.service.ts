@@ -1276,89 +1276,108 @@ export async function updatePppoeUser(
 
 // â”€â”€â”€ Delete â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+export class SubscriberDeletionConflict extends Error {}
+
 export async function deletePppoeUser(
   id: string,
   session: Session | null,
-  request: NextRequest
+  request: NextRequest,
+  stoppedOnly = false,
 ) {
-  const user = await prisma.pppoeUser.findUnique({ where: { id } });
-  if (!user) throw Object.assign(new Error('User not found'), { code: 'NOT_FOUND' });
-
-  // â”€â”€â”€ ATOMIC: RADIUS cleanup + user delete + external task enqueue â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  // All DB operations in a single transaction. External side effects
-  // (MikroTik kick, MikroTik secret delete) are enqueued to the outbox.
-  try {
-    await prisma.$transaction(async (tx) => {
-      // RADIUS DB cleanup (radcheck, radreply, radusergroup, radacct)
-      await tx.radcheck.deleteMany({ where: { username: user.username } });
-      await tx.radreply.deleteMany({ where: { username: user.username } });
-      await tx.radusergroup.deleteMany({ where: { username: user.username } });
-      // Stop any open accounting sessions and mark them terminated
-      await tx.radacct.updateMany({
-        where: { username: user.username, acctstoptime: null },
-        data: { acctstoptime: new Date() },
-      });
-
-      await tx.pppoeUser.delete({ where: { id } });
-
-      // â”€â”€â”€ Enqueue external tasks (same transaction) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-      const { enqueueTask } = await import('./external-task.service');
-
-      // MikroTik: kick active sessions
-      await enqueueTask(tx, 'pppoe_user', id, 'coa_disconnect', {
-        username: user.username,
-      });
-
-      // MikroTik: delete entry based on connectionType
-      const connType = user.connectionType || 'PPPOE';
-      if (user.routerId) {
-        if (connType === 'PPPOE') {
-          await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_delete', {
-            routerId: user.routerId,
-            username: user.username,
-          });
-        } else if (connType === 'STATIC_IP') {
-          await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_arp_delete', {
-            routerId: user.routerId,
-            ipAddress: user.ipAddress || '',
-            macAddress: user.macAddress || '',
-          });
-        } else if (connType === 'HOTSPOT') {
-          await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_hotspot_delete', {
-            routerId: user.routerId,
-            username: user.username,
-          });
-        }
-      } else {
-        // No specific router: enqueue delete for all active routers
-        const activeRouters = await tx.router.findMany({
-          where: { isActive: true },
-          select: { id: true },
-        });
-        for (const r of activeRouters) {
-          // Use unique entityId per router to avoid unique constraint collision
-          const op = connType === 'STATIC_IP' ? 'sync_mikrotik_arp_delete' :
-                     connType === 'HOTSPOT' ? 'sync_mikrotik_hotspot_delete' :
-                     'sync_mikrotik_delete';
-          const payload: Record<string, unknown> = { routerId: r.id };
-          if (connType === 'STATIC_IP') {
-            payload.ipAddress = user.ipAddress || '';
-            payload.macAddress = user.macAddress || '';
-          } else {
-            payload.username = user.username;
-            // No router is recorded for this customer, so the delete is sent to every router.
-            // Only remove a secret Salfanet made; a same-named secret someone else made stays.
-            if (op === 'sync_mikrotik_delete') payload.requireCommentPrefix = 'Salfanet-';
-          }
-          await enqueueTask(tx, 'pppoe_user', `${id}_${r.id}`, op, payload);
-        }
-      }
+  // ATOMIC: RADIUS cleanup + user delete + outbox enqueue. Keep the subscriber
+  // locked while checking both FK-backed relations and older unlinked records.
+  const user = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM pppoe_users WHERE id = ${id} FOR UPDATE`;
+    const user = await tx.pppoeUser.findUnique({
+      where: { id },
+      select: {
+        id: true, status: true, username: true, routerId: true, connectionType: true,
+        ipAddress: true, macAddress: true, balance: true, lastPaymentDate: true,
+        registration: { select: { invoiceId: true, installationFee: true } },
+        _count: { select: {
+          invoices: true, manualPayments: true, transactions: true, paymentPromises: true,
+          referralRewardsGiven: true, referralRewardsReceived: true, customerAddons: true,
+        } },
+      },
     });
-  } catch (deleteError: any) {
-    console.error('[DELETE] DB transaction error:', deleteError);
-    // If the transaction failed, the user is NOT deleted â€” safe to retry
-    throw deleteError;
-  }
+    if (!user || user.id !== id) throw Object.assign(new Error('User not found'), { code: 'NOT_FOUND' });
+    if (stoppedOnly && user.status !== 'stop') {
+      throw new SubscriberDeletionConflict('تغيّرت حالة المشترك. حدّث القائمة وراجع حالته.');
+    }
+    if (user.balance !== 0 || user.lastPaymentDate || user.registration?.invoiceId ||
+        Number(user.registration?.installationFee ?? 0) !== 0 || Object.values(user._count).some(Boolean) ||
+        await tx.qrisPending.findFirst({ where: { userId: id }, select: { id: true } }) ||
+        await tx.paymentProof.findFirst({ where: { username: user.username }, select: { id: true } }) ||
+        await tx.invoice.findFirst({ where: { userId: null, customerUsername: user.username }, select: { id: true } })) {
+      throw new SubscriberDeletionConflict('تعذّر الحذف لوجود رصيد أو سجل مالي مرتبط بالمشترك.');
+    }
+
+    // RADIUS DB cleanup (radcheck, radreply, radusergroup, radacct)
+    await tx.radcheck.deleteMany({ where: { username: user.username } });
+    await tx.radreply.deleteMany({ where: { username: user.username } });
+    await tx.radusergroup.deleteMany({ where: { username: user.username } });
+    // Stop any open accounting sessions and mark them terminated
+    await tx.radacct.updateMany({
+      where: { username: user.username, acctstoptime: null },
+      data: { acctstoptime: new Date() },
+    });
+
+    await tx.pppoeUser.delete({ where: { id } });
+
+    // Queue device work only after all checks have passed.
+    const { enqueueTask } = await import('./external-task.service');
+
+    // MikroTik: kick active sessions
+    await enqueueTask(tx, 'pppoe_user', id, 'coa_disconnect', {
+      username: user.username,
+    });
+
+    // MikroTik: delete entry based on connectionType
+    const connType = user.connectionType || 'PPPOE';
+    if (user.routerId) {
+      if (connType === 'PPPOE') {
+        await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_delete', {
+          routerId: user.routerId,
+          username: user.username,
+        });
+      } else if (connType === 'STATIC_IP') {
+        await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_arp_delete', {
+          routerId: user.routerId,
+          ipAddress: user.ipAddress || '',
+          macAddress: user.macAddress || '',
+        });
+      } else if (connType === 'HOTSPOT') {
+        await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_hotspot_delete', {
+          routerId: user.routerId,
+          username: user.username,
+        });
+      }
+    } else {
+      // No specific router: enqueue delete for all active routers
+      const activeRouters = await tx.router.findMany({
+        where: { isActive: true },
+        select: { id: true },
+      });
+      for (const r of activeRouters) {
+        // Use unique entityId per router to avoid unique constraint collision
+        const op = connType === 'STATIC_IP' ? 'sync_mikrotik_arp_delete' :
+                   connType === 'HOTSPOT' ? 'sync_mikrotik_hotspot_delete' :
+                   'sync_mikrotik_delete';
+        const payload: Record<string, unknown> = { routerId: r.id };
+        if (connType === 'STATIC_IP') {
+          payload.ipAddress = user.ipAddress || '';
+          payload.macAddress = user.macAddress || '';
+        } else {
+          payload.username = user.username;
+          // No router is recorded for this customer, so the delete is sent to every router.
+          // Only remove a secret Salfanet made; a same-named secret someone else made stays.
+          if (op === 'sync_mikrotik_delete') payload.requireCommentPrefix = 'Salfanet-';
+        }
+        await enqueueTask(tx, 'pppoe_user', `${id}_${r.id}`, op, payload);
+      }
+    }
+    return user;
+  }, { isolationLevel: 'Serializable', timeout: 15000 });
 
   // Invalidate profiles cache (user count changed)
   try { await invalidateKey(CACHE_KEYS.profiles); } catch {}

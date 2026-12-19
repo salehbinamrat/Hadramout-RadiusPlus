@@ -50,24 +50,26 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _load() async {
     try {
-      final mon = await ApiClient.instance.get('/api/technician/monitor');
+      final mon = await ApiClient.instance.get('/api/technician/monitor', query: {'view':'summary'});
       if (!mounted) return;
+      if (mon is! Map || mon['stats'] is! Map) throw ApiException('بيانات ملخص الشبكة غير مكتملة.');
       _loadedAt = DateTime.now();
       setState(() {
-        _stats = mon is Map && mon['stats'] is Map ? Map<String, dynamic>.from(mon['stats'] as Map) : const {};
+        _stats = Map<String, dynamic>.from(mon['stats'] as Map);
         _error = null;
         _loading = false;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.message;
+        _stats = const {};
+        _error = e.statusCode == 403 ? 'تحقّق من منطقة العمل والراوترات المخصصة لحساب الفني.' : e.message;
         _loading = false;
       });
     }
   }
 
-  void _openNetwork() => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NetworkScreen()));
+  void _openNetwork({bool offline = false}) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => NetworkScreen(offline: offline)));
 
   Widget _grid(List<Widget> items, {double aspect = 1.25}) {
     final scale = MediaQuery.textScalerOf(context).scale(1);
@@ -92,9 +94,9 @@ class _HomeScreenState extends State<HomeScreen> {
           if (_loading) const Padding(padding: EdgeInsets.only(bottom: Gap.md), child: LinearProgressIndicator()),
           const _Title('ملخص الشبكة'),
           _grid([
-            StatCard(label: 'متصل', value: str(_stats['online'], '0'), icon: Icons.wifi_rounded, tone: Tone.success, onTap: _openNetwork),
-            StatCard(label: 'غير متصل', value: str(_stats['offline'], '0'), icon: Icons.wifi_off_rounded, tone: Tone.danger, onTap: _openNetwork),
-            StatCard(label: 'إجمالي المشتركين', value: str(_stats['total'], '0'), icon: Icons.people_alt_outlined, tone: Tone.accent, onTap: () => widget.onOpenTab(1)),
+            StatCard(label: 'متصل', value: str(_stats['online'], '—'), icon: Icons.wifi_rounded, tone: Tone.success, onTap: _openNetwork),
+            StatCard(label: 'غير متصل', value: str(_stats['offline'], '—'), icon: Icons.wifi_off_rounded, tone: Tone.danger, onTap: () => _openNetwork(offline: true)),
+            StatCard(label: 'إجمالي المشتركين', value: str(_stats['total'], '—'), icon: Icons.people_alt_outlined, tone: Tone.accent, onTap: () => widget.onOpenTab(1)),
           ]),
           const SizedBox(height: Gap.lg),
           const _Title('إجراءات سريعة'),

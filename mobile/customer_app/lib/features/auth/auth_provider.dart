@@ -18,6 +18,19 @@ class AuthProvider extends ChangeNotifier {
   AuthStatus status = AuthStatus.unknown;
   CustomerProfile? customer;
   String? error;
+  String? _wifiCustomerId;
+  static const unavailableWifi = 'إدارة الواي فاي وإعادة تشغيل المودم غير متاحتين في هذا الموقع.';
+  String wifiReason = unavailableWifi;
+  bool capabilitiesRead = false;
+  bool get wifiAvailable => status == AuthStatus.authenticated && _wifiCustomerId != null && _wifiCustomerId == customer?.id;
+
+  void _readCapabilities(dynamic capabilities) {
+    final wifi = capabilities is Map ? capabilities['wifi'] : null;
+    final reason = wifi is Map ? wifi['reason'] : null;
+    wifiReason = reason is String && reason.trim().isNotEmpty ? reason : unavailableWifi;
+    _wifiCustomerId = wifi is Map && wifi['available'] == true && customer?.id.isNotEmpty == true ? customer!.id : null;
+    capabilitiesRead = capabilities is Map;
+  }
   bool loading = false;
 
   /// Set once login() returns requireOTP:true, so the OTP screen knows which
@@ -46,6 +59,8 @@ class AuthProvider extends ChangeNotifier {
       final res = await ApiClient.instance.get('/api/customer/me');
       if (res['success'] == true && res['user'] is Map<String, dynamic>) {
         customer = CustomerProfile.fromJson(res['user']);
+        _readCapabilities(res['capabilities']);
+        notifyListeners();
         return true;
       }
       return false;
@@ -74,6 +89,7 @@ class AuthProvider extends ChangeNotifier {
       final profile = CustomerProfile.fromJson(res['user'] as Map<String, dynamic>);
       if (profile.id.isEmpty) throw ApiException('لم يؤكد الخادم هوية المشترك.');
       await SecureStorage.instance.saveToken(token);
+      _readCapabilities(null);
       customer = profile;
       status = AuthStatus.authenticated;
       _notifySignIn();
@@ -112,6 +128,7 @@ class AuthProvider extends ChangeNotifier {
       final profile = CustomerProfile.fromJson(res['user'] as Map<String, dynamic>);
       if (profile.id.isEmpty) throw ApiException('لم يؤكد الخادم هوية المشترك.');
       await SecureStorage.instance.saveToken(token);
+      _readCapabilities(null);
       customer = profile;
       pendingPhone = null;
       status = AuthStatus.authenticated;
@@ -132,6 +149,7 @@ class AuthProvider extends ChangeNotifier {
       // Best-effort — don't block logout on a push-token cleanup failure.
     }
     await SecureStorage.instance.clearToken();
+    _readCapabilities(null);
     customer = null;
     status = AuthStatus.unauthenticated;
     notifyListeners();
@@ -141,6 +159,7 @@ class AuthProvider extends ChangeNotifier {
   void forceLogout() {
     if (status != AuthStatus.authenticated) return;
     SecureStorage.instance.clearToken();
+    _readCapabilities(null);
     customer = null;
     status = AuthStatus.unauthenticated;
     notifyListeners();

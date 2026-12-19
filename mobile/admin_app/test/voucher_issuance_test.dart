@@ -36,7 +36,12 @@ void main() {
     final receipts = _Receipts();
     ApiClient.instance.initForTest(receipts);
     final config = vouchersConfig();
-    final key = config.fields!(null).singleWhere((f) => f.key == 'batchCode');
+    final fields = config.fields!(null);
+    expect(fields.where((f) => f.key == 'lockMac'), isEmpty);
+    expect(fields.any((f) => !f.carriesValue && f.label.contains('ربط الكرت بأول جهاز')), isTrue);
+    await expectLater(config.create!({'lockMac': true, 'quantity': 1}), throwsA(isA<ApiException>()));
+    expect(receipts.calls, isEmpty);
+    final key = fields.singleWhere((f) => f.key == 'batchCode');
     expect(key.readOnly, isTrue);
     expect(key.initial, isNotNull);
     final form = <String, dynamic>{'profileId': 'fixture', 'quantity': 4000, 'batchCode': key.initial};

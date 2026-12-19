@@ -9,7 +9,7 @@ import { useToast } from '@/components/cyberpunk/CyberToast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatCurrency } from '@/lib/utils';
 import { formatWIB } from '@/lib/timezone';
-import { apiAdmin } from '@/lib/api/client';
+import { apiAdmin, ApiError } from '@/lib/api/client';
 import CustomerDetailSheet, { type DetailCustomer } from '@/components/field/CustomerDetailSheet';
 import { ConnectionBadge, SourceBadge, UnreachableNotice } from '@/components/field/ConnectionBadge';
 
@@ -56,6 +56,7 @@ export default function TechnicianIsolatedPage() {
   const [users, setUsers] = useState<IsolatedUser[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [denied, setDenied] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const requestGate = useRef(createMonitorRequestGate()).current;
   const [search, setSearch] = useState('');
@@ -76,9 +77,15 @@ export default function TechnicianIsolatedPage() {
       setUsers(data.data);
       setStats(data.stats || null);
       setUnreachable(data.unreachableRouters || []);
+      setDenied(false);
       setLoadError(false);
-    } catch {
+    } catch (error) {
       if (!requestGate.current(request)) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        setDenied(error.status === 403);
+        setDetail(null);
+        setUsers([]); setStats(null); setUnreachable([]);
+      }
       setLoadError(true);
       if (!isPoll) addToast({ type: 'error', title: 'تعذر تحميل بيانات المراقبة' });
     } finally {
@@ -91,7 +98,7 @@ export default function TechnicianIsolatedPage() {
     fetchData();
     const interval = setInterval(() => fetchData(true), 30000);
     return () => { clearInterval(interval); requestGate.invalidate(); };
-  }, [fetchData]);
+  }, [fetchData, requestGate]);
 
   const filtered = users.filter(u => {
     const matchSearch = u.username.toLowerCase().includes(search.toLowerCase()) ||
@@ -114,7 +121,7 @@ export default function TechnicianIsolatedPage() {
             <p className="text-xs text-muted-foreground">{filtered.length} {t('techPortal.customers')}</p>
           </div>
         </div>
-        <button onClick={() => fetchData()} title="تحديث البيانات" aria-label="تحديث البيانات" className="p-2 bg-slate-100 dark:bg-muted border border-border rounded-xl hover:bg-slate-200 dark:hover:bg-primary/10 transition">
+        <button onClick={() => fetchData()} title="تحديث البيانات" aria-label="تحديث البيانات" className="touch-target inline-flex items-center justify-center p-2 bg-slate-100 dark:bg-muted border border-border rounded-xl hover:bg-slate-200 dark:hover:bg-primary/10 transition">
           <RefreshCw className={`w-4 h-4 text-muted-foreground ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
@@ -142,17 +149,17 @@ export default function TechnicianIsolatedPage() {
       )}
 
       <UnreachableNotice routers={unreachable} />
-      {loadError && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">تعذر تحديث بيانات المراقبة. قد تكون النتائج السابقة قديمة. <button type="button" onClick={() => fetchData()} className="ms-2 font-semibold underline">إعادة المحاولة</button></div>}
+      {loadError && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{denied ? 'تحقّق من منطقة العمل والراوترات المخصصة لحسابك.' : 'تعذر تحديث بيانات المراقبة. قد تكون النتائج السابقة قديمة.'} <button type="button" onClick={() => fetchData()} className="touch-target ms-2 font-semibold underline">إعادة المحاولة</button></div>}
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('techPortal.search')} className="w-full pl-10 pr-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500/30 transition" />
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('techPortal.search')} className="touch-target w-full pl-10 pr-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500/30 transition" />
         </div>
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
           {(['all', 'online', 'offline', 'unknown'] as const).map(f => (
-            <button key={f} onClick={() => setFilter(f)} className={`px-3 py-2 text-xs font-bold rounded-xl transition ${filter === f ? 'bg-primary text-primary-foreground ' : 'bg-slate-100 dark:bg-muted border border-border text-muted-foreground hover:bg-slate-200 dark:hover:bg-primary/10'}`}>
+            <button key={f} onClick={() => setFilter(f)} className={`touch-target px-3 py-2 text-xs font-bold rounded-xl transition ${filter === f ? 'bg-primary text-primary-foreground ' : 'bg-slate-100 dark:bg-muted border border-border text-muted-foreground hover:bg-slate-200 dark:hover:bg-primary/10'}`}>
               {f === 'all' ? t('techPortal.all') : f === 'online' ? 'متصل' : f === 'offline' ? 'غير متصل' : 'غير معروف'}
             </button>
           ))}
@@ -216,7 +223,7 @@ export default function TechnicianIsolatedPage() {
                     <div className="flex items-center gap-2">
                       <ConnectionBadge state={u.connection} />
                       <SourceBadge source={u.source} />
-                      <button type="button" aria-label="الفواتير" onClick={(e) => { e.stopPropagation(); setExpandedUser(expandedUser === u.id ? null : u.id); }} className="p-1">
+                      <button type="button" aria-label="الفواتير" onClick={(e) => { e.stopPropagation(); setExpandedUser(expandedUser === u.id ? null : u.id); }} className="touch-target p-1">
                         {expandedUser === u.id ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
                       </button>
                     </div>

@@ -4,6 +4,12 @@ on:
     branches: [main]
     paths:
       - 'frontend/src/app/admin/invoices/**'
+      - 'frontend/src/components/ao/GlobalSearch.tsx'
+      - 'frontend/src/app/admin/AdminClientLayout.tsx'
+      - 'backend/src/app/api/admin/search/route.ts'
+      - 'backend/tests/admin-search.test.mjs'
+      - 'backend/src/server/auth/tenant-scope.ts'
+      - 'frontend/scripts/invoice-navigation-browser.mjs'
       - 'frontend/src/components/invoices/**'
       - 'frontend/src/components/InstallerFilter.tsx'
       - 'frontend/scripts/invoice-arabic-browser.mjs'
@@ -21,6 +27,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: node --test backend/tests/admin-search.test.mjs
       - uses: pnpm/action-setup@v4
       - run: pnpm --filter @salfanet/frontend... --filter @salfanet/shared-types... install --frozen-lockfile
       - run: pnpm --filter @salfanet/shared-types build
@@ -34,3 +41,5 @@ jobs:
           "$tmp/node_modules/.bin/playwright" install --with-deps chromium
           cp frontend/scripts/invoice-arabic-browser.mjs "$tmp/test.mjs"
           node "$tmp/test.mjs" "$GITHUB_WORKSPACE"
+          cp frontend/scripts/invoice-navigation-browser.mjs "$tmp/navigation.mjs"
+          node "$tmp/navigation.mjs" "$GITHUB_WORKSPACE"

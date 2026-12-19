@@ -1,202 +1,227 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
-import '../../core/widgets/azure.dart';
 import '../../core/api/api_client.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/ui/helpers.dart';
+import '../../core/widgets/azure.dart';
 import '../../core/widgets/state_views.dart';
 import '../customers/customers_screen.dart';
 
-/// المتصلون وغير المتصلين حاليًا مع إحصاءات الراوتر.
+/// توحّد نتائج الويب والهاتف في نطاق عمل الفني.
 class NetworkScreen extends StatelessWidget {
-  const NetworkScreen({super.key});
+  const NetworkScreen({super.key, this.offline = false});
+  final bool offline;
 
   @override
-  Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('الشبكة'),
-          bottom: const TabBar(tabs: [Tab(text: 'متصل'), Tab(text: 'غير متصل')]),
+  Widget build(BuildContext context) => DefaultTabController(
+        length: 2,
+        initialIndex: offline ? 1 : 0,
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('الشبكة'),
+            bottom: const TabBar(tabs: [Tab(text: 'متصل'), Tab(text: 'غير متصل')]),
+          ),
+          body: const SafeArea(child: TabBarView(children: [_NetworkTab(true), _NetworkTab(false)])),
         ),
-        body: const SafeArea(child: TabBarView(children: [_OnlineTab(), _OfflineTab()])),
-      ),
-    );
-  }
+      );
 }
 
-/// Loads one endpoint and shows its rows; shared by the three tabs.
-abstract class _ListTabState<T extends StatefulWidget> extends State<T> {
-  List<Map<String, dynamic>> rows = const [];
-  Map<String, dynamic> extra = const {};
-  String? error;
-  bool loading = true;
+class _NetworkTab extends StatefulWidget {
+  const _NetworkTab(this.online);
+  final bool online;
 
-  String get path;
-  Map<String, dynamic>? get query => null;
-  List<Map<String, dynamic>> parse(dynamic res);
+  @override
+  State<_NetworkTab> createState() => _NetworkTabState();
+}
+
+class _NetworkTabState extends State<_NetworkTab> with AutomaticKeepAliveClientMixin {
+  final _search = TextEditingController();
+  Timer? _debounce;
+  int _generation = 0;
+  int _page = 1, _total = 0, _pages = 0;
+  String _router = '', _filter = '';
+  String? _error;
+  bool _loading = true;
+  List<Map<String, dynamic>> _rows = const [], _routers = const [];
+  Map<String, dynamic> _stats = const {};
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
     super.initState();
-    load();
+    _load();
   }
 
-  Future<void> load() async {
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    _debounce?.cancel();
+    ++_generation; // An older page may return during the debounce window.
+    setState(() {
+      _page = 1;
+      _loading = true;
+      _error = null;
+    });
+    _debounce = Timer(const Duration(milliseconds: 300), _load);
+  }
+
+  Future<void> _load() async {
+    _debounce?.cancel();
+    final request = ++_generation;
+    final online = widget.online;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
-      final res = await ApiClient.instance.get(path, query: query);
-      if (!mounted) return;
+      final data = await ApiClient.instance.get(
+        online ? '/api/technician/monitor' : '/api/technician/offline',
+        query: {
+          'page': _page, 'limit': 30,
+          if (online) 'view': 'online',
+          if (_router.isNotEmpty) 'routerId': _router,
+          if (_search.text.trim().isNotEmpty) 'search': _search.text.trim(),
+          if (_filter.isNotEmpty) (online ? 'source' : 'state'): _filter,
+        },
+      );
+      if (!mounted || request != _generation) return;
+      final paging = data is Map ? data['pagination'] : null;
+      final list = data is Map ? data[online ? 'sessions' : 'users'] : null;
+      final stats = data is Map ? data[online ? 'stats' : 'summary'] : null;
+      if (list is! List || stats is! Map || paging is! Map || list.any((v) => v is! Map) ||
+          paging['page'] is! int || paging['totalPages'] is! int || paging['total'] is! int ||
+          paging['page'] < 1 || paging['total'] < 0 || paging['limit'] != 30 ||
+          paging['totalPages'] != (paging['total'] / 30).ceil() ||
+          (paging['total'] - (paging['page'] - 1) * 30).clamp(0, 30) != list.length ||
+          (paging['page'] > 1 && paging['page'] > paging['totalPages'])) {
+        throw ApiException('لم تصل بيانات الصفحات كاملة. حدّث الخادم وأعد المحاولة.');
+      }
       setState(() {
-        rows = parse(res);
-        extra = res is Map ? Map<String, dynamic>.from(res) : const {};
-        error = null;
-        loading = false;
+        _rows = maps(list);
+        _routers = maps(data['routers']);
+        _stats = Map<String, dynamic>.from(stats);
+        _page = paging['page'] as int;
+        _pages = paging['totalPages'] as int;
+        _total = paging['total'] as int;
+        _loading = false;
       });
-    } on ApiException catch (e) {
-      if (!mounted) return;
+    } catch (e) {
+      if (!mounted || request != _generation) return;
       setState(() {
-        error = e.message;
-        loading = false;
+        _loading = false;
+        _error = e is ApiException ? e.message : 'تعذّر تحميل بيانات المراقبة.';
+        if (e is ApiException && e.statusCode == 403) {
+          _routers = const [];
+          _router = '';
+          _error = 'تحقّق من منطقة العمل والراوترات المخصصة لحساب الفني.';
+        }
       });
     }
   }
 
-  Widget header() => const SizedBox.shrink();
+  Widget _tile(Map<String, dynamic> r) {
+    if (!widget.online) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (r['connection'] == 'unknown') const Pill('حالة الاتصال غير معروفة', color: Colors.orange),
+        CustomerTile(r),
+      ]);
+    }
+    return CardTile(
+      leading: RoleIconTile(icon: Icons.wifi_rounded, color: context.tone(Tone.success), size: 40),
+      title: Text(str(r['customerName'], str(r['username'])), style: const TextStyle(fontWeight: FontWeight.w700)),
+      subtitle: Text("${str(r['username'])} · ${str(r['framedIp'])}\n${str(r['profileName'])} · ${str(r['routerName'])}"),
+      isThreeLine: true,
+      trailing: Text(str(r['uptime']), style: Theme.of(context).textTheme.bodySmall),
+    );
+  }
 
-  /// Rows after any client-side filter; tabs override this.
-  List<Map<String, dynamic>> get visible => rows;
-  Widget tile(Map<String, dynamic> r);
-  String get emptyText;
+  Widget _choices(Map<String, String> choices, String selected, ValueChanged<String> onChange) =>
+      SizedBox(height: 50, child: ListView(scrollDirection: Axis.horizontal, children: [
+        for (final item in choices.entries)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: Gap.sm),
+            child: ChoiceChip(
+              label: Text(item.value),
+              selected: item.key == selected,
+              onSelected: (_) {
+                onChange(item.key);
+                _changed();
+              },
+            ),
+          ),
+      ]));
+
+  Widget _header() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    if (widget.online) ...[
+      const Text('ملخص الموقع قبل البحث'),
+      Wrap(spacing: Gap.sm, runSpacing: Gap.sm, children: [
+        for (final item in (const {'online':'متصل', 'offline':'غير متصل', 'unknown':'غير معروف', 'isolated':'معزول', 'total':'الإجمالي'}).entries)
+          Pill('${item.value} ${str(_stats[item.key])}'),
+      ]),
+    ] else
+      Text("غير متصل ${str(_stats['offline'])} · غير معروف ${str(_stats['unknown'])}"),
+    if (_routers.length > 1 || _router.isNotEmpty)
+      _choices({'':'كل الراوترات', for (final r in _routers) str(r['id']):str(r['name'])}, _router, (v) => _router = v),
+    _choices(
+      widget.online ? const {'':'كل المصادر','radius':'RADIUS','mikrotik':'MikroTik'}
+          : const {'':'الكل','offline':'غير متصل','unknown':'غير معروف'},
+      _filter, (v) => _filter = v,
+    ),
+    if (_total == 0) const Text('لا توجد نتائج مطابقة للتصفية.') else Text('النتائج المطابقة $_total'),
+  ]);
+
+  void _go(int page) {
+    _page = page;
+    _load();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return DataStateView(
-      loading: loading,
-      error: error,
-      isEmpty: rows.isEmpty,
-      emptyIcon: Icons.wifi_tethering,
-      emptyMessage: emptyText,
-      onRetry: load,
-      child: RefreshIndicator(
-        onRefresh: load,
-        child: ListView.separated(
-          padding: const EdgeInsets.all(Gap.page),
-          itemCount: visible.length + 1,
-          separatorBuilder: (_, __) => const SizedBox(height: Gap.sm),
-          itemBuilder: (context, i) => i == 0 ? Padding(padding: const EdgeInsets.only(bottom: Gap.sm), child: header()) : tile(visible[i - 1]),
+    super.build(context);
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.all(Gap.md),
+        child: TextField(
+          controller: _search, onChanged: (_) => _changed(), onSubmitted: (_) => _load(),
+          textInputAction: TextInputAction.search, maxLength: 191,
+          decoration: InputDecoration(
+            counterText: '', hintText: 'الاسم أو اسم المستخدم أو الهاتف أو IP',
+            prefixIcon: const Icon(Icons.search_rounded),
+            suffixIcon: IconButton(icon: const Icon(Icons.clear), tooltip: 'مسح البحث', onPressed: () {
+              _search.clear();
+              _changed();
+            }),
+          ),
         ),
       ),
-    );
-  }
-}
-
-class _OnlineTab extends StatefulWidget {
-  const _OnlineTab();
-  @override
-  State<_OnlineTab> createState() => _OnlineTabState();
-}
-
-class _OnlineTabState extends _ListTabState<_OnlineTab> {
-  String _router = '';
-  String _source = '';
-  String _search = '';
-
-  List<String> _distinct(String key) => ({for (final r in rows) str(r[key], '')}..remove('')).toList()..sort();
-
-  @override
-  List<Map<String, dynamic>> get visible {
-    final q = _search.trim().toLowerCase();
-    return rows.where((r) {
-      if (_router.isNotEmpty && str(r['routerName'], '') != _router) return false;
-      if (_source.isNotEmpty && str(r['source'], '') != _source) return false;
-      if (q.isEmpty) return true;
-      return [r['customerName'], r['username'], r['framedIp']].any((v) => '${v ?? ''}'.toLowerCase().contains(q));
-    }).toList();
-  }
-
-  Widget _chips(String all, List<String> values, String current, void Function(String) set) {
-    if (values.length < 2) return const SizedBox.shrink();
-    return SizedBox(
-      height: 40,
-      child: ListView(scrollDirection: Axis.horizontal, children: [
-        for (final v in ['', ...values])
-          Padding(
-            padding: const EdgeInsets.only(right: Gap.sm),
-            child: ChoiceChip(label: Text(v.isEmpty ? all : v), selected: current == v, onSelected: (_) => setState(() => set(v))),
+      Expanded(
+        child: _loading ? const Center(child: CircularProgressIndicator()) :
+          _error != null ? ErrorView(message: _error!, onRetry: _load) : RefreshIndicator(
+            onRefresh: _load,
+            child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(Gap.md),
+              itemCount: _rows.length + 1,
+              separatorBuilder: (_, __) => const SizedBox(height: Gap.sm),
+              itemBuilder: (_, i) => i == 0 ? _header() : _tile(_rows[i - 1]),
+            ),
           ),
-      ]),
-    );
-  }
-  @override
-  String get path => '/api/technician/monitor';
-  @override
-  List<Map<String, dynamic>> parse(dynamic res) => maps(res is Map ? res['sessions'] : null);
-  @override
-  String get emptyText => 'لا يوجد مشترك online.';
-
-  Widget _stats() {
-    final s = (extra['stats'] as Map?) ?? const {};
-    return Wrap(spacing: Gap.sm, runSpacing: Gap.sm, children: [
-      Pill('متصل ${str(s['online'], '0')}', color: Colors.green),
-      Pill('غير متصل ${str(s['offline'], '0')}', color: Colors.red),
-      Pill('غير معروف ${str(s['unknown'], '0')}', color: Colors.grey),
-      Pill('معزول ${str(s['isolated'], '0')}', color: Colors.orange),
-      Pill('الإجمالي ${str(s['total'], '0')}'),
+      ),
+      if (!_loading && _error == null && _pages > 1)
+        Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+          TextButton(onPressed: _page > 1 ? () => _go(_page - 1) : null, child: const Text('السابق')),
+          Text('$_page / $_pages'),
+          TextButton(onPressed: _page < _pages ? () => _go(_page + 1) : null, child: const Text('التالي')),
+        ]),
     ]);
   }
-
-  @override
-  Widget header() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _stats(),
-        const SizedBox(height: Gap.md),
-        TextField(
-          onChanged: (v) => setState(() => _search = v),
-          decoration: const InputDecoration(hintText: 'بحث في اسم, username, أو IP', prefixIcon: Icon(Icons.search_rounded)),
-        ),
-        const SizedBox(height: Gap.sm),
-        _chips('جميع الراوترات', _distinct('routerName'), _router, (v) => _router = v),
-        _chips('جميع المصادر', _distinct('source'), _source, (v) => _source = v),
-        if (visible.isEmpty && rows.isNotEmpty)
-          Padding(padding: const EdgeInsets.only(top: Gap.lg), child: Center(child: Text('لا توجد نتائج مطابقة للتصفية.', style: TextStyle(color: context.colors.onSurfaceVariant)))),
-      ]);
-
-  @override
-  Widget tile(Map<String, dynamic> r) => CardTile(
-        leading: RoleIconTile(icon: Icons.wifi_rounded, color: context.tone(Tone.success), size: 40),
-        title: Text(str(r['customerName'], str(r['username'])), style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text('${str(r['username'])} · ${str(r['framedIp'])}\n${str(r['profileName'])} · ${str(r['routerName'])}'),
-        isThreeLine: true,
-        trailing: Text(str(r['uptime']), style: Theme.of(context).textTheme.bodySmall),
-      );
 }
-
-class _OfflineTab extends StatefulWidget {
-  const _OfflineTab();
-  @override
-  State<_OfflineTab> createState() => _OfflineTabState();
-}
-
-class _OfflineTabState extends _ListTabState<_OfflineTab> {
-  @override
-  String get path => '/api/technician/offline';
-  @override
-  Map<String, dynamic>? get query => {'limit': 100};
-  @override
-  List<Map<String, dynamic>> parse(dynamic res) => maps(res is Map ? res['users'] : null);
-  @override
-  String get emptyText => 'لا يوجد مشترك offline.';
-
-  @override
-  Widget header() {
-    final s = (extra['summary'] as Map?) ?? const {};
-    return Wrap(spacing: Gap.sm, children: [
-      Pill('غير متصل ${str(s['offline'], '0')}', color: Colors.red),
-      Pill('غير معروف ${str(s['unknown'], '0')}', color: Colors.grey),
-    ]);
-  }
-
-  @override
-  Widget tile(Map<String, dynamic> r) => CustomerTile(r);
-}
-

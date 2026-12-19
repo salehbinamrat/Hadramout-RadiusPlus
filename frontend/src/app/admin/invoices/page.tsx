@@ -26,6 +26,7 @@ import { Loader2, DollarSign, FileText, CheckCircle, CheckCircle2, Clock, Eye, A
 import { Pagination } from '@/components/Pagination';
 import { PageHeader, StatCard, ActionButton, SearchField, Skeleton, SkeletonRows, EmptyState } from '@/components/ao';
 import { InstallerFilter, InstallerSummaryBar, groupHeading, type InstallerGroup } from '@/components/InstallerFilter';
+import { useInvoiceFilters } from './useInvoiceFilters';
 import { CashTopupCorrection } from './CashTopupCorrection';
 import { InvoiceLoadFailure } from '@/components/invoices/InvoiceLoadFailure';
 import Link from 'next/link';
@@ -44,7 +45,11 @@ import type {
 export default function InvoicesPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState('unpaid');
+  const {
+    query, invoiceStatus, activeTab, routerId, invoiceMonth, currentPage, pageSize, filterInstaller,
+    searchQuery, debouncedSearch, setSearchQuery, setActiveTab, setInvoiceMonth, setFilterInstaller,
+    setCurrentPage, setPageSize,
+  } = useInvoiceFilters();
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false);
   const [collectors, setCollectors] = useState<{ id: string; name: string; username: string }[]>([]);
@@ -52,21 +57,9 @@ export default function InvoicesPage() {
   const [isDetailDialogOpen, setIsDetailDialogOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [printDialogInvoice, setPrintDialogInvoice] = useState<Invoice | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  // ?search=INV-… opens the list already filtered (used by the header search).
-  useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get('search');
-    if (q) setSearchQuery(q);
-  }, []);
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
   const [selectedInvoices, setSelectedInvoices] = useState<Set<string>>(new Set());
   const [exportDateFrom, setExportDateFrom] = useState('');
   const [exportDateTo, setExportDateTo] = useState('');
-  const [invoiceMonth, setInvoiceMonth] = useState<string>(''); // '' = all-time, 'YYYY-MM' = filtered
-  // '' = semua instalatur, 'none' = belum ditentukan, else installer id
-  const [filterInstaller, setFilterInstaller] = useState('');
   // Sort by installer with group headings + per-installer totals. Remembered per browser.
   const [groupByInstaller, setGroupByInstaller] = useState(true);
   useEffect(() => {
@@ -74,6 +67,7 @@ export default function InvoicesPage() {
   }, []);
   const toggleGrouping = (on: boolean) => {
     setGroupByInstaller(on);
+    if (currentPage !== 1) setCurrentPage(1);
     try { localStorage.setItem('invoices.groupByInstaller', on ? '1' : '0'); } catch { /* storage unavailable */ }
   };
 
@@ -90,9 +84,9 @@ export default function InvoicesPage() {
   const [genResult, setGenResult] = useState<InvoiceGenerateResponse | null>(null);
 
   // ─── React Query: Invoice list (auto-refetches on tab/month/page/search change) ──────────
-  const invoiceStatus = activeTab === 'unpaid' ? 'PENDING' : activeTab === 'paid' ? 'PAID' : 'all';
   const invoiceParams = {
     status: invoiceStatus,
+    routerId: routerId || undefined,
     month: invoiceMonth,
     page: currentPage,
     limit: pageSize,
@@ -151,18 +145,12 @@ export default function InvoicesPage() {
     setInvoiceMonth(`${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}`);
   };
 
-  // Debounce search input (300ms)
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery);
-      setCurrentPage(1);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
-
-  // Reset to first page when tab or month changes
-  useEffect(() => { setCurrentPage(1); }, [activeTab, invoiceMonth, filterInstaller, groupByInstaller]);
-  useEffect(() => { setSelectedInvoices(new Set()); }, [activeTab, invoiceMonth, filterInstaller, groupByInstaller, debouncedSearch, currentPage, pageSize]);
+    setSelectedInvoices(new Set());
+    setIsDetailDialogOpen(false);
+    setIsPaymentDialogOpen(false);
+    setPrintDialogInvoice(null);
+  }, [query, groupByInstaller]);
 
   const getFilteredInvoices = () => {
     return invoices;
@@ -287,6 +275,7 @@ export default function InvoicesPage() {
   // installer), plus the optional date range from the export dialog.
   const exportQuery = (format: 'excel' | 'pdf') => {
     const q = new URLSearchParams({ format, status: invoiceStatus });
+    if (routerId) q.set('routerId', routerId);
     if (invoiceMonth) q.set('month', invoiceMonth);
     if (debouncedSearch) q.set('search', debouncedSearch);
     if (filterInstaller) q.set('installerId', filterInstaller);
@@ -770,7 +759,8 @@ export default function InvoicesPage() {
   const dateInputClass = 'h-9 rounded-xl border border-border bg-card px-2 text-xs text-foreground transition hover:border-primary/40 focus:border-primary focus:outline-none focus:ring-4 focus:ring-primary/15';
 
   return (
-    <div dir="rtl">
+    <div dir="rtl" data-invoice-list
+      className="max-md:[&_button]:min-h-[44px] max-md:[&_button]:min-w-[44px] max-md:[&_select]:min-h-[44px] max-md:[&_input:not([type=checkbox])]:min-h-[44px]">
       <div className="space-y-5 sm:space-y-6">
         <PageHeader
           icon={<FileText />}
@@ -796,7 +786,7 @@ export default function InvoicesPage() {
         {/* Daftar tagihan */}
         <div className="ao-card min-w-0 overflow-hidden">
           <div className="flex flex-col gap-3 px-4 pt-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="ao-chip-row flex gap-1 rounded-xl bg-muted p-1" role="tablist">
+            <div className="ao-chip-row flex gap-1 rounded-xl bg-muted p-1 max-md:[&_button]:flex-1 max-md:[&_button]:justify-center" role="tablist">
               {[
                 { key: 'unpaid', label: t('invoices.pending'), count: stats.unpaid },
                 { key: 'paid', label: t('invoices.paid'), count: stats.paid },
@@ -818,24 +808,31 @@ export default function InvoicesPage() {
               ))}
             </div>
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:max-w-md">
-              <div className="flex h-9 shrink-0 items-center rounded-xl border border-border bg-card">
+              <div className="flex h-9 max-md:h-[46px] shrink-0 items-center rounded-xl border border-border bg-card">
                 <button onClick={() => shiftInvoiceMonth(-1)} aria-label="الشهر السابق" className="flex h-full w-8 items-center justify-center rounded-s-xl text-muted-foreground hover:bg-muted hover:text-foreground">
                   <ChevronRight className="h-4 w-4" />
                 </button>
-                <button onClick={() => setInvoiceMonth('')} title="عرض جميع الأشهر" className="min-w-[96px] px-1 text-center text-xs font-semibold text-foreground hover:text-primary">
+                <button onClick={() => setInvoiceMonth('')} title="عرض جميع الأشهر" className="min-w-[96px] max-md:w-[82px] px-1 text-center text-xs font-semibold text-foreground hover:text-primary">
                   {getMonthLabel(invoiceMonth)}
                 </button>
                 <button onClick={() => shiftInvoiceMonth(1)} aria-label="الشهر التالي" className="flex h-full w-8 items-center justify-center rounded-e-xl text-muted-foreground hover:bg-muted hover:text-foreground">
                   <ChevronLeft className="h-4 w-4" />
                 </button>
               </div>
-              <SearchField value={searchQuery} onChange={setSearchQuery} placeholder={t('common.search')} />
+              <SearchField className="max-md:basis-[145px] max-md:[&_input]:pr-[44px] max-md:[&_button]:right-0 max-md:[&_button]:grid max-md:[&_button]:place-items-center"
+                ariaLabel="بحث في الفواتير" value={searchQuery} onChange={setSearchQuery} placeholder={t('common.search')} />
             </div>
           </div>
 
+          {(routerId || invoiceStatus === 'CANCELLED' || invoiceStatus === 'OVERDUE') && (
+            <p role="status" className="px-4 pt-3 text-xs text-muted-foreground sm:px-5">
+              {[routerId && routerId !== 'all' && 'ضمن الشبكة المحددة', invoiceStatus === 'CANCELLED' && 'الفواتير الملغاة فقط',
+                invoiceStatus === 'OVERDUE' && 'الفواتير المتأخرة فقط'].filter(Boolean).join(' · ')}
+            </p>
+          )}
           <div className="flex flex-col gap-2.5 px-4 pt-3 sm:px-5 md:flex-row md:flex-wrap md:items-center">
             <InstallerFilter value={filterInstaller} onChange={setFilterInstaller} className="md:w-56" arabic />
-            <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
+            <label className="flex max-md:min-h-[44px] cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
               <input
                 type="checkbox"
                 checked={groupByInstaller}
@@ -991,12 +988,15 @@ export default function InvoicesPage() {
                 <div className="p-3 hover:bg-muted/50 transition-colors">
                   <div className="flex items-start justify-between gap-2 min-w-0 mb-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={selectedInvoices.has(invoice.id)}
-                        onChange={() => toggleInvoiceSelection(invoice.id)}
-                        className="w-3.5 h-3.5 rounded border-gray-300 text-primary focus:ring-primary flex-shrink-0"
-                      />
+                      <label className="grid size-[44px] shrink-0 cursor-pointer place-items-center rounded-xl hover:bg-muted">
+                        <input
+                          type="checkbox"
+                          aria-label={`تحديد فاتورة ${invoice.invoiceNumber}`}
+                          checked={selectedInvoices.has(invoice.id)}
+                          onChange={() => toggleInvoiceSelection(invoice.id)}
+                          className="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary"
+                        />
+                      </label>
                       <div className="min-w-0">
                         <span className="font-mono text-[11px] font-medium text-foreground">{invoice.invoiceNumber}</span>
                         <div className="flex items-center gap-1.5 mt-0.5">
@@ -1044,7 +1044,7 @@ export default function InvoicesPage() {
                       <span className="text-muted-foreground">{formatDate(invoice.dueDate)}</span>
                     </div>
                   </div>
-                  <div className="flex items-center justify-end gap-1 mt-2 ml-6">
+                  <div className="flex flex-wrap items-center justify-end gap-1 mt-2 [&_button]:inline-flex [&_button]:items-center [&_button]:justify-center">
                     {!invoice.transferPending && ['PENDING', 'OVERDUE'].includes(invoice.status) && invoice.paymentLink && (
                       <button onClick={() => handleCopyPaymentLink(invoice)} className="p-1.5 hover:bg-muted rounded" title="نسخ رابط الدفع">
                         {copiedId === invoice.id ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5 text-muted-foreground" />}
@@ -1074,7 +1074,7 @@ export default function InvoicesPage() {
           </div>
 
           {/* Pagination Controls */}
-          <div className="border-t border-border px-4 py-3 sm:px-5">
+          <div className="border-t border-border px-4 py-3 sm:px-5 max-md:[&>div>div]:flex-wrap max-md:[&>div>div]:justify-center max-md:[&_button]:inline-grid max-md:[&_button]:place-items-center">
             <Pagination
               page={currentPage}
               totalPages={totalPages}
@@ -1083,7 +1083,7 @@ export default function InvoicesPage() {
               onPageChange={setCurrentPage}
               disabled={loading}
               pageSizeOptions={[25, 50, 100]}
-              onLimitChange={(v) => { setPageSize(v); setCurrentPage(1); }}
+              onLimitChange={setPageSize}
               alwaysVisible
             />
           </div>

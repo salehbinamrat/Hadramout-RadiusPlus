@@ -312,7 +312,7 @@ export default function AdminTechniciansPage() {
                     ))}
                   </div>
                 )}
-                <p className="text-[11px] text-muted-foreground mt-1">المناطق المخصصة لهذا الفني للصيانة؛ تُستخدم لتحديد المستلمين عند إرسال التذاكر.</p>
+                <p className="text-[11px] text-muted-foreground mt-1">تحدد المناطق النشطة المشتركين الذين يستطيع الفني مراقبتهم ومستلمي تذاكر الصيانة. اختر منطقة نشطة واحدة على الأقل لتفعيل المراقبة.</p>
               </div>
               <div>
                 <label className="text-xs font-semibold text-muted-foreground mb-1 block">

@@ -6,7 +6,7 @@ import { requirePermission } from '@/server/middleware/api-auth';
 import { ok, created, badRequest, unauthorized, notFound, conflict, serverError } from '@/lib/api-response';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@/server/db/client';
-import { listPppoeUsers, createPppoeUser, updatePppoeUser, deletePppoeUser } from '@/server/services/pppoe.service';
+import { listPppoeUsers, createPppoeUser, updatePppoeUser, deletePppoeUser, SubscriberDeletionConflict } from '@/server/services/pppoe.service';
 
 // GET - List PPPoE users (server-side pagination, search, filter)
 export async function GET(request: NextRequest) {
@@ -123,15 +123,19 @@ export async function DELETE(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
-    if (!id) return badRequest('User ID is required');
+    const body = await request.json().catch(() => null);
+    const userIds: unknown = body?.userIds;
+    const batch = userIds !== undefined;
+    if (batch) {
+      if (id !== null || !Array.isArray(userIds) || !userIds.length || userIds.length > 500 ||
+          userIds.some(value => typeof value !== 'string' || !value.trim() || value.length > 191) ||
+          new Set(userIds).size !== userIds.length) {
+        return badRequest('اختر من مشترك واحد إلى 500 مشترك دون تكرار.');
+      }
+    } else if (!id?.trim()) return badRequest('رقم المشترك مطلوب.');
 
-    let body: any = {};
-    try {
-      body = await request.json();
-    } catch { body = {}; }
-
-    const confirmPassword = body.confirmPassword;
-    if (!confirmPassword) {
+    const confirmPassword = body?.confirmPassword;
+    if (typeof confirmPassword !== 'string' || !confirmPassword.trim()) {
       return badRequest('كلمة مرور المسؤول الأعلى مطلوبة لحذف المشترك.');
     }
 
@@ -140,7 +144,7 @@ export async function DELETE(request: NextRequest) {
     if (!adminId) return unauthorized();
 
     const admin = await prisma.adminUser.findUnique({ where: { id: adminId } });
-    if (!admin) return unauthorized();
+    if (!admin?.isActive) return unauthorized();
 
     // Only SUPER_ADMIN can delete customers
     if (admin.role !== 'SUPER_ADMIN') {
@@ -152,10 +156,27 @@ export async function DELETE(request: NextRequest) {
       return badRequest('كلمة مرور المدير العام غير صحيحة. تم إلغاء حذف المشترك.');
     }
 
-    const result = await deletePppoeUser(id, session, request);
+    // Only a single id uses the existing all-status path. A batch always
+    // rechecks the stopped state, even when it contains only one subscriber.
+    if (Array.isArray(userIds)) {
+      const results = [];
+      for (const userId of userIds) {
+        try {
+          await deletePppoeUser(userId, session, request, true);
+          results.push({ id: userId, deleted: true });
+        } catch (error) {
+          results.push({ id: userId, deleted: false, error: error instanceof SubscriberDeletionConflict
+            ? error.message : 'تعذّر حذف المشترك. راجع حالته وحدّث القائمة.' });
+        }
+      }
+      const deleted = results.filter(row => row.deleted).length;
+      return ok({ success: true, deleted, failed: results.length - deleted, results });
+    }
+    const result = await deletePppoeUser(id!, session, request);
     return ok({ success: true, message: 'User deleted successfully', ...result });
   } catch (error: unknown) {
     const err = error as { code?: string; message?: string };
+    if (error instanceof SubscriberDeletionConflict) return conflict(error.message);
     if (err.code === 'NOT_FOUND') return notFound(err.message);
     console.error('Delete PPPoE user error:', error);
     return serverError();

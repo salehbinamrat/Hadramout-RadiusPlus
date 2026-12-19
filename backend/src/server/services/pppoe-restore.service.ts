@@ -22,11 +22,12 @@ export async function restoreUserAccess(
   userId: string,
   expectedStatuses: string[] = ['isolated', 'stop'],
   logTag = 'RESTORE',
+  scope: Record<string, unknown> = {},
 ): Promise<RestoreResult> {
   const user = await prisma.pppoeUser.findUnique({
-    where: { id: userId },
+    where: { id: userId, ...scope },
     select: {
-      id: true, username: true, status: true, password: true, ipAddress: true,
+      id: true, username: true, status: true, updatedAt: true, password: true, ipAddress: true,
       connectionType: true,
       profile: { select: { groupName: true } },
       router: { select: { id: true, authMode: true } },
@@ -39,7 +40,7 @@ export async function restoreUserAccess(
 
   const changed = await prisma.$transaction(async (tx) => {
     const res = await tx.pppoeUser.updateMany({
-      where: { id: user.id, status: { in: expectedStatuses } },
+      where: { id: user.id, ...scope, status: { in: expectedStatuses }, updatedAt: user.updatedAt },
       data: { status: 'active' },
     });
     if (res.count === 0) return false;

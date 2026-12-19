@@ -60,7 +60,7 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().user;
-    final tabs = [for (final t in _tabs) if (user?.can(t.$3) ?? true) t];
+    final tabs = [for (final t in _tabs) if (t.$3 == null || user?.can(t.$3) == true) t];
     final index = _index.clamp(0, tabs.length - 1);
     return adaptiveNavScaffold(
       context: context,

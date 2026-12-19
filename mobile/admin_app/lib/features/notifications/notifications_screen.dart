@@ -7,6 +7,9 @@ import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
 import '../../core/widgets/state_views.dart';
 import '../activity_log/activity_log_screen.dart';
+import '../auth/auth_provider.dart';
+import '../resources/network_resources.dart';
+import '../../models/admin_user.dart';
 import '../agents/agent_deposit_list_screen.dart';
 import '../../core/crud/crud_list_screen.dart';
 import '../resources/hotspot_resources.dart';
@@ -57,18 +60,21 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => context.read<NotificationsProvider>().load());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && context.read<AuthProvider>().user?.can('notifications.view') == true) {
+        context.read<NotificationsProvider>().load();
+      }
+    });
   }
 
-  /// Resolves the web-panel path stored in `notification.link` to the
-  /// matching mobile screen. Returns null for links with no mobile screen
-  /// (settings pages etc.) — those rows just get marked read.
-  Future<Widget?> _screenFor(String link) async {
-    final uri = Uri.parse(link);
+  Widget? _screenFor(Uri uri) {
     final p = uri.path;
     final q = uri.queryParameters;
     if (p == '/admin/manual-payments') return const ManualPaymentListScreen();
-    if (p == '/admin/session' || p.startsWith('/admin/sessions')) return const SessionListScreen();
+    if (p == '/admin/network/routers') return CrudListScreen(config: routersConfig());
+    if (p == '/admin/hotspot/voucher') return CrudListScreen(config: vouchersConfig());
+    if (p == '/admin/session' || p == '/admin/sessions' || p == '/admin/sessions/pppoe') return const SessionListScreen();
+    if (p == '/admin/sessions/hotspot') return const SessionListScreen(hotspot: true);
     if (p == '/admin/hotspot/agent/deposits') return const AgentDepositListScreen();
     if (p == '/admin/hotspot/agent') return CrudListScreen(config: agentsConfig());
     if (p == '/admin/pppoe/registrations') return const RegistrationListScreen();
@@ -78,25 +84,40 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (p == '/admin/pppoe/users') {
       return ChangeNotifierProvider(create: (_) => PppoeProvider()..search = q['search'] ?? '', child: const PppoeListScreen());
     }
-    if (p.startsWith('/admin/invoices')) {
-      return ChangeNotifierProvider(create: (_) => InvoiceProvider(), child: const InvoiceListScreen());
+    if (p == '/admin/invoices') {
+      final status = q['status']?.toUpperCase();
+      return ChangeNotifierProvider(
+        create: (_) => InvoiceProvider()
+          ..search = q['search'] ?? q['invoiceNumber'] ?? ''
+          ..status = switch (status) { 'PAID' => 'PAID', 'UNPAID' => 'UNPAID', _ => 'all' },
+        child: const InvoiceListScreen(),
+      );
     }
     return null;
   }
 
-  Future<void> _open(Map<String, dynamic> n) async {
-    final provider = context.read<NotificationsProvider>();
-    provider.markRead(n['id'].toString());
+  void _open(Map<String, dynamic> n) {
+    final user = context.read<AuthProvider>().user;
+    if (user?.can('notifications.manage') == true) context.read<NotificationsProvider>().markRead(n['id'].toString());
     final link = str(n, 'link');
     if (link == null) return;
-    final screen = await _screenFor(link);
-    if (screen != null && mounted) {
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+    final uri = Uri.tryParse(link);
+    final reason = adminLinkReason(user, uri?.path ?? '');
+    if (reason != null || uri == null) {
+      showToast(context, reason ?? 'رابط غير صالح.');
+      return;
     }
+    final screen = _screenFor(uri);
+    if (screen != null) Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
   }
 
   @override
   Widget build(BuildContext context) {
+    final user = context.watch<AuthProvider>().user;
+    if (user?.can('notifications.view') != true) {
+      return Scaffold(appBar: AppBar(), body: const Center(child: Text('الإشعارات غير متاحة لصلاحيات هذا الحساب.')));
+    }
+    final canManage = user?.can('notifications.manage') == true;
     final p = context.watch<NotificationsProvider>();
 
     return Scaffold(
@@ -104,8 +125,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         title: const Text('الإشعارات'),
         actions: [
           const GuideAction(),
-          if (p.unreadCount > 0) TextButton(onPressed: p.markAllRead, child: const Text('تحديد كمقروء')),
-          if (p.notifications.any((n) => n['isRead'] == true))
+          if (canManage && p.unreadCount > 0) TextButton(onPressed: p.markAllRead, child: const Text('تحديد كمقروء')),
+          if (canManage && p.notifications.any((n) => n['isRead'] == true))
             IconButton(
               tooltip: 'حذف المقروءة',
               icon: const Icon(Icons.delete_sweep_rounded),
@@ -141,7 +162,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             final created = dateOf(n, 'createdAt');
             return Dismissible(
               key: ValueKey(n['id']),
-              direction: DismissDirection.endToStart,
+              direction: canManage ? DismissDirection.endToStart : DismissDirection.none,
               background: Container(
                 alignment: Alignment.centerRight,
                 padding: const EdgeInsets.only(right: Gap.xl),

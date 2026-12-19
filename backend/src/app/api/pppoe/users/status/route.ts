@@ -1,4 +1,6 @@
 ﻿import { NextResponse } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 import { disconnectPPPoEUser } from '@/server/services/radius/coa-handler.service';
 import { logActivity } from '@/server/services/activity-log.service';
@@ -11,9 +13,9 @@ export async function PUT(request: Request) {
     if (!authCheck.authorized) return authCheck.response;
     const session = authCheck.session;
 
-    const { userId, status } = await request.json();
+    const { userId, status, expectedStatus } = await request.json();
 
-    if (!userId || !status) {
+    if (typeof userId !== 'string' || !userId || !status || (expectedStatus !== undefined && expectedStatus !== 'stop')) {
       return NextResponse.json(
         { error: 'Missing userId or status' },
         { status: 400 }
@@ -27,13 +29,16 @@ export async function PUT(request: Request) {
       );
     }
 
-    const currentUser = await prisma.pppoeUser.findUnique({
-      where: { id: userId },
+    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(session));
+    if (!scope.allowed) return NextResponse.json({ error: 'لا يمكنك تعديل هذا المشترك.' }, { status: 403 });
+    const currentUser = await prisma.pppoeUser.findFirst({
+      where: { id: userId, ...scope.where },
       select: { 
         id: true, 
         username: true, 
         name: true, 
         status: true,
+        updatedAt: true,
         password: true,
         ipAddress: true,
         phone: true,
@@ -53,6 +58,9 @@ export async function PUT(request: Request) {
     }
 
     const oldStatus = currentUser.status;
+    if (expectedStatus && oldStatus !== expectedStatus) {
+      return NextResponse.json({ error: 'تغيّرت حالة المشترك. حدّث القائمة.' }, { status: 409 });
+    }
 
     // Use current user data for RADIUS operations
     const user = currentUser;
@@ -61,7 +69,7 @@ export async function PUT(request: Request) {
     // Update DB status + RADIUS tables in a single transaction (atomic)
     const updatedUser = await prisma.$transaction(async (tx) => {
       const updated = await tx.pppoeUser.update({
-        where: { id: userId },
+        where: { id: userId, ...scope.where, status: oldStatus, updatedAt: user.updatedAt },
         data: { status },
       });
 
@@ -255,7 +263,7 @@ export async function PUT(request: Request) {
     }
 
     // Send CoA disconnect to force user to re-authenticate with new config
-    const coaResult = await disconnectPPPoEUser(user.username);
+    const coaResult = await disconnectPPPoEUser(user.username).catch(() => ({ success: false }));
     console.log(`[Status Change] CoA disconnect result for ${user.username}:`, coaResult);
 
     // Log activity
@@ -274,7 +282,7 @@ export async function PUT(request: Request) {
         newStatus: status,
       },
       request: request as any,
-    });
+    }).catch(() => console.warn('[Status Change] Activity log unavailable'));
 
     // Create notification for status change (only if status actually changed)
     if (oldStatus !== status) {
@@ -315,6 +323,9 @@ export async function PUT(request: Request) {
       coa: coaResult,
     });
   } catch (error) {
+    if ((error as { code?: string })?.code === 'P2025') {
+      return NextResponse.json({ error: 'تغيّرت بيانات المشترك. حدّث القائمة.' }, { status: 409 });
+    }
     console.error('Status change error:', error);
     return NextResponse.json(
       { error: 'Failed to change status' },

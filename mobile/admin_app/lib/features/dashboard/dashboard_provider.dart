@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../core/api/api_client.dart';
 import '../../models/dashboard_stats.dart';
+import '../../models/admin_user.dart';
 
 class DashboardProvider extends ChangeNotifier {
   DashboardStats? stats;
@@ -24,7 +25,7 @@ class DashboardProvider extends ChangeNotifier {
     if (stats?.pendingSessionReads != true || index >= _readDelays.length) return;
     _nextRead = Timer(Duration(milliseconds: _readDelays[index]), () async {
       final res = await _optional(() => ApiClient.instance.get('/api/dashboard/stats', query: query));
-      if (generation != _generation || res is! Map<String, dynamic>) return;
+      if (generation != _generation || res is! Map<String, dynamic> || res['monthKey'] != query['month']) return;
       stats = DashboardStats.fromJson(res);
       if (running != null) stats!.radiusOnline = running;
       _followUp(generation, query, running, index + 1);
@@ -49,42 +50,54 @@ class DashboardProvider extends ChangeNotifier {
   bool loading = false;
   String? error;
 
-  void setMonth(String? value) {
+  void setMonth(String? value, AdminUser? user) {
     month = value;
     stats = null;
-    load();
+    load(user);
   }
 
-  Future<void> load() async {
+  Future<void> load(AdminUser? user) async {
     _nextRead?.cancel();
     final generation = ++_generation;
+    bool can(String permission) => user?.can(permission) == true;
+    if (!can('dashboard.view')) {
+      stats = null;
+      loading = false;
+      error = 'لوحة المتابعة غير متاحة لصلاحيات هذا الحساب.';
+      notifyListeners();
+      return;
+    }
     loading = stats == null;
     error = null;
     notifyListeners();
-    final q = {if (month != null) 'month': month};
+    final now = DateTime.now().toUtc().add(const Duration(hours: 3));
+    final key = month ?? '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final q = {'month': key};
     try {
       final results = await Future.wait([
         ApiClient.instance.get('/api/dashboard/stats', query: q),
-        _radiusRunning(),
-        _optional(() => ApiClient.instance.get('/api/dashboard/payment-activity', query: {'limit': 5})),
-        _optional(() => ApiClient.instance.get('/api/dashboard/new-customers', query: q)),
-        _optional(() => ApiClient.instance.get('/api/dashboard/analytics', query: {'type': 'financial'})),
-        _optional(() => ApiClient.instance.get('/api/manual-payments', query: {'status': 'PENDING'})),
+        can('settings.view') ? _radiusRunning() : Future<bool?>.value(null),
+        can('invoices.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/payment-activity', query: {...q, 'limit': 5})) : Future<dynamic>.value(null),
+        can('customers.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/new-customers', query: q)) : Future<dynamic>.value(null),
+        can('keuangan.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/analytics', query: {...q, 'type': 'financial'})) : Future<dynamic>.value(null),
+        can('invoices.edit') ? _optional(() => ApiClient.instance.get('/api/manual-payments', query: {'status': 'PENDING'})) : Future<dynamic>.value(null),
       ]);
       if (generation != _generation) return;
       final res = results[0];
-      if (res is Map<String, dynamic>) {
-        stats = DashboardStats.fromJson(res);
-        final running = results[1] as bool?;
-        if (running != null) stats!.radiusOnline = running;
-        _followUp(generation, q, running, 0);
+      if (res is! Map<String, dynamic> || (res['monthKey'] != null && res['monthKey'] != key)) {
+        throw ApiException('تعذر تأكيد شهر لوحة المتابعة.');
       }
-      payments = _list(results[2], 'activities');
-      newCustomers = _list(results[3], 'customers');
+      stats = DashboardStats.fromJson(res);
+      final running = results[1] as bool?;
+      if (running != null) stats!.radiusOnline = running;
+      _followUp(generation, q, running, 0);
+      bool matches(dynamic panel, String field) => panel is Map && (panel[field] == null || panel[field] == key);
+      payments = matches(results[2], 'monthKey') ? _list(results[2], 'activities') : const [];
+      newCustomers = matches(results[3], 'month') ? _list(results[3], 'customers') : const [];
       final analytics = results[4];
       final data = analytics is Map ? analytics['data'] : null;
       final financial = data is Map ? data['financial'] : null;
-      incomeExpense = _list(financial, 'incomeExpense');
+      incomeExpense = matches(analytics, 'monthKey') ? _list(financial, 'incomeExpense') : const [];
       final manual = results[5];
       pendingManualPayments = manual is Map && manual['data'] is List ? (manual['data'] as List).length : null;
     } on ApiException catch (e) {

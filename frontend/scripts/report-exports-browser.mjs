@@ -21,6 +21,7 @@ if (live) {
 }
 const stock = M09_FIXTURES && JSON.parse(await readFile(path.join(M09_FIXTURES,'voucher.json'),'utf8'));
 const fixtures={
+  '@/app/admin/admin-context':"export const useAdminPermissions=()=>['vouchers.view','vouchers.generate','hotspot.view'];",
   '@/lib/api/hooks':`
     import {useState} from 'react';
     const filters=${JSON.stringify(stock?.filters || {})};

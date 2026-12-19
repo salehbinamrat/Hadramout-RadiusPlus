@@ -67,7 +67,7 @@ export const RevenueTrendChart = memo(function RevenueTrendChart({ data, showExp
       </span>)}
     </div>
     <div dir="ltr" className="relative mb-8 touch-pan-y rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
-      style={{ height: height - 76, marginLeft: 58, marginRight: 6 }} role="slider" tabIndex={0} aria-label={showExpenses ? 'تفاصيل الإيرادات والمصروفات حسب الفترة' : 'تفاصيل الإيرادات حسب الفترة'}
+      style={{ height: height - 76, marginLeft: 76, marginRight: 6 }} role="slider" tabIndex={0} aria-label={showExpenses ? 'تفاصيل الإيرادات والمصروفات حسب الفترة' : 'تفاصيل الإيرادات حسب الفترة'}
       aria-valuemin={0} aria-valuemax={last} aria-valuenow={active} aria-valuetext={reading}
       onPointerMove={selectPosition}
       onPointerDown={selectPosition}
@@ -108,7 +108,7 @@ export const RevenueTrendChart = memo(function RevenueTrendChart({ data, showExp
       </bdi>)}
     </div>
     <details className="mt-2 text-xs">
-      <summary className="ao-focus cursor-pointer rounded-md py-1 text-muted-foreground">عرض الأرقام في جدول</summary>
+      <summary className="ao-focus min-h-11 cursor-pointer rounded-md py-3 text-muted-foreground">عرض الأرقام في جدول</summary>
       <div className="max-h-72 overflow-auto">
         <table className="w-full text-start tabular-nums">
           <caption className="sr-only">المبالغ بالريال اليمني حسب الفترة</caption>
@@ -150,13 +150,14 @@ export const StatusDonut = memo(function StatusDonut({ data, colors, loading, he
         <span className="text-xs text-muted-foreground">{centerLabel}</span>
       </div>
     </div>
-    <ul className="w-full min-w-0 divide-y divide-border">
-      {arcs.map(a => <li key={a.name} className="flex items-center gap-2.5 py-2 text-sm">
+    <table className="w-full min-w-0 text-start"><caption className="sr-only">حالات المشتركين وعدد الحسابات والنسبة</caption>
+      <tbody className="divide-y divide-border">
+      {arcs.map(a => <tr key={a.name} className="text-sm"><th scope="row" className="flex items-center gap-2.5 py-2 text-start font-normal">
         <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: a.color }} />
-        <span className="min-w-0 flex-1 break-words">{a.name}</span>
-        <bdi className="font-semibold tabular-nums">{amount.format(a.value)}</bdi>
-        <bdi className="w-14 text-right text-xs tabular-nums text-muted-foreground">{percent.format(a.fraction)}</bdi>
-      </li>)}
-    </ul>
+        <span className="min-w-0 flex-1 break-words">{a.name}</span></th>
+        <td className="text-end font-semibold tabular-nums"><bdi>{amount.format(a.value)}</bdi></td>
+        <td className="w-14 text-end text-xs tabular-nums text-muted-foreground"><bdi>{percent.format(a.fraction)}</bdi></td>
+      </tr>)}
+      </tbody></table>
   </div>;
 });

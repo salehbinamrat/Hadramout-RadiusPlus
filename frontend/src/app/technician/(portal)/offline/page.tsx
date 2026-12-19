@@ -4,10 +4,11 @@ export const dynamic = 'force-dynamic';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { WifiOff, Search, RefreshCw, Loader2, Clock } from 'lucide-react';
+import { validMonitorPage } from '@/lib/monitor-summary';
 import { createMonitorRequestGate } from '@/lib/monitor-request-gate';
 import { useToast } from '@/components/cyberpunk/CyberToast';
 import { useTranslation } from '@/hooks/useTranslation';
-import { apiAdmin } from '@/lib/api';
+import { apiAdmin, ApiError } from '@/lib/api';
 import { formatWIB } from '@/lib/timezone';
 import { Pagination } from '@/components/Pagination';
 import CustomerDetailSheet, { type DetailCustomer } from '@/components/field/CustomerDetailSheet';
@@ -38,6 +39,7 @@ export default function TechnicianOfflinePage() {
   const [users, setUsers] = useState<OfflineUser[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [denied, setDenied] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const requestGate = useRef(createMonitorRequestGate()).current;
   const [search, setSearch] = useState('');
@@ -59,13 +61,19 @@ export default function TechnicianOfflinePage() {
       params.set('limit', '50');
       const data = await apiAdmin<{ users: OfflineUser[]; pagination?: PaginationData; summary?: Summary }>(`/api/technician/offline?${params}`);
       if (!requestGate.current(request)) return;
-      if (!Array.isArray(data.users)) throw new Error('استجابة المراقبة غير صالحة');
+      if (!Array.isArray(data.users) || !validMonitorPage(data.pagination, data.users.length)) throw new Error('استجابة المراقبة غير صالحة');
       setUsers(data.users);
+      setDenied(false);
       setLoadError(false);
       if (data.summary) setSummary(data.summary);
       if (data.pagination) { setPagination(data.pagination); pageRef.current = data.pagination.page; }
-    } catch {
+    } catch (error) {
       if (!requestGate.current(request)) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        setDenied(error.status === 403);
+        setDetail(null);
+        setUsers([]); setSummary(null);
+      }
       setLoadError(true);
       if (!isPoll) addToast({ type: 'error', title: 'تعذر تحميل بيانات المراقبة' });
     } finally {
@@ -78,11 +86,15 @@ export default function TechnicianOfflinePage() {
   useEffect(() => {
     requestGate.invalidate();
     pageRef.current = 1;
+    setDetail(null);
+    setSummary(null);
+    setUsers([]);
+    setLoadError(false);
     setLoading(true);
     const timer = setTimeout(() => loadData(1), 300);
     const interval = setInterval(() => loadData(pageRef.current, true), 30000);
     return () => { clearTimeout(timer); clearInterval(interval); requestGate.invalidate(); };
-  }, [loadData]);
+  }, [loadData, requestGate]);
 
   const lastSeen = (u: OfflineUser) => (u.lastOnlineAt ? formatWIB(u.lastOnlineAt, 'dd MMM yyyy HH:mm') : 'لم يتصل سابقًا');
 
@@ -103,23 +115,23 @@ export default function TechnicianOfflinePage() {
             </p>
           </div>
         </div>
-        <button onClick={() => loadData(pagination.page)} title="تحديث البيانات" aria-label="تحديث البيانات" className="p-2 bg-slate-100 dark:bg-muted border border-border rounded-xl hover:bg-slate-200 dark:hover:bg-primary/10 transition">
+        <button onClick={() => loadData(pagination.page)} title="تحديث البيانات" aria-label="تحديث البيانات" className="touch-target inline-flex items-center justify-center p-2 bg-slate-100 dark:bg-muted border border-border rounded-xl hover:bg-slate-200 dark:hover:bg-primary/10 transition">
           <RefreshCw className={`w-4 h-4 text-muted-foreground ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
       <UnreachableNotice routers={summary?.unreachableRouters} />
-      {loadError && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">تعذر تحديث بيانات المراقبة. قد تكون النتائج السابقة قديمة. <button type="button" onClick={() => loadData(pageRef.current)} className="ms-2 font-semibold underline">إعادة المحاولة</button></div>}
+      {loadError && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{denied ? 'تحقّق من منطقة العمل والراوترات المخصصة لحسابك.' : 'تعذر تحديث بيانات المراقبة. قد تكون النتائج السابقة قديمة.'} <button type="button" onClick={() => loadData(pageRef.current)} className="touch-target ms-2 font-semibold underline">إعادة المحاولة</button></div>}
 
       {/* Search + state filter */}
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('techPortal.search')} className="w-full pl-10 pr-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500/30 transition" />
+          <input maxLength={191} type="search" aria-label="بحث في جميع الصفحات" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('techPortal.search')} className="touch-target w-full pl-10 pr-3 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500/30 transition" />
         </div>
         <div className="flex gap-1">
           {(['all', 'offline', 'unknown'] as const).map((f) => (
-            <button key={f} onClick={() => setStateFilter(f)} className={`px-3 py-2 text-xs font-bold rounded-xl transition ${stateFilter === f ? 'bg-primary text-primary-foreground' : 'bg-slate-100 dark:bg-muted border border-border text-muted-foreground hover:bg-slate-200 dark:hover:bg-primary/10'}`}>
+            <button key={f} onClick={() => setStateFilter(f)} className={`touch-target px-3 py-2 text-xs font-bold rounded-xl transition ${stateFilter === f ? 'bg-primary text-primary-foreground' : 'bg-slate-100 dark:bg-muted border border-border text-muted-foreground hover:bg-slate-200 dark:hover:bg-primary/10'}`}>
               {f === 'all' ? t('techPortal.all') : f === 'offline' ? 'غير متصل' : 'غير معروف'}
             </button>
           ))}
@@ -203,7 +215,7 @@ export default function TechnicianOfflinePage() {
           </div>
 
           {/* Pagination */}
-          <Pagination
+          <Pagination touch
             page={pagination.page}
             totalPages={pagination.totalPages}
             total={pagination.total}

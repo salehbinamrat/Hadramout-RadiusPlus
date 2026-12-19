@@ -22,6 +22,7 @@ import 'package:admin_app/features/registrations/registration_provider.dart';
 import 'package:admin_app/features/shell/main_shell.dart';
 import 'package:admin_app/features/tickets/ticket_list_screen.dart';
 import 'package:admin_app/models/admin_user.dart';
+import 'package:admin_app/features/resources/network_resources.dart';
 import 'package:admin_app/models/invoice.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -71,6 +72,8 @@ Map<String, dynamic> _invoice(int i, String status) => {
     };
 
 class _Fixtures implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+
   Object _body(String path) {
     path = path.split('?').first;
     switch (path) {
@@ -128,7 +131,7 @@ class _Fixtures implements HttpClientAdapter {
           'success': true,
           'unreadCount': 2,
           'notifications': [
-            {'id': 'n1', 'title': 'دفعة واردة', 'message': 'تم سداد الفاتورة INV-20261005-0002 بمبلغ 225,000 ر.ي', 'type': 'payment', 'isRead': false, 'createdAt': '2026-10-15T02:00:00Z', 'link': '/admin/invoices'},
+            {'id': 'n1', 'title': 'دفعة واردة', 'message': 'تم سداد الفاتورة INV-20261005-0002 بمبلغ 225,000 ر.ي', 'type': 'payment', 'isRead': false, 'createdAt': '2026-10-15T02:00:00Z', 'link': '/admin/invoices?status=paid&invoiceNumber=INV-20261005-0002'},
             {'id': 'n2', 'title': 'Registrasi baru', 'message': 'Andi Pratama mendaftar paket Fiber 30 Mbps', 'type': 'registration', 'isRead': true, 'createdAt': '2026-10-14T02:00:00Z'},
           ],
         };
@@ -145,6 +148,7 @@ class _Fixtures implements HttpClientAdapter {
 
   @override
   Future<ResponseBody> fetch(RequestOptions o, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
+    requests.add(o);
     return ResponseBody.fromString(jsonEncode(_body(o.path)), 200, headers: {
       Headers.contentTypeHeader: [Headers.jsonContentType],
     });
@@ -297,6 +301,40 @@ void main() {
     expect(find.text('المدفوعات اليدوية'), findsNothing);
     await _searchMenu(tester, 'الجلسات النش');
     expect(find.text('الجلسات النشطة'), findsNothing);
+  });
+
+  for (final allowed in [false, true]) {
+    testWidgets('invoice notifications honor view access and keep the paid filter (allowed=$allowed)', (tester) async {
+      final api = _Fixtures();
+      ApiClient.instance.initForTest(api);
+      final user = staff('VIEWER', {'notifications.view', if (allowed) 'invoices.view'});
+      await pump(tester, const NotificationsScreen(), false, 360, user: user);
+      await tester.tap(find.text('دفعة واردة'));
+      await tester.pumpAndSettle();
+      final invoices = api.requests.where((r) => r.path == '/api/invoices');
+      expect(api.requests.every((r) => r.method == 'GET'), isTrue);
+      if (allowed) {
+        expect(invoices.single.queryParameters['status'], 'PAID');
+        expect(invoices.single.queryParameters['search'], 'INV-20261005-0002');
+      } else {
+        expect(invoices, isEmpty);
+        expect(find.textContaining('صلاحيات هذا الحساب'), findsOneWidget);
+      }
+    });
+  }
+
+  test('menu and direct links use the same grants, inactive devices have no live operations', () {
+    final limited = staff('CUSTOMER_SERVICE', customerService);
+    expect(adminLinkReason(limited, '/admin/hotspot/voucher'), isNull);
+    expect(adminLinkReason(limited, '/admin/sessions/hotspot'), isNull);
+    expect(adminLinkReason(limited, '/admin/network/routers'), isNotNull);
+    expect(adminLinkReason(limited, '/admin/network/olt'), isNotNull);
+    expect(adminLinkReason(null, '/admin/sessions'), isNotNull);
+    final router = <String, dynamic>{'id': 'test', 'type': 'mikrotik', 'isActive': true, 'ipAddress': '192.0.2.1'};
+    expect(supportsRouterApi(router), isTrue);
+    expect(supportsRouterApi({...router, 'type': 'gateway'}), isFalse);
+    expect(supportsRouterApi({...router, 'isActive': false}), isFalse);
+    expect(supportsRouterApi({...router, 'ipAddress': ''}), isFalse);
   });
 
   testWidgets('unknown permissions hide permission-gated destinations', (tester) async {

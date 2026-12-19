@@ -18,7 +18,7 @@ import { Pagination } from "@/components/Pagination"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Plus, Loader2, Trash2, Ticket, Printer, Check, Download, Upload, FileSpreadsheet, MessageCircle, Wifi, Pencil, Search, X, Layers } from "lucide-react"
 import { BatchPrintJobModal } from "./_components/BatchPrintJobModal"
-import { Switch } from "@/components/ui/switch"
+import { useAdminPermissions } from '@/app/admin/admin-context'
 import { useTranslation } from '@/hooks/useTranslation'
 import { LTR_ENGLISH_INPUT_PROPS, sanitizeVoucherPrefix, sanitizeIntegerInput, sanitizeBatchCode } from '@/lib/latin-input'
 import { useSSE } from '@/hooks/useSSE'
@@ -64,6 +64,15 @@ interface VoucherImportResponse {
 interface VoucherEditResponse { updated: number }
 
 export default function HotspotVoucherPage() {
+  const permissions = useAdminPermissions();
+  if (!permissions.includes('vouchers.view')) {
+    return <p role="status" dir="rtl" className="ao-card p-4">عرض الكروت يتطلب إذنًا من مسؤول الشبكة.</p>;
+  }
+  const canReadProfiles = permissions.includes('hotspot.view');
+  return <VoucherList canReadProfiles={canReadProfiles} canIssue={canReadProfiles && permissions.includes('vouchers.generate')} />;
+}
+
+function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canReadProfiles: boolean }) {
   const { t } = useTranslation()
   const [view,setView] = useState<HotspotView>('table')
   const queryClient = useQueryClient()
@@ -129,7 +138,7 @@ export default function HotspotVoucherPage() {
     setIsImportDialogOpen(false); setImportFile(null); setImportProfileId('')
     setImportRouterId(''); setImportBatchCode(''); setImportResult(null)
   }
-  const [formData, setFormData] = useState({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper", lockMac: false })
+  const [formData, setFormData] = useState({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper" })
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(100)
   const [isSSEConnected, setIsSSEConnected] = useState(false)
@@ -162,16 +171,16 @@ export default function HotspotVoucherPage() {
   const clearFilters = () => { setFilterProfile(''); setFilterBatch(''); setFilterStatus(''); setFilterRouter(''); setFilterAgent(''); setSearchQuery(''); setDebouncedSearch(''); setCurrentPage(1); setSelectedVouchers([]); }
 
   // ─── React Query: Profiles (rarely change - 5min stale) ──────────────────────
-  const { data: profilesData } = useApiQuery<ProfilesResponse>('/api/hotspot/profiles', { staleTime: 5 * 60 * 1000 })
-  const profiles = profilesData?.profiles || []
+  const { data: profilesData } = useApiQuery<ProfilesResponse>('/api/hotspot/profiles', { enabled: canReadProfiles, staleTime: 5 * 60 * 1000 })
+  const profiles = canReadProfiles ? profilesData?.profiles || [] : []
 
   // ─── React Query: Routers (rarely change - 5min stale) ───────────────────────
   const { data: routersData } = useApiQuery<{ routers: RouterItem[] }>('/api/network/routers', { staleTime: 5 * 60 * 1000 })
   const routers = routersData?.routers || []
 
   // ─── React Query: Agents (rarely change - 5min stale) ────────────────────────
-  const { data: agentsData } = useApiQuery<AgentsResponse>('/api/hotspot/agents', { staleTime: 5 * 60 * 1000 })
-  const agents = agentsData?.agents || []
+  const { data: agentsData } = useApiQuery<AgentsResponse>('/api/hotspot/agents', { enabled: canReadProfiles, staleTime: 5 * 60 * 1000 })
+  const agents = canReadProfiles ? agentsData?.agents || [] : []
 
   // ─── React Query: Voucher templates (rarely change - 5min stale) ─────────────
   const { data: templatesData } = useApiQuery<VoucherTemplate[]>('/api/voucher-templates', { staleTime: 5 * 60 * 1000 })
@@ -262,7 +271,7 @@ export default function HotspotVoucherPage() {
   };
 
   const runGeneration = async (draft: VoucherIssueDraft) => {
-    if (issuing.current || !operatorId || draft.operatorId !== operatorId) return;
+    if (!canIssue || issuing.current || !operatorId || draft.operatorId !== operatorId) return;
     issuing.current = true;
     const { batchCode: lastBatchCode, totalQuantity: total } = draft;
     const remember = (entry: VoucherIssueDraft) => {
@@ -285,7 +294,7 @@ export default function HotspotVoucherPage() {
       forgetDraft(draft);
       clearFilters(); setFilterBatch(lastBatchCode);
       setGenOverlay(prev => ({ ...prev, phase: 'done', count: total }));
-      setFormData({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper", lockMac: false });
+      setFormData({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper" });
       setTimeout(() => setGenOverlay(prev => prev.batchCode === lastBatchCode ? { ...prev, open: false } : prev), 3500);
     } catch (err: unknown) {
       setGenOverlay(prev => ({ ...prev, phase: 'error', errorMsg: (err instanceof Error ? err.message : String(err)) || t('common.failed') }));
@@ -683,7 +692,7 @@ export default function HotspotVoucherPage() {
         </div>
       )}
       <div dir="rtl" className="relative z-10 space-y-4 min-w-0">
-      {!genOverlay.open && drafts.filter(d => d.operatorId === operatorId).map(draft => (
+      {canIssue && !genOverlay.open && drafts.filter(d => d.operatorId === operatorId).map(draft => (
         <section key={draft.batchCode} className="ao-card p-4 border border-primary/30 text-sm space-y-2">
           <h2 className="font-bold">إصدار يحتاج تأكيدًا · <bdi className="font-mono text-xs break-all">{draft.batchCode}</bdi></h2>
           <p>{profiles.find(p => p.id === draft.options.profileId)?.name || draft.options.profileId} · آخر تأكيد {draft.confirmed.toLocaleString()} من {draft.totalQuantity.toLocaleString()} · بانتظار التأكيد {(draft.totalQuantity - draft.confirmed).toLocaleString()}</p>
@@ -733,7 +742,8 @@ export default function HotspotVoucherPage() {
           <Button variant="outline" size="sm" onClick={handleExportPDFList} disabled={listPending || !voucherSnapshot || !!exporting} aria-busy={exporting === 'pdf'} className="h-7 text-[11px] px-2 border-destructive text-destructive hover:bg-destructive/10">{exporting === 'pdf' ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Download className="h-3 w-3 mr-1" />}PDF</Button>
           <Button variant="outline" size="sm" onClick={handleExportVoucherCards} disabled={listPending} className="h-7 text-[11px] px-2 border-primary text-primary hover:bg-primary/10"><Printer className="h-3 w-3 mr-1" />طباعة كروت الصفحة</Button>
           <Button variant="outline" size="sm" onClick={handlePrintBatch} disabled={filtersPending} className="h-7 text-[11px] px-2 border-[#800020] text-[#800020] hover:bg-[#800020]/10 dark:border-[#e5989b] dark:text-[#e5989b]"><Layers className="h-3 w-3 me-1" />طباعة دفعية (25,000)</Button>
-          <Button variant="outline" size="sm" onClick={() => setIsImportDialogOpen(true)} className="h-7 text-[11px] px-2"><Upload className="h-3 w-3 mr-1" />استيراد CSV</Button>
+          {canIssue && <Button variant="outline" size="sm" onClick={() => setIsImportDialogOpen(true)} className="h-7 text-[11px] px-2"><Upload className="h-3 w-3 mr-1" />استيراد CSV</Button>}
+          {canIssue ? <>
           <Button variant="outline" size="sm" onClick={() => { setFormData(prev => ({...prev, quantity: '1'})); setIsGenerateDialogOpen(true); }} className="h-7 text-[11px] px-2"><Plus className="h-3 w-3 me-1" />إضافة مستخدم واحد</Button>
           <Dialog open={isGenerateDialogOpen} onOpenChange={setIsGenerateDialogOpen} modal={false}>
             <DialogTrigger asChild><Button size="sm" className="h-7 text-[11px] px-2"><Plus className="h-3 w-3 mr-1" />إضافة مجموعة</Button></DialogTrigger>
@@ -902,13 +912,9 @@ export default function HotspotVoucherPage() {
                   </div>
                   <div className="flex items-center justify-between p-3 bg-muted rounded-lg border border-border">
                     <div>
-                      <Label className="text-sm font-medium">{t('hotspot.lockMacAddress')}</Label>
-                      <p className="text-xs text-muted-foreground mt-0.5">{t('hotspot.lockMacDesc')}</p>
+                      <p className="text-sm font-medium">ربط الكرت بأول جهاز</p>
+                      <p className="text-xs text-muted-foreground mt-1">خدمة الإصدار الحالية لا تفرض الربط. يمكن استخدام الكرت من جهاز آخر وفق ضوابط الباقة.</p>
                     </div>
-                    <Switch 
-                      checked={formData.lockMac} 
-                      onCheckedChange={(c) => setFormData({ ...formData, lockMac: c })} 
-                    />
                   </div>
                 </div>
 
@@ -944,6 +950,7 @@ export default function HotspotVoucherPage() {
               </form>
             </DialogContent>
           </Dialog>
+          </> : <p className="text-xs text-muted-foreground">إصدار الكروت يتطلب صلاحية التوليد وعرض باقات الهوت سبوت في هذه الشبكة.</p>}
         </div>
       </div>
 

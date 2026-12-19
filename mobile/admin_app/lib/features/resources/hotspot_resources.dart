@@ -545,6 +545,8 @@ CrudConfig vouchersConfig() {
 
   return CrudConfig(
     title: 'كروت Hotspot',
+    createPermission: 'vouchers.generate',
+    deletePermission: 'vouchers.delete',
     noun: 'الكرت',
     icon: Icons.confirmation_number_rounded,
     fetch: (q) => _api.get('/api/hotspot/voucher', query: {...q}),
@@ -631,10 +633,11 @@ CrudConfig vouchersConfig() {
           ('different', 'اسم المستخدم وكلمة المرور مختلفان'),
         ],
       ),
-      const FieldSpec('lockMac', 'قفل على أول عنوان MAC', type: FieldType.toggle),
+      const FieldSpec.note('ربط الكرت بأول جهاز غير مدعوم في خدمة الإصدار الحالية.'),
     ],
     createLabel: 'إنشاء كروت',
     create: (v) async {
+      if (v['lockMac'] == true) throw ApiException('ربط الكرت بأول جهاز غير مدعوم في خدمة الإصدار الحالية.');
       final total = v['quantity'];
       if (total is! int || total < 1 || total > 25000) throw ApiException('راجع عدد الكروت.');
       // The first replay returns the last committed count, even after a lost response.
@@ -670,7 +673,7 @@ CrudConfig vouchersConfig() {
         await showVoucherPrintSheet(ctx, [v]);
         return false;
       }),
-      CrudAction('إرسال عبر واتساب', Icons.chat_rounded, (ctx, v) => _sendWa(ctx, [v])),
+      CrudAction('إرسال عبر واتساب', Icons.chat_rounded, (ctx, v) => _sendWa(ctx, [v]), anyPermission: const ['whatsapp.send']),
       CrudAction(
         'حذف الدفعة كاملة',
         Icons.delete_sweep_rounded,
@@ -686,6 +689,7 @@ CrudConfig vouchersConfig() {
           return runAction(ctx, () => _api.delete('/api/hotspot/voucher', query: {'batchCode': v['batchCode']}), success: 'تم حذف الدفعة.');
         },
         kind: ActionKind.danger,
+        anyPermission: const ['vouchers.delete'],
         visible: (v) => v['batchCode'] != null,
       ),
     ],
@@ -694,7 +698,7 @@ CrudConfig vouchersConfig() {
         await showVoucherPrintSheet(ctx, sel(s));
         return false;
       }),
-      CrudAction('إرسال عبر واتساب', Icons.chat_rounded, (ctx, s) => _sendWa(ctx, sel(s))),
+      CrudAction('إرسال عبر واتساب', Icons.chat_rounded, (ctx, s) => _sendWa(ctx, sel(s)), anyPermission: const ['whatsapp.send']),
       CrudAction(
         'تعديل الباقة / الراوتر / الوكيل',
         Icons.edit_rounded,
@@ -721,6 +725,7 @@ CrudConfig vouchersConfig() {
             },
           ),
         ),
+        anyPermission: const ['hotspot.manage'],
       ),
       CrudAction('حذف', Icons.delete_outline_rounded, (ctx, s) async {
         final ok = await confirmAction(
@@ -741,13 +746,13 @@ CrudConfig vouchersConfig() {
           ),
           success: 'تم حذف الكروت.',
         );
-      }, kind: ActionKind.danger),
+      }, kind: ActionKind.danger, anyPermission: const ['vouchers.delete']),
     ],
     toolbar: [
       CrudAction('باقات Hotspot', Icons.wifi_rounded, (ctx, _) async {
         await CrudListScreen.open(ctx, hotspotProfilesConfig());
         return true;
-      }),
+      }, anyPermission: const ['hotspot.view']),
       CrudAction('قوالب الطباعة', Icons.print_rounded, (ctx, _) async {
         await CrudListScreen.open(ctx, voucherTemplatesConfig());
         return false;
@@ -755,7 +760,7 @@ CrudConfig vouchersConfig() {
       CrudAction('طلبات الكروت الإلكترونية', Icons.shopping_bag_rounded, (ctx, _) async {
         await CrudListScreen.open(ctx, evoucherOrdersConfig());
         return false;
-      }),
+      }, anyPermission: const ['invoices.view']),
       CrudAction('استيراد CSV', Icons.upload_file_rounded, (ctx, _) async {
         Json? out;
         final ok = await openForm(
@@ -783,7 +788,7 @@ CrudConfig vouchersConfig() {
           showToast(ctx, 'تم استيراد ${numOf(out, 'success')} كرت${failed > 0 ? '، تعذر استيراد $failed (كود مكرر أو سطر فارغ)' : ''}.');
         }
         return ok;
-      }),
+      }, anyPermission: const ['vouchers.generate']),
       CrudAction('نموذج استيراد CSV', Icons.grid_on_rounded, (ctx, _) async {
         await downloadAndShare(ctx, '/api/hotspot/voucher/bulk', 'template-voucher.csv', query: {'type': 'template'});
         return false;
@@ -801,10 +806,11 @@ CrudConfig vouchersConfig() {
         'إعادة مزامنة الكروت مع RADIUS',
         Icons.sync_rounded,
         (_) => '/api/hotspot/voucher/resync',
+        anyPermission: const ['hotspot.manage'],
         confirm: 'تُعاد مزامنة الكروت المؤهلة مع جداول RADIUS المركزية فقط، دون نسخها إلى حسابات الراوتر المحلية.',
         long: true,
       ),
-      CommonActions.confirmPost('تحديث الحالة', Icons.update_rounded, (_) => '/api/hotspot/voucher/sync-status', long: true),
+      CommonActions.confirmPost('تحديث الحالة', Icons.update_rounded, (_) => '/api/hotspot/voucher/sync-status', long: true, anyPermission: const ['hotspot.manage', 'vouchers.generate']),
       CrudAction('معاينة حذف المنتهية', Icons.auto_delete_rounded, (ctx, action) async {
         const path = '/api/hotspot/voucher/delete-expired/scoped';
         final filters = filtersOf(action);
@@ -837,7 +843,7 @@ CrudConfig vouchersConfig() {
           () => _api.postLong(path, data: {'action': 'delete', 'filters': filters, 'snapshot': preview['snapshot']}),
           success: 'تم حذف $count كرت منتهٍ.',
         );
-      }, kind: ActionKind.danger),
+      }, kind: ActionKind.danger, anyPermission: const ['vouchers.delete']),
     ],
   );
 }

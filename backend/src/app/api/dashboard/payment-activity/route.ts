@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { dashboardPeriodEnd, parseAdenMonthRange } from '@/server/finance/aden-period';
+import { receiptWhere } from '@/server/finance/dashboard-financials';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-// GET /api/dashboard/payment-activity?limit=15&routerId=...
+// GET /api/dashboard/payment-activity?limit=15&routerId=...&month=YYYY-MM
 export async function GET(request: NextRequest) {
   try {
     const authCheck = await requirePermission('dashboard.view');
@@ -33,36 +35,46 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const hasUserConstraint = Object.keys(pppoeScope.where).length > 0;
-    const invoices = await prisma.invoice.findMany({
-      where: {
-        status: 'PAID',
-        paidAt: { not: null },
-        ...(hasUserConstraint ? { user: pppoeScope.where as any } : {}),
+    const now = new Date();
+    const month = searchParams.get('month');
+    const period = parseAdenMonthRange(month, now);
+    if (!period.valid) return NextResponse.json({ success: false, error: period.error }, { status: 400 });
+    const invoiceFields = {
+      id: true,
+      invoiceNumber: true,
+      paidById: true,
+      customerName: true,
+      user: { select: { name: true, username: true } },
+      manualPayments: {
+        where: { status: 'APPROVED' },
+        select: { approvedBy: true, bankName: true },
+        orderBy: { approvedAt: 'desc' },
+        take: 1,
       },
-      select: {
-        id: true,
-        invoiceNumber: true,
-        amount: true,
-        paidAt: true,
-        paidById: true,
-        customerName: true,
-        user: { select: { name: true, username: true } },
-        payments: {
-          where: { status: 'completed' },
-          select: { method: true, gateway: { select: { provider: true, name: true } } },
-          take: 1,
-        },
-        manualPayments: {
-          where: { status: 'APPROVED' },
-          select: { approvedBy: true, bankName: true },
-          orderBy: { approvedAt: 'desc' },
-          take: 1,
-        },
-      },
-      orderBy: { paidAt: 'desc' },
-      take: limit,
-    });
+    } as const;
+    const channel = { method: true, gateway: { select: { provider: true, name: true } } } as const;
+    // A monthly dashboard lists the receipts counted in financials.collected,
+    // even if the invoice amount or paidAt differs in a legacy record.
+    // Without a month preserve the existing recent paid-invoice feed.
+    const invoices = month
+      ? (await prisma.payment.findMany({
+          where: receiptWhere(period.startUtc, dashboardPeriodEnd(period, now), pppoeScope.where),
+          select: { ...channel, amount: true, paidAt: true, invoice: { select: invoiceFields } },
+          orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+          take: limit,
+        })).map(({ invoice, amount, paidAt, ...payment }) => ({ ...invoice, amount, paidAt, payments: [payment] }))
+      : await prisma.invoice.findMany({
+          where: {
+            status: 'PAID', paidAt: { not: null },
+            ...(Object.keys(pppoeScope.where).length ? { user: pppoeScope.where } : {}),
+          },
+          select: {
+            ...invoiceFields, amount: true, paidAt: true,
+            payments: { where: { status: 'completed' }, select: channel, take: 1 },
+          },
+          orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+          take: limit,
+        });
 
     const actorIds = new Set<string>();
     for (const inv of invoices) {
@@ -132,7 +144,7 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    return NextResponse.json({ success: true, activities });
+    return NextResponse.json({ success: true, activities, ...(month ? { monthKey: period.monthKey } : {}) });
   } catch (error) {
     console.error('Error fetching payment activity:', error);
     return NextResponse.json(

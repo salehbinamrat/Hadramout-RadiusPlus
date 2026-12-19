@@ -7,6 +7,7 @@ import Image from 'next/image';
 import { Home, MessageSquare, User, Receipt, Shield, Menu, X, Package, Clock, LogOut, Bell, CheckCircle2, XCircle, Trash2, Wifi, FileText, PauseCircle, Gift, RefreshCcw, Gauge, Download } from 'lucide-react';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { cn } from '@/lib/utils';
+import { useDeviceAccess } from './device-access';
 import { onUnauthorized, apiCustomer } from '@/lib/api/client';
 import { CyberToastProvider, useToast } from '@/components/cyberpunk/CyberToast';
 import { registerGlobalToast, registerGlobalConfirm } from '@/lib/sweetalert';
@@ -262,6 +263,8 @@ function CustomerLayoutInner({ children }: { children: React.ReactNode }) {
     router.push('/customer/login');
   };
 
+  const access = useDeviceAccess(pathname !== '/customer/login');
+
   // Re-check auth token whenever pathname changes (e.g. after login/logout)
   useEffect(() => {
     setAuthenticated(!!localStorage.getItem('customer_token'));
@@ -336,6 +339,7 @@ function CustomerLayoutInner({ children }: { children: React.ReactNode }) {
         {/* Navigation */}
         <nav aria-label="التنقل الرئيسي" className="p-3 space-y-1 flex-1 min-h-0 overflow-y-auto">
           {menuItems.map((item, navIdx) => {
+            if (item.href === '/customer/wifi' && !access?.available) return null;
             const Icon = item.icon;
             const active = isActive(item.href);
             return (

@@ -23,7 +23,8 @@ import { useToast } from '@/components/cyberpunk/CyberToast';
 import { formatWIB } from '@/lib/timezone';
 import { apiAdmin, ApiError } from '@/lib/api/client';
 import { createMonitorRequestGate } from '@/lib/monitor-request-gate';
-import { validMonitorStats, type MonitorStats } from '@/lib/monitor-summary';
+import { Pagination } from '@/components/Pagination';
+import { monitorDuration, validMonitorStats, validMonitorPage, type MonitorPage, type MonitorStats } from '@/lib/monitor-summary';
 import { SourceBadge, UnreachableNotice } from '@/components/field/ConnectionBadge';
 
 interface OnlineSession {
@@ -64,6 +65,10 @@ export default function TechnicianMonitorPage() {
   const [loadError, setLoadError] = useState(false);
   const requestGate = useRef(createMonitorRequestGate()).current;
   const [tab, setTab] = useState<'online' | 'isolated'>('online');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<MonitorPage | null>(null);
+  const [denied, setDenied] = useState(false);
   const [unreachable, setUnreachable] = useState<Array<{ id: string; name: string }>>([]);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
 
@@ -72,12 +77,20 @@ export default function TechnicianMonitorPage() {
     if (request === null) return;
     if (!isPoll) setLoading(true);
     try {
-      const data = await apiAdmin<{ stats: Stats; sessions?: OnlineSession[]; isolatedCustomers?: IsolatedCustomer[]; unreachableRouters?: Array<{ id: string; name: string }> }>('/api/technician/monitor', { cache: 'no-store' });
+      const params = new URLSearchParams({ view: tab, page: String(page), limit: '30' });
+      if (search.trim()) params.set('search', search.trim());
+      const data = await apiAdmin<{ pagination?: MonitorPage; isolatedPagination?: MonitorPage; stats: Stats; sessions?: OnlineSession[]; isolatedCustomers?: IsolatedCustomer[]; unreachableRouters?: Array<{ id: string; name: string }> }>('/api/technician/monitor?' + params, { cache: 'no-store' });
       if (!requestGate.current(request)) return;
       if (!validMonitorStats(data.stats) || !Array.isArray(data.sessions) ||
           !Array.isArray(data.unreachableRouters) || !Array.isArray(data.isolatedCustomers)) {
         throw new Error('استجابة المراقبة غير صالحة');
       }
+      const info = tab === 'online' ? data.pagination : data.isolatedPagination;
+      if (!validMonitorPage(info, tab === 'online' ? data.sessions.length : data.isolatedCustomers.length)) {
+        throw new Error('بيانات الصفحات غير مكتملة');
+      }
+      setPagination(info);
+      setDenied(false);
       setStats(data.stats);
       setSessions(data.sessions);
       setUnreachable(data.unreachableRouters);
@@ -88,6 +101,7 @@ export default function TechnicianMonitorPage() {
       if (!requestGate.current(request)) return;
       setLoadError(true);
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        setDenied(error.status === 403);
         setLastRefresh(null);
         setSessions([]);
         setUnreachable([]);
@@ -97,13 +111,19 @@ export default function TechnicianMonitorPage() {
     } finally {
       if (requestGate.finish(request)) setLoading(false);
     }
-  }, [addToast]);
+  }, [addToast, page, search, tab, requestGate]);
 
   useEffect(() => {
-    loadData();
+    requestGate.invalidate();
+    setLastRefresh(null);
+    setPagination(null);
+    setLoadError(false);
+    setUnreachable([]);
+    setLoading(true);
+    const timer = setTimeout(() => loadData(), search ? 300 : 0);
     const interval = setInterval(() => loadData(true), 30000);
-    return () => { clearInterval(interval); requestGate.invalidate(); };
-  }, [loadData]);
+    return () => { clearTimeout(timer); clearInterval(interval); requestGate.invalidate(); };
+  }, [loadData, requestGate, search]);
 
   function formatDate(d: string) {
     return formatWIB(d, 'dd MMM yyyy');
@@ -121,7 +141,7 @@ export default function TechnicianMonitorPage() {
           <p className="text-xs text-muted-foreground mt-0.5">
             حالة اتصال المشتركين · تحديث تلقائي كل 30 ثانية
             {lastRefresh && (
-              <span className="ml-1.5 text-brand-500/60">
+              <span className="ml-1.5 text-muted-foreground">
                 (آخر تحديث ناجح: {formatWIB(lastRefresh, 'HH:mm')})
               </span>
             )}
@@ -130,7 +150,7 @@ export default function TechnicianMonitorPage() {
         <button
           onClick={() => loadData()}
           disabled={loading}
-          className="flex items-center gap-2 px-3 py-2 text-xs font-semibold bg-muted hover:bg-accent text-slate-700 dark:text-brand-500 border border-slate-200 dark:border-brand-500/30 rounded-xl transition"
+          className="flex touch-target items-center gap-2 px-3 py-2 text-xs font-semibold bg-muted hover:bg-accent text-slate-700 dark:text-rose-200 border border-slate-200 dark:border-brand-500/30 rounded-xl transition"
         >
           <RefreshCcw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           تحديث
@@ -138,8 +158,8 @@ export default function TechnicianMonitorPage() {
       </div>
 
       {loadError && <div role="alert" className="rounded-xl border border-destructive/30 p-3 text-sm text-destructive">
-        {lastRefresh ? 'تعذر تحديث المراقبة. البيانات المعروضة من آخر تحديث ناجح وليست حالة لحظية.' : 'تعذر تحميل بيانات المراقبة.'}
-        <button type="button" onClick={() => loadData()} className="ms-2 underline font-semibold">إعادة المحاولة</button>
+        {denied ? 'تحقّق من منطقة العمل والراوترات المخصصة لحسابك.' : lastRefresh ? 'تعذر تحديث المراقبة. البيانات المعروضة من آخر تحديث ناجح وليست حالة لحظية.' : 'تعذر تحميل بيانات المراقبة.'}
+        <button type="button" onClick={() => loadData()} className="touch-target ms-2 underline font-semibold">إعادة المحاولة</button>
       </div>}
       <UnreachableNotice routers={unreachable} />
 
@@ -212,10 +232,10 @@ export default function TechnicianMonitorPage() {
       {/* Tab selector */}
       <div className="flex gap-2 bg-muted rounded-2xl p-1.5 w-fit">
         <button
-          onClick={() => setTab('online')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition ${
+          onClick={() => { setPage(1); setTab('online'); }}
+          className={`flex touch-target items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition ${
             tab === 'online'
-              ? 'bg-card text-green-600 dark:text-brand-500 shadow-sm border border-green-200 dark:border-brand-500/30'
+              ? 'bg-card text-green-600 dark:text-rose-200 shadow-sm border border-green-200 dark:border-brand-500/30'
               : 'text-muted-foreground hover:text-foreground'
           }`}
         >
@@ -223,8 +243,8 @@ export default function TechnicianMonitorPage() {
           متصلون ({lastRefresh ? stats.online : '—'})
         </button>
         <button
-          onClick={() => setTab('isolated')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition ${
+          onClick={() => { setPage(1); setTab('isolated'); }}
+          className={`flex touch-target items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition ${
             tab === 'isolated'
               ? 'bg-card text-red-600 dark:text-red-400 shadow-sm border border-red-200 dark:border-red-500/30'
               : 'text-muted-foreground hover:text-foreground'
@@ -235,12 +255,14 @@ export default function TechnicianMonitorPage() {
         </button>
       </div>
 
-      {/* Content */}
-      {lastRefresh && (tab === 'online' ? stats.online > sessions.length : stats.isolated > isolatedCustomers.length) && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {tab === 'online' ? `عرض ${sessions.length} من ${stats.online} مشترك متصل (حد العرض 300).` : `عرض ${isolatedCustomers.length} من ${stats.isolated} مشترك معزول (حد العرض 100).`}
-        </p>
-      )}
+      <input type="search" aria-label="بحث في جميع الصفحات" maxLength={191}
+        value={search} onChange={e => { setPage(1); setSearch(e.target.value); }}
+        placeholder="الاسم أو اسم المستخدم أو الهاتف أو رقم المشترك أو IP"
+        className="touch-target rounded-xl border border-border bg-card px-3 w-full text-sm text-foreground" />
+      {lastRefresh && pagination && <>
+        <p role="status" className="text-sm text-muted-foreground">النتائج المطابقة {pagination.total}</p>
+        <Pagination touch {...pagination} disabled={loading} onPageChange={setPage} />
+      </>}
       {loading && !lastRefresh ? (
         <div className="flex items-center justify-center py-16">
           <Loader2 className="w-8 h-8 animate-spin text-brand-500" />
@@ -251,7 +273,7 @@ export default function TechnicianMonitorPage() {
           {sessions.length === 0 ? (
             <div className="text-center py-16">
               <WifiOff className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
-              <p className="text-sm text-muted-foreground/70">لا توجد جلسات اتصال في آخر تحديث ناجح</p>
+              <p className="text-sm text-muted-foreground/70">{search ? 'لا توجد جلسات مطابقة للبحث' : 'لا توجد جلسات اتصال في آخر تحديث ناجح'}</p>
             </div>
           ) : (
             <div className="bg-card/60 rounded-2xl border border-border/50 overflow-hidden">
@@ -264,7 +286,7 @@ export default function TechnicianMonitorPage() {
                       <span className="w-2 h-2 bg-green-400 rounded-full flex-shrink-0 mt-1" />
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-foreground truncate">{s.customerName ?? s.username}</p>
-                        <p className="text-xs font-mono text-brand-500">{s.username} <SourceBadge source={s.source} /></p>
+                        <p className="text-xs font-mono text-brand-500 dark:text-rose-200">{s.username} <SourceBadge source={s.source} /></p>
                         {s.customerPhone && (
                           <p className="text-xs text-muted-foreground flex items-center gap-0.5">
                             <Phone className="w-2.5 h-2.5" />{s.customerPhone}
@@ -272,7 +294,7 @@ export default function TechnicianMonitorPage() {
                         )}
                       </div>
                     </div>
-                    <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">{s.uptime}</span>
+                    <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">{monitorDuration(s.uptimeSec)}</span>
                   </div>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs ml-4">
                     <div className="flex justify-between">
@@ -336,7 +358,7 @@ export default function TechnicianMonitorPage() {
                               <p className="text-xs font-semibold text-foreground">
                                 {s.customerName ?? s.username}
                               </p>
-                              <p className="text-xs text-brand-500 font-mono">{s.username} <SourceBadge source={s.source} /></p>
+                              <p className="text-xs text-brand-500 dark:text-rose-200 font-mono">{s.username} <SourceBadge source={s.source} /></p>
                               {s.customerPhone && (
                                 <p className="text-xs text-muted-foreground flex items-center gap-0.5">
                                   <Phone className="w-2.5 h-2.5" />
@@ -358,7 +380,7 @@ export default function TechnicianMonitorPage() {
                         </td>
                         <td className="px-4 py-3">
                           <span className="text-xs font-semibold text-amber-600 dark:text-amber-400">
-                            {s.uptime}
+                            {monitorDuration(s.uptimeSec)}
                           </span>
                         </td>
                         <td className="px-4 py-3">

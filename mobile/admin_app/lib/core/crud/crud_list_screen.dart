@@ -22,12 +22,13 @@ typedef Json = Map<String, dynamic>;
 /// restart, reset password …). [run] returns true when the list should
 /// reload afterwards.
 class CrudAction {
-  const CrudAction(this.label, this.icon, this.run, {this.kind = ActionKind.neutral, this.visible});
+  const CrudAction(this.label, this.icon, this.run, {this.kind = ActionKind.neutral, this.visible, this.anyPermission = const []});
   final String label;
   final IconData icon;
   final ActionKind kind;
   final Future<bool> Function(BuildContext context, Json item) run;
   final bool Function(Json item)? visible;
+  final List<String> anyPermission;
 }
 
 /// Declarative description of one admin resource: how to list it, how a
@@ -59,6 +60,9 @@ class CrudConfig {
     this.update,
     this.delete,
     this.deleteMessage,
+    this.writePermission,
+    this.createPermission,
+    this.deletePermission,
     this.canEdit,
     this.canDelete,
     this.itemActions = const [],
@@ -121,6 +125,9 @@ class CrudConfig {
   final Future<void> Function(Json item, Json values)? update;
   final Future<void> Function(Json item)? delete;
   final String Function(Json item)? deleteMessage;
+  final String? writePermission;
+  final String? createPermission;
+  final String? deletePermission;
   final bool Function(Json item)? canEdit;
   final bool Function(Json item)? canDelete;
 
@@ -233,17 +240,20 @@ class _CrudListScreenState extends State<CrudListScreen> {
     }
   }
 
+  bool _permitted(CrudAction action) => action.anyPermission.isEmpty || action.anyPermission.any(_allowed);
+
   PreferredSizeWidget _selectionBar() {
+    final bulk = c.bulkActions.where(_permitted).toList();
     return AppBar(
       leading: IconButton(tooltip: 'إلغاء التحديد', icon: const Icon(Icons.close_rounded), onPressed: () => setState(_selected.clear)),
       title: Text('${_selected.length} محددة'),
       actions: [
         const GuideAction(),
         IconButton(tooltip: 'تحديد الكل', icon: const Icon(Icons.select_all_rounded), onPressed: () => setState(() => _selected.addAll(_visible.map(_id)))),
-        if (c.bulkActions.length <= 2)
-          for (final a in c.bulkActions) IconButton(tooltip: a.label, icon: Icon(a.icon), onPressed: () => _runBulk(a))
+        if (bulk.length <= 2)
+          for (final a in bulk) IconButton(tooltip: a.label, icon: Icon(a.icon), onPressed: () => _runBulk(a))
         else
-          PopupMenuButton<CrudAction>(onSelected: _runBulk, itemBuilder: (_) => [for (final a in c.bulkActions) _menuItem(a)]),
+          PopupMenuButton<CrudAction>(onSelected: _runBulk, itemBuilder: (_) => [for (final a in bulk) _menuItem(a)]),
       ],
     );
   }
@@ -357,10 +367,11 @@ class _CrudListScreenState extends State<CrudListScreen> {
 
   /// Read-only accounts (e.g. Viewer) never see add, edit, delete or the
   /// row/toolbar actions; the server rejects those writes regardless.
-  bool get _writer => context.read<AuthProvider>().user?.canWrite ?? false;
-  bool get _canCreate => _writer && c.create != null && c.fields != null;
+  bool _allowed(String? permission) => context.read<AuthProvider>().user?.can(permission) == true;
+  bool get _writer => (context.read<AuthProvider>().user?.canWrite ?? false) && _allowed(c.writePermission);
+  bool get _canCreate => _writer && _allowed(c.createPermission) && c.create != null && c.fields != null;
   bool _canEdit(Json i) => _writer && c.update != null && c.fields != null && (c.canEdit?.call(i) ?? true);
-  bool _canDelete(Json i) => _writer && c.delete != null && (c.canDelete?.call(i) ?? true);
+  bool _canDelete(Json i) => _writer && _allowed(c.deletePermission) && c.delete != null && (c.canDelete?.call(i) ?? true);
 
   Future<void> _openCreate() async {
     final saved = await openForm(context, title: 'إضافة ${c.noun}', fields: c.fields!(null), onSubmit: c.create!, success: 'تمت إضافة ${c.noun}.');
@@ -423,7 +434,7 @@ class _CrudListScreenState extends State<CrudListScreen> {
       _load();
       return;
     }
-    final extra = _writer ? c.itemActions.where((a) => a.visible?.call(item) ?? true).toList() : <CrudAction>[];
+    final extra = _writer ? c.itemActions.where((a) => _permitted(a) && (a.visible?.call(item) ?? true)).toList() : <CrudAction>[];
     await showDetailSheet(
       context,
       header: DetailHeader(
@@ -476,6 +487,7 @@ class _CrudListScreenState extends State<CrudListScreen> {
   Widget build(BuildContext context) {
     final visible = _visible;
     final header = c.header?.call(context, _items);
+    final toolbar = c.toolbar.where(_permitted).toList();
     return PopScope(
       canPop: !_selecting,
       onPopInvokedWithResult: (didPop, _) {
@@ -488,9 +500,9 @@ class _CrudListScreenState extends State<CrudListScreen> {
                 title: Text(c.title),
                 actions: [
                   const GuideAction(),
-                  if (_writer && c.toolbar.length == 1)
-                    IconButton(tooltip: c.toolbar.first.label, icon: Icon(c.toolbar.first.icon), onPressed: () => _runToolbar(c.toolbar.first)),
-                  if (_writer && c.toolbar.length > 1) PopupMenuButton<CrudAction>(onSelected: _runToolbar, itemBuilder: (_) => [for (final a in c.toolbar) _menuItem(a)]),
+                  if (_writer && toolbar.length == 1)
+                    IconButton(tooltip: toolbar.first.label, icon: Icon(toolbar.first.icon), onPressed: () => _runToolbar(toolbar.first)),
+                  if (_writer && toolbar.length > 1) PopupMenuButton<CrudAction>(onSelected: _runToolbar, itemBuilder: (_) => [for (final a in toolbar) _menuItem(a)]),
                 ],
               ),
         floatingActionButton: _canCreate && !_selecting
@@ -539,7 +551,7 @@ class _CrudListScreenState extends State<CrudListScreen> {
                   itemCount: visible.length,
                   itemBuilder: (context, i) {
                     final item = visible[i];
-                    final canSelect = c.bulkActions.isNotEmpty;
+                    final canSelect = c.bulkActions.any(_permitted);
                     return EntityTile(
                       leading: _selecting ? Checkbox(value: _selected.contains(_id(item)), onChanged: (_) => _toggle(item)) : null,
                       onLongPress: canSelect ? () => _toggle(item) : null,
@@ -662,6 +674,7 @@ class CommonActions {
     bool long = false,
     bool Function(Json item)? visible,
     bool reload = true,
+    List<String> anyPermission = const [],
   }) {
     return CrudAction(
       label,
@@ -682,6 +695,7 @@ class CommonActions {
       },
       kind: kind,
       visible: visible,
+      anyPermission: anyPermission,
     );
   }
 

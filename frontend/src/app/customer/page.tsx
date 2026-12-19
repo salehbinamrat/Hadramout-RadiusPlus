@@ -11,6 +11,7 @@ export const dynamic = 'force-dynamic';
 import { CyberCard } from '@/components/cyberpunk';
 import { formatWIB, nowWIB } from '@/lib/timezone';
 import { formatCurrency } from '@/lib/utils';
+import { deviceAccess, readCustomerProfile } from './device-access';
 import { apiCustomer, ApiError } from '@/lib/api';
 import { canPayOnline, canSubmitProof, isOpenInvoice, withOldestFirst, type InvoiceActions } from '@/lib/customer-invoice';
 import PromoBannerSlider from '@/components/customer/PromoBannerSlider';
@@ -158,6 +159,7 @@ export default function CustomerDashboard() {
     connectedHosts?: ConnectedDevice[];
     wlanConfigs?: WlanConfig[];
   } | null>(null);
+  const [access, setAccess] = useState(deviceAccess);
   const [loadingOnt, setLoadingOnt] = useState(true);
   const [editingWifi, setEditingWifi] = useState<number | null>(null); // WLAN index being edited
   const [wifiForm, setWifiForm] = useState({ ssid: '', password: '' });
@@ -176,7 +178,6 @@ export default function CustomerDashboard() {
     loadCompanyName();
     loadUserData();
     loadInvoices();
-    loadOntDevice();
     loadPaymentGateways();
 
     // Auto-refresh invoices when user comes back from another page
@@ -275,7 +276,11 @@ export default function CustomerDashboard() {
     if (!token) { router.push('/customer/login'); return; }
 
     try {
-      const data = await apiCustomer<{ success: boolean; user: CustomerUser }>('/api/customer/me');
+      const data = await readCustomerProfile<CustomerUser>();
+      const grant = deviceAccess(data);
+      setAccess(grant);
+      if (grant.available) void loadOntDevice();
+      else { setOntDevice(null); setConnectedDevices([]); setLoadingOnt(false); }
 
       if (data.success) {
         setUser(data.user);
@@ -292,6 +297,7 @@ export default function CustomerDashboard() {
         router.push('/customer/login');
         return;
       }
+      setAccess(deviceAccess());
       const userData = localStorage.getItem('customer_user');
       if (userData) { try { setUser(JSON.parse(userData)); } catch (_e) { router.push('/customer/login'); } }
       else router.push('/customer/login');
@@ -363,6 +369,7 @@ export default function CustomerDashboard() {
 
 
   const handleUpdateWifi = async () => {
+    if (!access.available) return;
     if (!wifiForm.ssid) { 
       toast('warning', 'حقل مطلوب', t('customer.ssidRequired'));
       return; 
@@ -539,7 +546,7 @@ export default function CustomerDashboard() {
             { name: 'ترقية الباقة',      href: '/customer/upgrade',       icon: Package,       color: 'text-orange-600 dark:text-orange-400',  bg: 'bg-orange-500/10 border-orange-500/30' },
             { name: 'دعوة الأصدقاء',   href: '/customer/referral',      icon: Gift,          color: 'text-pink-400',    bg: 'bg-pink-500/10 border-pink-500/30' },
             { name: 'الملف الشخصي',       href: '/customer/profile',       icon: User,          color: 'text-slate-400',   bg: 'bg-slate-500/10 border-slate-500/30' },
-          ] as const).map(({ name, href, icon: Icon, color, bg }) => (
+          ] as const).filter(item => item.href !== '/customer/wifi' || access.available).map(({ name, href, icon: Icon, color, bg }) => (
             <button
               key={href}
               onClick={() => router.push(href)}
@@ -563,12 +570,12 @@ export default function CustomerDashboard() {
               </div>
               <h2 className="text-[15px] font-semibold text-foreground">{t('customer.ontWifi')}</h2>
             </div>
-            {ontDevice && (
+            {access.available && ontDevice && (
               <button onClick={() => router.push('/customer/wifi')} className="text-[11px] text-primary hover:underline">التفاصيل</button>
             )}
           </div>
           
-          {loadingOnt ? <div className="text-center py-4"><Loader2 className="w-5 h-5 animate-spin mx-auto text-accent" /></div>
+          {!access.available ? <p className="text-sm text-muted-foreground">{access.reason}</p> : loadingOnt ? <div className="text-center py-4"><Loader2 className="w-5 h-5 animate-spin mx-auto text-accent" /></div>
           : !ontDevice ? <div className="text-center py-4 text-muted-foreground text-xs"><Wifi className="w-8 h-8 mx-auto mb-1 opacity-30" /><p>{t('customer.ontNotFound')}</p></div>
           : (
             <div className="space-y-3">

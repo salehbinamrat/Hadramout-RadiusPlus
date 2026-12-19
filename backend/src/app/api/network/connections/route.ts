@@ -10,6 +10,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
 
 // Color mapping for connection types
@@ -30,6 +31,11 @@ const CONNECTION_COLORS: Record<string, string> = {
 export async function GET(_request: NextRequest) {
   const authCheck = await requirePermission('network.view');
   if (!authCheck.authorized) return authCheck.response;
+  // Cable data covers all sites. Do not return a global graph to a scoped map.
+  const scope = await resolveSessionOperatorScope(authCheck.session);
+  if (!scope.isGlobal || scope.isDenied) {
+    return NextResponse.json({ error: 'خطوط الربط تشمل عدة مواقع وتتطلب صلاحية جميع الشبكات.' }, { status: 403 });
+  }
   try {
 
     const segments = await prisma.cable_segments.findMany({
