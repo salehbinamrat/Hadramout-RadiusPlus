@@ -8,6 +8,9 @@ const here = fileURLToPath(import.meta.url);
 const root = resolve(dirname(here), '..');
 const apps = ['admin', 'agent', 'collector', 'customer', 'technician'];
 const required = [
+  'docs/RADIUSPLUS-CLOUD-GATEWAY-AR.md','scripts/radiusplus-gateway.py','scripts/radiusplus-gateway.test.mjs',
+  'frontend/src/lib/cloud-gateway.ts','frontend/src/components/network/CloudGatewayPanel.tsx',
+  'frontend/src/components/network/cloud-gateway.css','frontend/scripts/cloud-gateway.test.mjs',
   'scripts/radiusplus-publisher.sh','scripts/radiusplus-authorization.test.mjs','scripts/radiusplus-provision-lab.sh',
   'frontend/vps-install/radiusplus-authorization.sh','frontend/vps-install/radiusplus-supervisor.sh',
   'docs/RADIUSPLUS-FIRST-INSTALL-AR.md',

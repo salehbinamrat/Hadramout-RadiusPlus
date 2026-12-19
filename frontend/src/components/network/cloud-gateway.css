@@ -1,0 +1,55 @@
+.hr-gateway {
+  --hr-ink:#103444;--hr-dim:#476474;--hr-rule:#d5e4e8;--hr-soft:#f3f8fa;--hr-paper:#fff;--hr-accent:#086860;
+  background:var(--hr-paper);color:var(--hr-ink);border:1px solid var(--hr-rule);border-radius:18px;
+  line-height:1.8;font-size:14px;text-align:start;overflow-wrap:anywhere;
+}
+.dark .hr-gateway{--hr-ink:#e5f3f7;--hr-dim:#acbfcb;--hr-rule:#354f60;--hr-soft:#193142;--hr-paper:#112331;--hr-accent:#77ded2}
+.hr-gateway *{box-sizing:border-box;min-width:0}
+.hr-gateway summary,.hr-gateway .hr-actions,.hr-gateway .hr-path,.hr-gateway h3,.hr-gateway .hr-confirm {display:flex;gap:12px;align-items:center}
+.hr-gateway summary{cursor:pointer;list-style:none;padding:18px 22px}
+.hr-gateway summary::-webkit-details-marker{display:none}
+.hr-gateway summary:after{content:'＋';font-size:20px;color:var(--hr-accent);flex-shrink:0}
+.hr-gateway[open] summary:after{content:'−'}
+.hr-gateway summary b,.hr-gateway h3{font-size:16px;font-weight:700;margin:0}
+.hr-gateway small,.hr-gateway p{color:var(--hr-dim);display:block;font-weight:400;margin:0}
+.hr-gateway small{font-size:13px}
+.hr-gateway .hr-badge{margin-inline-start:auto;color:var(--hr-accent);padding:3px 10px;background:var(--hr-soft);border-radius:20px;font-size:12px}
+.hr-gateway .hr-icon,.hr-gateway h3 span{flex-shrink:0;border-radius:12px;color:#cbf9ee;background:#115652;display:grid;place-items:center;font-size:24px;width:44px;height:44px}
+.hr-gateway h3 span{font-size:15px;width:27px;height:27px;border-radius:50%}
+.hr-gateway .hr-inner{padding:0 22px 20px}
+.hr-gateway .hr-path{background:#0c3546;color:#f2fbff;justify-content:space-evenly;text-align:center;padding:16px 8px;margin:14px 0 0;border-radius:14px;gap:5px}
+.hr-gateway .hr-path small{color:#a9e9df;font:12px/1.6 monospace}
+.hr-gateway .hr-path span{font-size:20px;color:#7fdac4}
+.hr-gateway .hr-step{display:grid;gap:12px;border-top:1px solid var(--hr-rule);padding-top:20px;margin-top:20px}
+.hr-gateway .hr-grid,.hr-gateway .hr-site{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.hr-gateway .hr-site{grid-template-columns:1fr 2fr 2fr auto;align-items:end;padding:12px;border-radius:14px;background:var(--hr-soft)}
+.hr-gateway label{font-size:13px;font-weight:600;display:block}
+.hr-gateway input:not([type]),.hr-gateway select{display:block;box-shadow:none;width:100%;min-height:44px;margin-top:5px;padding:8px 12px;border:1px solid var(--hr-rule);background:var(--hr-paper);color:var(--hr-ink);border-radius:10px;font:inherit}
+.hr-gateway input:not([type]){text-align:left;font:15px monospace}
+.hr-gateway input[type=checkbox]{width:18px;height:18px;accent-color:#086860;flex-shrink:0}
+.hr-gateway .hr-actions{flex-wrap:wrap}
+.hr-gateway button,.hr-gateway .hr-button{display:inline-flex;align-items:center;justify-content:center;justify-self:start;cursor:pointer;min-height:42px;padding:8px 14px;background:var(--hr-paper);font-family:inherit;color:var(--hr-accent);font-size:14px;font-weight:bold;border:1px solid var(--hr-rule);border-radius:10px}
+.hr-gateway button:hover,.hr-gateway .hr-button:hover{border-color:var(--hr-accent)}
+.hr-gateway .hr-primary{background:#086860;border-color:#086860;color:white}
+.hr-gateway button:disabled{opacity:.5;cursor:not-allowed}
+.hr-gateway .hr-warning,.hr-gateway .hr-info,.hr-gateway .hr-good{padding:12px 16px;border-radius:10px;font-size:14px}
+.hr-gateway .hr-warning{background:#fff4df;color:#7e4500}
+.hr-gateway .hr-info{background:var(--hr-soft)}
+.hr-gateway .hr-good{background:#e0f7ef;color:#095144}
+.hr-gateway .hr-good p,.hr-gateway .hr-warning p{color:inherit}
+.hr-gateway pre,.hr-gateway code{display:block;border-radius:12px;background:#102a3b;color:#d5f4ee;text-align:left;font:13px/1.65 monospace;max-height:330px;overflow:auto;margin:0;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.hr-gateway .hr-import{position:relative;overflow:hidden}
+.hr-gateway .hr-import input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.hr-gateway :focus-visible,.hr-gateway .hr-import:focus-within{outline:3px solid #209d96;outline-offset:2px}
+@media(max-width:670px){
+ .hr-gateway .hr-grid,.hr-gateway .hr-site{grid-template-columns:1fr}
+ .hr-gateway .hr-inner{padding:0 14px 16px}
+ .hr-gateway summary{padding:14px;gap:8px}
+ .hr-gateway .hr-badge{display:none}
+ .hr-gateway summary:after{margin-inline-start:auto}
+ .hr-gateway .hr-path small{font-size:10px}
+ .hr-gateway .hr-path{font-size:12px}
+ .hr-gateway .hr-icon{width:34px;height:34px;font-size:19px}
+ .hr-gateway .hr-actions>*{width:100%}
+}
+.hr-gateway .hr-link{display:inline-block;color:var(--hr-accent);text-decoration:underline;margin-top:5px}
