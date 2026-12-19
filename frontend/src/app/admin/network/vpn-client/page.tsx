@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import { CloudGatewayPanel } from '@/components/network/CloudGatewayPanel';
 import { builtinNeeds } from '@/lib/vpn-overview';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -815,6 +816,8 @@ ${vpnCmd}
 
 
 
+          <CloudGatewayPanel />
+
           {/* ── VPS Built-in VPN Settings ─────────────────────────────── */}
           <div>
             <div className="ao-card border border-brand-500/30 rounded-2xl overflow-hidden">
@@ -903,7 +906,7 @@ ${vpnCmd}
                             </div>
                           </div>
                           <div>
-                            <label className="text-xs text-muted-foreground mb-1 block">Gateway IP VPS <span className="text-gray-500">(عنوان wg0 على الخادم، الافتراضي .1)</span></label>
+                            <label className="text-xs text-muted-foreground mb-1 block">عنوان بوابة الخادم <span className="text-gray-500">(عنوان wg0 على الخادم، الافتراضي .1)</span></label>
                             <input type="text" value={wgPoolForm.gatewayIp} onChange={(e) => setWgPoolForm(p => ({...p, gatewayIp: e.target.value}))} className="w-full px-3 py-2 bg-card border border-border rounded-[10px] text-foreground font-mono text-sm focus:border-teal-400 focus:ring-4 focus:ring-teal-400/30 hover:border-primary/40" placeholder={`${wgServerInfo.subnet?.split('/')[0].split('.').slice(0,3).join('.')}.1`} />
                           </div>
                           <div className="flex gap-2 pt-1">
@@ -1246,20 +1249,20 @@ ${vpnCmd}
                     <option value="" className="bg-slate-800">{t('network.selectVpnClient')}</option>
                     {/* VPS WireGuard option */}
                     {formData.vpnType === 'wireguard' && wgServerInfoLoading && (
-                      <option disabled className="bg-slate-800">Memeriksa VPS WireGuard...</option>
+                      <option disabled className="bg-slate-800">جارٍ فحص WireGuard المحلي…</option>
                     )}
                     {formData.vpnType === 'wireguard' && wgServerInfo?.installed && (
                       <option value="__vps_wg__" className="bg-slate-800">
-                        VPS WireGuard Server ({wgServerInfo.publicIp || 'VPS'} :{wgServerInfo.listenPort || 51820})
+                        خادم WireGuard المحلي ({wgServerInfo.publicIp || 'VPS'} :{wgServerInfo.listenPort || 51820})
                       </option>
                     )}
                     {/* VPS L2TP option */}
                     {formData.vpnType === 'l2tp' && l2tpServerInfoLoading && (
-                      <option disabled className="bg-slate-800">Memeriksa VPS L2TP...</option>
+                      <option disabled className="bg-slate-800">جارٍ فحص L2TP المحلي…</option>
                     )}
                     {formData.vpnType === 'l2tp' && l2tpServerInfo?.installed && (
                       <option value="__vps_l2tp__" className="bg-slate-800">
-                        VPS L2TP/IPsec Server ({l2tpServerInfo.publicIp || 'VPS'})
+                        خادم L2TP/IPsec المحلي ({l2tpServerInfo.publicIp || 'VPS'})
                       </option>
                     )}
                     {/* CHR servers */}
@@ -1595,7 +1598,7 @@ ${vpnCmd}
                   <div className="p-2 bg-brand-500 rounded-lg flex items-center justify-center">
                     <Route className="w-5 h-5 text-white" />
                   </div>
-                  <h2 className="text-xl font-bold text-foreground">Apply VPS Routing</h2>
+                  <h2 className="text-xl font-bold text-foreground">تطبيق مسارات الخادم</h2>
                 </div>
                 <button onClick={() => setShowApplyRoutingModal(false)} className="p-2 text-muted-foreground hover:text-foreground transition-colors" aria-label="إغلاق">
                   <XCircle className="w-6 h-6" />
@@ -1606,7 +1609,7 @@ ${vpnCmd}
               </p>
 
               <div className="p-4 rounded-xl border border-brand-500/30 bg-muted/50 dark:bg-slate-900/60 mb-4">
-                <p className="text-xs font-bold text-brand-500 mb-3">SSH Credentials VPS RADIUS</p>
+                <p className="text-xs font-bold text-brand-500 mb-3">بيانات اتصال SSH بخادم راديوس</p>
                 <input
                     className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-2"
                     placeholder="عنوان IP خادم RADIUS"
