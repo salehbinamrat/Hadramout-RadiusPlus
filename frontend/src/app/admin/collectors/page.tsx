@@ -89,7 +89,7 @@ export default function AdminCollectorsPage() {
       const payload: Record<string, unknown> = {
         username: form.username.trim(),
         name: form.name.trim(),
-        email: form.email.trim() || undefined,
+        email: form.email.trim() || (editing ? null : undefined),
         phone: form.phone.trim() || undefined,
         role: 'COLLECTOR',
         areaId: form.areaId || null,
@@ -126,8 +126,7 @@ export default function AdminCollectorsPage() {
       await apiAdmin(`/api/admin/users/${c.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        // The update API clears email and phone when they are left out.
-        body: JSON.stringify({ username: c.username, name: c.name, email: c.email, phone: c.phone, role: 'COLLECTOR', areaId: c.areaId, isActive: !c.isActive }),
+        body: JSON.stringify({ isActive: !c.isActive }),
       });
       showSuccess(c.isActive ? 'تم تعطيل المحصّل' : 'تم تفعيل المحصّل');
       invalidate();
@@ -286,6 +285,7 @@ export default function AdminCollectorsPage() {
               <div>
                 <label className="text-xs font-semibold text-muted-foreground mb-1 block">البريد الإلكتروني (اختياري)</label>
                 <input
+                  type="email" dir="ltr" aria-label="البريد الإلكتروني"
                   value={form.email}
                   onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
                   className="w-full px-3 py-2 bg-muted/50 border border-border rounded-lg text-sm text-foreground"
