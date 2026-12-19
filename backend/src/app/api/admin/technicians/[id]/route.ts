@@ -3,6 +3,7 @@ import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import bcrypt from 'bcryptjs';
 import { logActivity } from '@/server/services/activity-log.service';
+import { accountEmail, INVALID_ACCOUNT_EMAIL } from '@/server/services/account-email';
 import { TECHNICIAN_PUBLIC_SELECT, toPublicTechnician, checkUsername, checkPassword, usernameTaken } from '@/server/services/technician-account.service';
 
 // PATCH - update a technician: activate/deactivate, name, email, password.
@@ -24,9 +25,11 @@ export async function PATCH(
       return NextResponse.json({ error: 'الفني غير موجود' }, { status: 404 });
     }
 
+    const address = accountEmail.safeParse(email);
+    if (!address.success) return NextResponse.json({ error: INVALID_ACCOUNT_EMAIL }, { status: 400 });
     const data: Record<string, unknown> = {};
     if (name !== undefined) data.name = name;
-    if (email !== undefined) data.email = email || null;
+    if (address.data !== undefined) data.email = address.data;
     if (isActive !== undefined) data.isActive = !!isActive;
 
     if (username !== undefined && username !== '' && username !== existing.username) {
