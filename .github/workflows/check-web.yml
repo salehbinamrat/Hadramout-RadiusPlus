@@ -137,6 +137,8 @@ jobs:
           persist-credentials: false
       - name: Exercise real systemd request and pre-switch interruption
         run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" bash frontend/vps-install/safe-update/systemd-request-test.sh
+      - name: Verify signed initial supervisor installation and PM2 ordering
+        run: sudo env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" bash scripts/radiusplus-provision-lab.sh
   # Preserve the required reboot/full-worker gate; verify the actual independent
   # VM result rather than allocating a duplicate VM using foreign history.
   debian-vm-reboot-lab:

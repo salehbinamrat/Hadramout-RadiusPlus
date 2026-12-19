@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { APPROVAL_TAG, FULL_SHA, publisherKeyReady } from './server-update-policy.ts';
 
 export const REQUEST_COMMAND = '/usr/local/sbin/hadramout-update-request';
@@ -12,16 +12,31 @@ export const supervisorFiles = [
   ...['', '-failure-recover', '-recover', '-verify@'].map(part => '/etc/systemd/system/hadramout-update' + part + '.service'),
 ];
 
+// A marker under /run is created by systemd only after the unmodified
+// recovery worker returns successfully, after PM2. Reboot clears it.
+export function recoveryBootReady() {
+  try {
+    const marker = '/run/hadramout-update-verified.pem';
+    const st = lstatSync(marker);
+    if (!st.isFile() || st.uid !== 0 || (st.mode & 0o022) !== 0 || st.size < 1 || st.size > 4096) return false;
+    return existsSync('/etc/systemd/system/pm2-salfanet.service.d/hadramout-update.conf') &&
+      existsSync('/etc/systemd/system/hadramout-update-verify@salfanet.service.d/radiusplus.conf') &&
+      readFileSync(marker).equals(readFileSync('/etc/hadramout-update/publisher.pem'));
+  } catch { return false; }
+}
+
 // Presence is a preliminary check only. The privileged worker repeats the full health and trust checks.
 export function updateReadiness(installed: string, source: boolean, running: string | undefined,
-  exists: (path: string) => boolean = existsSync, trust: () => boolean = publisherKeyReady) {
+  exists: (path: string) => boolean = existsSync, trust: () => boolean = publisherKeyReady,
+  boot: () => boolean = recoveryBootReady) {
   const checks = {
     source: source && FULL_SHA.test(installed),
     build: FULL_SHA.test(installed) && installed === running,
     supervisor: supervisorFiles.every(path => exists(path)),
     publisher: trust(),
   };
-  return { checks, ready: Object.values(checks).every(Boolean) };
+  const recovery = checks.supervisor && checks.publisher && boot();
+  return { checks:{ ...checks, recovery }, ready: recovery && Object.values(checks).every(Boolean) };
 }
 
 // Keep in sync with the worker. A change to the privileged updater itself needs separate qualification.

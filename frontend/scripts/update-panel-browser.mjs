@@ -63,7 +63,12 @@ try{
  await enabled('تحديث الآن',false);
  assert.equal(await page.locator('a[href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main"]').count(),1);
  assert.equal(posts,0);
- offer={...accepted,checks:{source:true,build:true,supervisor:true,publisher:true}};
+ offer={...accepted,ready:false,checks:{source:true,build:true,supervisor:true,publisher:true,recovery:false}};
+ await page.reload();
+ await visible('لم يُثبت فحص الاستعادة بعد الإقلاع');
+ await enabled('تحديث الآن',false);
+ assert.equal(posts,0);
+ offer={...accepted,checks:{source:true,build:true,supervisor:true,publisher:true,recovery:true}};
  await page.reload();await enabled('تحديث الآن',true);
  await button('تحديث الآن').click();await button('إلغاء').click();assert.equal(posts,0);
  // A pending read must time out. In particular, it must not keep the old offer actionable.
