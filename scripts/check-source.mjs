@@ -56,6 +56,7 @@ const required = [
     .map(name => 'frontend/vps-install/safe-update/' + name),
   'backend/src/server/update-readiness.ts', 'backend/src/server/server-update.ts',
   'frontend/src/components/admin/ServerUpdatePanel.tsx', 'frontend/src/lib/server-update-panel-status.ts',
+  'scripts/radiusplus-switch-plan.mjs', 'scripts/radiusplus-switch-plan.test.mjs', 'scripts/radiusplus-maintenance-db-lab.sh',
   'scripts/radiusplus-ci-summary.mjs', 'scripts/radiusplus-ci-summary.test.mjs', 'scripts/radiusplus-switch-lab.sh',
   'frontend/scripts/tunnel-browser.mjs',
   'backend/tests/network-overview.test.mjs', 'frontend/src/lib/vpn-overview.ts',

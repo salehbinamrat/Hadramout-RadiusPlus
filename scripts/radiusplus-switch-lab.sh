@@ -10,17 +10,28 @@ repo_git() { git -c "safe.directory=$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" "$
 [ "$(repo_git rev-parse HEAD)" = "$GITHUB_SHA" ]
 [ "$GITHUB_SHA" != "$baseline" ] && repo_git merge-base --is-ancestor "$baseline" "$GITHUB_SHA" || exit 1
 [ "$(repo_git rev-parse "$baseline^{tree}")" = 7f50e2fcb5e170750bab713504e6b74f7bf3ea7e ]
-# Use exactly the same protected path policy as the panel.
-PLUS_BASE="$baseline" node --input-type=module <<'NODE'
+# Keep the panel's routine upgrade policy. A schema change also requires a
+# pinned maintenance rehearsal on a populated database before switching builds.
+switch_plan=$(PLUS_BASE="$baseline" node --input-type=module <<'NODE'
 import {execFileSync} from 'node:child_process';
-import {routineUpgrade} from './backend/src/server/update-readiness.ts';
+import {switchPlan} from './scripts/radiusplus-switch-plan.mjs';
 const git = args => execFileSync('git',['-c','safe.directory='+process.env.GITHUB_WORKSPACE,...args],{encoding:'utf8'});
-if(!routineUpgrade(git,process.env.PLUS_BASE,process.env.GITHUB_SHA)) throw Error('Requires separate maintenance qualification');
+console.log(switchPlan(git,process.env.PLUS_BASE,process.env.GITHUB_SHA));
 NODE
+)
 echo "RadiusPlus switch baseline=$baseline candidate=$GITHUB_SHA"
 # Reuse the candidate health checks and the PM2, Nginx, MariaDB and FreeRADIUS fixture.
 source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 [ "$target" = "$GITHUB_SHA" ] && [ "$schema_mode" = independent-fresh ] || exit 1
+
+case "$switch_plan" in
+  routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
+  maintenance-9-to-12)
+    echo 'Routine update blocked. Running separate 9-to-12 maintenance rehearsal.'
+    bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
+    ;;
+  *) exit 1 ;;
+esac
 
 # Exercise the production voucher transaction in a second, migrated database.
 mariadb -uroot <<'SQL'
