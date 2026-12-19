@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'child_process';
 import {
   copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
@@ -11,6 +12,8 @@ import { getAppDir } from '@/server/app-version';
 /**
  * Backup and restore of the FreeRADIUS configuration (/etc/freeradius/3.0).
  *
+ * The runtime-only paths below are provisioned by the host. Do not bundle host configuration,
+ * uploads or backups into the standalone application during the build.
  * Archives live outside the app directory: deploy.sh can rsync --delete
  * the app directory, which would take the backups with it.
  *
@@ -60,16 +63,18 @@ export interface BackupFile {
 }
 
 export function backupDir(): string {
-  if (!existsSync(BACKUP_DIR)) mkdirSync(BACKUP_DIR, { recursive: true });
+  mkdirSync(BACKUP_DIR, { recursive: true, mode:0o700 });
   // Archives made before the move lived in <app>/backups/freeradius.
   const legacy = path.join(getAppDir(), 'backups', 'freeradius');
   if (existsSync(legacy)) {
     for (const f of readdirSync(legacy)) {
-      if (!SAFE_BACKUP_FILENAME.test(f) || existsSync(path.join(BACKUP_DIR, f))) continue;
+      if (!SAFE_BACKUP_FILENAME.test(f)) continue;
+      const target = path.join(/*turbopackIgnore: true*/ BACKUP_DIR,f);
+      if (existsSync(/*turbopackIgnore: true*/ target)) continue;
       try {
-        renameSync(path.join(legacy, f), path.join(BACKUP_DIR, f));
+        renameSync(path.join(legacy, f), target);
       } catch {
-        copyFileSync(path.join(legacy, f), path.join(BACKUP_DIR, f));
+        copyFileSync(path.join(legacy, f), target);
       }
     }
   }
@@ -79,7 +84,7 @@ export function backupDir(): string {
 /** Absolute path of a backup by name, or null for a name that is not a plain backup file name. */
 export function backupPath(name: string): string | null {
   if (!SAFE_BACKUP_FILENAME.test(name)) return null;
-  const dir = path.resolve(backupDir());
+  const dir = path.resolve(/*turbopackIgnore: true*/ backupDir());
   const p = path.resolve(dir, name);
   return p.startsWith(dir + path.sep) ? p : null;
 }
@@ -87,13 +92,18 @@ export function backupPath(name: string): string | null {
 export function listBackups(): BackupFile[] {
   try {
     const dir = backupDir();
-    return readdirSync(dir)
-      .filter((f) => SAFE_BACKUP_FILENAME.test(f))
-      .map((f) => {
-        const st = statSync(path.join(dir, f));
-        return { name: f, size: st.size, createdAt: st.mtime.toISOString() };
-      })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const files:BackupFile[] = [];
+    for (const name of readdirSync(/*turbopackIgnore: true*/ dir)) {
+      if (!SAFE_BACKUP_FILENAME.test(name)) continue;
+      try {
+        const st = lstatSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir,name));
+        if (st.isFile()) files.push({name, size:st.size, createdAt:st.mtime.toISOString()});
+      } catch (e) {
+        // Concurrent rotation can remove one file between reading the directory and stat.
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      }
+    }
+    return files.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
   } catch {
     return [];
   }
@@ -113,8 +123,9 @@ function errText(e: unknown): string {
 
 /** Archives /etc/freeradius/3.0 as <dir>/3.0/... and returns the file name. */
 export function createBackup(suffix = ''): string {
-  if (!existsSync(FR_DIR)) throw new Error(`مجلد FreeRADIUS غير موجود: ${FR_DIR}`);
-  const name = `freeradius-config-${stamp()}${suffix ? `-${suffix}` : ''}.tar.gz`;
+  if (!existsSync(/*turbopackIgnore: true*/ FR_DIR)) throw new Error(`مجلد FreeRADIUS غير موجود: ${FR_DIR}`);
+  if (suffix && !/^[a-zA-Z0-9_-]{1,64}$/.test(suffix)) throw Error('لاحقة اسم النسخة غير صالحة.');
+  const name = `freeradius-config-${stamp()}-${randomUUID()}${suffix ? `-${suffix}` : ''}.tar.gz`;
   const dir = backupDir();
   const tmp = path.join(dir, `.${name}.tmp`);
   try {
@@ -125,7 +136,9 @@ export function createBackup(suffix = ''): string {
     throw new Error(`تعذّر إنشاء الأرشيف: ${errText(e)}`);
   }
   // Keep the newest ones.
-  for (const old of listBackups().slice(KEEP_BACKUPS)) rmSync(path.join(dir, old.name), { force: true });
+  // Keep this archive even if several files have the same timestamp.
+  const obsolete = listBackups().filter(file=>file.name !== name).slice(KEEP_BACKUPS-1);
+  for (const old of obsolete) rmSync(path.join(/*turbopackIgnore: true*/ dir, old.name), { force: true });
   return name;
 }
 
@@ -222,8 +235,8 @@ function keepLocalSettings(content: string, current: string, keys: string[], log
 function copyConfig(srcRoot: string, log: string[], keepLocal: boolean): number {
   let restored = 0;
   for (const f of FILES_TO_RESTORE) {
-    const src = path.join(srcRoot, f);
-    const dest = path.join(FR_DIR, f);
+    const src = path.join(/*turbopackIgnore: true*/ srcRoot, f);
+    const dest = path.join(/*turbopackIgnore: true*/ FR_DIR, f);
     let st;
     try {
       st = lstatSync(src);
@@ -244,8 +257,8 @@ function copyConfig(srcRoot: string, log: string[], keepLocal: boolean): number 
       log.push(`✔ ${f} → ${target}`);
     } else if (st.isFile()) {
       const local = keepLocal ? LOCAL_SETTINGS[f] : undefined;
-      if (local && existsSync(dest) && !lstatSync(dest).isSymbolicLink()) {
-        const content = keepLocalSettings(readFileSync(src, 'utf-8'), readFileSync(dest, 'utf-8'), local, log, f);
+      if (local && existsSync(/*turbopackIgnore: true*/ dest) && !lstatSync(/*turbopackIgnore: true*/ dest).isSymbolicLink()) {
+        const content = keepLocalSettings(readFileSync(/*turbopackIgnore: true*/ src, 'utf-8'), readFileSync(/*turbopackIgnore: true*/ dest, 'utf-8'), local, log, f);
         rmSync(dest, { force: true });
         writeFileSync(dest, content);
       } else {
@@ -292,7 +305,7 @@ function checkConfig(): string | null {
   // Debian/Ubuntu name the binary freeradius; other distros radiusd.
   for (const bin of ['freeradius', 'radiusd']) {
     try {
-      execFileSync(bin, ['-Cxm', '-lstdout'], { stdio: 'pipe', timeout: 30000 });
+      execFileSync(/*turbopackIgnore: true*/ bin, ['-Cxm', '-lstdout'], { stdio: 'pipe', timeout: 30000 });
       return null;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
@@ -312,7 +325,7 @@ export interface RestoreResult {
 
 export function restoreBackup(file: string, { keepLocal = true } = {}): RestoreResult {
   const archive = backupPath(file);
-  if (!archive || !existsSync(archive)) return { success: false, restored: 0, log: '', error: 'File backup غير موجود.' };
+  if (!archive || !existsSync(/*turbopackIgnore: true*/ archive)) return { success: false, restored: 0, log: '', error: 'ملف النسخة الاحتياطية غير موجود.' };
 
   const log: string[] = [];
   const invalid = validateArchive(archive);
@@ -324,7 +337,7 @@ export function restoreBackup(file: string, { keepLocal = true } = {}): RestoreR
     work = extract(archive);
     log.push('✔ فُتح الأرشيف');
 
-    safety = createBackup('sebelum-restore');
+    safety = createBackup('before-restore');
     log.push(`✔ تم حفظ الإعدادات الحالية أولًا: ${safety}`);
 
     const restored = copyConfig(work.root, log, keepLocal);
@@ -334,7 +347,7 @@ export function restoreBackup(file: string, { keepLocal = true } = {}): RestoreR
     if (problem) {
       log.push('✘ رفض FreeRADIUS إعدادات الاستعادة:', problem);
       // Put the previous files back.
-      const back = extract(path.join(BACKUP_DIR, safety));
+      const back = extract(path.join(/*turbopackIgnore: true*/ BACKUP_DIR, safety));
       try {
         copyConfig(back.root, [], false);
       } finally {
@@ -367,9 +380,9 @@ export function restoreBackup(file: string, { keepLocal = true } = {}): RestoreR
 /** Saves an uploaded archive under a unique name after checking it. */
 export function saveUploadedBackup(originalName: string, bytes: Buffer): string {
   const base = originalName.replace(/\.tar\.gz$/i, '').replace(/[^a-zA-Z0-9_\-.]/g, '_').replace(/^[^a-zA-Z0-9]+/, '') || 'backup';
-  const name = `${base.slice(0, 80)}_upload-${stamp()}.tar.gz`;
+  const name = `${base.slice(0, 80)}_upload-${stamp()}-${randomUUID()}.tar.gz`;
   const dest = path.join(backupDir(), name);
-  writeFileSync(dest, bytes);
+  writeFileSync(dest, bytes, {flag:'wx',mode:0o600});
   const invalid = validateArchive(dest);
   if (invalid) {
     rmSync(dest, { force: true });

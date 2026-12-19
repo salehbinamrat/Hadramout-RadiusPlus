@@ -40,7 +40,7 @@ export async function POST(req:NextRequest) {
     const previous=readServerUpdateStatus();
     if('recoveryRequired' in previous && previous.recoveryRequired)return json({error:'يلزم إكمال الاستعادة أولًا.'},409);
     if(previous.phase==='running')return json({error:'يوجد تحديث قيد التنفيذ.'},409);
-    const update=await readApprovedUpdate();
+    const update=await readApprovedUpdate(true);
     if(!update.ready)return json({error:'مشرف التحديث غير مجهز. راجع دليل الترقية الأولى.'},503);
     if(!update.hasUpdate||!matchesApproval(update.approval,body.targetCommit,body.archiveSha256))return json({error:'تغير الإصدار المعتمد أو تعذر التحقق منه. أعد الفحص.'},409);
     try {

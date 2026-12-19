@@ -11,6 +11,12 @@ const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 function fallbackIcon(size: number): Buffer {
   const candidates = [
+    ...(size===180 ? [
+      path.join(process.cwd(),'public/pwa/apple-touch-icon.png'),
+      path.join(process.cwd(),'../frontend/public/pwa/apple-touch-icon.png'),
+      '/var/www/salfanet-radius/frontend/public/pwa/apple-touch-icon.png',
+    ] : []),
+    path.join(process.cwd(), `../frontend/public/pwa/icon-${size}.png`),
     path.join(process.cwd(), `public/pwa/icon-${size}.png`),
     path.join(process.cwd(), `../public/pwa/icon-${size}.png`),
     path.join('/var/www/salfanet-radius', `public/pwa/icon-${size}.png`),
@@ -18,7 +24,8 @@ function fallbackIcon(size: number): Buffer {
     path.join('/var/www/salfanet-radius/backend', `public/pwa/icon-${size}.png`),
   ];
   for (const p of candidates) {
-    if (existsSync(p)) return readFileSync(p);
+    try { return readFileSync(/*turbopackIgnore: true*/ p); }
+    catch { /* try the next installed fallback */ }
   }
   // Last resort: 1×1 transparent PNG
   return Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -74,13 +81,13 @@ function getLogoPath(logoValue: string): string | null {
   const uploadDir = process.env.UPLOAD_DIR || '/var/data/salfanet/uploads';
   const rel = match[1];
   const candidates = [
-    path.join(uploadDir, rel),
+    path.join(/*turbopackIgnore: true*/ uploadDir, rel),
     path.join(process.cwd(), 'public', 'uploads', rel),
     path.join('/var/www/salfanet-radius/public', 'uploads', rel),
     path.join('/var/www/salfanet-radius/frontend/public', 'uploads', rel),
   ];
   for (const p of candidates) {
-    if (existsSync(p)) return p;
+    if (existsSync(/*turbopackIgnore: true*/ p)) return p;
   }
   return null;
 }
@@ -119,7 +126,7 @@ export async function GET(req: NextRequest) {
       // Case 1: local file path
       const diskPath = getLogoPath(logoValue);
       if (diskPath) {
-        iconBuffer = readFileSync(diskPath);
+        iconBuffer = readFileSync(/*turbopackIgnore: true*/ diskPath);
       }
       // Case 2: external URL (http/https)
       else if (logoValue.startsWith('http://') || logoValue.startsWith('https://')) {

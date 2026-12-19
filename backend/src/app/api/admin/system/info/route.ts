@@ -1,15 +1,18 @@
 import { NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
-import { execSync } from 'child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { discoveryGitEnv } from '@/server/update-readiness';
 import { getAppDir, getAppVersion, getReleaseMetadata } from '@/server/app-version';
 import { readApprovedUpdate, readServerUpdateStatus } from '@/server/server-update';
 import { isSuperAdmin } from '@/server/auth/permissions';
 
 export const dynamic = 'force-dynamic';
 
-function git(cmd: string, appDir: string): string {
+const exec = promisify(execFile);
+async function git(args: string[], appDir: string) {
   try {
-    return execSync(cmd, { cwd: appDir, timeout: 5000, stdio: 'pipe' }).toString().trim();
+    return (await exec('git',args,{cwd:appDir,timeout:5000,env:discoveryGitEnv(process.env)})).stdout.trim();
   } catch {
     return 'unknown';
   }
@@ -28,12 +31,14 @@ export async function GET() {
   const appVersion = getAppVersion(appDir);
   const releaseMeta = getReleaseMetadata(appDir);
 
-  const localCommit  = git('git rev-parse HEAD', appDir);
-  const shortCommit  = localCommit !== 'unknown' ? localCommit.slice(0, 7) : 'unknown';
-  const commitDate   = git('git log -1 --format="%ci"', appDir);
-  const commitMsg    = git('git log -1 --format="%s"', appDir);
-  const gitBranch    = git('git rev-parse --abbrev-ref HEAD', appDir);
-  const totalCommits = git('git rev-list --count HEAD', appDir);
+  const [log,gitBranch,totalCommits,update] = await Promise.all([
+    git(['log','-1','--format=%H%x00%ci%x00%s'],appDir),
+    git(['rev-parse','--abbrev-ref','HEAD'],appDir),
+    git(['rev-list','--count','HEAD'],appDir),
+    readApprovedUpdate(),
+  ]);
+  const [localCommit,commitDate='unknown',commitMsg='unknown'] = log.split('\0');
+  const shortCommit = localCommit !== 'unknown' ? localCommit.slice(0,7) : 'unknown';
 
   // Auto-version: package.json version + commit count as build suffix
   // e.g. "2.35.0" + 1500 total commits => "2.35.0+1500"
@@ -41,7 +46,6 @@ export async function GET() {
     ? `${appVersion}+${totalCommits}`
     : appVersion;
 
-  const update = await readApprovedUpdate();
   const status = readServerUpdateStatus();
   const { remoteCommit, hasUpdate, behindCount } = update;
   const updateRunning = status.phase === 'running';

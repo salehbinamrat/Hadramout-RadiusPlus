@@ -44,13 +44,12 @@ async function testInvoiceUpdateManyIdempotency() {
     data: {
       id: crypto.randomUUID(),
       username: `test-concurrency-${Date.now()}`,
-      password: 'test',
+      password: crypto.randomUUID(),
       customerId: `TEST${Date.now().toString().slice(-6)}`,
       name: 'Test Concurrency',
       phone: '',
       status: 'active',
-      profileId: await getFirstProfileId(),
-      routerId: await getFirstRouterId(),
+      profileId: labId,
     },
   });
 
@@ -106,13 +105,12 @@ async function testTenConcurrentCallbacks() {
     data: {
       id: crypto.randomUUID(),
       username: `test-conc10-${Date.now()}`,
-      password: 'test',
+      password: crypto.randomUUID(),
       customerId: `T10${Date.now().toString().slice(-6)}`,
       name: 'Test Concurrency 10',
       phone: '',
       status: 'active',
-      profileId: await getFirstProfileId(),
-      routerId: await getFirstRouterId(),
+      profileId: labId,
     },
   });
 
@@ -154,11 +152,7 @@ async function testTenConcurrentCallbacks() {
 async function testVoucherOrderUpdateManyIdempotency() {
   console.log('\n📋 Test 3: Voucher order updateMany idempotency (5 concurrent)');
 
-  const profileId = await getFirstHotspotProfileId();
-  if (!profileId) {
-    console.log('  ⏭️  Skipped (no hotspot profile found)');
-    return;
-  }
+  const profileId = labId;
 
   const testOrder = await prisma.voucherOrder.create({
     data: {
@@ -200,7 +194,7 @@ async function testAgentDepositUpdateManyIdempotency() {
     data: {
       id: crypto.randomUUID(),
       name: 'Test Agent Concurrency',
-      phone: `000${Date.now().toString().slice(-7)}`,
+      phone: 'lab-' + crypto.randomUUID().slice(0,8),
       isActive: true,
       balance: 0,
     },
@@ -368,21 +362,13 @@ async function testOwnerProtectedRelease() {
   }
 }
 
-// ─── Helpers ────────────────────────────────────────────────────────────────
-async function getFirstProfileId(): Promise<string> {
-  const profile = await prisma.pppoeProfile.findFirst();
-  if (!profile) throw new Error('No pppoeProfile found — seed the database first');
-  return profile.id;
-}
-
-async function getFirstRouterId(): Promise<string | undefined> {
-  const router = await prisma.router.findFirst();
-  return router?.id;
-}
-
-async function getFirstHotspotProfileId(): Promise<string | null> {
-  const profile = await prisma.hotspotProfile.findFirst();
-  return profile?.id ?? null;
+const labId = crypto.randomUUID();
+// Each run owns its fixtures. Never borrow profiles or routers from other test scenarios.
+async function seedLab() {
+  await prisma.$transaction([
+    prisma.pppoeProfile.create({data:{id:labId,name:labId,groupName:labId,price:1,downloadSpeed:1,uploadSpeed:1}}),
+    prisma.hotspotProfile.create({data:{id:labId,name:labId,costPrice:1,sellingPrice:2,speed:'1M/1M',validityUnit:'DAYS',validityValue:1}}),
+  ]);
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
@@ -395,6 +381,7 @@ async function main() {
     throw new Error('Run on a local, disposable test database only.');
   }
   try {
+    await seedLab();
     await testInvoiceUpdateManyIdempotency();
     await testTenConcurrentCallbacks();
     await testVoucherOrderUpdateManyIdempotency();
@@ -406,6 +393,11 @@ async function main() {
   } catch (error) {
     console.error('\n💥 Test suite error:', error);
     failed++;
+  } finally {
+    await prisma.$transaction([
+      prisma.hotspotProfile.deleteMany({where:{id:labId}}),
+      prisma.pppoeProfile.deleteMany({where:{id:labId}}),
+    ]);
   }
 
   console.log('\n═══════════════════════════════════════════════════════════');

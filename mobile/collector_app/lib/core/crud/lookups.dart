@@ -54,7 +54,7 @@ class Lookups {
     final n = v is num ? v : num.tryParse('${v ?? ''}');
     if (n == null) return '-';
     final s = n.round().toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => '.');
-    return '$s';
+    return s;
   }
 }
 

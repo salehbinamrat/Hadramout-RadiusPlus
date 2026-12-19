@@ -10,7 +10,7 @@ const checkLabels = {
   supervisor: 'ملفات مشرف التحديث والاستعادة',
   publisher: 'مفتاح التحقق العام للناشر',
 };
-type Changelog = { checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
+type Changelog = { tagPresent?:boolean|null; checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
 const short=(value?:string)=>value&&value!=='unknown'?value.slice(0,7):'—';
 export function ServerUpdatePanel() {
   const [offer,setOffer]=useState<Changelog|null>(null);
@@ -106,6 +106,14 @@ export function ServerUpdatePanel() {
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm"><div className="rounded-xl border border-border p-3">الحالي <bdi dir="ltr">{version||offer?.installedVersion} · {short(installed)}</bdi></div><div className="rounded-xl border border-border p-3">المعتمد <bdi dir="ltr">{offer?.approval?.version} · {short(offer?.remoteCommit)}</bdi></div><div className="rounded-xl border border-border p-3">أحدث تعديل في main <bdi dir="ltr">{short(offer?.mainCommit)}</bdi></div></div>
     {completionConflict&&<p role="alert" className="text-sm text-muted-foreground">آخر تحديث مسجل يختلف عن النسخة المثبتة التي جرى التحقق منها. لا يُعد السجل السابق إثباتًا للنسخة الحالية.</p>}
     {offer&&<p className="text-sm font-medium">{!offer.ready?'متطلبات التحديث غير مكتملة':offer.hasUpdate?'يوجد إصدار معتمد للتحديث اليدوي':'لا يوجد تحديث معتمد متاح الآن'}</p>}{offer?.reason&&<p className="text-sm text-muted-foreground">{offer.reason}</p>}
+    {offer?.tagPresent!==undefined&&<details className="rounded-xl border border-border p-3 text-sm">
+      <summary className="cursor-pointer font-medium">
+        وسم اعتماد الخادم <bdi dir="ltr">server-approved</bdi>
+        {' · '}{offer.tagPresent===true?'موجود':offer.tagPresent===false?'غير منشور':'تعذّر التحقق'}
+      </summary>
+      <p className="mt-2 text-muted-foreground">لا يكفي الدمج في main أو إنشاء الوسم. ينشر المالك إصدارًا أعلى مع بيان موقّع، ويتحقق الخادم من المفتاح العام وتوافق الإصدار وسجل التغييرات قبل إتاحة التحديث.</p>
+      <a className="mt-2 inline-block underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/RADIUSPLUS-APPROVAL-AR.md" target="_blank" rel="noopener noreferrer">دليل اعتماد الإصدار</a>
+    </details>}
     {offer?.approval?.version&&<div className="space-y-2 rounded-xl border border-border p-3 text-sm">
       <h3 className="font-semibold">إصدار موقّع متوافق مع <bdi dir="ltr">{offer.approval.fromVersion}</bdi></h3>
       <p className="whitespace-pre-line break-words">{offer.approval.notes}</p>

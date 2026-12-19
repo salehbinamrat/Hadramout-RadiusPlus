@@ -31,6 +31,7 @@ SQL
   export DATABASE_URL="${DATABASE_URL%/*}/hadramout_import_lab" V24_DISPOSABLE_DB=yes
   pnpm --filter @salfanet/backend exec prisma migrate deploy
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-import-mariadb.lab.ts
+  pnpm --filter @salfanet/backend exec tsx tests/payment-concurrency-db.test.ts
 )
 
 # Build the immutable base outside the checkout. The two servers carry their own build identities.

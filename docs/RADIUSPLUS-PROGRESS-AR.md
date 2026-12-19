@@ -2,6 +2,8 @@
 
 الإصدار **24.0.3** مرشّح للتجربة. المرجع البرمجي هو [main في RadiusPlus](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main). الدمج يحدّث المصدر فقط. لا يمنح اعتماد النشر ولا يُحدّث جهاز المستخدم تلقائيًا.
 
+> [نتائج فحص ستارلينك وطريقة ضبطه](RADIUSPLUS-STARLINK-AUDIT-AR.md) · [كيف تحصل على تحديث معتمد للوحة؟](RADIUSPLUS-APPROVAL-AR.md)
+
 تُكمّل هذه المراجعة [خطة الإغلاق](RADIUSPLUS-FINAL-PLAN-AR.md). تغطي ما أُنجز في [التهيئة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/1) و[الكروت والخريطة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/2) و[مصدر التثبيت والتحديث](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/3) و[مختبر الاستعادة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/4) وتعديلات الشبكة. عمود المتبقي يحدد دليل القبول الذي ينقص كل مرحلة. لا تُحتسب تجربة المحاكاة تأهيلاً لمعدّات حقيقية.
 
 ## خيارات الشبكة

@@ -215,7 +215,7 @@ class CustomerDetailScreen extends StatefulWidget {
 }
 
 class _CustomerDetailScreenState extends State<CustomerDetailScreen> {
-  late Map<String, dynamic> _c = Map<String, dynamic>.from(widget.customer);
+  late final Map<String, dynamic> _c = Map<String, dynamic>.from(widget.customer);
 
   double? get _lat => double.tryParse('${_c['latitude']}');
   double? get _lng => double.tryParse('${_c['longitude']}');

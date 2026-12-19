@@ -169,7 +169,7 @@ export function getFirebaseStatus() {
 }
 
 function ensureDir() {
-  if (!existsSync(CONFIG_DIR)) mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  if (!existsSync(/*turbopackIgnore: true*/ CONFIG_DIR)) mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
 }
 
 export function saveGoogleServices(raw: string) {

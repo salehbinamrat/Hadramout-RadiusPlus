@@ -103,14 +103,14 @@ export async function createBackup(type: 'auto' | 'manual' = 'manual') {
       const plainSql = await fs.readFile(filepath);
       const { encrypted } = encryptBackupBuffer(plainSql);
       finalFilename = `${filename}.gz.enc`;
-      finalFilepath = path.join(backupDir, finalFilename);
+      finalFilepath = path.join(/*turbopackIgnore: true*/ backupDir, finalFilename);
       await fs.writeFile(finalFilepath, encrypted, { mode: 0o600 });
       // Verify decryption header & integrity before removing plaintext dump
       decryptBackupBuffer(encrypted);
       await fs.unlink(filepath).catch(() => {});
     }
 
-    const stats = await fs.stat(finalFilepath);
+    const stats = await fs.stat(/*turbopackIgnore: true*/ finalFilepath);
     const filesize = stats.size;
     
     console.log('[Backup] Backup created successfully:', finalFilename, `(${filesize} bytes)`);

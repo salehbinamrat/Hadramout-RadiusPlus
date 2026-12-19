@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
     const target = TARGETS[String(formData.get('type') || 'ticket')];
 
     if (!file) {
-      return NextResponse.json({ success: false, error: 'File غير موجود' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'الملف غير موجود' }, { status: 400 });
     }
 
     if (!target) {
@@ -82,7 +82,7 @@ export async function POST(req: NextRequest) {
     // the build, where files were not served and were lost on every deploy.
     const filename = `${randomUUID()}${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
-    await writeFile(join(getUploadDir(...target), filename), buffer);
+    await writeFile(join(/*turbopackIgnore: true*/ getUploadDir(...target), filename), buffer);
 
     return NextResponse.json({ success: true, url: `/uploads/${target.join('/')}/${filename}` });
   } catch (err) {

@@ -266,7 +266,7 @@ export async function sendBackupToTelegram(
     }
   }
   
-  const sendStats = compressed ? await fs.stat(sendFilepath) : null;
+  const sendStats = compressed ? await fs.stat(/*turbopackIgnore: true*/ sendFilepath) : null;
   const sendSizeMB = compressed
     ? (sendStats!.size / 1024 / 1024).toFixed(2)
     : originalSizeMB;
