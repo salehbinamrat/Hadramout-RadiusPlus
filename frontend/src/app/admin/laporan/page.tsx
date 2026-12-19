@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState } from 'react';
+import { collectReportRows, isPartialReport, PREVIEW_SIZE, EXPORT_LIMITS, type ReportPage } from './report-pages';
 import { Loader2, Download, FileText, Users, CreditCard, Filter, RefreshCw, FileSpreadsheet, BarChart3, TrendingUp, Calendar, HardHat } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB, todayWIBStr, firstOfMonthWIBStr } from '@/lib/timezone';
@@ -11,21 +12,6 @@ import { INSTALLER_NONE, INSTALLER_UNSET_LABEL, installerApi } from '@/lib/api/i
 
 // ── Types ────────────────────────────────────────────────────────────────────
 type ReportType = 'invoice' | 'payment' | 'customer' | 'profile' | 'installer';
-
-interface Summary {
-  total: number;
-  paid?: number;
-  pending?: number;
-  overdue?: number;
-  active?: number;
-  isolated?: number;
-  stopped?: number;
-  expired?: number;
-  totalAmount?: number;
-  paidAmount?: number;
-  collectedAmount?: number;
-  outstandingAmount?: number;
-}
 
 // Raw numbers kept for Excel; the PDF and preview show the formatted (Rp) twin.
 const RAW_NUMBER_COLUMNS = ['المبلغ', 'السعر', 'الإيرادات', 'متأخرة', 'صافي الإيراد', 'الضريبة'];
@@ -79,38 +65,49 @@ export default function LaporanPage() {
   const [installerId, setInstallerId] = useState('');
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
-  const [rows, setRows] = useState<Record<string, unknown>[]>([]);
-  const [summary, setSummary] = useState<Summary | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [report, setReport] = useState<ReportPage | null>(null);
+  const [cursors, setCursors] = useState<string[]>([]);
   const [error, setError] = useState('');
+  const rows = report?.rows ?? [];
+  const summary = report?.summary;
+  const partial = report && isPartialReport(report);
+  const loaded = Boolean(report);
+  const busy = loading || exporting !== null;
+  const nextCursor = report?.meta.nextCursor;
+  const firstRow = cursors.length * PREVIEW_SIZE;
+  const previewRows = rows.slice(0, PREVIEW_SIZE);
 
-  // ── Fetch data from API ──────────────────────────────────────────────────
-  const fetchData = useCallback(async () => {
+  const resetReport = () => {
+    setReport(null);
+    setCursors([]);
+    setError('');
+  };
+
+  const readPage = (limit: number, after: string | null) => {
+    const params = new URLSearchParams({ type: reportType, dateFrom, dateTo, status, limit: String(limit) });
+    if (installerId) params.set('installerId', installerId);
+    if (after) params.set('after', after);
+    return apiAdmin<ReportPage>(`/api/admin/laporan?${params}`, { cache: 'no-store' });
+  };
+
+  const fetchData = async (history: string[] = []) => {
     setLoading(true);
     setError('');
-    setRows([]);
-    setSummary(null);
-    setLoaded(false);
-
     try {
-      const params = new URLSearchParams({
-        type: reportType,
-        dateFrom,
-        dateTo,
-        status,
-      });
-      if (installerId) params.set('installerId', installerId);
-      const data = await apiAdmin<{ rows: Record<string, unknown>[]; summary: Summary | null; error?: string }>(`/api/admin/laporan?${params}`);
-
-      setRows(data.rows || []);
-      setSummary(data.summary || null);
-      setLoaded(true);
+      const data = await readPage(PREVIEW_SIZE, history.at(-1) ?? null);
+      if (history.length && !data.rows.length) {
+        throw new Error('تغيّرت بيانات التقرير. أعد عرض البيانات من الصفحة الأولى.');
+      }
+      setReport(data);
+      setCursors(history);
     } catch (err: unknown) {
+      setReport(null);
+      setCursors([]);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [reportType, dateFrom, dateTo, status, installerId]);
+  };
 
   // Installer name for file names and the PDF header
   const installerName = async (): Promise<string | null> => {
@@ -127,9 +124,10 @@ export default function LaporanPage() {
 
   // ── Export Excel ─────────────────────────────────────────────────────────
   const exportExcel = async () => {
-    if (!rows.length) return;
+    if (!report || !rows.length) return;
     setExporting('excel');
     try {
+      const rows = await collectReportRows(report, 'excel', readPage);
       const XLSX = await import('xlsx');
       const ws = XLSX.utils.json_to_sheet(rows);
       const wb = XLSX.utils.book_new();
@@ -137,7 +135,7 @@ export default function LaporanPage() {
 
       // Auto column width
       const colWidths = Object.keys(rows[0]).map(k => ({
-        wch: Math.max(k.length, ...rows.map(r => String(r[k] || '').length)) + 2,
+        wch: rows.reduce((width, row) => Math.max(width, String(row[k] ?? '').length), k.length) + 2,
       }));
       ws['!cols'] = colWidths;
 
@@ -152,9 +150,10 @@ export default function LaporanPage() {
 
   // ── Export PDF ───────────────────────────────────────────────────────────
   const exportPdf = async () => {
-    if (!rows.length) return;
+    if (!report || !rows.length) return;
     setExporting('pdf');
     try {
+      const rows = await collectReportRows(report, 'pdf', readPage);
       const { default: jsPDF } = await import('jspdf');
       const { default: autoTable } = await import('jspdf-autotable');
 
@@ -230,7 +229,7 @@ export default function LaporanPage() {
           <span className="text-sm font-semibold text-foreground dark:text-slate-300">{t('laporan.filterTitle')}</span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           {/* Report Type */}
           <div>
             <label className="block text-xs font-bold text-brand-500 mb-2">{t('laporan.reportType')}</label>
@@ -238,7 +237,7 @@ export default function LaporanPage() {
               {(['invoice', 'payment', 'customer', 'profile', 'installer'] as ReportType[]).map((t) => (
                 <button
                   key={t}
-                  onClick={() => { setReportType(t); setStatus('all'); setLoaded(false); }}
+                  onClick={() => { setReportType(t); setStatus('all'); resetReport(); }}
                   className={`px-3 py-2 rounded-lg text-xs font-bold transition border ${
                     reportType === t
                       ? 'bg-primary border-violet-500 text-primary-foreground '
@@ -264,7 +263,7 @@ export default function LaporanPage() {
             <input
               type="date"
               value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
+              onChange={(e) => { setDateFrom(e.target.value); resetReport(); }}
               className="w-full px-3 py-2.5 bg-card border border-border text-foreground rounded-[10px] text-sm focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
             />
           </div>
@@ -277,7 +276,7 @@ export default function LaporanPage() {
             <input
               type="date"
               value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
+              onChange={(e) => { setDateTo(e.target.value); resetReport(); }}
               className="w-full px-3 py-2.5 bg-card border border-border text-foreground rounded-[10px] text-sm focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
             />
           </div>
@@ -286,7 +285,7 @@ export default function LaporanPage() {
           {/* Installer filter (every report) */}
           <div>
             <label htmlFor="laporan-installer" className="block text-xs font-bold text-brand-500 mb-2">الفني المركّب</label>
-            <InstallerFilter id="laporan-installer" value={installerId} onChange={(v) => { setInstallerId(v); setLoaded(false); }} />
+            <InstallerFilter id="laporan-installer" value={installerId} onChange={(v) => { setInstallerId(v); resetReport(); }} />
           </div>
 
           {reportType !== 'payment' && reportType !== 'profile' && reportType !== 'installer' && (
@@ -294,7 +293,7 @@ export default function LaporanPage() {
               <label className="block text-xs font-bold text-brand-500 mb-2">{t('laporan.statusLabel')}</label>
               <select
                 value={status}
-                onChange={(e) => setStatus(e.target.value)}
+                onChange={(e) => { setStatus(e.target.value); resetReport(); }}
                 className="w-full px-3 py-2.5 bg-card border border-border text-foreground rounded-[10px] text-sm focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
               >
                 {statusOptions.map(s => (
@@ -303,13 +302,13 @@ export default function LaporanPage() {
               </select>
             </div>
           )}
-        </div>
+        </fieldset>
 
         {/* Action buttons */}
-        <div className="flex gap-3 mt-5">
+        <div className="flex flex-wrap gap-3 mt-5">
           <button
-            onClick={fetchData}
-            disabled={loading}
+            onClick={() => fetchData()}
+            disabled={busy}
             className="flex items-center gap-2 px-5 py-2.5 bg-primary text-white text-sm font-bold rounded-xl disabled:opacity-50 transition"
           >
             {loading
@@ -318,11 +317,11 @@ export default function LaporanPage() {
             }
           </button>
 
-          {loaded && rows.length > 0 && (
+          {loaded && rows.length > 0 && !partial && (
             <>
               <button
                 onClick={exportExcel}
-                disabled={exporting !== null}
+                disabled={busy}
                 className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl disabled:opacity-50 transition"
               >
                 {exporting === 'excel'
@@ -333,7 +332,7 @@ export default function LaporanPage() {
 
               <button
                 onClick={exportPdf}
-                disabled={exporting !== null}
+                disabled={busy}
                 className="flex items-center gap-2 px-5 py-2.5 bg-rose-600 text-white text-sm font-bold rounded-xl disabled:opacity-50 transition"
               >
                 {exporting === 'pdf'
@@ -353,6 +352,17 @@ export default function LaporanPage() {
         </div>
       )}
 
+      {partial && (
+        <p role="alert" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
+          النتائج جزئية وقد تكون الإجماليات ناقصة. اختر فترة أقصر أو حدّد فنّي التركيب قبل التصدير.
+        </p>
+      )}
+      {summary && !partial && summary.total > EXPORT_LIMITS.pdf && (
+        <p role="status" className="text-sm text-muted-foreground">
+          يمكن تصدير حتى {formatRupiah(EXPORT_LIMITS.pdf)} صف بصيغة PDF و{formatRupiah(EXPORT_LIMITS.excel)} صف بصيغة Excel. اختر فترة أقصر عند تجاوز الحد.
+        </p>
+      )}
+
       {/* ── Summary Cards ── */}
       {loaded && summary && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -360,7 +370,7 @@ export default function LaporanPage() {
             <>
               <SummaryCard label={t('laporan.totalInvoice')} value={summary.total} icon={<FileText className="w-5 h-5" />} color="cyan" />
               <SummaryCard label={t('laporan.paid')} value={summary.paid ?? 0} icon={<TrendingUp className="w-5 h-5" />} color="green" />
-              <SummaryCard label={t('laporan.unpaid')} value={summary.pending ?? 0} icon={<FileText className="w-5 h-5" />} color="yellow" />
+              <SummaryCard label={t('laporan.unpaid')} value={(summary.pending ?? 0) + (summary.overdue ?? 0)} icon={<FileText className="w-5 h-5" />} color="yellow" />
               <SummaryCard label={t('laporan.totalBill')} value={formatRupiah(summary.totalAmount ?? 0)} icon={<CreditCard className="w-5 h-5" />} color="purple" />
             </>
           )}
@@ -398,11 +408,21 @@ export default function LaporanPage() {
       {/* ── Data Preview Table ── */}
       {loaded && rows.length > 0 && (
         <div className="bg-card dark:bg-slate-800/60 backdrop-blur border border-border/50 dark:border-slate-700/50 rounded-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-border/50 dark:border-slate-700/50 flex items-center justify-between">
+          <div className="px-5 py-4 border-b border-border/50 dark:border-slate-700/50 flex flex-wrap gap-3 items-center justify-between">
             <span className="text-sm font-semibold text-foreground dark:text-slate-300">
-              {t('laporan.previewData', { count: String(Math.min(rows.length, 100)), total: String(rows.length) })}
+              {partial ? 'معاينة جزئية' : 'معاينة البيانات'} · {firstRow + 1} إلى {firstRow + previewRows.length} من {summary?.total}
             </span>
-            <span className="text-xs text-slate-500">{t('laporan.exportHint')}</span>
+            {(nextCursor || cursors.length > 0) && (
+              <nav aria-label="صفحات التقرير" className="flex items-center gap-2 text-sm">
+                <button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-50" disabled={busy || !cursors.length}
+                  onClick={() => fetchData(cursors.slice(0, -1))}>السابق</button>
+                <button type="button" className="rounded-lg border px-3 py-2 disabled:opacity-50" disabled={busy || !nextCursor}
+                  onClick={() => nextCursor && fetchData([...cursors, nextCursor])}>التالي</button>
+              </nav>
+            )}
+            {!partial && summary && summary.total <= EXPORT_LIMITS.excel && (
+              <span className="text-xs text-muted-foreground">{t('laporan.exportHint')}</span>
+            )}
           </div>
           <div className="overflow-x-auto">
             <table className="ao-table w-full text-sm">
@@ -416,7 +436,7 @@ export default function LaporanPage() {
                 </tr>
               </thead>
               <tbody>
-                {rows.slice(0, 100).map((row, i) => (
+                {previewRows.map((row, i) => (
                   <tr key={i} className={`border-b border-border/30 dark:border-slate-700/30 hover:bg-muted/30 dark:hover:bg-slate-700/30 transition-colors ${i % 2 === 0 ? 'bg-transparent' : 'bg-muted/20 dark:bg-slate-900/20'}`}>
                     {previewColumns.map((col) => (
                       <td key={col} className={`px-4 py-2.5 text-foreground dark:text-slate-300 ${
@@ -481,7 +501,9 @@ function SummaryCard({ label, value, icon, color }: { label: string; value: Reac
 const STATUS_TRANSLATIONS: Record<string, string> = {
   PAID: 'مدفوع',
   PENDING: 'غير مدفوع',
-  OVERDUE: 'تاريخ الاستحقاق',
+  OVERDUE: 'متأخرة',
+  completed: 'مكتمل',
+  stop: 'متوقف',
   CANCELLED: 'ملغى',
   active: 'نشط',
   isolated: 'معزول',
@@ -512,6 +534,7 @@ function getStatusBadge(s: string): string {
     isolated: 'bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/30',
     stopped: 'bg-slate-500/20 text-slate-400 border border-slate-500/30',
     expired: 'bg-amber-500/20 text-amber-400 border border-amber-500/30',
+    completed: 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30',
     SUCCESS: 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30',
     FAILED:  'bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/30',
   };

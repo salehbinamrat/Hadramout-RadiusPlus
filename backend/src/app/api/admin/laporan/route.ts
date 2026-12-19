@@ -2,14 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { workloadGuard } from '@/server/runtime/workload-guard';
-import { startOfDayWIBtoUTC, endOfDayWIBtoUTC, nowWIB, formatWIB } from '@/lib/timezone';
+import { firstOfMonthWIBStr, startOfDayWIBtoUTC, endOfDayWIBtoUTC, nowWIB, formatWIB } from '@/lib/timezone';
 import { prisma } from '@/server/db/client';
 import {
   installerInvoiceWhere, installerLabel, installerUserWhere, parseInstallerFilter, INSTALLER_UNSET_LABEL,
 } from '@/server/services/installer.service';
 import { splitInvoiceTax } from '@/lib/regulatory/levy';
+import { parseReportPage, readInvoiceReport, readPaymentReport, readCustomerReport } from '@/server/finance/admin-report';
+import type { Prisma, invoices_status } from '@prisma/client';
 
-const MAX_ROW_REPORT_TAKE = 5000;
 const MAX_PROFILE_AGG_TAKE = 10000;
 const MAX_INSTALLER_AGG_TAKE = 15000;
 
@@ -73,6 +74,8 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const type = searchParams.get('type') || 'invoice'; // invoice | payment | customer | profile | installer
+    const page = parseReportPage(searchParams);
+    if (!page) return NextResponse.json({ error: 'معطيات صفحة التقرير غير صالحة.' }, { status: 400 });
     const dateFrom = searchParams.get('dateFrom');
     const dateTo = searchParams.get('dateTo');
     const status = searchParams.get('status') || 'all';
@@ -88,43 +91,35 @@ export async function GET(request: NextRequest) {
         ? { user: { is: { routerId: { in: operatorScope.allowedRouterIds } } } }
         : {};
 
+    for (const value of [dateFrom, dateTo]) {
+      if (!value) continue;
+      const date = new Date(value + 'T00:00:00Z');
+      if (!Number.isFinite(+date) || date.toISOString().slice(0, 10) !== value) {
+        return NextResponse.json({ error: 'تاريخ التقرير غير صالح.' }, { status: 400 });
+      }
+    }
     const nowLocal = nowWIB();
-    const from = dateFrom
-      ? startOfDayWIBtoUTC(dateFrom)
-      : new Date(Date.UTC(nowLocal.getUTCFullYear(), nowLocal.getUTCMonth(), 1));
+    const from = startOfDayWIBtoUTC(dateFrom || firstOfMonthWIBStr());
     const to = dateTo ? endOfDayWIBtoUTC(dateTo) : nowLocal;
+
+    if (!Number.isFinite(+from) || !Number.isFinite(+to) || from > to) {
+      return NextResponse.json({ error: 'تحقّق من تاريخ بداية التقرير ونهايته.' }, { status: 400 });
+    }
 
     // ── INVOICE REPORT ────────────────────────────────────────────────────
     if (type === 'invoice') {
-      const where: any = {
+      const where: Prisma.invoiceWhereInput = {
         createdAt: { gte: from, lte: to },
         AND: [invoiceInstaller, invoiceRouterScope],
       };
       if (status !== 'all') {
-        where.status = status.toUpperCase();
+        const normalized = status.toUpperCase();
+        if (!['PAID', 'PENDING', 'OVERDUE', 'CANCELLED'].includes(normalized)) {
+          return NextResponse.json({ error: 'حالة الفاتورة غير صالحة.' }, { status: 400 });
+        }
+        where.status = normalized as invoices_status;
       }
-
-      const invoices = await prisma.invoice.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        select: {
-          user: { select: { installer: { select: { name: true } } } },
-          invoiceNumber: true,
-          customerName: true,
-          customerUsername: true,
-          customerPhone: true,
-          amount: true,
-          taxRate: true,
-          addonAmount: true,
-          status: true,
-          dueDate: true,
-          paidAt: true,
-          createdAt: true,
-          invoiceType: true,
-          notes: true,
-        },
-        take: MAX_ROW_REPORT_TAKE,
-      });
+      const { records: invoices, summary, meta } = await readInvoiceReport(prisma, where, page);
 
       const rows = invoices.map((inv) => {
         const { revenue, ppn } = splitInvoiceTax(inv);
@@ -149,49 +144,14 @@ export async function GET(request: NextRequest) {
         };
       });
 
-      const summary = {
-        total: invoices.length,
-        paid: invoices.filter((i) => i.status === 'PAID').length,
-        pending: invoices.filter((i) => i.status === 'PENDING').length,
-        overdue: invoices.filter((i) => i.status === 'OVERDUE').length,
-        totalAmount: invoices.reduce((s, i) => s + i.amount, 0),
-        paidAmount: invoices.filter((i) => i.status === 'PAID').reduce((s, i) => s + i.amount, 0),
-      };
-
-      return NextResponse.json({
-        success: true,
-        rows,
-        summary,
-        type,
-        meta: { limit: MAX_ROW_REPORT_TAKE, truncated: invoices.length >= MAX_ROW_REPORT_TAKE },
-      });
+      return NextResponse.json({ success: true, rows, summary, type, meta });
     }
 
     // ── PAYMENT REPORT ────────────────────────────────────────────────────
     if (type === 'payment') {
-      const payments = await prisma.payment.findMany({
-        where: {
-          paidAt: { gte: from, lte: to },
-          invoice: {
-            is: {
-              AND: [invoiceInstaller, invoiceRouterScope],
-            },
-          },
-        },
-        orderBy: { paidAt: 'desc' },
-        include: {
-          invoice: {
-            select: {
-              invoiceNumber: true,
-              customerName: true,
-              customerUsername: true,
-              customerPhone: true,
-              user: { select: { installer: { select: { name: true } } } },
-            },
-          },
-        },
-        take: MAX_ROW_REPORT_TAKE,
-      });
+      const { records: payments, summary, meta } = await readPaymentReport(
+        prisma, { AND: [invoiceInstaller, invoiceRouterScope] }, from, to, page,
+      );
 
       const rows = payments.map((pay) => ({
         'رقم الفاتورة': pay.invoice?.invoiceNumber || '-',
@@ -207,23 +167,12 @@ export async function GET(request: NextRequest) {
         'ملاحظة': pay.notes || '-',
       }));
 
-      const summary = {
-        total: payments.length,
-        totalAmount: payments.reduce((s, p) => s + p.amount, 0),
-      };
-
-      return NextResponse.json({
-        success: true,
-        rows,
-        summary,
-        type,
-        meta: { limit: MAX_ROW_REPORT_TAKE, truncated: payments.length >= MAX_ROW_REPORT_TAKE },
-      });
+      return NextResponse.json({ success: true, rows, summary, type, meta });
     }
 
     // ── CUSTOMER REPORT ───────────────────────────────────────────────────
     if (type === 'customer') {
-      const where: any = {
+      const where: Prisma.pppoeUserWhereInput = {
         createdAt: { gte: from, lte: to },
         ...installerUserWhere(installerFilter),
         ...userRouterScope,
@@ -232,17 +181,7 @@ export async function GET(request: NextRequest) {
         where.status = status;
       }
 
-      const customers = await prisma.pppoeUser.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          profile: { select: { name: true, price: true } },
-          area: { select: { name: true } },
-          installer: { select: { name: true } },
-          pppoeCustomer: { select: { email: true } },
-        },
-        take: MAX_ROW_REPORT_TAKE,
-      });
+      const { records: customers, summary, meta } = await readCustomerReport(prisma, where, page);
 
       const rows = customers.map((c) => ({
         'ID': c.customerId || c.id.slice(0, 8),
@@ -263,21 +202,7 @@ export async function GET(request: NextRequest) {
         'ملاحظة': c.comment || '-',
       }));
 
-      const summary = {
-        total: customers.length,
-        active: customers.filter((c) => c.status === 'active').length,
-        isolated: customers.filter((c) => c.status === 'isolated').length,
-        stopped: customers.filter((c) => c.status === 'stop').length,
-        expired: customers.filter((c) => c.status === 'expired').length,
-      };
-
-      return NextResponse.json({
-        success: true,
-        rows,
-        summary,
-        type,
-        meta: { limit: MAX_ROW_REPORT_TAKE, truncated: customers.length >= MAX_ROW_REPORT_TAKE },
-      });
+      return NextResponse.json({ success: true, rows, summary, type, meta });
     }
 
     // ── PROFILE / PACKAGE REVENUE REPORT ──────────────────────────────────
@@ -295,7 +220,7 @@ export async function GET(request: NextRequest) {
             user: { select: { profile: { select: { id: true, name: true, price: true } } } },
           },
           orderBy: { createdAt: 'desc' },
-          take: MAX_PROFILE_AGG_TAKE,
+          take: MAX_PROFILE_AGG_TAKE + 1,
         }),
         prisma.pppoeUser.groupBy({
           by: ['profileId'],
@@ -325,7 +250,7 @@ export async function GET(request: NextRequest) {
         profileCustomerCounts.map((r) => [r.profileId as string, r._count._all]),
       );
 
-      for (const inv of invoices) {
+      for (const inv of invoices.slice(0, MAX_PROFILE_AGG_TAKE)) {
         const profile = inv.user?.profile;
         const key = profile?.id ?? 'unknown';
         const name = profile?.name ?? 'بدون باقة';
@@ -380,7 +305,7 @@ export async function GET(request: NextRequest) {
         rows,
         summary,
         type,
-        meta: { limit: MAX_PROFILE_AGG_TAKE, truncated: invoices.length >= MAX_PROFILE_AGG_TAKE },
+        meta: { limit: MAX_PROFILE_AGG_TAKE, truncated: invoices.length > MAX_PROFILE_AGG_TAKE },
       });
     }
 
@@ -389,6 +314,7 @@ export async function GET(request: NextRequest) {
       const [installers, customerCounts, invoices] = await Promise.all([
         prisma.installer.findMany({
           select: { id: true, name: true, isActive: true },
+          ...(installerFilter.kind === 'one' && { where: { id: installerFilter.id } }),
           take: 500,
         }),
         prisma.pppoeUser.groupBy({
@@ -404,7 +330,7 @@ export async function GET(request: NextRequest) {
           },
           select: { amount: true, status: true, user: { select: { installerId: true } } },
           orderBy: { createdAt: 'desc' },
-          take: MAX_INSTALLER_AGG_TAKE,
+          take: MAX_INSTALLER_AGG_TAKE + 1,
         }),
       ]);
 
@@ -420,11 +346,13 @@ export async function GET(request: NextRequest) {
       };
       const byInstaller = new Map<string, Row>();
       const installerById = new Map(installers.map((i) => [i.id, i]));
+      let missingInstaller = false;
       const keyOf = (id: string | null | undefined) => id ?? '__none__';
       const rowFor = (id: string | null | undefined): Row => {
         const k = keyOf(id);
         if (!byInstaller.has(k)) {
           const inst = id ? installerById.get(id) : undefined;
+          if (id && !inst) missingInstaller = true;
           byInstaller.set(k, {
             name: inst?.name ?? INSTALLER_UNSET_LABEL,
             active: inst?.isActive ?? true,
@@ -440,7 +368,7 @@ export async function GET(request: NextRequest) {
       };
 
       for (const c of customerCounts) rowFor(c.installerId).customers = c._count._all;
-      for (const inv of invoices) {
+      for (const inv of invoices.slice(0, MAX_INSTALLER_AGG_TAKE)) {
         const r = rowFor(inv.user?.installerId);
         r.invoices += 1;
         if (inv.status === 'PAID') {
@@ -484,7 +412,7 @@ export async function GET(request: NextRequest) {
         rows,
         summary,
         type,
-        meta: { limit: MAX_INSTALLER_AGG_TAKE, truncated: invoices.length >= MAX_INSTALLER_AGG_TAKE },
+        meta: { limit: MAX_INSTALLER_AGG_TAKE, truncated: missingInstaller || invoices.length > MAX_INSTALLER_AGG_TAKE },
       });
     }
 
