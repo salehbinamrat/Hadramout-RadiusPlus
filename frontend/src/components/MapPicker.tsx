@@ -1,5 +1,7 @@
 'use client';
 
+import { SUWAYRI_CENTER, SUWAYRI_ZOOM } from '@/lib/tracking-default-map';
+
 import { useEffect, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Layers, MapPin, Navigation } from 'lucide-react';
@@ -18,8 +20,8 @@ export default function MapPicker({
   isOpen,
   onClose,
   onSelect,
-  initialLat = 14.5425,
-  initialLng = 49.1242,
+  initialLat = SUWAYRI_CENTER[0],
+  initialLng = SUWAYRI_CENTER[1],
 }: MapPickerProps) {
   const [position, setPosition] = useState<[number, number] | null>(null);
   const [isMounted, setIsMounted] = useState(false);
@@ -34,7 +36,7 @@ export default function MapPicker({
   }, []);
 
   useEffect(() => {
-    if (isOpen && initialLat && initialLng) {
+    if (isOpen && Number.isFinite(initialLat) && Number.isFinite(initialLng)) {
       setPosition([initialLat, initialLng]);
     }
   }, [isOpen, initialLat, initialLng]);
@@ -73,7 +75,7 @@ export default function MapPicker({
       }
 
       const center: [number, number] = position || [initialLat, initialLng];
-      const map = L.map(mapContainerRef.current).setView(center, 15);
+      const map = L.map(mapContainerRef.current).setView(center, SUWAYRI_ZOOM);
       mapRef.current = map;
 
       const streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {

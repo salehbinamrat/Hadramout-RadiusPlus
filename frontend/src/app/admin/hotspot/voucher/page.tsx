@@ -61,7 +61,8 @@ interface PdfExportResponse {
   };
 }
 interface VoucherImportResponse {
-  results: { imported: number; failed: number; errors?: string[]; batchCode?: string; message?: string };
+  batchCode: string;
+  results: { success: number; imported: number; reconciled: number; failed: number; errors: { line: number; error: string }[] };
 }
 interface VoucherEditResponse { updated: number }
 
@@ -126,7 +127,13 @@ export default function HotspotVoucherPage() {
   const [importProfileId, setImportProfileId] = useState('')
   const [importBatchCode, setImportBatchCode] = useState('')
   const [importing, setImporting] = useState(false)
-  const [importResult, setImportResult] = useState<{ success?: boolean; imported?: number; failed?: number; errors?: string[]; batchCode?: string; message?: string } | null>(null)
+  const [importRouterId, setImportRouterId] = useState('')
+  const [importResult, setImportResult] = useState<VoucherImportResponse['results'] | null>(null)
+  const closeImport = () => {
+    if (importing) return
+    setIsImportDialogOpen(false); setImportFile(null); setImportProfileId('')
+    setImportRouterId(''); setImportBatchCode(''); setImportResult(null)
+  }
   const [formData, setFormData] = useState({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper", lockMac: false })
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(100)
@@ -488,9 +495,17 @@ export default function HotspotVoucherPage() {
     if (!importFile || !importProfileId) { await showError(t('pppoe.selectFileAndProfile')); return; }
     setImporting(true); setImportResult(null);
     try {
-      const fd = new FormData(); fd.append('file', importFile); fd.append('profileId', importProfileId); if (importBatchCode) fd.append('batchCode', importBatchCode);
+      const fd = new FormData()
+      fd.append('file', importFile)
+      fd.append('profileId', importProfileId)
+      if (importRouterId) fd.append('routerId', importRouterId)
+      // Keep the same batch even if the first response is lost.
+      const batch = importBatchCode || 'IMPORT-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')
+      setImportBatchCode(batch)
+      fd.append('batchCode', batch)
       const data = await apiAdmin<VoucherImportResponse>('/api/hotspot/voucher/bulk', { method: 'POST', body: fd });
-      setImportResult(data.results); queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] }); if (data.results.failed === 0) setTimeout(() => { setIsImportDialogOpen(false); setImportFile(null); setImportProfileId(''); setImportBatchCode(''); setImportResult(null); }, 3000);
+      setImportResult(data.results)
+      if (data.results.success) queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] })
     } catch (e: unknown) { console.error(e); await showError((e instanceof Error ? e.message : String(e)) || t('common.failed')); } finally { setImporting(false); }
   }
 
@@ -1232,16 +1247,30 @@ export default function HotspotVoucherPage() {
       />
 
       {/* Import Dialog */}
-      <Dialog open={isImportDialogOpen} onOpenChange={setIsImportDialogOpen} modal={false}>
-        <DialogContent className="max-w-sm">
+      <Dialog open={isImportDialogOpen} onOpenChange={open => open ? setIsImportDialogOpen(true) : closeImport()} modal={false}>
+        <DialogContent className="max-w-sm max-h-[92dvh] overflow-y-auto">
           <DialogHeader><DialogTitle className="text-sm">{t('common.import')} CSV</DialogTitle><DialogDescription className="text-xs">{t('common.upload')} {t('hotspot.code')}</DialogDescription></DialogHeader>
           <div className="space-y-3">
-            <div><Label className="text-[11px]">{t('hotspot.csvFile')} *</Label><div className="flex items-center gap-2"><Input type="file" accept=".csv" onChange={(e) => setImportFile(e.target.files?.[0] || null)} className="flex-1 h-8 text-xs" />{importFile && <FileSpreadsheet className="h-4 w-4 text-success" />}</div></div>
-            <div><Label className="text-[11px]">{t('hotspot.profile')} *</Label><Select value={importProfileId} onValueChange={setImportProfileId}><SelectTrigger className="h-8 text-xs"><SelectValue placeholder={t('common.select')} /></SelectTrigger><SelectContent>{profiles.map(p => <SelectItem key={p.id} value={p.id}>{p.name} - {formatCurrency(p.sellingPrice)}</SelectItem>)}</SelectContent></Select></div>
-            <div><Label className="text-[11px]">{t('hotspot.batchCode')}</Label><Input {...LTR_ENGLISH_INPUT_PROPS} value={importBatchCode} onChange={(e) => setImportBatchCode(sanitizeBatchCode(e.target.value))} className="h-8 text-xs" placeholder={t('hotspot.autoGenerate')} /></div>
-            {importResult && <div className="p-2 border border-border rounded bg-muted text-xs"><div className="flex items-center gap-1 text-success"><Check className="h-3 w-3" />{importResult.success} {t('notifications.success')}</div>{(importResult.failed ?? 0) > 0 && <div className="text-destructive">{importResult.failed} {t('notifications.failed')}</div>}</div>}
+            <div><Label className="text-[11px]">{t('hotspot.csvFile')} *</Label><div className="flex items-center gap-2"><Input type="file" accept=".csv" disabled={importing} onChange={(e) => { setImportFile(e.target.files?.[0] || null); setImportResult(null) }} className="flex-1 h-8 text-xs" />{importFile && <FileSpreadsheet className="h-4 w-4 text-success" />}</div></div>
+            <div><Label className="text-[11px]">{t('hotspot.profile')} *</Label><Select disabled={importing} value={importProfileId} onValueChange={v => { setImportProfileId(v); setImportResult(null) }}><SelectTrigger className="h-8 text-xs"><SelectValue placeholder={t('common.select')} /></SelectTrigger><SelectContent>{profiles.map(p => <SelectItem key={p.id} value={p.id}>{p.name} - {formatCurrency(p.sellingPrice)}</SelectItem>)}</SelectContent></Select></div>
+            <div><Label className="text-[11px]">{t('hotspot.batchCode')}</Label><Input {...LTR_ENGLISH_INPUT_PROPS} disabled={importing} value={importBatchCode} onChange={(e) => { setImportBatchCode(sanitizeBatchCode(e.target.value)); setImportResult(null) }} className="h-8 text-xs" placeholder={t('hotspot.autoGenerate')} /></div>
+            <div><Label className="text-[11px]">الراوتر</Label>
+              <select className="w-full h-8 border bg-background rounded text-xs" value={importRouterId} disabled={importing}
+                onChange={e => { setImportRouterId(e.target.value); setImportResult(null) }}>
+                <option value="">حسب نطاق المشغّل</option>
+                {routers.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+            </div>
+            <p className="text-xs text-muted-foreground">يُحفظ كل صف بعد مزامنته مع RADIUS. لإعادة المحاولة استخدم نفس الملف ورمز الدفعة.</p>
+            {importResult && <div role="status" className="p-3 border border-border rounded bg-muted text-xs space-y-1">
+              <div>كروت جديدة متزامنة <b>{importResult.imported}</b></div>
+              <div>أُعيدت مزامنتها دون إصدار جديد <b>{importResult.reconciled}</b></div>
+              <div className={importResult.failed ? 'text-destructive' : 'text-success'}>صفوف لم تكتمل <b>{importResult.failed}</b></div>
+              <ul className="max-h-32 overflow-y-auto">{importResult.errors.map(item =>
+                <li key={item.line}>الصف {item.line} — {item.error}</li>)}</ul>
+            </div>}
           </div>
-          <DialogFooter className="gap-2"><Button variant="outline" size="sm" onClick={() => { setIsImportDialogOpen(false); setImportFile(null); setImportProfileId(''); setImportBatchCode(''); setImportResult(null); }} className="h-7 text-xs">{t('common.cancel')}</Button><Button size="sm" onClick={handleImport} disabled={!importFile || !importProfileId || importing} className="h-7 text-xs">{importing ? <><Loader2 className="h-3 w-3 mr-1 animate-spin" />{t('common.loading')}</> : <><Upload className="h-3 w-3 mr-1" />{t('common.import')}</>}</Button></DialogFooter>
+          <DialogFooter className="gap-2"><Button variant="outline" size="sm" onClick={closeImport} disabled={importing} className="h-7 text-xs">{t('common.cancel')}</Button><Button size="sm" onClick={handleImport} disabled={!importFile || !importProfileId || importing} className="h-7 text-xs">{importing ? <><Loader2 className="h-3 w-3 mr-1 animate-spin" />{t('common.loading')}</> : <><Upload className="h-3 w-3 mr-1" />{t('common.import')}</>}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 

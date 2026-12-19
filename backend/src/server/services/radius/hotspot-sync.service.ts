@@ -221,7 +221,7 @@ export async function syncVoucherToRadius(
 
     return { success: true, groupName: uniqueGroupName }
   } catch (error) {
-    console.error('Sync voucher to RADIUS error:', error)
+    console.error('تعذرت مزامنة الكرت مع RADIUS.')
     throw error
   }
 }
