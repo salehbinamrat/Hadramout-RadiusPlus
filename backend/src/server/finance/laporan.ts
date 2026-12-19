@@ -1,3 +1,4 @@
+import { parseReportPage } from './admin-report';
 import { createHash } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { firstOfMonthWIBStr, todayWIBStr, WIB_OFFSET, WIB_TIMEZONE } from '@/lib/timezone';
@@ -108,7 +109,9 @@ function queryFor(type: string, from: Date, until: Date, status: string, scope: 
     };
   }
   if (type === 'payment') {
-    const filter = status === 'all' ? Prisma.empty : Prisma.sql`AND p.status = ${status}`;
+    const filter = status === 'all' ? Prisma.empty : status === 'completed'
+      ? Prisma.sql`AND LOWER(p.status) IN ('completed','success','paid')`
+      : Prisma.sql`AND p.status = ${status}`;
     return {
       rows: Prisma.sql`SELECT p.id, ${names}, p.amount, p.method, p.status, p.paidAt, p.notes
         FROM payments p JOIN invoices i ON i.id = p.invoiceId ${customer} ${installer}
@@ -309,14 +312,24 @@ function displayRow(type: string, r: ReportRow) {
   };
 }
 
-export async function readLaporan(db: PrismaClient, operator: OperatorScope, params: URLSearchParams) {
+export async function readLaporan(
+  db: PrismaClient, operator: OperatorScope, params: URLSearchParams, { allowLegacy = false } = {},
+) {
   const type = params.get('type') || 'invoice';
   const page = positiveInt(params, 'page', 1, 2_147_483_647);
-  const limit = positiveInt(params, 'limit', 100, 1000);
+  const canContinue = ['invoice', 'payment', 'customer'].includes(type);
+  const legacy = allowLegacy && !params.has('page') && !params.has('snapshot');
+  const cursor = legacy ? parseReportPage(params) : null;
+  if ((legacy && !cursor) || (params.has('after') && (!cursor || !canContinue))) {
+    throw new ReportError(400, 'حجم الصفحة أو مؤشر التقرير غير صالح.');
+  }
+  const limit = cursor?.limit ?? positiveInt(params, 'limit', 100, 1000);
   const from = midnight(params.get('dateFrom') || firstOfMonthWIBStr());
   const until = new Date(+midnight(params.get('dateTo') || todayWIBStr()) + 86_400_000);
   if (+from >= +until) throw new ReportError(400, 'تاريخ البداية بعد تاريخ النهاية.');
-  const status = (params.get('status') || 'all').toLowerCase();
+  // The legacy payment report represented actual receipts only. Paged
+  // clients can opt into attempts and display collectedAmount separately.
+  const status = legacy && type === 'payment' ? 'completed' : (params.get('status') || 'all').toLowerCase();
   const installer = params.get('installerId') || 'all';
   const router = params.get('routerId') || 'all';
   const scope = scopeSql(operator, router, installer);
@@ -346,15 +359,30 @@ export async function readLaporan(db: PrismaClient, operator: OperatorScope, par
     if (expected !== null && expected !== snapshot) {
       throw new ReportError(409, 'تغيّرت بيانات التقرير. حدّث التقرير قبل متابعة العرض أو التصدير.');
     }
+    // Cursor lookup shares the filtered view and transaction with the
+    // summary. Restrict only detail rows, preserving totals across pages.
+    let position = Prisma.empty;
+    if (cursor?.after) {
+      const stamp = type === 'payment' ? Prisma.sql`r.paidAt` : Prisma.sql`r.createdAt`;
+      const [anchor] = await tx.$queryRaw<{ stamp: Date }[]>`
+        SELECT ${stamp} AS stamp FROM (${query.rows}) r WHERE r.id = ${cursor.after}`;
+      if (!anchor) throw new ReportError(409, 'تغيّرت بيانات التقرير. أعد عرض التقرير.');
+      position = Prisma.sql`WHERE (${stamp}, r.id) < (${anchor.stamp}, ${cursor.after})`;
+    }
     const data = await tx.$queryRaw<ReportRow[]>`
-      SELECT r.* FROM (${query.rows}) r ORDER BY ${query.order} LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+      SELECT r.* FROM (${query.rows}) r ${position} ORDER BY ${query.order}
+      LIMIT ${cursor ? limit + 1 : limit} OFFSET ${(page - 1) * limit}`;
     return { summary, snapshot, data };
   }, { isolationLevel: 'RepeatableRead', timeout: 30_000 });
 
   const total = summary.total;
   const totalPages = Math.ceil(total / limit);
+  const hasMore = cursor ? data.length > limit : page < totalPages;
   return {
-    success: true, type, rows: data.map(r => displayRow(type, r)), summary,
-    meta: { page, limit, total, totalPages, hasMore: page < totalPages, truncated: false, snapshot },
+    success: true, type, rows: data.slice(0, limit).map(r => displayRow(type, r)), summary,
+    meta: {
+      page, limit, total, totalPages, hasMore, truncated: Boolean(cursor && (cursor.after || hasMore)), snapshot,
+      ...(cursor && canContinue ? { nextCursor: hasMore ? data[limit - 1].id : null } : {}),
+    },
   };
 }

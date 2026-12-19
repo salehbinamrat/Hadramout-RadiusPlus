@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const data = await readLaporan(prisma, operatorScope, new URL(request.url).searchParams);
+    const data = await readLaporan(prisma, operatorScope, new URL(request.url).searchParams, { allowLegacy: true });
     return NextResponse.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     if (error instanceof ReportError) {

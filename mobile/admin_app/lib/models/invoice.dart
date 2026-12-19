@@ -7,6 +7,7 @@ class Invoice {
     required this.status,
     required this.dueDate,
     this.paidAt,
+    this.transferPending = false,
     this.createdAt,
     this.customerName,
     this.customerPhone,
@@ -31,6 +32,7 @@ class Invoice {
   final String status;
   final DateTime dueDate;
   final DateTime? paidAt;
+  final bool transferPending;
   final DateTime? createdAt;
   final String? customerName;
   final String? customerPhone;
@@ -70,6 +72,7 @@ class Invoice {
       amount: json['amount'] is num ? (json['amount'] as num).toInt() : int.tryParse('${json['amount']}') ?? 0,
       status: (json['status'] ?? 'PENDING').toString(),
       dueDate: DateTime.tryParse(json['dueDate']?.toString() ?? '') ?? DateTime.now(),
+      transferPending: json['transferPending'] == true,
       paidAt: json['paidAt'] != null ? DateTime.tryParse(json['paidAt'].toString()) : null,
       createdAt: json['createdAt'] != null ? DateTime.tryParse(json['createdAt'].toString()) : null,
       customerName: _s(json['customerName']) ?? _s(user?['name']),

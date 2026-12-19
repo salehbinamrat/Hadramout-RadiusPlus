@@ -2,7 +2,9 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 import { radiusTargets } from './target';
 
 const PAGE_SIZE = 500;
-const WRITE_SIZE = 75;
+const WRITE_SIZE = 50;
+// Allow a full default sync interval after a Start or Interim before closing.
+const GRACE_MS = 5 * 60_000;
 const MAX_READERS = 4;
 // Scheduling margins include the strict reader's 20s connect, 12s list and
 // 2s close limits, or the transaction's 2s acquisition and 15s execution.
@@ -30,8 +32,39 @@ export type PppoeRouterObservation = {
 
 const normalize = (name: string) => name.trim().toLowerCase();
 
+async function classify(
+  tx: Pick<PrismaClient, 'pppoeUser' | 'hotspotVoucher'>, router: Nas, page: Session[], observed: Date,
+) {
+  const keys = [...new Set(page.map(row => row.username))];
+  const users = await tx.pppoeUser.findMany({
+    where: { username: { in: keys } },
+    select: { username: true, routerId: true, connectionType: true },
+  });
+  const cards = await tx.hotspotVoucher.findMany({
+    where: { code: { in: keys } }, select: { code: true },
+  });
+  const customers = new Map(users.map(u => [normalize(u.username), u]));
+  const vouchers = new Set(cards.map(v => normalize(v.code)));
+  let orphaned = 0;
+  const eligible = page.filter(row => {
+    const key = normalize(row.username);
+    const customer = customers.get(key);
+    // A PPP snapshot says nothing about hotspot or unknown identities.
+    if (vouchers.has(key)) return false;
+    if (!customer) { orphaned++; return false; }
+    if (customer.connectionType !== 'PPPOE' || customer.routerId !== router.id ||
+        (row.framedprotocol && row.framedprotocol.toUpperCase() !== 'PPP') ||
+        !key || !row.acctsessionid.trim() || !row.acctuniqueid.trim() ||
+        /^(?:mt|hs)-sync-/i.test(row.acctsessionid) ||
+        !row.acctstarttime || row.acctstarttime >= observed ||
+        (row.acctupdatetime && row.acctupdatetime >= observed)) return false;
+    return true;
+  });
+  return { eligible, orphaned };
+}
+
 async function reconcilePage(
-  db: PrismaClient, router: Nas, ips: string[], page: Session[], names: Set<string>, observed: Date,
+  db: PrismaClient, router: Nas, ips: string[], page: Session[], observed: Date,
 ) {
   return db.$transaction(async tx => {
     // Revalidate the router assignment and classify identities under the
@@ -46,32 +79,8 @@ async function reconcilePage(
       return !owner?.isActive || owner.id !== router.id || +owner.updatedAt !== +router.updatedAt;
     })) throw new Error('NAS assignment changed');
 
-    const keys = [...new Set(page.map(row => row.username))];
-    const users = await tx.pppoeUser.findMany({
-      where: { username: { in: keys } },
-      select: { username: true, routerId: true, connectionType: true },
-    });
-    const cards = await tx.hotspotVoucher.findMany({
-      where: { code: { in: keys } }, select: { code: true },
-    });
-    const customers = new Map(users.map(u => [normalize(u.username), u]));
-    const vouchers = new Set(cards.map(v => normalize(v.code)));
-    let synced = 0, orphaned = 0, closed = 0;
-    const absent = page.filter(row => {
-      const key = normalize(row.username);
-      const customer = customers.get(key);
-      // A PPP snapshot says nothing about hotspot or unknown identities.
-      if (vouchers.has(key)) return false;
-      if (!customer) { orphaned++; return false; }
-      if (customer.connectionType !== 'PPPOE' || customer.routerId !== router.id ||
-          (row.framedprotocol && row.framedprotocol.toUpperCase() !== 'PPP') ||
-          !key || !row.acctsessionid.trim() || !row.acctuniqueid.trim() ||
-          /^(?:mt|hs)-sync-/i.test(row.acctsessionid) ||
-          !row.acctstarttime || row.acctstarttime >= observed ||
-          (row.acctupdatetime && row.acctupdatetime >= observed)) return false;
-      if (names.has(key)) { synced++; return false; }
-      return true;
-    });
+    const { eligible: absent } = await classify(tx, router, page, observed);
+    let closed = 0;
     for (let i = 0; i < absent.length; i += WRITE_SIZE) {
       const group = absent.slice(i, i + WRITE_SIZE);
       // Match the complete identity and values seen on the page. A concurrent
@@ -88,14 +97,15 @@ async function reconcilePage(
       });
       closed += update.count;
     }
-    return { synced, closed, orphaned };
+    return closed;
   }, { isolationLevel: 'Serializable', timeout: 15000 });
 }
 
-/** The clock and ID ceiling are captured immediately before reading this
- * device. A later insert reporting an older Start still lies above the ceiling. */
+/** Freeze candidates before contacting each device. The shared ID ceiling
+ * also excludes backdated starts inserted while an earlier NAS is polled. */
 async function observeRouter(
-  db: PrismaClient, router: Nas, targets: ReadonlyMap<string, Nas>, readActive: ReadActive, deadlineMs: number,
+  db: PrismaClient, router: Nas, targets: ReadonlyMap<string, Nas>, readActive: ReadActive,
+  deadlineMs: number, ceiling: bigint,
 ) {
   const sample: PppoeRouterObservation = {
     id: router.id, name: router.name, ok: false, readAt: null, active: null,
@@ -106,31 +116,22 @@ async function observeRouter(
     return sample;
   }
   try {
-    const [{observed, ceiling}] = await db.$queryRaw<{ observed: Date; ceiling: bigint | null }[]>`
-      SELECT UTC_TIMESTAMP(3) AS observed, (SELECT MAX(radacctid) FROM radacct) AS ceiling`;
-    const active = await readActive(router.id);
-    if (!Array.isArray(active) || !active.every(s => typeof s?.username === 'string' && s.username.trim())) {
-      throw new Error('Invalid router observation');
-    }
-    sample.active = active.length;
-    sample.readAt = observed.toISOString();
-    sample.ok = true;
-
-    // RouterOS .id identifies a list item, not Acct-Session-Id. Preserve all
-    // rows for a connected name, even if several sessions share it.
-    const names = new Set(active.map(s => normalize(s.username)));
+    const [{observed}] = await db.$queryRaw<{ observed: Date }[]>`
+      SELECT UTC_TIMESTAMP(3) AS observed`;
+    const staleBefore = new Date(+observed - GRACE_MS);
     const aliases = [...new Set([router.nasname, router.ipAddress].filter((ip): ip is string => !!ip))];
     const ips = aliases.filter(ip => targets.get(ip)?.id === router.id);
     if (ips.length !== aliases.length || !ips.length) {
       sample.issue = 'تُركت الجلسات ذات عنوان جهاز غير محدد أو مشترك للمراجعة.';
     }
-    if (!ips.length || ceiling === null) return sample;
+    const candidates: Session[] = [];
+    let inspected = 0, unknown = 0;
 
     let cursor = 0n;
-    while (cursor < ceiling) {
-      if (deadlineMs - Date.now() < PAGE_MARGIN) {
+    while (ips.length && cursor < ceiling) {
+      if (deadlineMs - Date.now() < READ_MARGIN) {
         sample.issue = 'انتهت مهلة المطابقة. بقيت الصفحات غير المفحوصة دون تغيير.';
-        break;
+        return sample;
       }
       const page: Session[] = await db.radacct.findMany({
         where: {
@@ -141,18 +142,55 @@ async function observeRouter(
       });
       if (!page.length) break;
       cursor = page[page.length - 1].radacctid;
-      const result = await reconcilePage(db, router, ips, page, names, observed);
-      sample.total += page.length;
-      sample.synced += result.synced;
-      sample.closed += result.closed;
-      // Orphaned is an informational subset of skipped, never a write count.
-      sample.orphaned += result.orphaned;
-      sample.skipped += page.length - result.synced - result.closed;
+      const { eligible, orphaned } = await classify(db, router, page, observed);
+      inspected += page.length;
+      unknown += orphaned;
+      candidates.push(...eligible);
       if (page.length < PAGE_SIZE) break;
+    }
+
+    async function poll() {
+      if (deadlineMs - Date.now() < READ_MARGIN) throw new Error('No time for a complete poll');
+      const rows = await readActive(router.id);
+      if (!Array.isArray(rows) || !rows.every(s => typeof s?.username === 'string' && s.username.trim())) {
+        throw new Error('Invalid router observation');
+      }
+      return rows;
+    }
+
+    // RouterOS .id is unrelated to Acct-Session-Id. Preserve every matching
+    // identity seen on either read. A failed confirmation prevents all writes.
+    const active = await poll();
+    const names = new Set(active.map(s => normalize(s.username)));
+    const missing = candidates.filter(row => {
+      if (names.has(normalize(row.username))) return false;
+      return row.acctstarttime && row.acctstarttime < staleBefore && (!row.acctupdatetime || row.acctupdatetime < staleBefore);
+    });
+    if (missing.length) {
+      const confirmed = await poll();
+      for (const row of confirmed) names.add(normalize(row.username));
+    }
+    // A failed read does not count as a completed inspection of this NAS.
+    sample.total = inspected;
+    sample.orphaned = unknown;
+    sample.active = active.length;
+    sample.readAt = observed.toISOString();
+    sample.ok = true;
+    sample.synced = candidates.filter(row => names.has(normalize(row.username))).length;
+    const absent = missing.filter(row => !names.has(normalize(row.username)));
+    for (let i = 0; i < absent.length; i += PAGE_SIZE) {
+      if (deadlineMs - Date.now() < PAGE_MARGIN) {
+        sample.issue = 'انتهت مهلة المطابقة. بقيت الصفحات غير المفحوصة دون تغيير.';
+        break;
+      }
+      sample.closed += await reconcilePage(db, router, ips, absent.slice(i, i + PAGE_SIZE), observed);
     }
   } catch {
     sample.issue = sample.ok ? 'تعذّر استكمال مطابقة الجلسات. راجع سجل الجلسات قبل إعادة المحاولة.'
       : 'تعذّرت قراءة الجلسات. بقيت السجلات دون إغلاق.';
+  } finally {
+    // Orphaned is an informational subset of skipped, never a write count.
+    sample.skipped = sample.total - sample.synced - sample.closed;
   }
   return sample;
 }
@@ -184,11 +222,15 @@ export async function reconcilePppoeSessions(
   }
   const targets = radiusTargets(known);
   const devices = known.filter(r => r.isActive && (!selected || selected.has(r.id)));
+  if (!devices.length) return totals;
+  const last = await db.radacct.findFirst({
+    where: { acctstoptime: null }, orderBy: { radacctid: 'desc' }, select: { radacctid: true },
+  });
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(MAX_READERS, devices.length) }, async () => {
     while (next < devices.length) {
       const index = next++;
-      routers[index] = await observeRouter(db, devices[index], targets, readActive, deadlineMs);
+      routers[index] = await observeRouter(db, devices[index], targets, readActive, deadlineMs, last?.radacctid ?? 0n);
     }
   }));
   for (const sample of routers) {

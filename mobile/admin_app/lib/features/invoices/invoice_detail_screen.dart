@@ -33,14 +33,14 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
       context,
       title: 'تعيين كمدفوعة',
       message:
-          'سيتم تعليم الفاتورة ${_invoice.invoiceNumber} (${formatCurrency(_invoice.amount)}) كمدفوعة وتطبيق أثرها حسب نوع الفاتورة. يُضاف الشحن للرصيد ولا يمدد الاشتراك.',
+          'أكّد استلام المبلغ نقدًا لتسجيل الفاتورة ${_invoice.invoiceNumber} (${formatCurrency(_invoice.amount)}) كمدفوعة وتطبيق أثرها حسب نوع الفاتورة. يُضاف الشحن للرصيد ولا يمدد الاشتراك.',
       confirmLabel: 'تعيين كمدفوعة',
     );
     if (!ok || !mounted) return;
     setState(() => _acting = true);
     final done = await runAction(
       context,
-      () => ApiClient.instance.put('/api/invoices', data: {'id': _invoice.id, 'status': 'PAID', 'expectedAmount': _invoice.amount, if (_invoice.updatedAt != null) 'expectedUpdatedAt': _invoice.updatedAt}),
+      () => ApiClient.instance.put('/api/invoices', data: {'id': _invoice.id, 'status': 'PAID', 'paymentMethod': 'cash', 'expectedAmount': _invoice.amount, if (_invoice.updatedAt != null) 'expectedUpdatedAt': _invoice.updatedAt}),
       success: 'تم تعليم الفاتورة كمدفوعة.',
     );
     if (!mounted) return;
@@ -94,7 +94,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final inv = _invoice;
-    final unpaid = !inv.isPaid && inv.status.toUpperCase() != 'CANCELLED';
+    final unpaid = !inv.transferPending && inv.amount > 0 && ['PENDING', 'OVERDUE'].contains(inv.status.toUpperCase());
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: widget.onClose == null,
@@ -127,6 +127,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
           DetailSection(
             title: 'الفاتورة',
             rows: [
+              if (inv.transferPending) InfoRow('التحويل', 'قيد مراجعة الإدارة'),
               InfoRow('تاريخ الاستحقاق', formatDate(inv.dueDate), valueColor: inv.status.toUpperCase() == 'OVERDUE' ? context.tone(Tone.danger) : null),
               InfoRow('تاريخ الإنشاء', formatDateOrNull(inv.createdAt)),
               if (inv.isPaid) InfoRow('تم السداد', formatDateTimeOrNull(inv.paidAt)),

@@ -15,7 +15,8 @@ const fixtures={
  export function useApiQuery(p){const [mode,setMode]=useState(new URLSearchParams(location.search).get('state')||'ready');
  if(p!=='/api/invoices')return {data:{installers:[]},isLoading:false,isError:false};
  const topup={...item,invoiceType:'TOPUP',collectionKind:'TOPUP',collectionLabel:'شحن الرصيد',updatedAt:'2026-12-01T01:00:00Z'};
- const row=mode==='topup'?topup:mode==='cash'||mode==='clerk'?{...topup,status:'PAID',paymentMethod:'cash'}:
+ const row=mode==='transfer'?{...item,transferPending:true,paymentLink:'https://invoices.test/held'}:
+   mode==='topup'?topup:mode==='cash'||mode==='clerk'?{...topup,status:'PAID',paymentMethod:'cash'}:
    mode==='waiting'||mode==='dead'?{...item,status:'PAID',activationStatus:mode==='dead'?'DEAD':'PENDING'}:item;
  return {isLoading:mode==='loading',isError:mode==='error',data:mode==='error'||mode==='loading'?undefined:{canReviewCashTopup:mode==='cash',invoices:mode==='empty'?[]:[row],total:mode==='empty'?0:1,totalPages:1,stats:mode==='empty'?{...stats,total:0,unpaid:0,pending:0,totalUnpaidAmount:0}:stats},refetch:async()=>setMode('ready')};}
  export function useApiMutation(p,options){return {isPending:false,mutateAsync:async data=>{
@@ -76,6 +77,14 @@ try{
    await viewDetails();
    await dialog.getByText(text).waitFor();
   }
+  await page.goto(base+'/?state=transfer');
+  await page.getByText('تحويل قيد المراجعة').filter({visible:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:ar.invoices.markAsPaid,exact:true}).count(),0);
+  assert.equal(await page.getByTitle('نسخ رابط الدفع').count(),0);
+  assert.equal(await page.getByTitle('WhatsApp').count(),0);
+  await viewDetails();
+  await dialog.getByText('تحويل قيد المراجعة').waitFor();
+  assert.equal(await dialog.locator('input[value="https://invoices.test/held"]').count(),0);
   await page.goto(base+'/?state=topup');
   await page.getByRole('button',{name:ar.invoices.markAsPaid,exact:true}).click();
   await dialog.getByText('تحصيل نقدي · شحن الرصيد').waitFor();
@@ -106,5 +115,5 @@ try{
   assert.deepEqual(errors,[]);
   await page.close();
  }
- console.log('PASS: actual invoice page with fixture API: 393 and 1440 RTL, month controls, installer filter, loading, empty, error/retry, activation states, cash topup and reviewed reversal.');
+ console.log('PASS: actual invoice page with fixture API: 393 and 1440 RTL, month controls, installer filter, loading, empty, error/retry, activation states, pending transfer holds, cash topup and reviewed reversal.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

@@ -246,7 +246,14 @@ void main() {
         await openFirstTileAndClose(tester, find.text('250,000 ر.ي'), 'INV-20261001-0001');
         await tapChip(tester, 'الدفع');
         expect(fixtures.requests.last.queryParameters['type'], 'payment');
+        expect(fixtures.requests.last.queryParameters['status'], 'completed');
+        await tester.tap(find.byTooltip('الحالة'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('كل محاولات الدفع'));
+        await tester.pumpAndSettle();
         expect(fixtures.requests.last.queryParameters['status'], 'all');
+        expect(fixtures.requests.last.queryParameters['page'], '1');
+        expect(fixtures.requests.last.queryParameters.containsKey('snapshot'), isFalse);
       });
 
       testWidgets('Rekap Voucher renders batches and sends period params at $label', (tester) async {

@@ -71,7 +71,9 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
           IconButton(
             tooltip: 'إرسال الفاتورة',
             icon: const Icon(Icons.send_rounded),
-            onPressed: () => _after(InvoiceTools.broadcast(context, _selected.toList())),
+            onPressed: p.invoices.where((i) => _selected.contains(i.id) && !i.transferPending).length == _selected.length
+                ? () => _after(InvoiceTools.broadcast(context, _selected.toList()))
+                : null,
           ),
         ],
       );
@@ -250,7 +252,7 @@ class _InvoiceTile extends StatelessWidget {
       tone: statusTone(invoice.status),
       title: invoice.customerName ?? invoice.invoiceNumber,
       subtitle: invoice.activationLabel == null ? invoice.invoiceNumber : '${invoice.invoiceNumber} · ${invoice.activationLabel}',
-      meta: invoice.isPaid && invoice.paidAt != null ? 'تم السداد ${formatDate(invoice.paidAt!)}' : 'الاستحقاق ${formatDate(invoice.dueDate)}',
+      meta: invoice.transferPending ? 'تحويل قيد المراجعة' : invoice.isPaid && invoice.paidAt != null ? 'تم السداد ${formatDate(invoice.paidAt!)}' : 'الاستحقاق ${formatDate(invoice.dueDate)}',
       onLongPress: onToggle,
       leading: selecting ? Checkbox(value: selected, onChanged: (_) => onToggle()) : null,
       onTap: selecting

@@ -131,7 +131,13 @@ export async function runHotspotSync() {
       errors.push('توقف تحديث المدة المتبقية للكروت قبل اكتمال الدفعات');
     }
     const timeoutDurationMs = Date.now() - timeoutStart;
-    const total = await prisma.hotspotVoucher.count({ where: { status: 'ACTIVE' } });
+    // A failed reporting query cannot undo prior activations or committed updates.
+    let total: number | null = null;
+    try {
+      total = await prisma.hotspotVoucher.count({ where: { status: 'ACTIVE' } });
+    } catch {
+      errors.push('تعذّر حصر الكروت النشطة بعد المزامنة');
+    }
     // Expiry is already applied by syncVoucherStatusFromRadius. An expired
     // voucher does not imply a disconnect or authorize synthetic accounting.
     return {

@@ -76,11 +76,17 @@ export async function GET(request: NextRequest) {
       : undefined;
 
     // Fetch authorized active routers first (used for NAS-scoped radacct + MikroTik supplement)
-    const allowedRouters = await prisma.router.findMany({
-      where: { isActive: true, ...intersectRouterScope(operatorScope, null, 'id').where },
+    const unavailable: string[] = [];
+    const directoryScope = intersectRouterScope(operatorScope, null, 'id');
+    const allowedRouters = directoryScope.allowed ? await prisma.router.findMany({
+      where: { isActive: true, ...directoryScope.where },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       select: { id: true, name: true, nasname: true, ipAddress: true, authMode: true },
-    });
+    }) : [];
     const scopedRouters = allowedRouters.filter(r => !cleanRouterFilter || r.id === cleanRouterFilter);
+    if (cleanRouterFilter && !scopedRouters.length) {
+      return NextResponse.json({ success: false, error: 'الشبكة المحددة غير متاحة.' }, { status: 404 });
+    }
     const scopedNasIps = [...radiusTargets(scopedRouters).keys()];
     const shouldFilterRadacctByNas = !operatorScope.isGlobal || Boolean(cleanRouterFilter);
 
@@ -128,6 +134,7 @@ export async function GET(request: NextRequest) {
         disabledVouchers = Number(rows?.[0]?.cnt ?? 0);
       }
     } catch (e) {
+      unavailable.push('vouchers');
       console.error('[Dashboard] Error counting hotspot vouchers:', e);
     }
 
@@ -152,11 +159,11 @@ export async function GET(request: NextRequest) {
         else if (st === 'suspended') suspendedCount += cnt;
       }
     } catch (e) {
+      unavailable.push('users');
       console.error('[Dashboard] Error counting PPPoE users:', e);
     }
 
     // ==================== 3. Active Sessions (Distinct Users vs Sessions) ====================
-    const unavailable: string[] = [];
     let activeSessionsPPPoE = 0;
     let activeSessionsHotspot = 0;
     let onlineHotspotUsers = 0;
@@ -205,6 +212,7 @@ export async function GET(request: NextRequest) {
           })
         : 0;
     } catch (e) {
+      unavailable.push('registrations');
       console.error('[Dashboard] Error counting new registrations:', e);
     }
 
@@ -250,6 +258,7 @@ export async function GET(request: NextRequest) {
         ),
       }));
     } catch (e) {
+      unavailable.push('upcoming');
       console.error('[Dashboard] Error loading upcoming invoices:', e);
     }
 
@@ -284,6 +293,7 @@ export async function GET(request: NextRequest) {
       revenueHistoricalSnapshots = monthSummary.historicalSnapshotCount;
       unestablishedCount = monthSummary.unestablishedCount;
     } catch (e) {
+      unavailable.push('voucherRevenue');
       console.error('[Dashboard] Error calculating voucher revenue:', e);
     }
 
@@ -322,6 +332,7 @@ export async function GET(request: NextRequest) {
       unpaidInvoicesCount = unpaidCount;
       totalAllTimeInvoiceRevenue = Number(allTimeAgg._sum.amount) || 0;
     } catch (e) {
+      unavailable.push('invoiceRevenue');
       console.error('[Dashboard] Error calculating invoice revenue:', e);
     }
 
@@ -382,6 +393,7 @@ export async function GET(request: NextRequest) {
       agentSalesData.sort((a, b) => b.sold - a.sold);
       agentSalesData.splice(5);
     } catch (e) {
+      unavailable.push('agents');
       console.error('[Dashboard] Error loading agent sales:', e);
     }
 
@@ -409,7 +421,7 @@ export async function GET(request: NextRequest) {
     }
 
     // ==================== Recent Activities (Global SUPER_ADMIN only) ====================
-    const activities = operatorScope.isGlobal ? await getRecentActivities(10) : [];
+    const activities = operatorScope.isGlobal && !cleanRouterFilter ? await getRecentActivities(10) : [];
 
     // ==================== System Status ====================
     const databaseStatus = true;
@@ -490,6 +502,13 @@ export async function GET(request: NextRequest) {
       },
       sessionFreshness,
       unavailable,
+      quality: {
+        unavailable,
+        incompleteRouters: sessionFreshness
+          ? new Set(sessionFreshness.observations.filter(o => o.status !== 'ready').map(o => o.routerId)).size
+          : localRouterIds.length,
+        measuredAt: now.toISOString(),
+      },
       routers: allowedRouters.map((r) => ({ id: r.id, name: r.name, nasname: r.nasname })),
       selectedRouterId: cleanRouterFilter || 'all',
       scope: {

@@ -87,11 +87,13 @@ class _InvoicesScreenState extends State<InvoicesScreen> {
                 child: _InvoiceTile(invoice: invoice),
               )),
         ],
+        if (provider.historyError != null)
+          Text(provider.historyError!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         if (provider.hasMore)
           OutlinedButton.icon(
-            onPressed: provider.loading ? null : provider.loadMore,
+            onPressed: provider.loading || provider.loadingMore ? null : provider.loadMore,
             icon: const Icon(Icons.expand_more_rounded),
-            label: Text(provider.loading ? 'جارٍ التحميل…' : 'عرض فواتير أقدم'),
+            label: Text(provider.loadingMore ? 'جارٍ تحميل السجل…' : 'عرض فواتير أقدم'),
           ),
       ],
     );

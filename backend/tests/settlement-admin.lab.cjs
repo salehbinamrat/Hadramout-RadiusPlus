@@ -34,18 +34,23 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
     '@/server/services/collector-notification.service':{notifyCollectorsCustomerPaid:ok},
     '@/server/services/notifications/dispatcher.service':{NotificationService:{notifyPaymentReceived:ok}},
     '@/server/services/notifications/push-templates.service':{}, '@/server/services/billing/invoice.service':{},
+    '@/server/services/billing/regulatory-report.service':{remindRegulatoryDeadline:ok},
+    '@/server/services/billing/transaction-customer.service':{linkTransactionCustomersSafe:ok},
+    '@/server/services/billing/invoice-income.service':{},
+    '@/server/services/app-flag.service':{hasFlag:async()=>true},
     '@/server/services/installer.service':{parseInstallerFilter:()=>null,installerInvoiceWhere:()=>({})},
     '@/server/services/billing/invoice-filter.service':{buildInvoiceListWhere:()=>({userId:{startsWith:prefix}})},
     '@/lib/api-response':{ok:data=>Response.json(data),badRequest:error=>Response.json({error},{status:400}),
       serverError:error=>Response.json({error},{status:500})},
   };
-  function route(name) {
-    const source = fs.readFileSync('src/app/api/'+name+'/route.ts','utf8');
+  function loadModule(path) {
+    const source = fs.readFileSync(path,'utf8');
     const js = ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
     const handlers={};
     new Function('exports','require',js)(handlers,key=>stubs[key] ?? require(key));
     return handlers;
   }
+  const route=name=>loadModule('src/app/api/'+name+'/route.ts');
   const invoices=route('invoices'), bulk=route('pppoe/users/[id]/mark-paid');
   const put=(id, fields={})=>invoices.PUT({json:async()=>({id,status:'PAID',expectedAmount:3000,...fields})});
   const payAll=id=>bulk.POST({}, {params:Promise.resolve({id})});
@@ -68,6 +73,15 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
     await db.pppoeProfile.create({data:{id:plan,name:plan,price:3000,groupName:plan,downloadSpeed:2,uploadSpeed:1,validityUnit:'DAYS',validityValue:7}});
     await t.test('all writes fail together, lost reply and 8 retries produce one posting; pending status visible',async()=>{
       const id=prefix+'A'; await account(id); await bill(id,id);
+      const get=async()=> (await (await invoices.GET(new Request('http://localhost/api/invoices'))).json()).invoices.find(i=>i.id===id);
+      const proof=await db.paymentProof.create({data:{invoiceId:id,username:id,amount:3000}});
+      const pending=await get();
+      assert.equal(pending.transferPending,true);
+      assert.equal('collectorProof' in pending,false);
+      assert.equal((await put(id)).status,409);
+      assert.deepEqual(await state(id),initial);
+      await db.paymentProof.update({where:{id:proof.id},data:{status:'rejected'}});
+      assert.equal((await get()).transferPending,false);
       for(const target of ['invoice.updateMany','pppoeUser.updateMany','payment.create','transaction.create','externalTask.createMany']){
         failAt=target;
         assert.equal((await put(id)).status,500,target);
@@ -80,7 +94,6 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
       assert.equal(data.filter(r=>r.state==='settled').length,1);
       assert.equal((await (await put(id)).json()).state,'replay');
       assert.deepEqual(await state(id),['PAID',150,'active',7,1,1,1]);
-      const get=async()=> (await (await invoices.GET(new Request('http://localhost/api/invoices'))).json()).invoices.find(i=>i.id===id);
       assert.equal((await get()).activationStatus,'PENDING');
       await db.externalTask.updateMany({where:{entityId:id,operation:'payment_activate'},data:{status:'DEAD'}});
       assert.equal((await get()).activationStatus,'DEAD');
@@ -152,6 +165,20 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
       assert.equal((await payAll(uid)).status,200);
       assert.deepEqual(await state(uid),['PAID',150,'active',14,1,1,1]);
       assert.deepEqual(await state(uid+'r'),['PAID',150,'active',14,1,1,0]);
+    });
+    await t.test('reconciliation ignores pending attempts but flags unbalanced reversals and orphan receipts',async()=>{
+      const {runFinancialReconciliation}=loadModule('src/server/cron/financial-reconciliation.ts');
+      const uid=prefix+'J';
+      await account(uid);
+      for(const status of ['pending','completed','reversed']){
+        const id=uid+status;
+        await bill(id,uid,'TOPUP');
+        if(status==='reversed') await db.invoice.update({where:{id},data:{status:'CANCELLED'}});
+        await db.payment.create({data:{id,invoiceId:id,amount:3000,method:'cash',status}});
+      }
+      const {issues}=await runFinancialReconciliation();
+      const orphans=issues.filter(i=>i.type==='orphan_payment' && i.entityId.startsWith(uid));
+      assert.deepEqual(orphans.map(i=>i.entityId).sort(),[uid+'completed',uid+'reversed']);
     });
   } finally {
     const users={startsWith:prefix};

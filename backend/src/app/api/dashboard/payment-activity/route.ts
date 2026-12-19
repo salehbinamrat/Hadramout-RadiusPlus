@@ -49,6 +49,7 @@ export async function GET(request: NextRequest) {
         customerName: true,
         user: { select: { name: true, username: true } },
         payments: {
+          where: { status: 'completed' },
           select: { method: true, gateway: { select: { provider: true, name: true } } },
           take: 1,
         },
@@ -85,7 +86,10 @@ export async function GET(request: NextRequest) {
       let methodLabel: string;
       let actorLabel: string;
 
-      if (gatewayPayment) {
+      const method = gatewayPayment?.method ?? '';
+      // Cash and approved transfers now also have a payment row.
+      if (gatewayPayment && !inv.paidById && !manualPayment && !method.startsWith('collector_') &&
+          !['manual', 'cash', 'transfer', 'manual_transfer'].includes(method)) {
         const gatewayName =
           gatewayPayment.gateway?.name || gatewayPayment.gateway?.provider || gatewayPayment.method;
         methodLabel = 'online';
@@ -98,13 +102,19 @@ export async function GET(request: NextRequest) {
           : `تحويل يدوي (${manualPayment.bankName}) معتمد من الإدارة`;
       } else if (inv.paidById) {
         const actor = actorMap.get(inv.paidById);
-        const isCollector = actor?.role === 'COLLECTOR';
+        const isCollector = actor?.role === 'COLLECTOR' || method.startsWith('collector_');
         methodLabel = isCollector ? 'collector' : 'admin';
         actorLabel = actor
           ? isCollector
             ? `تحصيل بواسطة المحصّل ${actor.name}`
             : `سداد يدوي بواسطة المشرف ${actor.name}`
           : 'سداد يدوي';
+      } else if (method === 'cash' || method === 'manual') {
+        methodLabel = 'admin';
+        actorLabel = 'سداد يدوي بواسطة الإدارة';
+      } else if (method === 'transfer' || method === 'manual_transfer') {
+        methodLabel = 'transfer';
+        actorLabel = 'تحويل معتمد من الإدارة';
       } else {
         methodLabel = 'other';
         actorLabel = 'تم تسجيل السداد';

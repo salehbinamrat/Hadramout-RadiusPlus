@@ -1,5 +1,5 @@
 import { settleInvoice, SettlementConflict } from '@/server/finance/settle-invoice';
-import { collectorInvoiceInfo } from '@/server/services/payment/collector-payment.service';
+import { collectorInvoiceInfo, pendingCollectorTransfers } from '@/server/services/payment/collector-payment.service';
 import { getCollectorScope, inScope } from '@/server/auth/collector-scope';
 import { NextRequest, NextResponse } from 'next/server';
 import { installerInvoiceWhere, parseInstallerFilter, summarizeInvoicesByInstaller } from '@/server/services/installer.service';
@@ -10,7 +10,6 @@ import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scop
 import { buildPppoeScopeWhere, canAccessPppoeRecord, type OperatorScope } from '@/server/auth/tenant-scope';
 import { pushInvoiceCreated } from '@/server/services/notifications/push-templates.service';
 import { randomBytes } from 'crypto';
-import { nanoid } from 'nanoid';
 import { generateInvoiceNumber } from '@/server/services/billing/invoice.service';
 import { nowWIB } from '@/lib/timezone';
 import { ok, created, badRequest, notFound, serverError } from '@/lib/api-response';
@@ -30,7 +29,7 @@ function generatePaymentToken(): string {
 // Old web and mobile clients still send both ?id and ?ids. Every invoice
 // in this schema is issued (there is no DRAFT status). Never infer a draft
 // from PENDING, a missing payment link or a missing payment row.
-export async function DELETE() {
+export async function DELETE(_request: NextRequest) {
   const authCheck = await requirePermission('invoices.delete');
   if (!authCheck.authorized) return authCheck.response;
   const operatorScope = await resolveSessionOperatorScope(authCheck.session);
@@ -69,6 +68,7 @@ export async function GET(request: NextRequest) {
     const [invoices, total] = await Promise.all([
       prisma.invoice.findMany({
         where,
+        omit: { collectorProof: true },
         include: {
           user: {
             select: {
@@ -94,7 +94,7 @@ export async function GET(request: NextRequest) {
         },
         orderBy: groupByInstaller
           ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'asc' }]
-          : { createdAt: 'desc' },
+          : [{ createdAt: 'desc' }, { id: 'asc' }],
         skip,
         take: limit,
       }),
@@ -119,16 +119,20 @@ export async function GET(request: NextRequest) {
     ]);
     const stats = { total: totalAll, unpaid, paid, pending, overdue, totalUnpaidAmount: totalUnpaidAgg, totalPaidAmount: totalPaidAgg };
 
-    // One query for the visible page. Device delivery is independent of payment.
+    // Batch payment review and activation states for the visible page only.
     const paidIds = invoices.filter(i => i.status === 'PAID').map(i => i.id);
-    const activations = paidIds.length ? await prisma.externalTask.findMany({
-      where: { entityType: 'invoice', entityId: { in: paidIds }, operation: 'payment_activate' },
-      select: { entityId: true, status: true },
-    }) : [];
+    const [activations, pendingTransfers] = await Promise.all([
+      paidIds.length ? prisma.externalTask.findMany({
+        where: { entityType: 'invoice', entityId: { in: paidIds }, operation: 'payment_activate' },
+        select: { entityId: true, status: true },
+      }) : [],
+      pendingCollectorTransfers(invoices),
+    ]);
     const byInvoice = new Map(activations.map(row => [row.entityId, row.status]));
     return ok({
       invoices: invoices.map(row => ({
         ...row, ...collectorInvoiceInfo(row), activationStatus: byInvoice.get(row.id) ?? null,
+        transferPending: pendingTransfers.has(row.id),
       })),
       total,
       canReviewCashTopup: operatorScope.isGlobal,
@@ -142,7 +146,7 @@ export async function GET(request: NextRequest) {
         totalPaidAmount: stats.totalPaidAmount._sum.amount || 0,
       },
     });
-  } catch (error) {
+  } catch {
     console.error('Get invoices error:');
     return serverError('Failed to fetch invoices');
   }
@@ -227,7 +231,7 @@ export async function POST(request: NextRequest) {
     pushInvoiceCreated(userId, { invoiceNumber, amount, dueDate: calculatedDueDate });
 
     return created({ invoice });
-  } catch (error) {
+  } catch {
     console.error('Create invoice error:');
     return serverError('Failed to create invoice');
   }

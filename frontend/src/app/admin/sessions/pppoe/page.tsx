@@ -6,10 +6,12 @@ import { PageHeader, StatCard, ActionButton, SearchField, fieldClass } from '@/c
 import { useToast } from '@/components/cyberpunk/CyberToast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB } from '@/lib/timezone';
-import { apiAdmin, buildUrl } from '@/lib/api';
-import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+import { buildUrl } from '@/lib/api';
+import { useApiQuery } from '@/lib/api/hooks';
 import { sessionMissing, activeCount, type Freshness, SessionSyncPanel } from '../_components/SessionSources';
 import { Pagination } from '@/components/Pagination';
+import { canDisconnect } from '../disconnect';
+import { useSessionDisconnect } from '../useSessionDisconnect';
 
 interface Session {
   id: string;
@@ -60,15 +62,11 @@ interface Router {
 
 export default function PPPoESessionsPage() {
   const { t } = useTranslation();
-  const { addToast, confirm } = useToast();
-  const queryClient = useQueryClient();
-  const [selectedSessions, setSelectedSessions] = useState<Set<string>>(new Set());
-  const [disconnecting, setDisconnecting] = useState(false);
+  const { addToast } = useToast();
   const [routerFilter, setRouterFilter] = useState<string>('');
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [pageSize, setPageSize] = useState<number>(10);
   const [currentPage, setCurrentPage] = useState<number>(1);
-
 
   // Uptime updates every 10s via refetchInterval (no client-side ticker needed)
 
@@ -81,7 +79,7 @@ export default function PPPoESessionsPage() {
     routerId: routerFilter || undefined,
     search: searchFilter || undefined,
   };
-  const { data: sessionsData, isError, isLoading: loading, refetch } = useApiQuery<{ freshness?: Freshness; sessions: Session[]; stats: Stats; pagination: Pagination }>(
+  const { data: sessionsData, isError, isPlaceholderData, isLoading: loading, refetch } = useApiQuery<{ freshness?: Freshness; sessions: Session[]; stats: Stats; pagination: Pagination }>(
     '/api/sessions',
     { params: sessionParams, refetchInterval: 10000, staleTime: 0 }
   );
@@ -116,58 +114,15 @@ export default function PPPoESessionsPage() {
     return `${s}s`;
   };
 
-  const invalidateSessions = () => {
-    queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/sessions') });
-  };
+  const {
+    selected, selectedSessions, allSelected, disconnecting, clearSelection, handleSelectAll, handleSelectSession, handleDisconnect,
+  } = useSessionDisconnect(sessions, isPlaceholderData || isError);
 
-  const handleSelectAll = (checked: boolean) => {
-    if (checked) {
-      setSelectedSessions(new Set(sessions.map(s => s.sessionId)));
-    } else {
-      setSelectedSessions(new Set());
-    }
-  };
+  // Disconnecting the last row may remove the current page.
+  if (!isPlaceholderData && sessionsData?.pagination && currentPage > pagination.totalPages && currentPage > 1) {
+    setCurrentPage(Math.max(1, pagination.totalPages));
+  }
 
-  const handleSelectSession = (sessionId: string, checked: boolean) => {
-    const newSelected = new Set(selectedSessions);
-    if (checked) {
-      newSelected.add(sessionId);
-    } else {
-      newSelected.delete(sessionId);
-    }
-    setSelectedSessions(newSelected);
-  };
-
-  const handleDisconnect = async (sessionIds: string[]) => {
-    if (sessionIds.length === 0) return;
-    
-    if (!await confirm({
-      title: t('sessions.kickUser'),
-      message: t('sessions.disconnectPppoeConfirm').replace('{count}', String(sessionIds.length)),
-      confirmText: t('sessions.yesKick'),
-      cancelText: t('common.cancel'),
-      variant: 'danger',
-    })) return;
-
-    setDisconnecting(true);
-    try {
-      const data = await apiAdmin<{ success: boolean; disconnected: number; error?: string }>('/api/sessions/disconnect', {
-        method: 'POST',
-        body: JSON.stringify({ sessionIds })
-      });
-      if (data.success) {
-        addToast({ type: 'success', title: t('common.success'), description: t('sessions.sessionsDisconnected').replace('{count}', String(data.disconnected)) });
-        setSelectedSessions(new Set());
-        invalidateSessions();
-      } else {
-        addToast({ type: 'error', title: t('common.error'), description: data.error || t('sessions.failedDisconnect') });
-      }
-    } catch (error: unknown) {
-      addToast({ type: 'error', title: t('common.error'), description: (error instanceof Error ? error.message : String(error)) || t('sessions.failedDisconnectSession') });
-    } finally {
-      setDisconnecting(false);
-    }
-  };
 
   const _handleExportExcel = async () => {    try {
       const params = new URLSearchParams();
@@ -204,15 +159,15 @@ export default function PPPoESessionsPage() {
         description={t('sessions.monitorPppoe')}
         actions={
           <>
-            <ActionButton icon={<Power />} onClick={() => handleDisconnect(Array.from(selectedSessions))} disabled={selectedSessions.size === 0 || disconnecting}>
-              {t('sessions.kickUserButton')}
+            <ActionButton icon={<Power />} onClick={() => handleDisconnect(selectedSessions)} disabled={selectedSessions.length === 0 || disconnecting}>
+              {t('sessions.disconnect')} ({selectedSessions.length})
             </ActionButton>
           </>
         }
       />
 
       <SessionSyncPanel key={routerFilter} type="pppoe" routerId={routerFilter} routers={routers}
-        onRouterChange={id=>{setRouterFilter(id); setSelectedSessions(new Set()); setCurrentPage(1);}}
+        onRouterChange={id=>{setRouterFilter(id); clearSelection(); setCurrentPage(1);}}
         freshness={sessionsData?.freshness} error={isError} onRefresh={refetch}/>
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
         <StatCard title={t('sessions.activeSessions')} value={activeCount(stats?.pppoe, incomplete)} icon={<Wifi />} tone="emerald" />
@@ -225,7 +180,7 @@ export default function PPPoESessionsPage() {
             <span>{t('sessions.show')}</span>
             <select
               value={pageSize}
-              onChange={(e) => { setPageSize(Number(e.target.value)); setCurrentPage(1); }}
+              onChange={(e) => { setPageSize(Number(e.target.value)); clearSelection(); setCurrentPage(1); }}
               className={`${fieldClass} w-20`}
             >
               <option value={10}>10</option>
@@ -237,7 +192,7 @@ export default function PPPoESessionsPage() {
           </div>
           <SearchField
             value={searchFilter}
-            onChange={(v) => { setSearchFilter(v); setCurrentPage(1); }}
+            onChange={(v) => { setSearchFilter(v); clearSelection(); setCurrentPage(1); }}
             placeholder={t('sessions.searchPlaceholder')}
             className="sm:max-w-xs"
           />
@@ -257,8 +212,10 @@ export default function PPPoESessionsPage() {
                   <div className="flex items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={selectedSessions.has(session.sessionId)}
-                      onChange={(e) => handleSelectSession(session.sessionId, e.target.checked)}
+                      checked={selected.has(session.id)}
+                      disabled={disconnecting || !canDisconnect(session)}
+                      aria-label={`تحديد جلسة ${session.username}`}
+                      onChange={(e) => handleSelectSession(session.id, e.target.checked)}
                       className="rounded border-border w-3.5 h-3.5"
                     />
                     <span className="font-mono text-xs font-medium text-foreground">
@@ -266,8 +223,9 @@ export default function PPPoESessionsPage() {
                     </span>
                   </div>
                   <button
-                    onClick={() => handleDisconnect([session.sessionId])}
-                    disabled={disconnecting}
+                    onClick={() => handleDisconnect([session])}
+                    disabled={disconnecting || !canDisconnect(session)}
+                    aria-label={`قطع جلسة ${session.username}`}
                     className="p-1.5 text-destructive hover:bg-destructive/10 rounded disabled:opacity-50"
                   >
                     <Power className="w-4 h-4" />
@@ -320,7 +278,9 @@ export default function PPPoESessionsPage() {
                 <th className="px-2 py-2 text-left w-8">
                   <input
                     type="checkbox"
-                    checked={selectedSessions.size === sessions.length && sessions.length > 0}
+                    checked={allSelected}
+                    disabled={disconnecting || !sessions.some(canDisconnect)}
+                    aria-label="تحديد جلسات الصفحة الحالية"
                     onChange={(e) => handleSelectAll(e.target.checked)}
                     className="rounded border-border w-3.5 h-3.5"
                   />
@@ -355,8 +315,10 @@ export default function PPPoESessionsPage() {
                     <td className="px-2 py-2">
                       <input
                         type="checkbox"
-                        checked={selectedSessions.has(session.sessionId)}
-                        onChange={(e) => handleSelectSession(session.sessionId, e.target.checked)}
+                        checked={selected.has(session.id)}
+                        disabled={disconnecting || !canDisconnect(session)}
+                        aria-label={`تحديد جلسة ${session.username}`}
+                        onChange={(e) => handleSelectSession(session.id, e.target.checked)}
                         className="rounded border-border w-3.5 h-3.5"
                       />
                     </td>

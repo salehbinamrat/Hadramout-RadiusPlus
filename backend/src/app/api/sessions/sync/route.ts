@@ -3,6 +3,7 @@ import { prisma } from '@/server/db/client';
 import { requireAnyPermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { intersectRouterScope } from '@/server/auth/tenant-scope';
+import { sessionSyncResponse } from '@/server/services/radius/session-sync-response';
 import { runPppoeSessionSync } from '@/server/cron/additional-jobs';
 import { listHotspotActiveStrict, listPppActiveStrict } from '@/server/services/mikrotik/active-sessions.service';
 import { invalidateDisplaySessions } from '@/server/services/mikrotik/display-sampler';
@@ -102,26 +103,8 @@ export async function POST(request: NextRequest) {
     const kinds: SessionKind[] = type === 'all' ? ['pppoe', 'hotspot'] : [type];
     const groups = [];
     for (const kind of kinds) groups.push(await syncKind(kind, devices, !!scope.allowedAreaId, stopAt));
-    const observations = groups.flatMap(g => g.observations);
-    const ready = observations.filter(row => row.status === 'ready').length;
-    const failed = observations.length - ready;
-    const historyUnavailable = groups.some(g => g.historyUnavailable);
-    const warning = groups.some(g => g.warning);
-    const state = !observations.length ? 'empty' : !ready ? 'failed' :
-      failed || warning || historyUnavailable ? 'partial' : 'complete';
-    const message = state === 'empty' ? 'لا يوجد راوتر نشط في النطاق المحدد.' :
-      state === 'failed' ? 'تعذّرت قراءة جميع المصادر. عدد الجلسات غير معلوم.' :
-        state === 'partial' ? 'اكتمل جزء من المزامنة. راجع تفاصيل المصادر.' : 'تمت قراءة جميع المصادر.';
-    const summary = {
-      state, ready, failed, total: observations.length,
-      closed: groups.reduce((n, g) => n + g.closed, 0),
-      historyUnavailable, warning, areaLimited: !!scope.allowedAreaId, observations,
-    };
-    const status = { empty: 404, failed: 503, partial: 207, complete: 200 };
-    return resultJson({
-      success: state === 'complete', message, summary,
-      ...(!ready ? { error: message } : {}),
-    }, status[state]);
+    const { status, body } = sessionSyncResponse(groups, !!scope.allowedAreaId);
+    return resultJson(body, status);
   } catch {
     return resultJson({ success: false, error: 'تعذّر استكمال مزامنة الجلسات. حدّث القائمة قبل المحاولة مجددًا.' }, 500);
   }

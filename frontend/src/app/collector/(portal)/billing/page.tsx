@@ -444,7 +444,9 @@ export default function CollectorBillingPage() {
               </div>
 
               {inv.transferPending ? (
-                <StatusPill tone="amber">إيصال التحويل قيد المراجعة</StatusPill>
+                <p role="status" className="mt-2 text-xs text-muted-foreground md:mt-0">
+                  إيصال التحويل قيد المراجعة. لا تُحصّل المبلغ مرة أخرى.
+                </p>
               ) : !inv.collectionKind && inv.status !== 'PAID' ? (
                 <StatusPill tone="amber">التحصيل غير متاح</StatusPill>
               ) : !paid ? (

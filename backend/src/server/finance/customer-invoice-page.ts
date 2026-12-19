@@ -90,7 +90,7 @@ export async function customerInvoicePage(tx: Prisma.TransactionClient, input: P
       invoiceType: inv.invoiceType, profileName: inv.user?.profile?.name ?? null, paymentSource,
       manualPaymentStatus: reviewing ? 'pending' : manual?.status.toLowerCase() ?? null,
       manualPaymentBank: manual?.bankName ?? null, payments: inv.payments,
-      canSubmitProof, canPayOnline,
+      transferPending: reviewing, canSubmitProof, canPayOnline,
     };
   };
   return {

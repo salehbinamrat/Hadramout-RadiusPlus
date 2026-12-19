@@ -98,8 +98,9 @@ test('M10 | PPPoE observation boundaries and accounting identity', async t=>{
   await t.test('501 original sessions and a delayed insert with an old start time',async()=>{
     await db.radacct.createMany({data:users.map((u,i)=>row(i+1,u.username))});
     const names=users.slice(0,500).map(u=>({username:u.username}));
+    let polls=0;
     const response=await cron(async()=>{
-      await db.radacct.create({data:row('newBackdated',unique('newBackdated'))});
+      if (++polls===1) await db.radacct.create({data:row('newBackdated',unique('newBackdated'))});
       return names;
     })();
     if(baseline) {
@@ -108,6 +109,7 @@ test('M10 | PPPoE observation boundaries and accounting identity', async t=>{
       return;
     }
     assert.deepEqual(response.errors,[]);
+    assert.equal(polls,2);
     assert.equal(response.total,501);
     assert.equal(response.closed,1);
     assert.equal(response.synced,500);
@@ -162,6 +164,43 @@ test('M10 | PPPoE observation boundaries and accounting identity', async t=>{
     assert.equal(result.closed,502);
     assert.equal(await db.radacct.count({where:{acctstoptime:null}}),0);
     assert.equal((await cron(async()=>[])({routerIds:[a]})).closed,0);
+  });
+
+  await t.test('five-minute grace, returning names and failed confirmation protect open accounting',async()=>{
+    const recent = new Date(Date.now()-120_000);
+    const cases = [
+      row('graceStart',unique(1),ips[0],{acctstarttime:recent,acctupdatetime:null}),
+      row('graceInterim',unique(2),ips[0],{acctupdatetime:recent}),
+      row('returning',unique(3)),
+    ];
+    await db.radacct.createMany({data:cases});
+    try {
+      let attempts=0;
+      const failed = await cron(async()=>{
+        if (++attempts===2) throw Error('unavailable');
+        return [];
+      })({routerIds:[a]});
+      assert.equal(attempts,2);
+      assert.equal(failed.failed,1);
+      assert.equal(failed.closed,0);
+      assert.equal(failed.routers[0].readAt,null);
+      attempts=0;
+      const retry = await cron(async()=>++attempts===1 ? [] : [{username:unique(3)}])({routerIds:[a]});
+      assert.equal(attempts,2);
+      assert.equal(retry.synced,1);
+      assert.equal(retry.skipped,2);
+      assert.equal(retry.closed,0);
+      assert.equal(await db.radacct.count({where:{acctstoptime:null}}),3);
+      await db.radacct.delete({where:by('returning')});
+      attempts=0;
+      const grace = await cron(async()=>{ attempts++; return []; })({routerIds:[a]});
+      assert.equal(attempts,1);
+      assert.equal(grace.skipped,2);
+      assert.equal(grace.closed,0);
+      assert.equal(await db.radacct.count({where:{acctstoptime:null}}),2);
+    } finally {
+      await db.radacct.deleteMany({where:{acctuniqueid:{in:cases.map(r=>r.acctuniqueid)}}});
+    }
   });
 
   await t.test('independent observations, scoped reads, failed devices, unknown accounts and hotspots',async()=>{

@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../',import.meta.url));
 const stubs = {
   'next/link':'export default "a"',
   '@/hooks/useTranslation':'export const useTranslation=()=>({t:k=>k.split(".").at(-1)})',
-  '@/components/cyberpunk/CyberToast':'export const useToast=()=>({addToast:alert,confirm})',
+  '@/components/cyberpunk/CyberToast':'export const useToast=()=>({addToast:t=>window.notice=t,confirm:async()=>true})',
 };
 const app=await build({
   stdin:{contents:`import React from 'react';
@@ -40,7 +40,8 @@ try {
   const calls=[],history=[],errors=[];
   page.on('pageerror',e=>{errors.push(e.message); console.error(e.message);});
   page.setDefaultTimeout(4500);
-  let getCalls=0;
+  let getCalls=0, showRow=false;
+  const disconnects=[];
   await page.route('**/*', route=>{
    const url=new URL(route.request().url());
    if(url.host!=='sessions.test')return route.abort();
@@ -55,7 +56,19 @@ try {
      history.push(routerId);
      return route.fulfill({json:{allTimeStats:{totalSessions:129,totalBandwidthFormatted:'5GB',totalDurationFormatted:'77h'}}});
    }
+   if(url.pathname==='/api/sessions/disconnect'){
+     disconnects.push([route.request().method(),route.request().postDataJSON()]);
+     return route.fulfill({json:{success:true,summary:{total:1,successful:1,failed:0},
+       results:[{sessionId:'example',username:'example-user',method:'coa',success:true}]}});
+   }
    if(url.pathname==='/api/sessions'){
+     if(showRow) return route.fulfill({json:{
+       sessions:[{id:'row-1',router:routers[0],sessionId:'example',username:'example-user',duration:10,
+         startTime:'2026-04-01T10:04:03Z',lastUpdate:null,type:type==='all'?'pppoe':type}],
+       stats:{total:1,pppoe:type==='hotspot'?0:1,hotspot:type==='hotspot'?1:0},
+       pagination:{page:1,totalPages:1,total:1,limit:10},
+       freshness:{expected:1,ready:1,pending:0,failed:0,stale:0,observations:[{...sources[0],status:'ready'}]},
+     }});
      const pending=type==='all' && ++getCalls===1;
      const ready=routerId==='a'?sources.length:0;
      if(ready) sources.forEach(r=>r.status='ready');
@@ -109,9 +122,17 @@ try {
     await report.getByText('اكتملت المزامنة').waitFor();
     assert.deepEqual(calls,[null,'b',null,'a'].map(id=>['POST',type,id]));
   }
+  showRow=true;
+  await page.reload();
+  const checkbox=page.getByRole('checkbox',{name:'تحديد جلسة example-user'});
+  await checkbox.check();
+  await page.getByRole('button',{name:/disconnect \(1\)/}).click();
+  await page.waitForFunction(()=>window.notice?.type==='success');
+  assert.deepEqual(disconnects,[['POST',{routerId:'a',sessionIds:['example']}]]);
+  assert.equal(await checkbox.isChecked(),false);
   assert.deepEqual(errors,[]);
   assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth+1));
-  console.log('PASS M11',width,type,'RTL',type==='all'?'pending recheck, history only on demand':'207, retry failed router, 503, prior timestamp, explicit zero, selected scope, no overflow');
+  console.log('PASS M11',width,type,'RTL, scoped disconnect,',type==='all'?'pending recheck, history only on demand':'207, retry failed router, 503, prior timestamp, explicit zero, selected scope, no overflow');
   await page.close();
  }
 }finally{await browser.close();}

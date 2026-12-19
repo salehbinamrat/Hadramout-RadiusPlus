@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import { Power, RefreshCw, WifiOff, Search } from 'lucide-react';
-import { useToast } from '@/components/cyberpunk/CyberToast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB, nowWIB } from '@/lib/timezone';
-import { useApiQuery, useApiMutation, buildQueryKey } from '@/lib/api/hooks';
+import { useApiQuery } from '@/lib/api/hooks';
 import { sessionMissing, activeCount, type Freshness, SessionSyncPanel } from '../_components/SessionSources';
 import { Pagination } from '@/components/Pagination';
+import { canDisconnect } from '../disconnect';
+import { useSessionDisconnect } from '../useSessionDisconnect';
 
 interface Session {
   id: string;
@@ -59,7 +60,6 @@ interface Router {
 
 export default function HotspotSessionsPage() {
   const { t } = useTranslation();
-  const { addToast, confirm } = useToast();
   const [now, setNow] = useState(() => nowWIB().getTime());
 
   // 1-second ticker for live duration
@@ -68,7 +68,6 @@ export default function HotspotSessionsPage() {
     return () => clearInterval(ticker);
   }, []);
 
-  const [selectedSessions, setSelectedSessions] = useState<Set<string>>(new Set());
   const [routerFilter, setRouterFilter] = useState<string>('');
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [pageSize, setPageSize] = useState<number>(25);
@@ -84,7 +83,7 @@ export default function HotspotSessionsPage() {
   if (routerFilter) sessionsParams.routerId = routerFilter;
   if (searchFilter) sessionsParams.search = searchFilter;
 
-  const { data: sessionsData, isError, isLoading, refetch } = useApiQuery<{
+  const { data: sessionsData, isError, isPlaceholderData, isLoading, refetch } = useApiQuery<{
     freshness?: Freshness;
     sessions?: Session[];
     stats?: Stats;
@@ -105,21 +104,15 @@ export default function HotspotSessionsPage() {
   const { data: routersData } = useApiQuery<{ routers?: Router[] }>('/api/network/routers');
   const routers = routersData?.routers || [];
 
-  // Disconnect mutation - invalidates sessions query after success
-  const disconnectMutation = useApiMutation<{ success: boolean; disconnected?: number; error?: string }, { sessionIds: string[] }>(
-    '/api/sessions/disconnect',
-    {
-      method: 'POST',
-      invalidateQueries: [buildQueryKey('/api/sessions', sessionsParams)],
-    },
-  );
-  const disconnecting = disconnectMutation.isPending;
+  const {
+    selected, selectedSessions, allSelected, disconnecting, clearSelection, handleSelectAll, handleSelectSession, handleDisconnect,
+  } = useSessionDisconnect(sessions, isPlaceholderData || isError);
 
-  // Reset to page 1 when filters or page size change
+  // Clear selections when changing the scope of the list.
   useEffect(() => {
     setCurrentPage(1);
-    setSelectedSessions(new Set());
-  }, [routerFilter, searchFilter, pageSize]);
+    clearSelection();
+  }, [routerFilter, searchFilter, pageSize, clearSelection]);
 
   const formatDateTime = (dateStr: string | null) => {
     if (!dateStr) return '-';
@@ -151,47 +144,11 @@ export default function HotspotSessionsPage() {
     return Math.max(0, Math.floor((new Date(expiresAtStr).getTime() - now) / 1000));
   };
 
-  const handleSelectAll = (checked: boolean) => {
-    if (checked) {
-      setSelectedSessions(new Set(sessions.map(s => s.sessionId)));
-    } else {
-      setSelectedSessions(new Set());
-    }
-  };
 
-  const handleSelectSession = (sessionId: string, checked: boolean) => {
-    const newSelected = new Set(selectedSessions);
-    if (checked) {
-      newSelected.add(sessionId);
-    } else {
-      newSelected.delete(sessionId);
-    }
-    setSelectedSessions(newSelected);
-  };
-
-  const handleDisconnect = async (sessionIds: string[]) => {
-    if (sessionIds.length === 0) return;
-
-    if (!await confirm({
-      title: t('sessions.kickUser'),
-      message: t('sessions.disconnectHotspotConfirm').replace('{count}', String(sessionIds.length)),
-      confirmText: t('sessions.yesKick'),
-      cancelText: t('common.cancel'),
-      variant: 'danger',
-    })) return;
-
-    try {
-      const data = await disconnectMutation.mutateAsync({ sessionIds });
-      if (data.success) {
-        addToast({ type: 'success', title: t('common.success'), description: t('sessions.sessionsDisconnected').replace('{count}', String(data.disconnected ?? 0)) });
-        setSelectedSessions(new Set());
-      } else {
-        addToast({ type: 'error', title: t('common.error'), description: data.error || t('sessions.failedDisconnect') });
-      }
-    } catch {
-      addToast({ type: 'error', title: t('common.error'), description: t('sessions.failedDisconnectSession') });
-    }
-  };
+  // Disconnecting the last row may remove the current page.
+  if (!isPlaceholderData && sessionsData?.pagination && currentPage > pagination.totalPages && currentPage > 1) {
+    setCurrentPage(Math.max(1, pagination.totalPages));
+  }
 
   return (
     <div className="bg-background relative">
@@ -207,18 +164,18 @@ export default function HotspotSessionsPage() {
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => handleDisconnect(Array.from(selectedSessions))}
-              disabled={selectedSessions.size === 0 || disconnecting}
+              onClick={() => handleDisconnect(selectedSessions)}
+              disabled={selectedSessions.length === 0 || disconnecting}
               className="px-3 py-1.5 text-xs font-medium bg-destructive/100 hover:bg-destructive text-destructive-foreground rounded-lg disabled:opacity-50 flex items-center gap-1.5"
             >
               <Power className="w-3.5 h-3.5" />
-              {t('sessions.disconnect')} ({selectedSessions.size})
+              {t('sessions.disconnect')} ({selectedSessions.length})
             </button>
           </div>
         </div>
 
         <SessionSyncPanel key={routerFilter} type="hotspot" routerId={routerFilter} routers={routers}
-        onRouterChange={id=>{setRouterFilter(id); setSelectedSessions(new Set()); setCurrentPage(1);}}
+        onRouterChange={id=>{setRouterFilter(id); clearSelection(); setCurrentPage(1);}}
         freshness={sessionsData?.freshness} error={isError} onRefresh={refetch}/>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
           <div className="ao-card p-2.5 sm:p-4">
@@ -281,8 +238,10 @@ export default function HotspotSessionsPage() {
                     <div className="flex items-center gap-2">
                       <input
                         type="checkbox"
-                        checked={selectedSessions.has(session.sessionId)}
-                        onChange={(e) => handleSelectSession(session.sessionId, e.target.checked)}
+                        checked={selected.has(session.id)}
+                        disabled={disconnecting || !canDisconnect(session)}
+                        aria-label={`تحديد جلسة ${session.username}`}
+                        onChange={(e) => handleSelectSession(session.id, e.target.checked)}
                         className="rounded border-border w-3.5 h-3.5"
                       />
                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-medium bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400">
@@ -291,8 +250,9 @@ export default function HotspotSessionsPage() {
                       </span>
                     </div>
                     <button
-                      onClick={() => handleDisconnect([session.sessionId])}
-                      disabled={disconnecting}
+                      onClick={() => handleDisconnect([session])}
+                      disabled={disconnecting || !canDisconnect(session)}
+                      aria-label={`قطع جلسة ${session.username}`}
                       className="p-1.5 text-destructive hover:bg-destructive/10 rounded disabled:opacity-50"
                     >
                       <Power className="w-4 h-4" />
@@ -345,7 +305,9 @@ export default function HotspotSessionsPage() {
                   <th className="px-2 py-2 text-left">
                     <input
                       type="checkbox"
-                      checked={selectedSessions.size === sessions.length && sessions.length > 0}
+                      checked={allSelected}
+                      disabled={disconnecting || !sessions.some(canDisconnect)}
+                      aria-label="تحديد جلسات الصفحة الحالية"
                       onChange={(e) => handleSelectAll(e.target.checked)}
                       className="rounded border-border w-3.5 h-3.5"
                     />
@@ -375,8 +337,10 @@ export default function HotspotSessionsPage() {
                       <td className="px-2 py-2">
                         <input
                           type="checkbox"
-                          checked={selectedSessions.has(session.sessionId)}
-                          onChange={(e) => handleSelectSession(session.sessionId, e.target.checked)}
+                          checked={selected.has(session.id)}
+                          disabled={disconnecting || !canDisconnect(session)}
+                          aria-label={`تحديد جلسة ${session.username}`}
+                          onChange={(e) => handleSelectSession(session.id, e.target.checked)}
                           className="rounded border-border w-3.5 h-3.5"
                         />
                       </td>
@@ -409,8 +373,9 @@ export default function HotspotSessionsPage() {
                       </td>
                       <td className="px-2 py-2">
                         <button
-                          onClick={() => handleDisconnect([session.sessionId])}
-                          disabled={disconnecting}
+                          onClick={() => handleDisconnect([session])}
+                          disabled={disconnecting || !canDisconnect(session)}
+                          aria-label={`قطع جلسة ${session.username}`}
                           className="p-1 text-destructive hover:bg-destructive/10 rounded disabled:opacity-50"
                           title={t('sessions.disconnect')}
                         >

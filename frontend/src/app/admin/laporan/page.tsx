@@ -6,29 +6,11 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB, todayWIBStr, firstOfMonthWIBStr } from '@/lib/timezone';
 import { apiAdmin } from '@/lib/api';
 import { saveReportExcel, saveReportPdf, type ReportField, type ReportRow } from '@/lib/report-export';
+import { collectReportRows, EXPORT_LIMITS, PREVIEW_SIZE, type ReportSummary } from './report-pages';
 import { InstallerFilter } from '@/components/InstallerFilter';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 type ReportType = 'invoice' | 'payment' | 'customer' | 'profile' | 'installer';
-
-interface Summary {
-  total: number;
-  paid?: number;
-  pending?: number;
-  overdue?: number;
-  active?: number;
-  isolated?: number;
-  stopped?: number;
-  expired?: number;
-  totalAmount?: number;
-  paidAmount?: number;
-  collectedAmount?: number;
-  outstandingAmount?: number;
-  pendingAmount?: number;
-  overdueAmount?: number;
-  cancelled?: number;
-  cancelledAmount?: number;
-}
 
 interface ReportQuery {
   type: ReportType;
@@ -41,7 +23,7 @@ interface ReportPage {
   success: boolean;
   type: ReportType;
   rows: ReportRow[];
-  summary: Summary;
+  summary: ReportSummary;
   meta: {
     page: number; limit: number; total: number; totalPages: number;
     hasMore: boolean; truncated: boolean; snapshot: string;
@@ -116,6 +98,11 @@ export default function LaporanPage() {
     { value: 'CANCELLED', label: t('laporan.statusCancelled') },
   ];
 
+  const PAYMENT_STATUSES = [
+    { value: 'completed', label: 'المقبوضات المكتملة' },
+    { value: 'all', label: 'جميع محاولات الدفع' },
+  ];
+
   const CUSTOMER_STATUSES = [
     { value: 'all', label: t('laporan.statusAll') },
     { value: 'active', label: t('laporan.statusActive') },
@@ -143,7 +130,8 @@ export default function LaporanPage() {
     setError('');
   };
 
-  const statusOptions = reportType === 'customer' ? CUSTOMER_STATUSES : INVOICE_STATUSES;
+  const statusOptions = reportType === 'customer' ? CUSTOMER_STATUSES
+    : reportType === 'payment' ? PAYMENT_STATUSES : INVOICE_STATUSES;
   const captureQuery = (): ReportQuery => {
     const params = new URLSearchParams({ type: reportType, dateFrom, dateTo, status });
     if (installerId) params.set('installerId', installerId);
@@ -184,7 +172,7 @@ export default function LaporanPage() {
     if (!previous) setResult(null);
     return run('loading', async signal => {
       if (!dateFrom || !dateTo || dateFrom > dateTo) throw new Error('حدّد فترة صحيحة للتقرير.');
-      const data = await readPage(query, page, 100, signal, previous?.meta);
+      const data = await readPage(query, page, PREVIEW_SIZE, signal, previous?.meta);
       if (!signal.aborted) setResult({ ...data, query });
     });
   };
@@ -193,11 +181,8 @@ export default function LaporanPage() {
     if (!result || busy) return;
     const { query, meta, summary } = result;
     return run(format, async signal => {
-      const records: ReportRow[] = [];
-      for (let page = 1; records.length < meta.total; page++) {
-        const part = await readPage(query, page, 1000, signal, meta);
-        records.push(...part.rows);
-      }
+      const records = await collectReportRows(result, format,
+        (limit, _after, page) => readPage(query, page, limit, signal, meta));
       const details = [
         { label: 'التقرير', value: query.label }, ...query.filters,
         { label: 'وقت التصدير', value: formatWIB(new Date(), 'yyyy-MM-dd HH:mm') },
@@ -246,7 +231,7 @@ export default function LaporanPage() {
               {(['invoice', 'payment', 'customer', 'profile', 'installer'] as ReportType[]).map((t) => (
                 <button
                   key={t}
-                  onClick={() => { setReportType(t); setStatus('all'); invalidate(); }}
+                  onClick={() => { setReportType(t); setStatus(t === 'payment' ? 'completed' : 'all'); invalidate(); }}
                   className={`px-3 py-2 rounded-lg text-xs font-bold transition border ${
                     reportType === t
                       ? 'bg-primary border-violet-500 text-primary-foreground '
@@ -299,7 +284,7 @@ export default function LaporanPage() {
             <InstallerFilter id="laporan-installer" value={installerId} onChange={(v) => { setInstallerId(v); invalidate(); }} />
           </div>
 
-          {reportType !== 'payment' && reportType !== 'profile' && reportType !== 'installer' && (
+          {reportType !== 'profile' && reportType !== 'installer' && (
             <div>
               <label className="block text-xs font-bold text-brand-500 mb-2">{t('laporan.statusLabel')}</label>
               <select
@@ -333,7 +318,7 @@ export default function LaporanPage() {
             <>
               <button
                 onClick={() => exportAll('excel')}
-                disabled={!!busy}
+                disabled={!!busy || result.meta.total > EXPORT_LIMITS.excel}
                 className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl disabled:opacity-50 transition"
               >
                 {busy === 'excel'
@@ -344,7 +329,7 @@ export default function LaporanPage() {
 
               <button
                 onClick={() => exportAll('pdf')}
-                disabled={!!busy}
+                disabled={!!busy || result.meta.total > EXPORT_LIMITS.pdf}
                 className="flex items-center gap-2 px-5 py-2.5 bg-rose-600 text-white text-sm font-bold rounded-xl disabled:opacity-50 transition"
               >
                 {busy === 'pdf'
@@ -352,6 +337,11 @@ export default function LaporanPage() {
                   : <><Download className="w-4 h-4" />{t('laporan.exportPdf')}</>
                 }
               </button>
+              {result.meta.total > EXPORT_LIMITS.pdf && (
+                <p className="text-sm text-muted-foreground">
+                  حدّ PDF هو {formatNumber(EXPORT_LIMITS.pdf)} صف، وحدّ Excel هو {formatNumber(EXPORT_LIMITS.excel)} صف. اختر فترة أقصر للتصدير عند تجاوز الحد.
+                </p>
+              )}
             </>
           )}
         </div>

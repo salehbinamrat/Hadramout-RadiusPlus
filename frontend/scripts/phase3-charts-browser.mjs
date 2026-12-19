@@ -10,7 +10,7 @@ const font=await readFile(path.join(root,'frontend/public/fonts/Cairo-Regular.tt
 const months=['يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
 const makeSeries=n=>Array.from({length:n},(_,i)=>({
   label:(i%30+1)+' ديسمبر',month:months[i],
-  income:100000+Math.round((i+1)*3000+18000*Math.sin(i*.65)),expense:62000+Math.round(i*800+13000*Math.sin(i*.48)),
+  previousIncome:76123+i*1000,income:100000+Math.round((i+1)*3000+18000*Math.sin(i*.65)),expense:62000+Math.round(i*800+13000*Math.sin(i*.48)),
 }));
 const byStatus=[{name:'active',value:752},{name:'isolated',value:146},{name:'suspended',value:102}];
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true});
@@ -24,7 +24,7 @@ try{
       const {pathname,searchParams}=new URL(route.request().url());
       if(pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><html dir="rtl" lang="ar" class="'+(dark?'dark':'')+'"><meta charset="utf-8"><body style="padding:12px"><div id="root"></div></body></html>'});
       if(pathname==='/cairo.ttf')return route.fulfill({body:font,contentType:'font/ttf'});
-      if(pathname.endsWith('/stats'))return route.fulfill({json:{success:true,stats:{upcomingInvoices:[],totalPppoeUsers:1000}}});
+      if(pathname.endsWith('/stats'))return route.fulfill({json:{success:true,scope:{isGlobal:width===1440},stats:{upcomingInvoices:[],totalPppoeUsers:1000}}});
       if(pathname.endsWith('/analytics'))return route.fulfill({json:{success:true,data:{users:{byStatus},financial:{incomeExpense:makeSeries(6)}}}});
       if(pathname.endsWith('/revenue-trend')){
         const series=makeSeries(Number(searchParams.get('days')));
@@ -43,6 +43,13 @@ try{
     assert.match(await ring.innerText(),/1,000/);
     assert.match(await ring.innerText(),/75.2%/);
     assert.deepEqual(await ring.locator('circle[stroke-dasharray]').evaluateAll(items=>items.map(n=>Math.round(10*parseFloat(n.getAttribute('stroke-dasharray'))))),[752,146,102]);
+    const table=page.locator('[data-dashboard-chart="trend"] details');
+    await table.locator('summary').click();
+    assert.equal(await table.locator('tbody tr').count(),30);
+    assert.equal(await table.locator('thead th').count(),width===1440?4:3);
+    assert.match(await table.innerText(),/76,123/);
+    assert.equal((await table.innerText()).includes('المصروفات'),width===1440);
+    await table.locator('summary').click();
     const region=page.getByRole('tablist',{name:'فترة الرسم البياني'}).locator('xpath=ancestor::*[.//*[@data-dashboard-chart="status"]][1]');
     assert.equal(await region.count(),1);
     await region.scrollIntoViewIfNeeded();

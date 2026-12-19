@@ -115,6 +115,7 @@ class LaporanScreen extends StatefulWidget {
 class _LaporanScreenState extends State<LaporanScreen> {
   static const _types = [('invoice', 'الفاتورة'), ('payment', 'الدفع'), ('customer', 'مشتركون جدد'), ('profile', 'حسب الباقة'), ('installer', 'حسب الفني')];
   static const _invoiceStatus = [('all', 'جميع الحالات'), ('paid', 'مدفوع'), ('pending', 'معلّقة'), ('overdue', 'متأخرة'), ('cancelled', 'ملغى')];
+  static const _paymentStatus = [('completed', 'المدفوعات المكتملة'), ('all', 'كل محاولات الدفع')];
   static const _customerStatus = [('all', 'جميع الحالات'), ('active', 'نشط'), ('isolated', 'معزول'), ('stopped', 'متوقف'), ('expired', 'منتهي')];
 
   String _type = 'invoice';
@@ -299,6 +300,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
     'EXPIRED' => 'منتهية الصلاحية',
     'SUCCESS' || 'COMPLETED' => 'ناجح',
     'REVERSED' => 'معكوس',
+    'FAILED' => 'فاشلة',
     _ => s ?? '-',
   };
 
@@ -324,7 +326,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
         caption: caption,
         label: 'المبالغ المحصّلة',
         value: formatCurrency(numOf(s, 'collectedAmount')),
-        figures: [('المعاملة', '${numOf(s, 'total')}', null)],
+        figures: [(_status == 'all' ? 'كل محاولات الدفع' : 'المدفوعات المكتملة', '${numOf(s, 'total')}', null)],
       ),
       'customer' => _Summary(
         caption: caption,
@@ -403,6 +405,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
   Widget build(BuildContext context) {
     final statusOptions = switch (_type) {
       'invoice' => _invoiceStatus,
+      'payment' => _paymentStatus,
       'customer' => _customerStatus,
       _ => null,
     };
@@ -425,7 +428,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
             selected: _type,
             onSelected: (v) => _reset(() {
               _type = v;
-              _status = 'all';
+              _status = v == 'payment' ? 'completed' : 'all';
             }),
           ),
           FilterChipRow(

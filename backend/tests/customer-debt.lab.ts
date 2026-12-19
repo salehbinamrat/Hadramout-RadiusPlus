@@ -69,6 +69,8 @@ test('M17 customer history, pinned debt and proof eligibility', async () => {
     assert.ok(first.invoices.every((inv: {status:string}) => inv.status === 'PAID'));
     assert.equal(first.oldestOpenInvoice?.id, due, 'Oldest debt must survive the recent history limit');
     assert.equal(first.oldestOpenInvoice.amount, 4500);
+    assert.equal(first.oldestOpenInvoice.transferPending, false);
+    assert.deepEqual((await data('status=unpaid')).invoices, [first.oldestOpenInvoice]);
     assert.equal(first.oldestOpenInvoice.canSubmitProof, true);
     assert.equal(first.oldestOpenInvoice.canPayOnline, true);
     const second = await data('page=2&limit=50');
@@ -101,7 +103,9 @@ test('M17 customer history, pinned debt and proof eligibility', async () => {
     assert.equal((await send(due, 4600)).status, 409);
     assert.equal(await db.manualPayment.count({where:{userId}}), 0);
     await db.paymentProof.create({ data: { invoiceId: tieB, username: userId, amount: 4500 } });
-    assert.equal((await data('invoiceId=' + tieB)).invoices[0].canSubmitProof, false);
+    const underReview = (await data('invoiceId=' + tieB)).invoices[0];
+    assert.equal(underReview.canSubmitProof, false);
+    assert.equal(underReview.transferPending, true);
     assert.equal((await send(tieB)).status, 409);
     await db.paymentAttempt.create({ data: { invoiceId: tieA, orderId: randomUUID(), gateway: 'lab', amount: 4500 } });
     assert.equal((await data()).oldestOpenInvoice.canSubmitProof, false);
@@ -113,6 +117,7 @@ test('M17 customer history, pinned debt and proof eligibility', async () => {
     assert.equal(await db.manualPayment.count({where:{userId}}), 1);
     const pending = (await data('invoiceId=' + due)).invoices[0];
     assert.equal(pending.manualPaymentStatus, 'pending');
+    assert.equal(pending.transferPending, true);
     assert.equal(pending.canPayOnline, false);
     assert.equal(pending.canSubmitProof, false);
     const claim = await db.manualPayment.findFirstOrThrow({where:{userId}});
