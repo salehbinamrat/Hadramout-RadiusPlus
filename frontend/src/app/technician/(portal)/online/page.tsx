@@ -260,7 +260,7 @@ export default function TechnicianOnlinePage() {
             <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
               <dt className="text-muted-foreground">IP</dt><dd className="text-right font-mono text-foreground">{detail.framedIpAddress || '-'}</dd>
               <dt className="text-muted-foreground">MAC</dt><dd className="text-right font-mono text-foreground">{detail.macAddress || '-'}</dd>
-              <dt className="text-muted-foreground">مدة الاتصال</dt><dd className="text-right text-foreground">{formatUptime(detail.duration)}</dd>
+              <dt className="text-muted-foreground">مدة الاتصال</dt><dd className="text-right text-foreground">{monitorDuration(detail.duration)}</dd>
               <dt className="text-muted-foreground">التنزيل</dt><dd className="text-right text-foreground">{detail.downloadFormatted}</dd>
               <dt className="text-muted-foreground">الرفع</dt><dd className="text-right text-foreground">{detail.uploadFormatted}</dd>
               <dt className="text-muted-foreground">الراوتر</dt><dd className="text-right text-foreground">{detail.router?.name || '-'}</dd>
