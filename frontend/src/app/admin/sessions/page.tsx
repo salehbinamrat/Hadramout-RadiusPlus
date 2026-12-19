@@ -7,8 +7,10 @@ import { useToast } from '@/components/cyberpunk/CyberToast';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB, nowWIB, todayWIBStr } from '@/lib/timezone';
 import { apiAdmin, buildUrl } from '@/lib/api';
-import { useApiQuery, useApiMutation, buildQueryKey } from '@/lib/api/hooks';
+import { useApiQuery } from '@/lib/api/hooks';
 import { Pagination } from '@/components/Pagination';
+import { canDisconnect } from './disconnect';
+import { useSessionDisconnect } from './useSessionDisconnect';
 
 interface Session {
   id: string;
@@ -87,15 +89,9 @@ interface PdfExportResponse {
   };
 }
 
-interface DisconnectResponse {
-  success: boolean;
-  summary?: { successful: number; failed: number };
-}
-
 export default function SessionsPage() {
   const { t } = useTranslation();
-  const { addToast, confirm } = useToast();
-  const [selectedSessions, setSelectedSessions] = useState<Set<string>>(new Set());
+  const { addToast } = useToast();
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [routerFilter, setRouterFilter] = useState<string>('');
   const [searchFilter, setSearchFilter] = useState<string>('');
@@ -123,7 +119,7 @@ export default function SessionsPage() {
   if (routerFilter) sessionsParams.routerId = routerFilter;
   if (searchFilter) sessionsParams.search = searchFilter;
 
-  const { data: sessionsData, isLoading, refetch } = useApiQuery<SessionsResponse>(
+  const { data: sessionsData, isPlaceholderData, isLoading, refetch } = useApiQuery<SessionsResponse>(
     '/api/sessions',
     {
       params: sessionsParams,
@@ -143,16 +139,6 @@ export default function SessionsPage() {
   // Routers query
   const { data: routersData } = useApiQuery<RoutersResponse>('/api/network/routers');
   const routers = routersData?.routers || [];
-
-  // Disconnect mutation - invalidates sessions query after success
-  const disconnectMutation = useApiMutation<DisconnectResponse, { sessionIds: string[], routerId?:string }>(
-    '/api/sessions/disconnect',
-    {
-      method: 'POST',
-      invalidateQueries: [buildQueryKey('/api/sessions', sessionsParams)],
-    },
-  );
-  const disconnecting = disconnectMutation.isPending;
 
   // Reset to page 1 when filters or page size change
   useEffect(() => {
@@ -258,51 +244,14 @@ export default function SessionsPage() {
     } catch (error) { console.error('PDF error:', error); addToast({ type: 'error', title: 'Error', description: t('sessions.pdfExportFailed') }); }
   };
 
-  const handleSelectAll = (checked: boolean) => {
-    if (checked) {
-      setSelectedSessions(new Set(sessions.map(s => s.sessionId)));
-    } else {
-      setSelectedSessions(new Set());
-    }
-  };
+  const {
+    selected, selectedSessions, allSelected, disconnecting, handleSelectAll, handleSelectSession, handleDisconnect,
+  } = useSessionDisconnect(sessions, isPlaceholderData);
 
-  const handleSelectSession = (sessionId: string, checked: boolean) => {
-    const newSelected = new Set(selectedSessions);
-    if (checked) {
-      newSelected.add(sessionId);
-    } else {
-      newSelected.delete(sessionId);
-    }
-    setSelectedSessions(newSelected);
-  };
-
-  const handleDisconnect = async (sessionIds: string[]) => {
-    if (!await confirm({
-      title: t('sessions.disconnect') + '?',
-      message: `${t('sessions.disconnect')} ${sessionIds.length} ${t('sessions.title').toLowerCase()}?`,
-      confirmText: t('sessions.disconnect'),
-      cancelText: t('common.cancel'),
-      variant: 'danger',
-    })) return;
-
-    try {
-      const data = await disconnectMutation.mutateAsync({ sessionIds, routerId: routerFilter || undefined });
-
-      if (data.success) {
-        addToast({ type: 'success', title: t('notifications.success'), description: `${t('sessions.disconnect')}: ${data.summary?.successful ?? 0}` });
-        setSelectedSessions(new Set());
-      } else {
-        addToast({ type: 'error', title: t('notifications.error'), description: t('notifications.failed') });
-      }
-    } catch {
-      addToast({ type: 'error', title: t('notifications.error'), description: t('notifications.failed') });
-    }
-  };
-
-  const handleBulkDisconnect = () => {
-    const sessionIds = Array.from(selectedSessions);
-    handleDisconnect(sessionIds);
-  };
+  // Disconnecting the last row may remove the current page.
+  if (!isPlaceholderData && sessionsData?.pagination && currentPage > pagination.totalPages && currentPage > 1) {
+    setCurrentPage(Math.max(1, pagination.totalPages));
+  }
 
   if (isLoading) {
     return (
@@ -474,14 +423,14 @@ export default function SessionsPage() {
             </div>
           </div>
 
-          {selectedSessions.size > 0 && (
+          {selectedSessions.length > 0 && (
             <button
-              onClick={handleBulkDisconnect}
+              onClick={() => handleDisconnect(selectedSessions)}
               disabled={disconnecting}
               className="flex items-center gap-1.5 px-2.5 py-1.5 bg-destructive text-destructive-foreground rounded-md hover:bg-destructive/90 disabled:opacity-50 text-xs"
             >
               <Power className="w-3.5 h-3.5" />
-              {t('sessions.disconnect')} ({selectedSessions.size})
+              {t('sessions.disconnect')} ({selectedSessions.length})
             </button>
           )}
         </div>
@@ -506,7 +455,7 @@ export default function SessionsPage() {
             <span>{t('sessions.entries')}</span>
           </div>
           <div className="text-xs text-muted-foreground">
-            {t('sessions.showing')} {((pagination.page - 1) * pageSize) + 1} {t('sessions.to')} {Math.min(pagination.page * pageSize, pagination.total)} {t('sessions.of')} {pagination.total} {t('sessions.entries')}
+            {t('sessions.showing')} {pagination.total ? ((pagination.page - 1) * pageSize) + 1 : 0} {t('sessions.to')} {Math.min(pagination.page * pageSize, pagination.total)} {t('sessions.of')} {pagination.total} {t('sessions.entries')}
           </div>
         </div>
 
@@ -523,8 +472,10 @@ export default function SessionsPage() {
                   <div className="flex items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={selectedSessions.has(session.sessionId)}
-                      onChange={(e) => handleSelectSession(session.sessionId, e.target.checked)}
+                      checked={selected.has(session.id)}
+                      disabled={disconnecting || !canDisconnect(session)}
+                      aria-label={`تحديد جلسة ${session.username}`}
+                      onChange={(e) => handleSelectSession(session.id, e.target.checked)}
                       className="rounded border-gray-300 w-3.5 h-3.5"
                     />
                     <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-medium ${
@@ -537,8 +488,9 @@ export default function SessionsPage() {
                     </span>
                   </div>
                   <button
-                    onClick={() => handleDisconnect([session.sessionId])}
-                    disabled={disconnecting}
+                    onClick={() => handleDisconnect([session])}
+                    disabled={disconnecting || !canDisconnect(session)}
+                    aria-label={`قطع جلسة ${session.username}`}
                     className="p-1.5 text-destructive hover:bg-destructive/10 rounded disabled:opacity-50"
                     title={t('sessions.disconnect')}
                   >
@@ -596,7 +548,9 @@ export default function SessionsPage() {
                 <th className="px-2 py-2 text-left">
                   <input
                     type="checkbox"
-                    checked={selectedSessions.size === sessions.length && sessions.length > 0}
+                    checked={allSelected}
+                    disabled={disconnecting || !sessions.some(canDisconnect)}
+                    aria-label="تحديد جلسات الصفحة الحالية"
                     onChange={(e) => handleSelectAll(e.target.checked)}
                     className="rounded border-gray-300 w-3.5 h-3.5"
                   />
@@ -628,8 +582,10 @@ export default function SessionsPage() {
                     <td className="px-2 py-2">
                       <input
                         type="checkbox"
-                        checked={selectedSessions.has(session.sessionId)}
-                        onChange={(e) => handleSelectSession(session.sessionId, e.target.checked)}
+                        checked={selected.has(session.id)}
+                        disabled={disconnecting || !canDisconnect(session)}
+                        aria-label={`تحديد جلسة ${session.username}`}
+                        onChange={(e) => handleSelectSession(session.id, e.target.checked)}
                         className="rounded border-gray-300 w-3.5 h-3.5"
                       />
                     </td>
@@ -669,8 +625,9 @@ export default function SessionsPage() {
                     </td>
                     <td className="px-2 py-2">
                       <button
-                        onClick={() => handleDisconnect([session.sessionId])}
-                        disabled={disconnecting}
+                        onClick={() => handleDisconnect([session])}
+                        disabled={disconnecting || !canDisconnect(session)}
+                        aria-label={`قطع جلسة ${session.username}`}
                         className="p-1 text-destructive hover:bg-destructive/10 rounded disabled:opacity-50"
                         title={t('sessions.disconnect')}
                       >

@@ -1,41 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAnyPermission } from '@/server/middleware/api-auth';
-import { runPppoeSessionSync } from '@/server/cron/additional-jobs';
-import { runHotspotSync } from '@/server/cron/additional-jobs';
+import { runPppoeSessionSync, runHotspotSync } from '@/server/cron/additional-jobs';
+import { sessionSyncResponse, type SessionSyncResults } from '@/server/services/radius/session-sync-response';
 
-/**
- * POST /api/sessions/sync
- * Trigger session sync directly (in-process, no HTTP loopback).
- * Query: ?type=pppoe | hotspot | all
- */
 export async function POST(request: NextRequest) {
   const authCheck = await requireAnyPermission(['customers.isolate', 'network.edit']);
   if (!authCheck.authorized) return authCheck.response;
 
-  const type = request.nextUrl.searchParams.get('type');
-  const isHotspot = type === 'hotspot';
-  const isAll = !type || type === 'all';
+  const type = request.nextUrl.searchParams.get('type') || 'all';
+  if (!['pppoe', 'hotspot', 'all'].includes(type)) {
+    return NextResponse.json({ success: false, error: 'نوع المزامنة غير صالح.' }, { status: 400 });
+  }
 
   try {
-    const results: any = {};
+    const results: SessionSyncResults = {};
+    if (type !== 'hotspot') results.pppoe = await runPppoeSessionSync();
+    if (type !== 'pppoe') results.hotspot = await runHotspotSync();
 
-    if (isAll || !isHotspot) {
-      results.pppoe = await runPppoeSessionSync();
-    }
-    if (isAll || isHotspot) {
-      results.hotspot = await runHotspotSync();
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: `Session sync completed (${type || 'all'})`,
-      result: results,
-    });
-  } catch (error: any) {
-    console.error('[SESSIONS_SYNC] Error:', error);
-    return NextResponse.json(
-      { error: 'Sync failed', detail: error.message },
-      { status: 500 },
-    );
+    const { body, status } = sessionSyncResponse(results);
+    return NextResponse.json(body, { status });
+  } catch {
+    return NextResponse.json({ success: false, error: 'تعذّر إكمال مزامنة الجلسات.' }, { status: 500 });
   }
 }
