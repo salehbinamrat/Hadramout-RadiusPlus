@@ -1,3 +1,26 @@
+# جاهزية التحديث من لوحة حضرموت راديوس بلس
+
+يهدف الفحص إلى تشخيص تثبيت Debian من [المصدر الرسمي على main](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main). ابدأ من [دليل التثبيت](../INSTALLATION_GUIDE.md). بعد التشغيل وإعادة الإقلاع نفّذ الأمر من مجلد الاستنساخ المراجَع الخاص بالمسؤول والمطابق لبصمة التثبيت.
+
+```bash
+sudo bash frontend/vps-install/safe-update/host-readiness.sh
+```
+
+لا يثبّت الفحص خدمات ولا يبدأ الترقية. تعني `HOLD` أن أحد الشروط يحتاج معالجة، وتعني `PRECHECK_ONLY` نجاح الفحص الأولي. احتفظ بالتقرير دون أسرار. في لوحة الإدارة راجع المؤشرات التالية.
+
+| المؤشر | عند عدم تحقّقه |
+|---|---|
+| المصدر | طابق مسار Git واسم RadiusPlus وسجل main مع النسخة المثبتة. لا تستبدل عنوان أصل قديم يدويًا. |
+| بناء الخادم | افحص بصمة البناء مقابل الإيداع الفعلي. يضبط مثبّت RadiusPlus البصمة للواجهة والخادم معًا. |
+| ملفات المشرف | يحتاج التشغيل إلى تثبيت المشرف ووحدات الاستعادة من مصدر راجعه المالك واعتمده. |
+| مفتاح الناشر | زوّد الخادم بمفتاح التحقق العام المعتمد للناشر في `/etc/hadramout-update/publisher.pem` من مسار مستقل موثوق. |
+
+اكتمال المؤشرات لا يضمن وجود إصدار أعلى. يُعاد فحص الاعتماد والتوافق والخدمات والنسخ الاحتياطي عند التنفيذ. راجع [دليل الترقية](../UPGRADE_GUIDE.md). لم يعتمد إصدار للإنتاج في هذه الدفعة.
+
+---
+
+## ملحق تاريخي من السجل السابق
+
 # فحص التوافق قبل الترقية الأولى — AR13a.16
 
 > وثيقة تاريخية تخصّ Radius2. البصمات وأوامر الاستنساخ التالية تخصّ سجلّه القديم. لا تستخدمها لمستودع RadiusPlus. اتبع [خطة التأهيل](RADIUSPLUS-FINAL-PLAN-AR.md) و[دليل الترقية](../UPGRADE_GUIDE.md).
@@ -13,38 +36,6 @@ RESULT=PRECHECK_ONLY يعني نجاح هذه الفحوص الأولية فقط
 
 AR13a.29: REPORT_VERSION=2 يضيف فحص توفر أدوات node/pnpm/pm2/gcc/g++/make/python3 تحت حساب التطبيق نفسه (لا تثبيت ولا تجميع)، ويمرر مساعدات Git من النسخة الخاصة بالمسؤول عبر stdin إلى المستخدم غير المميز؛ لا تفتح صلاحية القراءة لمجلد root. يختبر التشخيص فعليًا قبل bootstrap في VM. ما زال PRECHECK_ONLY لا يعني موافقة إنتاجية.
 
-
-## AR13a.30
-
-### إجراء فحص الخادم الفعلي قبل اتخاذ قرار الترقية
-
-نجحت أداة التشخيص بالإصدار الثاني في المختبر الحقيقي، لكن لم تُشغّل على خادم المستخدم. الفحص التالي لا يثبت اعتماد الإنتاج. ينشئ نسخة مؤقتة مستقلة للشفرة داخل مجلد خاص بالمسؤول ويزيلها بعد الفحص، ولا يغير التثبيت القائم أو إعداداته أو بياناته. يحتاج Git وNode والأدوات الموجودة أصلًا؛ لا يثبت حزمًا. راجع هذه الشفرة في المستودع قبل التنفيذ بصلاحية root.
-
-```bash
-sudo bash -eu <<'HADRAMOUT_READINESS'
-set -o pipefail
-umask 077
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
-export GIT_ALLOW_PROTOCOL=https:file
-repo=https://github.com/salehbinamrat/Hadramout-Radius2.git
-candidate=2c24ca2490471ad76e6a59f80472c0f14aaafd84
-diagnostic=c5626e1d175ab5e537e64cdab1fe533d1968eb17
-work=$(mktemp -d /root/hadramout-readiness.XXXXXX)
-trap 'rm -rf -- "$work"' EXIT
-git -c http.followRedirects=false -c fetch.fsckObjects=true clone --no-checkout --single-branch --branch main "$repo" "$work/source"
-git -C "$work/source" fsck --full --strict
-git -C "$work/source" merge-base --is-ancestor "$diagnostic" refs/remotes/origin/main
-git -C "$work/source" merge-base --is-ancestor "$candidate" "$diagnostic"
-[ "$(git -C "$work/source" rev-parse "$diagnostic^{tree}")" = "9d02346837cf0ed07b75e6c083c419d09782eb30" ]
-[ "$(git -C "$work/source" rev-parse "$candidate^{tree}")" = "aea2eeafa9b83c00b16394891dee5a1e9ebb1e97" ]
-[ "$(git -C "$work/source" archive --format=tar "$candidate" | sha256sum | cut -d' ' -f1)" = "740b2f3b150f5cb14aeba3288c34bc7d84e53dbbaaa68013bb220016dadd8ac8" ]
-git -C "$work/source" -c core.hooksPath=/dev/null checkout --detach "$diagnostic"
-bash "$work/source/frontend/vps-install/safe-update/host-readiness.sh"
-HADRAMOUT_READINESS
-```
-
-أرسل مخرجات التقرير من REPORT_VERSION إلى RESULT فقط، دون ملفات .env أو كلمات المرور أو مفاتيح SSH أو سجلات PM2 الخام. حتى PRECHECK_ONLY ليس ترخيصًا للتحديث: يلزم مطابقة الإصدار المثبت مع المرشح وتقييم وضع الخادم والنسخة الاحتياطية المستقلة. HOLD أو فشل الأمر يعني التوقف وعدم تشغيل التحديث القديم أو bootstrap. لا يوجد server-approved منشور حتى هذه المراجعة. هذا الإجراء يشغل تشخيصًا تمت مراجعته واختباره في VM، وليس أمر تحديث.
 
 ## Current installed version qualification — 2026-12-11
 

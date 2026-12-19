@@ -25,6 +25,12 @@ export function canConfirmUpdate(input: { fresh: boolean; phase?: UpdatePhase; c
 export function validUpdateOffer(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
+  if (v.checks !== undefined) {
+    if (!v.checks || typeof v.checks !== 'object' || Array.isArray(v.checks)) return false;
+    const checks = v.checks as Record<string, unknown>;
+    const fields = ['source', 'build', 'supervisor', 'publisher'];
+    if (!fields.every(name => typeof checks[name] === 'boolean') || v.ready !== fields.every(name => checks[name])) return false;
+  }
   if (typeof v.ready !== 'boolean' || typeof v.hasUpdate !== 'boolean' || !Array.isArray(v.commits)) return false;
   if (v.reason !== undefined && typeof v.reason !== 'string') return false;
   for (const key of ['localCommit','remoteCommit','mainCommit']) {

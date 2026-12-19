@@ -54,7 +54,17 @@ try{
  const button=n=>page.getByRole('button',{name:n,exact:true});
  const visible=t=>page.getByText(t,{exact:false}).first().waitFor({state:'visible'});
  const enabled=async(n,want)=>{await page.waitForFunction(({n,want})=>[...document.querySelectorAll('button')].some(x=>x.textContent.trim()===n&&x.disabled===!want),{n,want});};
- await page.goto(url);await enabled('تحديث الآن',true);
+ const accepted=offer;
+ offer={...offer,ready:false,hasUpdate:false,approval:null,commits:[],remoteCommit:'unknown',
+   checks:{source:true,build:true,supervisor:false,publisher:false}};
+ await page.goto(url);
+ await visible('متطلبات التحديث غير مكتملة');
+ await visible('مفتاح التحقق العام للناشر');
+ await enabled('تحديث الآن',false);
+ assert.equal(await page.locator('a[href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main"]').count(),1);
+ assert.equal(posts,0);
+ offer={...accepted,checks:{source:true,build:true,supervisor:true,publisher:true}};
+ await page.reload();await enabled('تحديث الآن',true);
  await button('تحديث الآن').click();await button('إلغاء').click();assert.equal(posts,0);
  // A pending read must time out. In particular, it must not keep the old offer actionable.
  stallStatus=true;

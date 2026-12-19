@@ -1,4 +1,4 @@
-# حضرموت راديوس 2 — Hadramout Radius2
+# حضرموت راديوس بلس — Hadramout RadiusPlus
 
 نظام متكامل لإدارة شبكات الإنترنت والهوتسبوت وPPPoE والمحاسبة وFreeRADIUS وMikroTik وStarlink، مبني على بنية `pnpm` Monorepo (واجهة Next.js + خادم API مستقل + FreeRADIUS + خدمة واتساب + تطبيقات Flutter).
 
@@ -23,6 +23,16 @@
 - **واجهة منظّفة بدون خيارات الألياف الضوئية:** مخصصة لبيئة شبكات الهوتسبوت وMikroTik وStarlink.
 
 ## التثبيت والترقية على Debian
+
+لجهاز جديد سيُحدَّث من لوحة التحكم، ابدأ من [مسار تثبيت RadiusPlus من Git](INSTALLATION_GUIDE.md). يفحص الأمر التالي المصدر فقط ولا يبدأ التثبيت.
+
+```bash
+git -c http.followRedirects=false clone --single-branch --branch main https://github.com/salehbinamrat/Hadramout-RadiusPlus.git
+cd Hadramout-RadiusPlus
+bash frontend/vps-install/install-radiusplus-debian.sh --check
+```
+
+بعد التثبيت، راجع [تجهيز المشرف ومفتاح الناشر](docs/SAFE-UPDATE-HOST-READINESS.md). يستلزم التحديث إصدارًا معتمدًا وموقّعًا. لا يؤدي دمج تعديلات في main إلى تحديث حاسوبك تلقائيًا.
 
 افحص المصدر قبل التثبيت بالأمر `node scripts/check-source.mjs` من جذر المشروع، أو `pnpm check:source --tracked` داخل نسخة Git. يطلب المثبّت كلمة مرور المدير الأول دون إظهارها. للتثبيت غير التفاعلي مرّر `ADMIN_BOOTSTRAP_PASSWORD` عبر بيئة آمنة قبل البدء. يلزم 12 حرفًا على الأقل وبحد أقصى 72 بايت. لا تضعها في ملفات المستودع.
 

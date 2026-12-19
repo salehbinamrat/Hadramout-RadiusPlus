@@ -4,7 +4,13 @@ import { apiAdmin } from '@/lib/api';
 import { validUpdatePanelStatus, canConfirmUpdate, validUpdateOffer, installedUpdateCommit, type UpdatePanelStatus as Status } from '@/lib/server-update-panel-status';
 
 type Approval = { version?:string; fromVersion?:string; notes?:string; platform?:string; archiveSize?:number; commit:string; archiveSha256:string };
-type Changelog = { installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
+const checkLabels = {
+  source: 'مصدر Git المعتمد',
+  build: 'تطابق بناء الخادم مع الإيداع المثبّت',
+  supervisor: 'ملفات مشرف التحديث والاستعادة',
+  publisher: 'مفتاح التحقق العام للناشر',
+};
+type Changelog = { checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
 const short=(value?:string)=>value&&value!=='unknown'?value.slice(0,7):'—';
 export function ServerUpdatePanel() {
   const [offer,setOffer]=useState<Changelog|null>(null);
@@ -83,10 +89,23 @@ export function ServerUpdatePanel() {
   return <section dir="rtl" className="ao-card space-y-4 p-4" aria-label="تحديث حضرموت راديوس">
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-bold">تحديث حضرموت راديوس</h2>
       <button type="button" className={button} disabled={checking||busy} onClick={check}>{checking?'جارٍ التحقق…':'التحقق من التحديثات'}</button></div>
-    <p className="text-sm text-muted-foreground">التحديث يدوي من هذه اللوحة بعد فحص جاهزية الخادم. تُعرض الإصدارات المعتمدة من مستودع حضرموت فقط. لا يكفي نجاح البناء.</p>
+    <p className="text-sm text-muted-foreground">مصدر التحديث <a className="underline break-all" dir="ltr" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main" target="_blank" rel="noopener noreferrer">salehbinamrat/Hadramout-RadiusPlus · main</a>. تظهر الترقية بعد اعتماد إصدار موقّع متوافق مع نسختك.</p>
+    {offer?.checks && <div className="space-y-2">
+      <h3 className="font-semibold text-sm">متطلبات التحديث من اللوحة</h3>
+      <ul className="grid gap-2 sm:grid-cols-2 text-sm" aria-live="polite">
+        {(Object.keys(checkLabels) as (keyof typeof checkLabels)[]).map(key =>
+          <li key={key} className="flex justify-between gap-2 rounded-lg bg-muted p-2">
+            <span>{checkLabels[key]}</span>
+            <strong className={offer.checks?.[key] ? 'text-success' : 'text-destructive'}>
+              {offer.checks?.[key] ? 'متحقّق' : 'يلزم التحقق'}
+            </strong>
+          </li>)}
+      </ul>
+      {!offer.checks.build && offer.checks.source && <p className="text-sm">تحقق من بناء الخادم من الإيداع المثبّت ثم أعد فحص النسخة.</p>}
+    </div>}
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm"><div className="rounded-xl border border-border p-3">الحالي <bdi dir="ltr">{version||offer?.installedVersion} · {short(installed)}</bdi></div><div className="rounded-xl border border-border p-3">المعتمد <bdi dir="ltr">{offer?.approval?.version} · {short(offer?.remoteCommit)}</bdi></div><div className="rounded-xl border border-border p-3">أحدث تعديل في main <bdi dir="ltr">{short(offer?.mainCommit)}</bdi></div></div>
     {completionConflict&&<p role="alert" className="text-sm text-muted-foreground">آخر تحديث مسجل يختلف عن النسخة المثبتة التي جرى التحقق منها. لا يُعد السجل السابق إثباتًا للنسخة الحالية.</p>}
-    {offer&&<p className="text-sm font-medium">{!offer.ready?'مشرف التحديث غير جاهز':offer.hasUpdate?'يوجد إصدار معتمد للتحديث اليدوي':'لا يوجد تحديث معتمد متاح الآن'}</p>}{offer?.reason&&<p className="text-sm text-muted-foreground">{offer.reason}</p>}
+    {offer&&<p className="text-sm font-medium">{!offer.ready?'متطلبات التحديث غير مكتملة':offer.hasUpdate?'يوجد إصدار معتمد للتحديث اليدوي':'لا يوجد تحديث معتمد متاح الآن'}</p>}{offer?.reason&&<p className="text-sm text-muted-foreground">{offer.reason}</p>}
     {offer?.approval?.version&&<div className="space-y-2 rounded-xl border border-border p-3 text-sm">
       <h3 className="font-semibold">إصدار موقّع متوافق مع <bdi dir="ltr">{offer.approval.fromVersion}</bdi></h3>
       <p className="whitespace-pre-line break-words">{offer.approval.notes}</p>
@@ -116,6 +135,6 @@ export function ServerUpdatePanel() {
       </li>)}</ol></details>}
     {confirmed&&<div className="rounded-xl border border-border p-3 space-y-2 text-sm"><p>تأكيد الإصدار <bdi dir="ltr">{short(confirmed.commit)}</bdi> فقط. سيجري فحص الحزمة والنسخ والاستعادة قبل التبديل؛ قد تتوقف الخدمات مؤقتًا.</p><div className="flex gap-2"><button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={start}>نعم، حدّث الآن</button><button type="button" className={button} disabled={busy} onClick={()=>setConfirmed(null)}>إلغاء</button></div></div>}
     {!confirmed&&<button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={()=>setConfirmed(offer?.approval||null)}>تحديث الآن</button>}
-    {offer&&!offer.ready&&<p className="text-xs text-muted-foreground">يتطلب تشغيل التحديث من اللوحة تجهيز مشرف التحديث مرة واحدة. <a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/SAFE-UPDATE-HOST-READINESS.md" target="_blank" rel="noreferrer">دليل فحص جاهزية الخادم</a>؛ لا تستخدم أمر التحديث القديم.</p>}
+    {offer&&!offer.ready&&<p className="text-xs text-muted-foreground">يلزم تجهيز مشرف التحديث ومفتاح الناشر مرة واحدة بعد التأهيل. <a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/SAFE-UPDATE-HOST-READINESS.md" target="_blank" rel="noreferrer">دليل فحص جاهزية الخادم</a>.</p>}
   </section>;
 }

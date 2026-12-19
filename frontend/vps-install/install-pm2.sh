@@ -194,7 +194,7 @@ build_application() {
 
         # Copy .env into standalone dir so the standalone server picks it up
         if [ -f "${APP_DIR}/backend/.env" ]; then
-            cp ${APP_DIR}/backend/.env ${APP_DIR}/backend/.next/standalone/backend/.env
+            install -m 600 "$APP_DIR/backend/.env" "$APP_DIR/backend/.next/standalone/backend/.env" || return 1
             print_success "backend/.env copied → .next/standalone/backend/.env"
         fi
     else
@@ -257,7 +257,7 @@ build_application() {
 
         # Copy .env into standalone dir so the standalone server picks it up
         if [ -f "${APP_DIR}/frontend/.env" ]; then
-            cp ${APP_DIR}/frontend/.env ${APP_DIR}/frontend/.next/standalone/frontend/.env
+            install -m 600 "$APP_DIR/frontend/.env" "$APP_DIR/frontend/.next/standalone/frontend/.env" || return 1
             print_success "frontend/.env copied → .next/standalone/frontend/.env"
         fi
     else
@@ -503,8 +503,15 @@ start_pm2_app() {
     cd ${APP_DIR} || return 1
     
     # Ensure ownership is correct
-    chown -R ${APP_USER}:${APP_GROUP} ${APP_DIR}
+    chown -R "$APP_USER:$APP_GROUP" "$APP_DIR" || return 1
+    chmod 600 "$APP_DIR/.env" "$APP_DIR/ecosystem.config.js" || return 1
     
+    for part in backend frontend; do
+        [ -f "$APP_DIR/$part/.next/standalone/$part/server.js" ] || {
+            print_error "ملفات تشغيل $part غير مكتملة."
+            return 1
+        }
+    done
     # Check and fix port conflicts
     check_port_conflict || return 1
     
@@ -519,10 +526,6 @@ start_pm2_app() {
         return 1
     fi
 
-    # Validate app cwd points to the intended APP_DIR only
-    print_info "Verifying PM2 working directories..."
-    sudo su - ${APP_USER} -c 'pm2 jlist' 2>/dev/null | grep -E '"name"|"pm_cwd"' || true
-    
     # Save PM2 configuration for app user
     sudo su - ${APP_USER} -c 'pm2 save'
     
@@ -585,8 +588,7 @@ start_pm2_app() {
     else
         print_error "Applications failed to start!"
         echo ""
-        print_info "Recent logs:"
-        sudo su - ${APP_USER} -c 'pm2 logs --lines 30 --nostream'
+        print_info "راجع سجلات PM2 محليًا بعد حجب معلومات الاتصال."
         echo ""
         print_info "Troubleshooting commands:"
         echo "  sudo su - ${APP_USER} -c 'pm2 logs'"
@@ -663,14 +665,16 @@ EOFSCRIPT
 install_pm2_and_build() {
     print_step "Step 7: Install PM2, Build & Start Application"
     
-    install_pm2
+    install_pm2 || return 1
     check_and_create_swap
-    create_pm2_config
-    build_application
-    start_pm2_app
-    start_cron_service
-    run_post_install_fixes
-    create_deployment_script
+    create_pm2_config || return 1
+    build_application || return 1
+    start_pm2_app || return 1
+    start_cron_service || return 1
+    run_post_install_fixes || return 1
+    if [ -z "${RADIUSPLUS_PANEL_SHA:-}" ]; then
+        create_deployment_script || return 1
+    fi
     
     print_success "PM2 installation and application deployment completed"
     

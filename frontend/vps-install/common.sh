@@ -568,6 +568,11 @@ export -f show_installation_info
 # ============================================================================
 
 initialize_user_selection() {
+    if [ -n "${RADIUSPLUS_PANEL_SHA:-}" ]; then
+        export APP_USER=salfanet APP_GROUP=salfanet CREATE_NEW_USER=true
+        print_info "يعمل تطبيق RadiusPlus بحساب الخدمة المستقل salfanet."
+        return 0
+    fi
     print_step "Application User Configuration"
     
     # Detect current login user (not root)
