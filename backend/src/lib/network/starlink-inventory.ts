@@ -6,17 +6,51 @@ export function privateIPv4(value: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
-export function approvedStarlinkEndpoint(key: string | null, raw = process.env.HADRAMOUT_STARLINK_ENDPOINTS || ''): string | null {
-  if (!key || !/^[a-zA-Z0-9_-]{1,60}$/.test(key) || raw.length > 16000) return null;
-  try {
-    const entries: unknown = JSON.parse(raw);
-    if (!entries || typeof entries !== 'object' || Array.isArray(entries) || !Object.hasOwn(entries, key)) return null;
-    const values = entries as Record<string, unknown>;
-    const value = values[key];
-    // Do not attribute a single route to multiple terminals.
-    if (typeof value !== 'string' || !privateIPv4(value) || Object.values(values).filter(v => v === value).length !== 1) return null;
-    return value;
-  } catch { return null; }
+const keyPattern = /^[a-zA-Z0-9_-]{1,60}$/;
+
+// Compile once per inventory read. Ambiguous routes and identities must stay unavailable.
+export function uniqueSettings(raw: string, valid: (value:string)=>boolean) {
+  const settings = new Map<string,string>();
+  if (raw && raw.length <= 16000) {
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        const counts = new Map<string,number>();
+        for (const v of Object.values(obj)) {
+          if (typeof v === 'string') counts.set(v,(counts.get(v) ?? 0) + 1);
+        }
+        for (const [k,v] of Object.entries(obj)) {
+          if (keyPattern.test(k) && typeof v === 'string' && counts.get(v) === 1 && valid(v)) settings.set(k,v);
+        }
+      }
+    } catch { /* malformed configuration leaves the route disabled */ }
+  }
+  return (key:string|null) => key ? settings.get(key) ?? null : null;
+}
+
+export function approvedStarlinkEndpoint(key: string | null, raw = process.env.HADRAMOUT_STARLINK_ENDPOINTS || '') {
+  return uniqueSettings(raw,privateIPv4)(key);
+}
+
+export function inventoryQuery(params: URLSearchParams) {
+  const rawPage = params.get('page') ?? '1';
+  const query = (params.get('q') ?? '').trim();
+  if (!/^[1-9][0-9]{0,5}$/.test(rawPage) || query.length > 100) return null;
+  const page = Number(rawPage);
+  // Retain the old unpaged response for existing callers with a small inventory.
+  const limit = params.has('page') || params.has('q') ? 24 : 500;
+  const contains = query.replace(/[\\%_]/g, '\\$&');
+  const where = query ? { OR: [
+    {name:{contains}}, {site:{contains}}, {endpointKey:{contains}}, {kitNumber:{contains}},
+  ] } : {};
+  return {where,page,limit,skip:(page-1)*limit};
+}
+
+export function terminalVersion(value: unknown) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) ||
+      new Date(value).toISOString() !== value) throw Error('invalid version');
+  return new Date(value);
 }
 
 export function parseTerminal(input: unknown) {

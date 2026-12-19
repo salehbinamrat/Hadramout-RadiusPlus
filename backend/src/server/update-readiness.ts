@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { FULL_SHA, publisherKeyReady } from './server-update-policy.ts';
+import { APPROVAL_TAG, FULL_SHA, publisherKeyReady } from './server-update-policy.ts';
 
 export const REQUEST_COMMAND = '/usr/local/sbin/hadramout-update-request';
 const lib = '/usr/local/lib/hadramout-update/';
@@ -43,5 +43,28 @@ export function discoveryGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'https',
     https_proxy: env.https_proxy || env.HTTPS_PROXY,
     no_proxy: env.no_proxy || env.NO_PROXY,
+  };
+}
+
+// ls-remote returns a second (peeled) line for annotated tags. Only the commit can
+// be compared with the approved target. A malformed response is not a missing tag.
+export function parsePublishedRefs(output:string) {
+  const main='refs/heads/main', tag='refs/tags/'+APPROVAL_TAG, peeled=tag+'^{}';
+  const refs = new Map<string,string>();
+  for (const line of output.trim().split(/\r?\n/)) {
+    const [sha,ref,...extra]=line.split('\t');
+    if (!FULL_SHA.test(sha) || ![main,tag,peeled].includes(ref) || extra.length || refs.has(ref)) return null;
+    refs.set(ref,sha);
+  }
+  if (!refs.has(main) || (refs.has(peeled) && !refs.has(tag))) return null;
+  return {main:refs.get(main)!,tag:refs.get(peeled) ?? refs.get(tag) ?? null};
+}
+
+// Only overlapping display reads are shared. A confirmation must always do a fresh check.
+export function shareDisplayReads<T>(discover:()=>Promise<T>) {
+  let pending:Promise<T>|undefined;
+  return (fresh=false) => {
+    if (fresh) return discover();
+    return pending ??= discover().finally(()=>{pending=undefined;});
   };
 }

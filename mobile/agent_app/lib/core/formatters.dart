@@ -10,8 +10,8 @@ String formatCompactCurrency(num value) {
   final v = value.abs();
   String trim(double d) => d.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '').replaceAll('.', ',');
   final sign = value < 0 ? '-' : '';
-  if (v >= 1000000000) return '${sign}${trim(v / 1000000000)} مليار ر.ي';
-  if (v >= 1000000) return '${sign}${trim(v / 1000000)} مليون ر.ي';
+  if (v >= 1000000000) return '$sign${trim(v / 1000000000)} مليار ر.ي';
+  if (v >= 1000000) return '$sign${trim(v / 1000000)} مليون ر.ي';
   return formatCurrency(value);
 }
 

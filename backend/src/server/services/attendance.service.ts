@@ -120,7 +120,7 @@ async function storePhoto(file: File, dir: string): Promise<string> {
   if (file.size > MAX_PHOTO) throw new AttendanceError(400, 'الحد الأقصى لحجم الصورة 5 ميجابايت');
   const month = wibDateString(new Date()).slice(0, 7);
   const name = `${randomUUID()}${ext}`;
-  await writeFile(join(getUploadDir(dir, month), name), Buffer.from(await file.arrayBuffer()));
+  await writeFile(join(/*turbopackIgnore: true*/ getUploadDir(dir, month), name), Buffer.from(await file.arrayBuffer()));
   return `/uploads/${dir}/${month}/${name}`;
 }
 

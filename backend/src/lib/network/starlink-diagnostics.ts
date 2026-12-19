@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access } from 'node:fs/promises';
-import { privateIPv4 } from './starlink-inventory';
+import { access, lstat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { privateIPv4, uniqueSettings } from './starlink-inventory.ts';
 
 const run = promisify(execFile);
 const binary = '/usr/local/bin/grpcurl';
@@ -11,15 +12,33 @@ const alertKeys = ['dishIsHeating','dishThermalThrottle','dishThermalShutdown','
 type Diagnostics = { id:string; hardwareVersion:string|null; softwareVersion:string|null; disablementCode:string|null; activeAlerts:string[]|null };
 type Result = {state:'diagnostics-verified'; diagnostics:Diagnostics} | {state:'identity-unconfigured'|'identity-mismatch'|'diagnostics-unavailable'|'diagnostics-failed'};
 
-export function expectedStarlinkIdentity(key:string|null, raw=process.env.HADRAMOUT_STARLINK_DEVICE_IDS||''):string|null {
-  if(!key||! /^[a-zA-Z0-9_-]{1,60}$/.test(key)||raw.length>16000)return null;
-  try {
-    const map=JSON.parse(raw);
-    if(!map||typeof map!=='object'||Array.isArray(map)||!Object.hasOwn(map,key))return null;
-    const id=map[key];
-    return typeof id==='string'&&identityPattern.test(id)&&Object.values(map).filter(v=>v===id).length===1?id:null;
-  }catch{return null;}
+export function expectedStarlinkIdentity(key:string|null, raw=process.env.HADRAMOUT_STARLINK_DEVICE_IDS||'') {
+  return uniqueSettings(raw, value => identityPattern.test(value))(key);
 }
+
+export function starlinkReadiness(endpoints=process.env.HADRAMOUT_STARLINK_ENDPOINTS||'', ids=process.env.HADRAMOUT_STARLINK_DEVICE_IDS||'') {
+  const endpoint = uniqueSettings(endpoints,privateIPv4);
+  const identity = uniqueSettings(ids,value => identityPattern.test(value));
+  return (key:string|null) => ({routeConfigured:!!endpoint(key),identityConfigured:!!identity(key)});
+}
+
+async function provisioned(path:string,mode:number,directory=false) {
+  try {
+    const st = await lstat(/* turbopackIgnore: true */ path);
+    if (st.uid !== 0 || (st.mode & 0o022) !== 0 || (directory ? !st.isDirectory() : !st.isFile() || !st.size)) return false;
+    await access(/* turbopackIgnore: true */ path,mode);
+    return true;
+  } catch { return false; }
+}
+
+export async function diagnosticTools() {
+  const [grpcurl,dir,definition] = await Promise.all([
+    provisioned(binary,constants.X_OK), provisioned(protoDir,constants.X_OK,true),
+    provisioned(protoDir+'/device.proto',constants.R_OK),
+  ]);
+  return {grpcurl,definition:dir && definition};
+}
+
 function record(value:unknown):Record<string,unknown>|null {
   return value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 }
@@ -29,6 +48,8 @@ function display(value:unknown):string|null {
 export function parseStarlinkDiagnostics(raw:unknown, expected:string):Result {
   if(!identityPattern.test(expected))return {state:'identity-unconfigured'};
   const response=record(raw);
+  const status=record(response?.status);
+  if (response?.status !== undefined && (!status || (status.code !== undefined && status.code !== 0))) return {state:'diagnostics-failed'};
   const dish=record(response?.dishGetDiagnostics);
   if(!dish||response?.wifiGetDiagnostics!==undefined||typeof dish.id!=='string'||!identityPattern.test(dish.id))return {state:'diagnostics-failed'};
   if(dish.id!==expected)return {state:'identity-mismatch'};
@@ -40,8 +61,8 @@ export function parseStarlinkDiagnostics(raw:unknown, expected:string):Result {
 export async function readStarlinkDiagnostics(host:string,expected:string|null):Promise<Result>{
   if(!expected||!identityPattern.test(expected))return {state:'identity-unconfigured'};
   if(!privateIPv4(host))return {state:'diagnostics-failed'};
-  try {await access(binary);await access(protoDir+'/device.proto');}
-  catch{return {state:'diagnostics-unavailable'};}
+  const tools=await diagnosticTools();
+  if(!tools.grpcurl || !tools.definition)return {state:'diagnostics-unavailable'};
   try {
     const {stdout}=await run(binary,['-plaintext','-max-time','4','-import-path',protoDir,'-proto','device.proto','-d','{"getDiagnostics":{}}',host+':9200','SpaceX.API.Device.Device/Handle'],{encoding:'utf8',timeout:5000,maxBuffer:64*1024,windowsHide:true});
     return parseStarlinkDiagnostics(JSON.parse(stdout),expected);

@@ -1,10 +1,8 @@
-/// Fondasi UI bersama untuk keempat APK Salfanet.
-///
-/// Paket ini sengaja TIDAK bergantung pada tema, provider, maupun API milik
-/// aplikasi mana pun: semua warna diambil dari `Theme.of(context)`, sehingga
-/// identitas warna tiap role dan branding dinamis customer tetap utuh.
+/// مكوّنات واجهة مشتركة لتطبيقات حضرموت راديوس الخمسة.
+/// تستخدم ألوان السمة النشطة وتحتفظ بهوية كل تطبيق.
 library;
 
+export 'src/yemen_phone.dart' show yemenMobile;
 export 'src/adaptive_nav.dart';
 export 'src/lazy_indexed_stack.dart';
 export 'src/list_detail_layout.dart';

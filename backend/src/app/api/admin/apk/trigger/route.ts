@@ -713,7 +713,7 @@ async function writeProjectToDisk(
 
   // Gradle wrapper
   writeFileSync(join(projectDir, 'gradle/wrapper/gradle-wrapper.properties'), gradleWrapperProperties());
-  if (existsSync(WRAPPER_JAR)) {
+  if (existsSync(/*turbopackIgnore: true*/ WRAPPER_JAR)) {
     copyFileSync(WRAPPER_JAR, join(projectDir, 'gradle/wrapper/gradle-wrapper.jar'));
   }
   const gradlew = join(projectDir, 'gradlew');
@@ -980,7 +980,7 @@ export async function POST(req: NextRequest) {
   // Mark as building
   writeFileSync(statusFile, JSON.stringify({ status: 'building', startedAt, role, appName, url: startUrl }));
 
-  if (!existsSync(WRAPPER_JAR)) {
+  if (!existsSync(/*turbopackIgnore: true*/ WRAPPER_JAR)) {
     writeFileSync(statusFile, JSON.stringify({
       status: 'failed', startedAt, finishedAt: new Date().toISOString(),
       error: [

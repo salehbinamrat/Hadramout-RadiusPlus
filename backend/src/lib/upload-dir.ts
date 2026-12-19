@@ -24,7 +24,7 @@ export const UPLOAD_DIR =
  *   getUploadDir('pppoe-customers', 'id-cards') → /var/data/salfanet/uploads/pppoe-customers/id-cards
  */
 export function getUploadDir(...segments: string[]): string {
-  const dir = join(UPLOAD_DIR, ...segments);
+  const dir = join(/*turbopackIgnore: true*/ UPLOAD_DIR, ...segments);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
@@ -36,5 +36,5 @@ export function getUploadDir(...segments: string[]): string {
  * Does NOT create directories (use getUploadDir for that).
  */
 export function getUploadPath(...segments: string[]): string {
-  return join(UPLOAD_DIR, ...segments);
+  return join(/*turbopackIgnore: true*/ UPLOAD_DIR, ...segments);
 }

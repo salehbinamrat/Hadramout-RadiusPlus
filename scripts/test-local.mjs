@@ -25,6 +25,7 @@ function run(label, cwd, ...args) {
 }
 run('Node','.', '--test', ...files('backend/tests'), ...files('frontend/scripts'), ...files('scripts'), ...files('mobile/scripts'));
 run('Branding','.', 'frontend/scripts/check-hadramout-branding.mjs');
+run('FreeRADIUS archive lab','backend','--conditions=react-server','--import','tsx','--test','tests/radiusplus-backup.lab.mjs');
 run('TypeScript','backend','--import','tsx','--test',
   ...['starlink-diagnostics','voucher-list-row','voucher-design-validation','radtest-response',
       'session-export-policy','v24-runtime','first-period-quote','invoice-generate-day','cron-schedule',

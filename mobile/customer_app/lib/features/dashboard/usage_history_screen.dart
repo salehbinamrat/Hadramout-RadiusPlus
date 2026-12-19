@@ -55,8 +55,9 @@ class _UsageHistoryScreenState extends State<UsageHistoryScreen> {
       throw const FormatException('صيغة السجل غير معروفة');
     } on ApiException catch (e) {
       final overview = widget.overview;
-      if (e.statusCode == 401 || e.statusCode == 403 || overview == null)
+      if (e.statusCode == 401 || e.statusCode == 403 || overview == null) {
         rethrow;
+      }
       return _UsageHistory(
         monthly: (
           download: overview.downloadBytes,

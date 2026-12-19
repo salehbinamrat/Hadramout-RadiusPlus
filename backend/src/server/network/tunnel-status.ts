@@ -58,7 +58,7 @@ export function listenPort(config: string): string | null {
 
 async function nginxPort() {
   for (const file of ['/etc/nginx/sites-available/salfanet','/etc/nginx/sites-enabled/default']) {
-    try { return listenPort(await readFile(file,'utf8')); }
+    try { return listenPort(await readFile(/*turbopackIgnore: true*/ file,'utf8')); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return null; }
   }
   return null;

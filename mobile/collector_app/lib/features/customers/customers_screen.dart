@@ -1,4 +1,4 @@
-import 'package:salfanet_shared_ui/src/yemen_phone.dart';
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show yemenMobile;
 import 'dart:convert';
 
 import 'package:flutter/material.dart';

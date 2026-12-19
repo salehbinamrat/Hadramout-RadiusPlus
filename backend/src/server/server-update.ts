@@ -1,53 +1,64 @@
 import 'server-only';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { rm } from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import { readFileSync,mkdtempSync,rmSync } from 'node:fs';
+import { readFileSync,mkdtempSync } from 'node:fs';
 import { getAppDir,getAppVersion } from '@/server/app-version';
 import { isHadramoutOrigin } from '@/server/update-source';
-import { fetchServerApproval, verifyApprovedHistory, readSupervisorStatus, FULL_SHA,SERVER_ORIGIN,publicUpdateStatus } from '@/server/server-update-policy';
+import { fetchServerApproval, verifyApprovedHistory, readSupervisorStatus, FULL_SHA,APPROVAL_TAG,SERVER_ORIGIN,publicUpdateStatus } from '@/server/server-update-policy';
 
-import { discoveryGitEnv, routineUpgrade, updateReadiness } from '@/server/update-readiness';
+import { discoveryGitEnv, routineUpgrade, updateReadiness, parsePublishedRefs, shareDisplayReads } from '@/server/update-readiness';
 export { REQUEST_COMMAND } from '@/server/update-readiness';
 export function readServerUpdateStatus() {
   return readSupervisorStatus(() => readFileSync('/var/lib/hadramout-update/status.json','utf8'));
 }
-export async function readApprovedUpdate() {
+const run = promisify(execFile);
+export const readApprovedUpdate = shareDisplayReads(discover);
+
+async function discover() {
   const cwd = getAppDir();
   const installedVersion=getAppVersion(cwd);
   let scratch='';
   // Do not update the installed repository, FETCH_HEAD, hooks or remotes during discovery.
-  const git = (args:string[]) => execFileSync('git',['-c','core.hooksPath=/dev/null','-c','http.followRedirects=false',...args],
-    {cwd:scratch||cwd,timeout:15000,stdio:'pipe',env:discoveryGitEnv(process.env)}).toString().trim();
+  const flags = ['-c','core.hooksPath=/dev/null','-c','http.followRedirects=false'];
+  const options = () => ({cwd:scratch||cwd,timeout:15000,env:discoveryGitEnv(process.env),encoding:'utf8' as const});
+  const command = async (args:string[]) => (await run('git',[...flags,...args],options())).stdout.trim();
+  // The policy helpers use synchronous, local-only comparisons in the disposable bare repository.
+  const git = (args:string[]) => execFileSync('git',[...flags,...args],{...options(),stdio:'pipe'}).trim();
+  let tagPresent:boolean|null=null;
   let localCommit='unknown',mainCommit='unknown';
   let source = false;
   const readiness = () => updateReadiness(localCommit, source, process.env.NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT);
-  const unavailable = (reason:string) => ({installedVersion,localCommit,mainCommit,remoteCommit:'unknown',hasUpdate:false,behindCount:0,approval:null,...readiness(),reason,commits:[] as {hash:string;date:string;author:string;subject:string}[]});
+  const unavailable = (reason:string) => ({installedVersion,localCommit,mainCommit,tagPresent,remoteCommit:'unknown',hasUpdate:false,behindCount:0,approval:null,...readiness(),reason,commits:[] as {hash:string;date:string;author:string;subject:string}[]});
   let failureStage:'local'|'origin'|'fetch'|'main'|'approval'|'history'='local';
   try {
-    localCommit=git(['rev-parse','HEAD']);
+    localCommit=await command(['rev-parse','HEAD']);
     failureStage='origin';
-    if (!FULL_SHA.test(localCommit)||!isHadramoutOrigin(git(['remote','get-url','--all','origin']))) return unavailable('مصدر التثبيت غير معتمد.');
+    if (!FULL_SHA.test(localCommit)||!isHadramoutOrigin(await command(['remote','get-url','--all','origin']))) return unavailable('مصدر التثبيت غير معتمد.');
     source = true;
     const { checks, ready } = readiness();
     failureStage='fetch';
-    if (!checks.publisher) {
-      // A fresh installation needs only the main reference until a trust key has been provisioned.
-      const ref = git(['ls-remote','--exit-code',SERVER_ORIGIN,'refs/heads/main']);
-      const match = /^([a-f0-9]{40})\s+refs\/heads\/main$/.exec(ref);
-      if (!match) return unavailable('تعذّر إثبات بصمة main.');
-      mainCommit = match[1];
-      return unavailable('يلزم تثبيت مفتاح التحقق العام المعتمد للناشر على الخادم.');
-    }
-    scratch=mkdtempSync(join(tmpdir(),'hadramout-offer-'));
-    git(['init','--bare','--quiet']);
-    git(['fetch','--quiet','--no-tags','--no-recurse-submodules',SERVER_ORIGIN,'refs/heads/main:refs/remotes/origin/main']);
-    failureStage='main';
-    mainCommit=git(['rev-parse','refs/remotes/origin/main']);
-    if(!FULL_SHA.test(mainCommit)){mainCommit='unknown';return unavailable('تعذر إثبات بصمة main.');}
+    const tag='refs/tags/'+APPROVAL_TAG;
+    const refs = parsePublishedRefs(await command(['ls-remote','--exit-code',SERVER_ORIGIN,'refs/heads/main',tag,tag+'^{}']));
+    if (!refs) return unavailable('تعذّر التحقق من بصمات المستودع.');
+    mainCommit=refs.main;
+    tagPresent=refs.tag!==null;
+    if (!tagPresent) return unavailable('لم ينشر المالك إصدارًا بالوسم server-approved في RadiusPlus حتى الآن.');
+    if (!checks.publisher) return unavailable('يلزم تثبيت مفتاح التحقق العام المعتمد للناشر على الخادم.');
     failureStage='approval';
     const approval=await fetchServerApproval();
     if (!approval) return unavailable('تعذر إثبات اعتماد الإصدار. راجع مفتاح الناشر وصلاحية التوقيع واتصال الخادم.');
+    if (approval.commit!==refs.tag) return unavailable('إيداع وسم server-approved لا يطابق البيان الموقّع.');
+    // Fetch history only for a signed candidate with a matching tag.
+    failureStage='fetch';
+    scratch=mkdtempSync(join(tmpdir(),'hadramout-offer-'));
+    await command(['init','--bare','--quiet']);
+    await command(['fetch','--quiet','--no-tags','--no-recurse-submodules',SERVER_ORIGIN,'refs/heads/main:refs/remotes/origin/main']);
+    failureStage='main';
+    if (await command(['rev-parse','refs/remotes/origin/main'])!==mainCommit)
+      return unavailable('تغيّر فرع main أثناء الفحص. أعد المحاولة.');
     failureStage='history';
     if(git(['show',approval.commit+':VERSION'])!==approval.version ||
        JSON.parse(git(['show',approval.commit+':package.json'])).version!==approval.version)
@@ -63,17 +74,17 @@ export async function readApprovedUpdate() {
     if (!routineUpgrade(git,localCommit,approval.commit)) {
       return unavailable('يتضمن الإصدار تغييرًا في قاعدة البيانات أو إعدادات RADIUS أو مشرف التحديث. يلزم إجراء صيانة مستقل.');
     }
-    const behindCount=Number(git(['rev-list','--count',localCommit+'..'+approval.commit]));
+    const behindCount=Number(await command(['rev-list','--count',localCommit+'..'+approval.commit]));
     if (!Number.isSafeInteger(behindCount)||behindCount<1) return unavailable('تعذر التحقق من التغييرات.');
-    const commits=git(['log','-n','100','--format=%h%x09%ci%x09%an%x09%s',localCommit+'..'+approval.commit]).split('\n').filter(Boolean).map(line=>{
+    const commits=(await command(['log','-n','100','--format=%h%x09%ci%x09%an%x09%s',localCommit+'..'+approval.commit])).split('\n').filter(Boolean).map(line=>{
       const [hash,date,author,...subject]=line.split('\t');return {hash,date,author,subject:subject.join(' ')};
     });
-    return {installedVersion,localCommit,mainCommit,remoteCommit:approval.commit,hasUpdate:true,behindCount,approval,ready,checks,reason:ready?'':'أكمل متطلبات التحديث الموضحة في اللوحة.',commits};
+    return {installedVersion,localCommit,mainCommit,tagPresent,remoteCommit:approval.commit,hasUpdate:true,behindCount,approval,ready,checks,reason:ready?'':'أكمل متطلبات التحديث الموضحة في اللوحة.',commits};
   } catch {
     const reasons={local:'تعذّرت قراءة بصمة Git المحلية. تحقّق من أن التثبيت تم من نسخة Git كاملة.',origin:'تعذر قراءة مصدر Git المحلي.',fetch:'تعذر جلب main من المستودع الرسمي. تحقق من اتصال الخادم وصلاحيات حساب الخدمة.',main:'تعذر إثبات بصمة main.',approval:'تعذر التحقق من الإصدار المعتمد.',history:'تعذر التحقق من تاريخ الترقية.'};
     return unavailable(reasons[failureStage]);
   } finally {
-    if(scratch)rmSync(scratch,{recursive:true,force:true});
+    if(scratch)await rm(scratch,{recursive:true,force:true});
   }
 }
 

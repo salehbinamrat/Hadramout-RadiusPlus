@@ -64,3 +64,10 @@ if (!iconvCopied) {
 if (!iconvCopied) {
   console.warn('[postbuild] WARNING: iconv-lite not found — node-routeros may fail');
 }
+
+// Include the explicit frontend assets used by standalone backend routes. Never copy uploads.
+for (const asset of ['pwa/apple-touch-icon.png','pwa/icon-192.png','pwa/icon-512.png','android-template/gradle-wrapper.jar']) {
+  const dest = path.join(standaloneDir,'public',asset);
+  fs.mkdirSync(path.dirname(dest),{recursive:true});
+  fs.copyFileSync(path.join('../frontend/public',asset),dest);
+}
