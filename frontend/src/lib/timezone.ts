@@ -32,7 +32,7 @@
 
 import { addDays } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
-import { id as localeId } from 'date-fns/locale';
+import { ar as arabicLocale } from 'date-fns/locale';
 
 // Constants - These are default values, actual timezone is loaded from database/company settings
 export const WIB_TIMEZONE = 'Asia/Aden';
@@ -215,7 +215,7 @@ export function formatWIB(
     const d = typeof date === 'string' ? new Date(date) : date;
     if (isNaN(d.getTime())) return '-';
     // Convert from true UTC to company timezone for display
-    return formatInTimeZone(d, currentTimezone, formatStr, { locale: localeId });
+    return formatInTimeZone(d, currentTimezone, formatStr, { locale: arabicLocale });
   } catch (error) {
     console.error('formatWIB error:', error);
     return '-';

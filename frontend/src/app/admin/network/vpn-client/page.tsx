@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
+import { builtinNeeds } from '@/lib/vpn-overview';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { useTranslation } from '@/hooks/useTranslation';
 import { Shield, Server, Plus, Trash2, Eye, Loader2, Users, Copy, CheckCircle, XCircle, Wifi, Radio, Terminal, ChevronDown, ChevronUp, Route, Zap, Info, Key, Settings } from 'lucide-react';
@@ -13,6 +14,7 @@ import {
   toSafeIfaceName,
   errMsg,
   type VpnClient,
+  type VpnClientSummary,
   type VpnServer,
   type Credentials,
   type WgPeerInfo,
@@ -35,7 +37,7 @@ export default function VpnClientPage() {
   const [creating, setCreating] = useState(false);
   const [expandedRoutingPanels, setExpandedRoutingPanels] = useState<Set<string>>(new Set());
   const [showApplyRoutingModal, setShowApplyRoutingModal] = useState(false);
-  const [applyRoutingClient, setApplyRoutingClient] = useState<VpnClient | null>(null);
+  const [applyRoutingClient, setApplyRoutingClient] = useState<VpnClientSummary | null>(null);
   const [applyRoutingForm, setApplyRoutingForm] = useState({ host: '', port: '22', username: 'root', password: '' });
   const [applyRoutingOutput, setApplyRoutingOutput] = useState('');
   const [applyRoutingRunning, setApplyRoutingRunning] = useState(false);
@@ -49,10 +51,10 @@ export default function VpnClientPage() {
     vpnServerId: '',
     vpnType: 'l2tp' as 'l2tp' | 'pptp' | 'sstp' | 'wireguard',
     customVpnIp: '',
-    localNetworks: '', // IP lokal di balik NAS (misal: 192.168.75.0/24,136.1.1.100/32)
+    localNetworks: '', // الشبكات المحلية خلف جهاز NAS
   });
   // WireGuard NAS Peers (VPS as WG server)
-  const [_wgPeers, setWgPeers] = useState<{ publicKey: string; endpoint?: string; allowedIps?: string; lastHandshake?: string }[]>([]);
+  const [detailLoading,setDetailLoading] = useState(false);
   const [_wgLoading, _setWgLoading] = useState(false);
   const [_wgAddingPeer, setWgAddingPeer] = useState(false);
   const [wgNewPeerName, setWgNewPeerName] = useState('');
@@ -72,56 +74,22 @@ export default function VpnClientPage() {
 
   // ── React Query data loading ──────────────────────────────────────────────
   const queryClient = useQueryClient();
-  const clientsQuery = useApiQuery<VpnClientListResponse>('/api/network/vpn-client', { staleTime: 30000 });
-  const wgQuery = useApiQuery<VpsWgServerInfoResponse>('/api/network/vps-wg-peer', { staleTime: 30000 });
-  const l2tpQuery = useApiQuery<VpsL2tpInfoResponse>('/api/network/vps-l2tp-info', { staleTime: 30000 });
-
+  const clientsQuery = useApiQuery<VpnClientListResponse>('/api/network/vpn-client', {params:{view:'summary'}, staleTime:30000});
   const clients = clientsQuery.data?.clients || [];
   const vpnServers = clientsQuery.data?.vpnServers || [];
   const loading = clientsQuery.isLoading;
-  // VPS WireGuard server info (fetched from vps-wg-peer GET)
-  const wgServerInfo = wgQuery.error
-    ? { installed: false }
-    : wgQuery.data
-      ? (wgQuery.data.installed
-        ? {
-            installed: true,
-            publicIp: wgQuery.data.publicIp,
-            publicKey: wgQuery.data.publicKey,
-            listenPort: wgQuery.data.listenPort,
-            subnet: wgQuery.data.subnet,
-            poolStart: wgQuery.data.poolStart,
-            poolEnd: wgQuery.data.poolEnd,
-            gatewayIp: wgQuery.data.gatewayIp,
-          }
-        : { installed: false })
-      : null;
+  const serversById = useMemo(() => new Map(clientsQuery.data?.vpnServers.map(s => [s.id,s])), [clientsQuery.data]);
+  const needs = builtinNeeds(clients,showVpsSettings,showModal,formData.vpnType);
+  const wgQuery = useApiQuery<VpsWgServerInfoResponse>('/api/network/vps-wg-peer', {
+    params:{view:'summary'}, enabled:needs.wg, staleTime:30000, queryOptions:{retry:1},
+  });
+  const l2tpQuery = useApiQuery<VpsL2tpInfoResponse>('/api/network/vps-l2tp-info', {
+    params:{view:'summary'}, enabled:needs.l2tp, staleTime:30000, queryOptions:{retry:1},
+  });
+  const wgServerInfo = wgQuery.isError ? null : wgQuery.data;
   const wgServerInfoLoading = wgQuery.isLoading;
-  // VPS L2TP/IPsec server info
-  const l2tpServerInfo = l2tpQuery.error
-    ? { installed: false }
-    : l2tpQuery.data
-      ? (l2tpQuery.data.installed
-        ? {
-            installed: true,
-            publicIp: l2tpQuery.data.publicIp,
-            ipsecPsk: l2tpQuery.data.ipsecPsk,
-            subnet: l2tpQuery.data.subnet,
-            localIp: l2tpQuery.data.localIp,
-            poolStart: l2tpQuery.data.poolStart,
-            poolEnd: l2tpQuery.data.poolEnd,
-            gateway: l2tpQuery.data.gateway,
-          }
-        : { installed: false })
-      : null;
+  const l2tpServerInfo = l2tpQuery.isError ? null : l2tpQuery.data;
   const l2tpServerInfoLoading = l2tpQuery.isLoading;
-
-  // Sync WG peers from query data
-  useEffect(() => {
-    if (wgQuery.data?.installed) {
-      setWgPeers(wgQuery.data.peers || []);
-    }
-  }, [wgQuery.data]);
 
   useEffect(() => {
     // Restore saved routing SSH credentials from localStorage
@@ -143,7 +111,7 @@ export default function VpnClientPage() {
     });
   };
 
-  const handleApplyRouting = async (client: VpnClient) => {
+  const handleApplyRouting = async (client: VpnClientSummary) => {
     setApplyRoutingClient(client);
     setApplyRoutingOutput('');
     setShowApplyRoutingModal(true);
@@ -152,7 +120,7 @@ export default function VpnClientPage() {
   const executeApplyRouting = async () => {
     if (!applyRoutingClient) return;
     const { host, port, username, password } = applyRoutingForm;
-    if (!host || !username || !password) { showError('SSH credentials مطلوب'); return; }
+    if (!host || !username || !password) { showError('أدخل بيانات الاتصال عبر SSH.'); return; }
     // Persist credentials for next time
     try {
       localStorage.setItem('routing_ssh_credentials', JSON.stringify({ host, port, username }));
@@ -251,7 +219,7 @@ export default function VpnClientPage() {
       });
       if (!data.success) throw new Error(data.error || 'فشل حذف النظير (Peer)');
       showSuccess('تم حذف نظير WireGuard');
-      setWgPeers(prev => prev.filter(p => p.publicKey !== pubKey));
+
       queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/network/vps-wg-peer') });
     } catch (e: unknown) {
       showError('فشل حذف النظير: ' + errMsg(e));
@@ -259,18 +227,18 @@ export default function VpnClientPage() {
   };
   // ── End WireGuard handlers ──────────────────────────────────────────────
 
-  // Helper: resolve vpnServer info termasuk VPS built-in yang tidak ada di vpnServers list
+  // Built-in servers are intentionally absent from the CHR list.
   const resolveServer = (vpnServerId: string) => {
     if (vpnServerId === '__vps_wg_server__') {
-      return { name: 'VPS WireGuard Server', host: wgServerInfo?.publicIp || '103.151.140.110', subnet: wgServerInfo?.subnet || '172.16.212.0/24', wgPublicKey: wgServerInfo?.publicKey || null, wgPort: wgServerInfo?.listenPort || 51820, wgEnabled: true, l2tpEnabled: false }
+      return { name: 'خادم WireGuard المحلي', host: wgServerInfo?.publicIp || '', subnet: wgServerInfo?.subnet || '', wgPublicKey: wgServerInfo?.publicKey || null, wgPort: wgServerInfo?.listenPort || 51820, wgEnabled: true, l2tpEnabled: false }
     }
     if (vpnServerId === '__vps_l2tp_server__') {
-      return { name: 'VPS L2TP Server', host: l2tpServerInfo?.publicIp || '103.151.140.110', subnet: l2tpServerInfo?.subnet || '10.201.0.0/24', wgPublicKey: null, wgPort: null, wgEnabled: false, l2tpEnabled: true }
+      return { name: 'خادم L2TP المحلي', host: l2tpServerInfo?.publicIp || '', subnet: l2tpServerInfo?.subnet || '', wgPublicKey: null, wgPort: null, wgEnabled: false, l2tpEnabled: true }
     }
-    return vpnServers.find(s => s.id === vpnServerId) || null
+    return serversById.get(vpnServerId) || null
   }
 
-  const generateVpsRoutingScript = (client: VpnClient): string => {
+  const generateVpsRoutingScript = (client: VpnClientSummary): string => {
     const server = resolveServer(client.vpnServerId);
     const subnet = server?.subnet || '10.20.30.0/24';
     const parts = subnet.split('/')[0].split('.');
@@ -572,43 +540,53 @@ export default function VpnClientPage() {
     }
   };
 
-  const viewCredentials = (client: VpnClient) => {
-    const server = resolveServer(client.vpnServerId)
-    if (!server) return
+  const viewCredentials = async (item: VpnClientSummary) => {
+    if (detailLoading) return
+    setDetailLoading(true)
+    try {
+      const {client} = await apiAdmin<{client:VpnClient}>('/api/network/vpn-client?view=detail&id=' + encodeURIComponent(item.id), {cache:'no-store'})
+      const server = resolveServer(client.vpnServerId)
+      if (!server?.host) { showError('تعذّر تحديد عنوان خادم VPN. راجع إعدادات الخادم وأعد المحاولة.'); return }
+      const localL2tp = client.vpnServerId === '__vps_l2tp_server__'
+      const localWg = client.vpnServerId === '__vps_wg_server__'
+      const l2tp = localL2tp ? await apiAdmin<VpsL2tpInfoResponse>('/api/network/vps-l2tp-info',{cache:'no-store'}) : null
 
-    const normalizedClientType = String(client.vpnType || 'l2tp').toLowerCase()
-    const clientVpnType = (
-      normalizedClientType === 'pptp' || normalizedClientType === 'sstp' || normalizedClientType === 'wireguard'
-        ? normalizedClientType : 'l2tp'
-    ) as 'l2tp' | 'pptp' | 'sstp' | 'wireguard'
-    const radiusServer = clients.find(c => c.isRadiusServer)
+      const normalizedClientType = String(client.vpnType || 'l2tp').toLowerCase()
+      const clientVpnType = (
+        normalizedClientType === 'pptp' || normalizedClientType === 'sstp' || normalizedClientType === 'wireguard'
+          ? normalizedClientType : 'l2tp'
+      ) as 'l2tp' | 'pptp' | 'sstp' | 'wireguard'
+      const radiusServer = clients.find(c => c.isRadiusServer && c.isActive && c.vpnServerId === client.vpnServerId)
 
-    setCredentials({
-      server: server.host,
-      serverHost: server.host,
-      username: client.username,
-      password: client.password,
-      vpnIp: client.vpnIp,
-      nasName: client.name,
-      winboxPort: client.winboxPort || undefined,
-      winboxRemote: client.winboxPort ? `${server.host}:${client.winboxPort}` : undefined,
-      apiUsername: client.apiUsername || undefined,
-      apiPassword: client.apiPassword || undefined,
-      vpnType: clientVpnType,
-      nasSecret: client.nasSecret || undefined,
-      radiusServerIp: (!client.isRadiusServer && radiusServer) ? radiusServer.vpnIp : undefined,
-      ipsecPsk: String(client.vpnType || '').toLowerCase() === 'l2tp' ? (l2tpServerInfo?.ipsecPsk || '') : undefined,
-      clientPrivateKey: client.clientPrivateKey || null,
-      serverPublicKey: server.wgPublicKey || null,
-      wgPort: server.wgPort || null,
-      // WG subnet: derive from VPN IP if wgServerInfo available, fallback to server subnet
-      wgSubnet: wgServerInfo?.subnet || server.subnet || '10.200.0.0/24',
-      wgGatewayIp: wgServerInfo?.subnet
-        ? wgServerInfo.subnet.replace(/\.\d+\/\d+$/, '.1')
-        : server.subnet?.replace(/\.\d+\/\d+$/, '.1') || '10.200.0.1',
-    })
-    setSelectedVpnType(clientVpnType)
-    setShowCredentials(true)
+      setCredentials({
+        server: server.host,
+        serverHost: server.host,
+        username: client.username,
+        password: client.password,
+        vpnIp: client.vpnIp,
+        nasName: client.name,
+        winboxPort: client.winboxPort || undefined,
+        winboxRemote: client.winboxPort ? `${server.host}:${client.winboxPort}` : undefined,
+        apiUsername: client.apiUsername || undefined,
+        apiPassword: client.apiPassword || undefined,
+        vpnType: clientVpnType,
+        nasSecret: client.nasSecret || undefined,
+        radiusServerIp: (!client.isRadiusServer && radiusServer) ? radiusServer.vpnIp : undefined,
+        ipsecPsk: l2tp?.ipsecPsk,
+        clientPrivateKey: client.clientPrivateKey || null,
+        serverPublicKey: server.wgPublicKey || null,
+        wgPort: server.wgPort || null,
+        wgSubnet: server.subnet,
+        wgGatewayIp: (localWg ? wgServerInfo?.gatewayIp : serversById.get(client.vpnServerId)?.gateway)
+          || server.subnet?.replace(/\.\d+\/\d+$/, '.1'),
+      })
+      setSelectedVpnType(clientVpnType)
+      setShowCredentials(true)
+    } catch (e: unknown) {
+      showError(errMsg(e) || 'تعذّر تحميل بيانات الاتصال.')
+    } finally {
+      setDetailLoading(false)
+    }
   }
 
   const generateMikroTikScript = () => {
@@ -735,6 +713,11 @@ ${vpnCmd}
   const radiusServers = clients.filter(c => c.isRadiusServer).length;
   const activeClients = clients.filter(c => c.isActive).length;
 
+  if (clientsQuery.isError && !clientsQuery.data) {
+    return <div className="ao-card p-5" role="alert">تعذّر تحميل عملاء VPN.
+      <button className="mx-2 underline" onClick={() => clientsQuery.refetch()}>إعادة المحاولة</button>
+    </div>
+  }
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
@@ -768,6 +751,14 @@ ${vpnCmd}
             }
           />
 
+          {clientsQuery.isError && <p role="alert" className="text-destructive">تعذّر التحديث. تظهر آخر قراءة للعملاء.</p>}
+          {(needs.wg && wgQuery.isError || needs.l2tp && l2tpQuery.isError) &&
+            <p role="alert" className="ao-card p-3 text-sm text-destructive">تعذّر تحميل معلومات بعض خدمات VPN المحلية.
+              <button className="mx-2 underline" onClick={() => {
+                if (needs.wg && wgQuery.isError) void wgQuery.refetch()
+                if (needs.l2tp && l2tpQuery.isError) void l2tpQuery.refetch()
+              }}>إعادة المحاولة</button>
+            </p>}
           {/* Stats Cards */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3">
             <StatCard title={t('common.totalClients')} value={totalClients} icon={<Users />} tone="blue" />
@@ -830,10 +821,6 @@ ${vpnCmd}
               <button
                 onClick={() => {
                   setShowVpsSettings(!showVpsSettings);
-                  if (!showVpsSettings) {
-                    queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/network/vps-wg-peer') });
-                    queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/network/vps-l2tp-info') });
-                  }
                 }}
                 className="w-full flex items-center justify-between px-6 py-4 text-left hover:bg-brand-500/5 transition-colors"
               >
@@ -842,7 +829,7 @@ ${vpnCmd}
                     <Settings className="w-4 h-4 text-brand-500" />
                   </div>
                   <div>
-                    <span className="text-sm font-bold text-brand-500">الإعدادات VPS Built-in VPN</span>
+                    <span className="text-sm font-bold text-brand-500">إعدادات VPN على الخادم المحلي</span>
                     <span className="ml-2 text-xs text-muted-foreground">- نطاق IP والبوابة لخدمتي WireGuard و L2TP المثبتتين على الخادم</span>
                   </div>
                 </div>
@@ -853,7 +840,7 @@ ${vpnCmd}
                   <p className="text-xs text-muted-foreground">حدد نطاق عناوين IP التي تُخصّص تلقائيًا لكل عميل VPN جديد. هذا الإعداد خاص بخوادم WireGuard وL2TP التي تعمل مباشرة على VPS (وليس MikroTik CHR).</p>
 
                   {/* WireGuard Pool Config */}
-                  {wgServerInfoLoading ? (
+                  {wgQuery.isError ? <p>تعذّر التحقق من WireGuard.</p> : wgServerInfoLoading ? (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="w-4 h-4 animate-spin" /> جاري تحميل بيانات WireGuard...
                     </div>
@@ -936,7 +923,7 @@ ${vpnCmd}
                   )}
 
                   {/* L2TP Pool Config */}
-                  {l2tpServerInfoLoading ? (
+                  {l2tpQuery.isError ? <p>تعذّر التحقق من L2TP.</p> : l2tpServerInfoLoading ? (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <Loader2 className="w-4 h-4 animate-spin" /> جاري تحميل بيانات L2TP...
                     </div>
@@ -1069,7 +1056,7 @@ ${vpnCmd}
                           <div>
                             <p className="text-[13px] font-medium text-muted-foreground mb-1">{t('network.vpnServer')}</p>
                             <p className="font-medium text-foreground text-sm">
-                              {resolveServer(client.vpnServerId)?.name || 'N/A'}
+                              {resolveServer(client.vpnServerId)?.name || 'غير متاح'}
                             </p>
                           </div>
                           <div>
@@ -1118,7 +1105,7 @@ ${vpnCmd}
                             <p className="text-[13px] font-medium text-muted-foreground mb-1">{t('network.username')}</p>
                             <p className="font-mono text-foreground text-sm">{client.username}</p>
                           </div>
-                          {client.winboxPort && (
+                          {client.winboxPort && resolveServer(client.vpnServerId)?.host && (
                             <div>
                               <p className="text-[13px] font-medium text-muted-foreground mb-1">{t('network.winboxRemote')}</p>
                               <p className="font-mono text-brand-500 text-sm">
@@ -1209,6 +1196,7 @@ ${vpnCmd}
 
                       <div className="flex items-center gap-2 flex-shrink-0 lg:pt-1">
                         <button
+                          disabled={detailLoading}
                           onClick={() => viewCredentials(client)}
                           className="flex items-center gap-2 px-4 py-2.5 bg-brand-500/20 border border-brand-500/40 text-brand-500 rounded-xl hover:bg-brand-500/30 transition"
                           title="عرض بيانات الاتصال"
@@ -1292,13 +1280,13 @@ ${vpnCmd}
                   {formData.vpnType === 'wireguard' && !wgServerInfoLoading && wgServerInfo && !wgServerInfo.installed && vpnServers.filter(s => s.wgEnabled).length === 0 && (
                     <p className="text-xs text-amber-400 mt-1.5">
                       WireGuard غير مثبّت على الخادم ولا يوجد جهاز CHR مفعّل عليه WireGuard.
-                      <a href="/admin/network/vpn-server" className="text-brand-500 underline ml-1">Setup di menu VPN Server</a>.
+                      <a href="/admin/network/vpn-server" className="text-brand-500 underline ml-1">إعداد خادم VPN</a>.
                     </p>
                   )}
                   {formData.vpnType === 'l2tp' && !l2tpServerInfoLoading && l2tpServerInfo && !l2tpServerInfo.installed && vpnServers.filter(s => s.l2tpEnabled).length === 0 && (
                     <p className="text-xs text-amber-400 mt-1.5">
                       L2TP غير مثبّت على الخادم ولا يوجد جهاز CHR مفعّل عليه L2TP.
-                      <a href="/admin/network/vpn-server" className="text-brand-500 underline ml-1">Setup di menu VPN Server</a>.
+                      <a href="/admin/network/vpn-server" className="text-brand-500 underline ml-1">إعداد خادم VPN</a>.
                     </p>
                   )}
                   {formData.vpnType && (formData.vpnType === 'sstp' || formData.vpnType === 'pptp') && vpnServers.filter(server => {
@@ -1308,7 +1296,7 @@ ${vpnCmd}
                   }).length === 0 && (
                     <p className="text-xs text-amber-400 mt-1.5 flex items-center gap-1">
                       لا يوجد خادم CHR مفعّل عليه بروتوكول <strong>{formData.vpnType.toUpperCase()}</strong>.
-                      <span> Setup di</span><a href="/admin/network/vpn-server" className="text-brand-500 underline ml-1">menu VPN Server</a>.
+                      <span>افتح </span><a href="/admin/network/vpn-server" className="text-brand-500 underline ml-1">إعدادات خادم VPN</a>.
                     </p>
                   )}
                 </div>
@@ -1322,7 +1310,7 @@ ${vpnCmd}
                       <button
                         key={type}
                         type="button"
-                        onClick={() => { setFormData({ ...formData, vpnType: type, vpnServerId: '' }); if (type === 'wireguard') queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/network/vps-wg-peer') }); if (type === 'l2tp') queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/network/vps-l2tp-info') }); }}
+                        onClick={() => setFormData({ ...formData, vpnType: type, vpnServerId: '' })}
                         className={`px-3 py-2.5 rounded-xl text-sm font-bold transition ${formData.vpnType === type
                           ? 'bg-brand-500 text-black '
                           : 'bg-muted/60 dark:bg-slate-800/60 border border-border text-foreground hover:bg-primary/10'
@@ -1400,7 +1388,7 @@ ${vpnCmd}
                       placeholder="مثال: 10.20.30.15 (فارغ = تلقائي)"
                     />
                     {(() => {
-                      const srv = vpnServers.find(s => s.id === formData.vpnServerId);
+                      const srv = serversById.get(formData.vpnServerId);
                       const sub = srv?.subnet;
                       if (!sub) return null;
                       const base = sub.split('/')[0].split('.').slice(0, 3).join('.');
@@ -1589,7 +1577,7 @@ ${vpnCmd}
               </div>
 
               <button
-                onClick={() => { setShowCredentials(false); queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/network/vpn-client') }); }}
+                onClick={() => { setShowCredentials(false); setCredentials(null); }}
                 className="w-full mt-6 px-4 py-4 bg-primary hover:bg-primary/90 rounded-xl transition font-bold text-white "
               >
                 {t('common.close')}

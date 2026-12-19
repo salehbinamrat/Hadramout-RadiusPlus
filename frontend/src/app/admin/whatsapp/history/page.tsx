@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatDistanceToNow } from 'date-fns';
-import { id as localeId } from 'date-fns/locale';
+import { ar as arabicLocale } from 'date-fns/locale';
 import { formatWIB } from '@/lib/timezone';
 import { useApiQuery } from '@/lib/api/hooks';
 import { Pagination } from '@/components/Pagination';
@@ -262,7 +262,7 @@ export default function WhatsAppHistoryPage() {
                         <div>
                           <span className="text-muted-foreground">{t('common.time')}</span>
                           <p className="text-foreground text-xs">
-                            {formatDistanceToNow(new Date(item.sentAt), { addSuffix: true, locale: localeId })}
+                            {formatDistanceToNow(new Date(item.sentAt), { addSuffix: true, locale: arabicLocale })}
                           </p>
                         </div>
                         <div>
@@ -313,7 +313,7 @@ export default function WhatsAppHistoryPage() {
                             <div className="text-xs text-foreground">
                               {formatDistanceToNow(new Date(item.sentAt), {
                                 addSuffix: true,
-                                locale: localeId,
+                                locale: arabicLocale,
                               })}
                             </div>
                             <div className="text-[11px] text-muted-foreground dark:text-muted-foreground">

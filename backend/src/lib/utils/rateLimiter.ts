@@ -90,7 +90,7 @@ export async function sendWithRateLimit(
         });
         sentCount++;
 
-        console.log(`[RateLimiter] ✅ Sent ${currentIndex + 1}/${messages.length}: ${message.phone}`);
+        console.log(`[RateLimiter] ✅ Sent ${currentIndex + 1}/${messages.length}`);
 
         // Report progress
         if (onProgress) {
@@ -111,12 +111,12 @@ export async function sendWithRateLimit(
         results.push({
           phone: message.phone,
           success: false,
-          error: error.message || 'Failed to send',
+          error: error?.message || 'تعذّر إرسال الرسالة',
           data: message.data,
         });
         failedCount++;
 
-        console.error(`[RateLimiter] ❌ Failed ${currentIndex + 1}/${messages.length}: ${message.phone}`, error.message);
+        console.error(`[RateLimiter] ❌ Failed ${currentIndex + 1}/${messages.length}`);
       }
     }
 

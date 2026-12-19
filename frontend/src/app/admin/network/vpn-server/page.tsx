@@ -1,7 +1,8 @@
 'use client';
 import { sanitizeHtml } from '@/lib/sanitize-html';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { configuredServer, vpnStatistics } from '@/lib/vpn-overview';
 import { createPortal } from 'react-dom';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { useToast } from '@/components/cyberpunk/CyberToast';
@@ -107,6 +108,7 @@ interface WgServerInfoResponse {
   publicKey?: string;
   listenPort?: number;
   subnet?: string;
+  peersAvailable?: boolean
   peers?: WgPeer[];
 }
 
@@ -121,7 +123,7 @@ interface WgPeerAddResponse {
   allowedIps?: string;
 }
 
-/** @deprecated panel redundansi dihapus */
+/** @deprecated Retained for compatibility with the former redundancy panel. */
 function _VpnServerRedundancyPanel(_props: Record<string, unknown>) {
   return null;
 }
@@ -160,6 +162,8 @@ export default function VpnServerPage() {
 
   // WireGuard VPN Server States
   const [showWgPanel, setShowWgPanel] = useState(false);
+  const wgReadId = useRef(0);
+  const [savingWg, setSavingWg] = useState(false);
   const [wgPanelServer, setWgPanelServer] = useState<VpnServer | null>(null);
   const [wgServerInfo, setWgServerInfo] = useState<WgServerInfoResponse | null>(null);
   const [wgPeers, setWgPeers] = useState<WgPeer[]>([]);
@@ -222,20 +226,19 @@ export default function VpnServerPage() {
   // ── React Query data loading ──────────────────────────────────────────────
   const queryClient = useQueryClient();
   const serversQuery = useApiQuery<VpnServerListResponse>('/api/network/vpn-server', { staleTime: 30000 });
-  const vpnClientsQuery = useApiQuery<VpnClientListForServerResponse>('/api/network/vpn-client', { staleTime: 30000 });
-
+  const vpnClientsQuery = useApiQuery<VpnClientListForServerResponse>('/api/network/vpn-client', {
+    params:{view:'l2tp'}, enabled:showL2tpControl, staleTime:0, queryOptions:{gcTime:0,retry:false},
+  });
   const servers = serversQuery.data?.servers || [];
   const loading = serversQuery.isLoading;
-  const vpnClients: VpnClientData[] = (vpnClientsQuery.data?.clients || []).map((c) => ({
-    id: c.id,
-    name: c.name,
-    username: c.username,
-    password: c.password,
-    vpnType: (c.vpnType || 'l2tp').toLowerCase(),
-    vpnServerId: c.vpnServerId,
-    vpnServerHost: (vpnClientsQuery.data?.vpnServers || []).find((s) => s.id === c.vpnServerId)?.host || '',
-    isRadiusServer: c.isRadiusServer ?? false,
-  }));
+  const vpnClients = useMemo<VpnClientData[]>(() => {
+    if (!showL2tpControl || !vpnClientsQuery.data || vpnClientsQuery.isError) return [];
+    const hosts = new Map(vpnClientsQuery.data.vpnServers.map(s => [s.id,s.host]));
+    return vpnClientsQuery.data.clients.map(c => ({
+      ...c, vpnType:(c.vpnType || 'l2tp').toLowerCase(),
+      vpnServerHost:hosts.get(c.vpnServerId) || '', isRadiusServer:!!c.isRadiusServer,
+    }));
+  },[showL2tpControl,vpnClientsQuery.data,vpnClientsQuery.isError]);
 
   useEffect(() => {
     // Restore saved SSH + L2TP credentials from localStorage
@@ -267,9 +270,9 @@ export default function VpnServerPage() {
 
   const handleConnectL2tp = async () => {
     const { host, port, username, password, vpnServerIp, l2tpUsername, l2tpPassword } = l2tpSshForm;
-    if (!host || !username || !password) { addToast({ type: 'error', title: 'SSH credentials مطلوب' }); return; }
+    if (!host || !username || !password) { addToast({ type: 'error', title: 'أدخل بيانات الاتصال عبر SSH.' }); return; }
     if (!vpnServerIp || !l2tpUsername || !l2tpPassword) { addToast({ type: 'error', title: 'جميع بيانات اتصال L2TP مطلوبة' }); return; }
-    // Block jika VPN Client tidak dikonfigurasi sebagai RADIUS Server
+    // Only a designated RADIUS client can supply the connection.
     const matchedClient = vpnClients.find(c => c.username === l2tpUsername && c.vpnType === 'l2tp');
     if (matchedClient && !matchedClient.isRadiusServer) {
       addToast({ type: 'error', title: `"${matchedClient.name}" غير مهيأ كخادم RADIUS. افتح عملاء VPN وفعّل «تعيين كخادم RADIUS».` });
@@ -362,7 +365,7 @@ export default function VpnServerPage() {
 
   const _handleConnectPptp = async () => {
     const { host, port, username, password } = pptpSshForm;
-    if (!host || !username || !password) { addToast({ type: 'error', title: 'SSH credentials مطلوب' }); return; }
+    if (!host || !username || !password) { addToast({ type: 'error', title: 'أدخل بيانات الاتصال عبر SSH.' }); return; }
     const server = editingServer!;
     const sshCreds = { host, port, username, password };
     setSavedSshCredentials(sshCreds);
@@ -461,33 +464,61 @@ export default function VpnServerPage() {
   };
 
   // ── WireGuard Handlers ──────────────────────────────────────────────────
-  const openWgPanel = async (server: VpnServer) => {
+  const closeWgPanel = () => {
+    if (savingWg || wgAddingPeer) return;
+    wgReadId.current++;
+    setShowWgPanel(false);
+    setWgGeneratedScript(null);
+    setWgNewPeerName('');
+  };
+
+  const openWgPanel = async (server: VpnServer, refresh = false) => {
+    const request = ++wgReadId.current;
     setWgPanelServer(server);
     setWgServerInfo(null);
     setWgPeers([]);
-    setWgGeneratedScript(null);
+    if (!refresh) setWgGeneratedScript(null);
     setShowWgPanel(true);
     setWgLoading(true);
     try {
-      const data = await apiAdmin<WgServerInfoResponse>('/api/network/vps-wg-peer');
+      const data = await apiAdmin<WgServerInfoResponse>('/api/network/vps-wg-peer',{cache:'no-store'});
+      if (request !== wgReadId.current) return;
       if (data.installed) {
         setWgServerInfo(data);
         setWgPeers(data.peers || []);
-        // Sync publicKey to DB if not yet saved
-        if (data.publicKey && data.publicKey !== server.wgPublicKey) {
-          await apiAdmin('/api/network/vpn-server', {
-            method: 'PUT',
-            body: JSON.stringify({ id: server.id, name: server.name, host: server.host, username: server.username, apiPort: server.apiPort, subnet: server.subnet, l2tpEnabled: server.l2tpEnabled, sstpEnabled: server.sstpEnabled, pptpEnabled: server.pptpEnabled, wgEnabled: true, wgPublicKey: data.publicKey, wgPort: data.listenPort }),
-          });
-          queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/network/vpn-server') });
-        }
       } else {
         setWgServerInfo({ installed: false, message: data.message });
       }
     } catch (e: unknown) {
+      if (request !== wgReadId.current) return;
       addToast({ type: 'error', title: 'تعذّرت قراءة حالة WireGuard', description: errMsg(e) });
     } finally {
-      setWgLoading(false);
+      if (request === wgReadId.current) setWgLoading(false);
+    }
+  };
+
+
+  const saveWgAssociation = async () => {
+    const server = wgPanelServer;
+    const info = wgServerInfo;
+    if (!server || !info?.publicKey || !info.listenPort || savingWg) return;
+    const request = wgReadId.current;
+    const confirm = await showConfirm(
+      'سيُحفظ المفتاح العام ومنفذ WireGuard المحليان في سجل ' + server.name + ' (' + server.host + '). تأكد أن النفق يخص هذا الخادم.',
+      'تأكيد ربط WireGuard');
+    if (!confirm || request !== wgReadId.current) return;
+    setSavingWg(true);
+    try {
+      const patch = {wgEnabled:true, wgPublicKey:info.publicKey, wgPort:info.listenPort};
+      await apiAdmin('/api/network/vpn-server',{method:'PUT',body:JSON.stringify({id:server.id,...patch})});
+      setWgPanelServer({...server,...patch});
+      for (const path of ['/api/network/vpn-server','/api/network/vpn-client'])
+        void queryClient.invalidateQueries({queryKey:buildQueryKey(path)});
+      addToast({type:'success',title:'حُفظ الربط بالخادم المحدد.'});
+    } catch (error) {
+      addToast({type:'error',title:'تعذّر حفظ الربط.',description:errMsg(error)});
+    } finally {
+      setSavingWg(false);
     }
   };
 
@@ -521,7 +552,7 @@ export default function VpnServerPage() {
       setWgNewPeerName('');
       addToast({ type: 'success', title: `تمت إضافة النظير "${wgNewPeerName}"`, description: `VPN IP: ${data.vpnIp}` });
       // Refresh peer list
-      await openWgPanel(wgPanelServer!);
+      await openWgPanel(wgPanelServer!,true);
     } catch (e: unknown) {
       addToast({ type: 'error', title: 'فشل إضافة نظير WireGuard', description: errMsg(e) });
     } finally {
@@ -757,11 +788,12 @@ export default function VpnServerPage() {
     }
   };
 
-  // Stats calculations
-  const totalServers = servers.length;
-  const activeServers = servers.filter(s => s.l2tpEnabled || s.sstpEnabled || s.pptpEnabled).length;
-  const l2tpServers = servers.filter(s => s.l2tpEnabled).length;
-  const sstpServers = servers.filter(s => s.sstpEnabled).length;
+  const {totalServers,activeServers,l2tpServers,sstpServers} = vpnStatistics(servers);
+  if (serversQuery.isError && !serversQuery.data) {
+    return <div className="ao-card p-5" role="alert">تعذّر تحميل خوادم VPN.
+      <button type="button" className="mx-2 underline" onClick={() => serversQuery.refetch()}>إعادة المحاولة</button>
+    </div>;
+  }
 
   if (loading) {
     return (
@@ -855,11 +887,11 @@ export default function VpnServerPage() {
                 <button id="vpnbtn-ros6" className="px-3 py-1.5 bg-orange-500/30 border border-orange-500/50 text-orange-700 dark:text-orange-300 rounded-lg text-xs font-bold" onClick={() => { document.getElementById('vpnscript-ros6')?.classList.remove('hidden'); document.getElementById('vpnscript-ros7')?.classList.add('hidden'); }}>RouterOS 6</button>
               </div>
               <div id="vpnscript-ros7">
-                <div className="flex justify-between items-center mb-1"><span className="text-xs text-teal-400 font-bold">RouterOS 7</span><button className="text-xs text-brand-500 bg-muted dark:bg-slate-800 px-2 py-1 rounded" onClick={() => { navigator.clipboard.writeText(vpnScriptData.ros7); addToast({ type: 'success', title: 'Script ROS7 تم النسخ' }); }}>Copy</button></div>
+                <div className="flex justify-between items-center mb-1"><span className="text-xs text-teal-400 font-bold">RouterOS 7</span><button className="text-xs text-brand-500 bg-muted dark:bg-slate-800 px-2 py-1 rounded" onClick={() => { navigator.clipboard.writeText(vpnScriptData.ros7); addToast({ type: 'success', title: 'Script ROS7 تم النسخ' }); }}>نسخ</button></div>
                 <pre className="bg-gray-100 dark:bg-slate-900 text-green-700 dark:text-green-300 p-3 rounded-lg text-xs overflow-auto max-h-64 whitespace-pre font-mono border border-teal-500/20">{vpnScriptData.ros7}</pre>
               </div>
               <div id="vpnscript-ros6" className="hidden">
-                <div className="flex justify-between items-center mb-1"><span className="text-xs text-orange-600 dark:text-orange-400 font-bold">RouterOS 6</span><button className="text-xs text-brand-500 bg-muted dark:bg-slate-800 px-2 py-1 rounded" onClick={() => { navigator.clipboard.writeText(vpnScriptData.ros6); addToast({ type: 'success', title: 'Script ROS6 تم النسخ' }); }}>Copy</button></div>
+                <div className="flex justify-between items-center mb-1"><span className="text-xs text-orange-600 dark:text-orange-400 font-bold">RouterOS 6</span><button className="text-xs text-brand-500 bg-muted dark:bg-slate-800 px-2 py-1 rounded" onClick={() => { navigator.clipboard.writeText(vpnScriptData.ros6); addToast({ type: 'success', title: 'Script ROS6 تم النسخ' }); }}>نسخ</button></div>
                 <pre className="bg-gray-100 dark:bg-slate-900 text-yellow-700 dark:text-yellow-300 p-3 rounded-lg text-xs overflow-auto max-h-64 whitespace-pre font-mono border border-orange-500/20">{vpnScriptData.ros6}</pre>
               </div>
             </div>
@@ -919,7 +951,7 @@ export default function VpnServerPage() {
                   <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="p-3 rounded-xl border border-border bg-primary/10">
                       <p className="text-xs font-bold text-primary mb-1">WireGuard (RouterOS 7+)</p>
-                      <p className="text-xs text-muted-foreground">معمارية حديثة: يعمل الخادم (VPS) كخادم WireGuard ويتصل به كل جهاز NAS مباشرة. أسرع وأكثر أمانًا دون الحاجة إلى CHR.</p>
+                      <p className="text-xs text-muted-foreground">معمارية حديثة: يعمل الخادم (VPS) كخادم WireGuard ويتصل به كل جهاز NAS مباشرة. يمكن استخدامه دون خادم CHR.</p>
                     </div>
                     <div className="p-3 rounded-xl border border-brand-500/20 bg-brand-500/5">
                       <p className="text-xs font-bold text-brand-500 mb-1">L2TP/SSTP (RouterOS 6+)</p>
@@ -933,12 +965,13 @@ export default function VpnServerPage() {
 
 
 
+          {serversQuery.isError && <p role="alert" className="text-destructive">تعذر التحديث. تظهر آخر قراءة للخوادم.</p>}
           {/* Stats Cards */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             <StatCard title="إجمالي الخوادم" value={totalServers} icon={<Server />} tone="blue" />
-            <StatCard title="الخوادم النشطة" value={activeServers} icon={<Activity />} tone="emerald" />
-            <StatCard title="L2TP نشط" value={l2tpServers} icon={<Shield />} tone="violet" />
-            <StatCard title="SSTP نشط" value={sstpServers} icon={<Shield />} tone="sky" />
+            <StatCard title="خوادم مفعّلة ومهيأة" value={activeServers} icon={<Activity />} tone="emerald" />
+            <StatCard title="L2TP مفعّل" value={l2tpServers} icon={<Shield />} tone="violet" />
+            <StatCard title="SSTP مفعّل" value={sstpServers} icon={<Shield />} tone="sky" />
           </div>
 
           {/* Server List */}
@@ -1002,7 +1035,9 @@ export default function VpnServerPage() {
                             WireGuard
                           </span>
                         )}
-                        {!server.l2tpEnabled && !server.sstpEnabled && !server.pptpEnabled && !server.wgEnabled && (
+                        {server.openVpnEnabled && <span className="px-3 py-1.5 text-xs font-bold rounded-lg bg-muted">OpenVPN</span>}
+                        {!server.isActive && <span className="text-xs text-destructive">الخادم معطّل</span>}
+                        {!configuredServer(server) && (
                           <span className="px-3 py-1.5 bg-amber-500/20 text-amber-400 border border-amber-500/40 text-xs font-bold rounded-lg">
                             {t('network.notConfigured')}
                           </span>
@@ -1036,7 +1071,7 @@ export default function VpnServerPage() {
                     <div className="mb-4 px-4 py-3 rounded-xl bg-brand-500/5 border border-brand-500/20 flex flex-wrap gap-4 text-xs">
                       <span className="text-muted-foreground">Pool IP: <span className="font-mono text-foreground">{server.subnet.split('.').slice(0,3).join('.')}.{server.poolStart ?? 10} - {server.subnet.split('.').slice(0,3).join('.')}.{server.poolEnd ?? 254}</span></span>
                       <span className="text-muted-foreground">Gateway: <span className="font-mono text-foreground">{server.gateway || (server.subnet.split('.').slice(0,3).join('.') + '.1')}</span></span>
-                      <button onClick={() => handleEdit(server)} className="ml-auto text-brand-500 hover:underline flex items-center gap-1"><Settings className="w-3 h-3" /> Edit Pool</button>
+                      <button onClick={() => handleEdit(server)} className="ml-auto text-brand-500 hover:underline flex items-center gap-1"><Settings className="w-3 h-3" /> تعديل نطاق العناوين</button>
                     </div>
 
                     {/* Action Buttons */}
@@ -1097,14 +1132,14 @@ export default function VpnServerPage() {
                           className="flex items-center gap-2 px-4 py-2.5 bg-primary/10 border border-border text-primary rounded-xl hover:bg-primary/10 transition"
                         >
                           <Terminal className="w-4 h-4" />
-                          <span className="text-sm font-medium">L2TP Control</span>
+                          <span className="text-sm font-medium">التحكم في L2TP</span>
                         </button>
                       )}
 
                       <button
                         onClick={() => openWgPanel(server)}
                         className="flex items-center gap-2 px-4 py-2.5 bg-teal-500/20 border border-teal-500/50 text-teal-300 rounded-xl hover:bg-teal-500/30 transition"
-                        title="WireGuard VPN Server (VPS as server)"
+                        title="عرض WireGuard على الخادم المحلي"
                       >
                         <Wifi className="w-4 h-4" />
                         <span className="text-sm font-medium">WireGuard</span>
@@ -1224,10 +1259,10 @@ export default function VpnServerPage() {
 
                   {/* Pool Config */}
                   <div className="p-4 rounded-xl border border-brand-500/20 bg-brand-500/5">
-                    <label className="block text-sm font-semibold text-brand-500 mb-3">الإعدادات Pool IP</label>
+                    <label className="block text-sm font-semibold text-brand-500 mb-3">إعداد نطاق عناوين IP</label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                       <div>
-                        <label className="block text-xs text-muted-foreground mb-1">بداية نطاق IP (Pool Start)</label>
+                        <label className="block text-xs text-muted-foreground mb-1">أول عنوان IP</label>
                         <div className="flex items-center gap-1">
                           <span className="text-xs text-muted-foreground font-mono">x.x.x.</span>
                           <NumberInput
@@ -1242,7 +1277,7 @@ export default function VpnServerPage() {
                         </div>
                       </div>
                       <div>
-                        <label className="block text-xs text-muted-foreground mb-1">آخر عنوان IP (pool end)</label>
+                        <label className="block text-xs text-muted-foreground mb-1">آخر عنوان IP</label>
                         <div className="flex items-center gap-1">
                           <span className="text-xs text-muted-foreground font-mono">x.x.x.</span>
                           <NumberInput
@@ -1337,28 +1372,31 @@ export default function VpnServerPage() {
 
         {/* ── WireGuard Panel Modal ── */}
         {showWgPanel && wgPanelServer && (
-          <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-2.5 sm:p-4" onClick={() => setShowWgPanel(false)}>
+          <div className="fixed inset-0 bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-2.5 sm:p-4" onClick={closeWgPanel}>
             <div className="ao-card border border-teal-500/50 rounded-2xl max-w-[calc(100%-2rem)] sm:max-w-3xl w-full p-4 sm:p-6  max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-center justify-between mb-6">
                 <div className="flex items-center gap-3">
                   <div className="p-2 bg-teal-500 rounded-lg flex items-center justify-center">
                     <Wifi className="w-5 h-5 text-white" />
                   </div>
-                  <h2 className="text-xl font-bold text-foreground">WireGuard VPN Server - {wgPanelServer.name}</h2>
+                  <h2 className="text-xl font-bold text-foreground">WireGuard على الخادم المحلي</h2>
                 </div>
-                <button onClick={() => setShowWgPanel(false)} className="p-2 text-muted-foreground hover:text-foreground transition-colors" aria-label="إغلاق">
+                <button onClick={closeWgPanel} className="p-2 text-muted-foreground hover:text-foreground transition-colors" aria-label="إغلاق">
                   <XCircle className="w-6 h-6" />
                 </button>
               </div>
 
               {wgLoading && <p className="text-sm text-teal-400 animate-pulse">جاري قراءة حالة WireGuard من الخادم...</p>}
 
+              {!wgLoading && !wgServerInfo && (
+                <div role="alert">تعذّرت قراءة الحالة. <button type="button" className="underline" onClick={() => openWgPanel(wgPanelServer,true)}>إعادة المحاولة</button></div>
+              )}
               {!wgLoading && wgServerInfo && !wgServerInfo.installed && (
                 <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 mb-4">
                   <p className="text-sm text-amber-400 font-bold mb-1">خادم WireGuard غير مثبت بعد</p>
                   <p className="text-xs text-muted-foreground mb-3">{wgServerInfo.message}</p>
-                  <p className="text-xs text-muted-foreground">تشغيل di VPS:</p>
-                  <pre className="text-xs font-mono bg-slate-900 text-green-700 dark:text-green-300 p-3 rounded-lg mt-1 overflow-x-auto">bash /var/www/salfanet-radius/vps-install/install-wg-server.sh</pre>
+                  <p className="text-xs text-muted-foreground">التشغيل على الخادم الافتراضي</p>
+                  <pre className="text-xs font-mono bg-slate-900 text-green-700 dark:text-green-300 p-3 rounded-lg mt-1 overflow-x-auto">bash /var/www/salfanet-radius/frontend/vps-install/install-wg-server.sh</pre>
                 </div>
               )}
 
@@ -1367,10 +1405,10 @@ export default function VpnServerPage() {
                   {/* Server Info */}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
                     {[
-                      { label: 'Public IP', value: wgServerInfo.publicIp },
-                      { label: 'Listen Port', value: `${wgServerInfo.listenPort}/UDP` },
-                      { label: 'Subnet', value: wgServerInfo.subnet },
-                      { label: 'Peers نشط', value: wgPeers.length.toString() },
+                      { label: 'عنوان IP العام', value: wgServerInfo.publicIp },
+                      { label: 'منفذ الاستماع', value: `${wgServerInfo.listenPort}/UDP` },
+                      { label: 'الشبكة الفرعية', value: wgServerInfo.subnet },
+                      { label: 'النظراء المهيّأون', value: wgServerInfo.peersAvailable === false ? 'غير متاح' : wgPeers.length.toString() },
                     ].map(({ label, value }) => (
                       <div key={label} className="bg-teal-500/10 border border-teal-500/20 rounded-xl p-3">
                         <p className="text-teal-400 text-xs mb-1">{label}</p>
@@ -1384,27 +1422,35 @@ export default function VpnServerPage() {
                     <p className="text-xs text-teal-400 mb-1">المفتاح العام للخادم (لإعدادات الراوتر)</p>
                     <div className="flex items-center gap-2">
                       <code className="text-xs font-mono text-green-700 dark:text-green-300 flex-1 break-all">{wgServerInfo.publicKey}</code>
-                      <button onClick={() => { navigator.clipboard.writeText(wgServerInfo.publicKey || ''); addToast({ type: 'success', title: 'نُسخ المفتاح العام' }); }} className="text-xs text-brand-500 bg-muted px-2 py-1 rounded shrink-0">Copy</button>
+                      <button onClick={() => { navigator.clipboard.writeText(wgServerInfo.publicKey || ''); addToast({ type: 'success', title: 'نُسخ المفتاح العام' }); }} className="text-xs text-brand-500 bg-muted px-2 py-1 rounded shrink-0">نسخ</button>
                     </div>
                   </div>
 
-                  {/* Pool Config moved to VPN Client page → Konfigurasi VPS Built-in VPN */}
+                  {wgServerInfo.publicKey && !!wgServerInfo.listenPort &&
+                    (!wgPanelServer.wgEnabled || wgPanelServer.wgPublicKey !== wgServerInfo.publicKey || wgPanelServer.wgPort !== wgServerInfo.listenPort) && (
+                    <button type="button" className="mb-4 rounded-lg border border-border px-3 py-2 text-sm" disabled={savingWg}
+                      onClick={saveWgAssociation}>
+                      {savingWg ? 'جارٍ الحفظ…' : 'ربط المفتاح والمنفذ بسجل ' + wgPanelServer.name}
+                    </button>
+                  )}
 
                   <div className="mb-5">
-                    <p className="text-sm font-bold text-teal-300 mb-2">NAS Peers ({wgPeers.length})</p>
-                    {wgPeers.length === 0 ? (
-                      <p className="text-xs text-muted-foreground p-3 bg-muted/30 rounded-xl">لا يوجد اتصال نشط حاليًا. أضف جهاز NAS أدناه.</p>
+                    <p className="text-sm font-bold text-teal-300 mb-2">أجهزة NAS النظيرة</p>
+                    {wgServerInfo.peersAvailable === false ? (
+                      <p role="alert">تعذّر جلب النظراء. <button type="button" className="underline" onClick={() => openWgPanel(wgPanelServer,true)}>إعادة المحاولة</button></p>
+                    ) : wgPeers.length === 0 ? (
+                      <p className="text-xs text-muted-foreground p-3 bg-muted/30 rounded-xl">لا يوجد نظراء مهيّأون حاليًا.</p>
                     ) : (
                       <div className="space-y-2">
                         {wgPeers.map((peer) => (
                           <div key={peer.publicKey} className="flex items-center justify-between p-3 rounded-xl bg-slate-900/60 border border-teal-500/20">
                             <div>
                               <p className="text-xs font-mono text-foreground">{peer.allowedIps || '-'}</p>
-                              <p className="text-xs text-muted-foreground">{peer.endpoint || 'no endpoint'} • {peer.transfer || '-'}</p>
+                              <p className="text-xs text-muted-foreground">{peer.endpoint || 'العنوان غير متاح'} • {peer.transfer || '-'}</p>
                               <p className="text-xs text-muted-foreground truncate max-w-[200px]">{peer.publicKey}</p>
-                              {peer.lastHandshake && <p className="text-xs text-teal-400">Handshake: {formatWIB(peer.lastHandshake, 'dd MMM HH:mm')}</p>}
+                              {peer.lastHandshake && <p className="text-xs text-teal-400">آخر مصافحة {formatWIB(peer.lastHandshake, 'dd MMM HH:mm')}</p>}
                             </div>
-                            <button onClick={() => handleWgRemovePeer(peer.publicKey)} className="p-1.5 text-red-600 dark:text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-lg transition-colors" title="حذف peer">
+                            <button onClick={() => handleWgRemovePeer(peer.publicKey)} className="p-1.5 text-red-600 dark:text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-lg transition-colors" title="حذف النظير">
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
@@ -1426,7 +1472,7 @@ export default function VpnServerPage() {
                       />
                       <button
                         onClick={handleWgAddPeer}
-                        disabled={wgAddingPeer || !wgNewPeerName.trim()}
+                        disabled={wgServerInfo.peersAvailable === false || wgAddingPeer || !wgNewPeerName.trim()}
                         className="px-4 py-2 ao-gradient-primary text-white text-sm font-bold rounded-xl hover:brightness-110 transition-colors disabled:opacity-50"
                       >
                         {wgAddingPeer ? '...' : '+ إضافة'}
@@ -1440,7 +1486,7 @@ export default function VpnServerPage() {
                     <div className="mt-4 p-4 rounded-xl bg-slate-900 border border-teal-500/30">
                       <div className="flex items-center justify-between mb-2 min-w-0">
                         <p className="text-sm font-bold text-teal-300">أوامر RouterOS 7 للنسخ إلى طرفية Winbox</p>
-                        <button onClick={() => { navigator.clipboard.writeText(wgGeneratedScript); addToast({ type: 'success', title: 'نُسخت الأوامر' }); }} className="text-xs text-brand-500 bg-muted px-2 py-1 rounded">Copy</button>
+                        <button onClick={() => { navigator.clipboard.writeText(wgGeneratedScript); addToast({ type: 'success', title: 'نُسخت الأوامر' }); }} className="text-xs text-brand-500 bg-muted px-2 py-1 rounded">نسخ</button>
                       </div>
                       <pre className="text-xs font-mono text-green-700 dark:text-green-300 whitespace-pre overflow-x-auto max-h-64">{wgGeneratedScript}</pre>
                     </div>
@@ -1460,7 +1506,7 @@ export default function VpnServerPage() {
                   <div className="p-2 bg-primary rounded-lg flex items-center justify-center">
                     <Terminal className="w-5 h-5 text-white" />
                   </div>
-                  <h2 className="text-xl font-bold text-foreground">L2TP Control - {editingServer.name}</h2>
+                  <h2 className="text-xl font-bold text-foreground">التحكم في L2TP - {editingServer.name}</h2>
                 </div>
                 <button
                   onClick={() => setShowL2tpControl(false)}
@@ -1473,16 +1519,18 @@ export default function VpnServerPage() {
               {/* Inline SSH + L2TP Credentials */}
               {!savedSshCredentials ? (
                 <div className="mb-6 p-4 rounded-xl border border-border bg-muted/50 dark:bg-slate-900/60">
-                  <p className="text-xs font-bold text-brand-500 mb-1">SSH Connection - VPS RADIUS Server</p>
+                  <p className="text-xs font-bold text-brand-500 mb-1">اتصال SSH بخادم RADIUS</p>
                   <p className="text-xs text-muted-foreground mb-3">Target: <span className="text-primary font-medium">{editingServer.name}</span> ({editingServer.host})</p>
-                  <input className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-2" placeholder="VPS IP/Hostname" value={l2tpSshForm.host} onChange={(e) => setL2tpSshForm(p => ({...p, host: e.target.value}))} />
+                  <input className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-2" placeholder="عنوان الخادم أو اسمه" value={l2tpSshForm.host} onChange={(e) => setL2tpSshForm(p => ({...p, host: e.target.value}))} />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
-                    <NumberInput className="px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm" placeholder="SSH Port" type="number" value={l2tpSshForm.port} onChange={(e) => setL2tpSshForm(p => ({...p, port: e.target.value}))} />
-                    <input className="px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm" placeholder="SSH Username" value={l2tpSshForm.username} onChange={(e) => setL2tpSshForm(p => ({...p, username: e.target.value}))} />
+                    <NumberInput className="px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm" placeholder="منفذ SSH" type="number" value={l2tpSshForm.port} onChange={(e) => setL2tpSshForm(p => ({...p, port: e.target.value}))} />
+                    <input className="px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm" placeholder="اسم مستخدم SSH" value={l2tpSshForm.username} onChange={(e) => setL2tpSshForm(p => ({...p, username: e.target.value}))} />
                   </div>
-                  <input className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-3" placeholder="SSH Password" type="password" value={l2tpSshForm.password} onChange={(e) => setL2tpSshForm(p => ({...p, password: e.target.value}))} />
+                  <input className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-3" placeholder="كلمة مرور SSH" type="password" value={l2tpSshForm.password} onChange={(e) => setL2tpSshForm(p => ({...p, password: e.target.value}))} />
                   <div className="border-t border-border pt-3">
-                    <p className="text-xs font-bold text-brand-500 mb-2">L2TP Connection Details</p>
+                    <p className="text-xs font-bold text-brand-500 mb-2">بيانات اتصال L2TP</p>
+                    {vpnClientsQuery.isLoading && <p role="status">جارٍ تحميل عملاء L2TP…</p>}
+                    {vpnClientsQuery.isError && <p role="alert" className="text-destructive">تعذّر تحميل عملاء L2TP. راجع صلاحيات الإدارة أو <button type="button" className="underline" onClick={() => vpnClientsQuery.refetch()}>أعد المحاولة</button>.</p>}
                     {(() => {
                       const radiusClients = vpnClients.filter(c => c.vpnType === 'l2tp' && c.isRadiusServer);
                       const allL2tp = vpnClients.filter(c => c.vpnType === 'l2tp');
@@ -1542,7 +1590,7 @@ export default function VpnServerPage() {
                     <div className="flex items-center gap-3">
                       {l2tpStatus.connected ? <CheckCircle className="w-6 h-6 text-green-600 dark:text-green-400" /> : <XCircle className="w-6 h-6 text-red-600 dark:text-red-400" />}
                       <div>
-                        <p className="text-xs text-muted-foreground mb-0.5">VPN Tunnel</p>
+                        <p className="text-xs text-muted-foreground mb-0.5">نفق VPN</p>
                         <p className={`font-semibold ${l2tpStatus.connected ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
                           {l2tpStatus.connected ? 'Connected' : 'Disconnected'}
                         </p>
@@ -1551,7 +1599,7 @@ export default function VpnServerPage() {
                     {l2tpStatus.connected && (
                       <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div className="bg-muted/50 dark:bg-slate-900/60 rounded-lg p-2">
-                          <p className="text-[11px] text-gray-500 mb-0.5">VPN IP (VPS)</p>
+                          <p className="text-[11px] text-gray-500 mb-0.5">عنوان الخادم في نفق VPN</p>
                           <p className="text-sm font-mono text-foreground">{l2tpStatus.vpnIp ?? '-'}</p>
                         </div>
                         <div className="bg-muted/50 dark:bg-slate-900/60 rounded-lg p-2">

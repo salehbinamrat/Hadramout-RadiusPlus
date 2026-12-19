@@ -1,4 +1,5 @@
 ﻿import { NextResponse } from 'next/server'
+import { localIds, vpnProtocolPatch } from '@/server/network/vpn-directory'
 import { requirePermission } from '@/server/middleware/api-auth'
 import { prisma } from '@/server/db/client'
 import crypto from 'crypto'
@@ -23,11 +24,8 @@ export async function GET() {
   if (!authCheck.authorized) return authCheck.response
 
   try {
-    // Exclude VPS built-in servers (WireGuard & L2TP) — mereka dikelola via halaman VPN Client,
-    // bukan VPN Server. Record-nya ada di DB hanya untuk memenuhi FK vpnClient.vpnServerId.
-    const VPS_BUILTIN_IDS = ['__vps_wg_server__', '__vps_l2tp_server__']
     const vpnServers = await prisma.vpnServer.findMany({
-      where: { id: { notIn: VPS_BUILTIN_IDS } },
+      where: { id: { notIn: localIds } },
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
@@ -57,7 +55,7 @@ export async function GET() {
   } catch (error) {
     console.error('Error fetching VPN servers:', error)
     return NextResponse.json(
-      { error: 'Failed to fetch VPN servers' },
+      { error: 'تعذّر تحميل خوادم VPN.' },
       { status: 500 }
     )
   }
@@ -96,7 +94,7 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error('Error creating VPN server:', error)
     return NextResponse.json(
-      { error: 'Failed to create VPN server' },
+      { error: 'تعذّر إنشاء خادم VPN.' },
       { status: 500 }
     )
   }
@@ -108,24 +106,23 @@ export async function PUT(request: Request) {
   if (!authCheck.authorized) return authCheck.response
 
   try {
-    const data = await request.json()
+    const data = await request.json().catch(() => null)
+    if (typeof data?.id !== 'string' || !data.id.trim())
+      return NextResponse.json({error:'معرّف خادم VPN مطلوب.'},{status:400})
+    const protocols = vpnProtocolPatch(data)
+    if (!protocols)
+      return NextResponse.json({error:'تحقّق من خيارات البروتوكول وأرقام المنافذ.'},{status:400})
 
     const updateData: any = {
       name: data.name,
       host: data.host,
       username: data.username,
-      apiPort: parseInt(data.apiPort) || 8728,
+      ...protocols,
       subnet: data.subnet,
       ...(data.poolStart !== undefined ? { poolStart: parseInt(data.poolStart) } : {}),
       ...(data.poolEnd !== undefined ? { poolEnd: parseInt(data.poolEnd) } : {}),
       ...(data.gateway !== undefined ? { gateway: data.gateway?.trim() || null } : {}),
-      l2tpEnabled: !!data.l2tpEnabled,
-      sstpEnabled: !!data.sstpEnabled,
-      pptpEnabled: !!data.pptpEnabled,
-      openVpnEnabled: false,
-      wgEnabled: !!data.wgEnabled,
       ...(data.wgPublicKey !== undefined ? { wgPublicKey: data.wgPublicKey || null } : {}),
-      ...(data.wgPort !== undefined ? { wgPort: parseInt(data.wgPort) || 51820 } : {}),
     }
 
     // Only update password if provided
@@ -142,7 +139,7 @@ export async function PUT(request: Request) {
   } catch (error) {
     console.error('Error updating VPN server:', error)
     return NextResponse.json(
-      { error: 'Failed to update VPN server' },
+      { error: 'تعذّر تحديث خادم VPN.' },
       { status: 500 }
     )
   }
@@ -159,7 +156,7 @@ export async function DELETE(request: Request) {
 
     if (!id) {
       return NextResponse.json(
-        { error: 'VPN Server ID required' },
+        { error: 'معرّف خادم VPN مطلوب.' },
         { status: 400 }
       )
     }
@@ -172,7 +169,7 @@ export async function DELETE(request: Request) {
   } catch (error) {
     console.error('Error deleting VPN server:', error)
     return NextResponse.json(
-      { error: 'Failed to delete VPN server' },
+      { error: 'تعذّر حذف خادم VPN.' },
       { status: 500 }
     )
   }

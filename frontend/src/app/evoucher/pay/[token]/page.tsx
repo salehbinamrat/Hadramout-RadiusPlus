@@ -113,7 +113,7 @@ export default function EVoucherPaymentPage() {
             ))}
           </div>
           <div className="bg-muted rounded-lg p-3 mb-4">
-            <p className="text-xs font-semibold text-foreground mb-2">Cara Menggunakan:</p>
+            <p className="text-xs font-semibold text-foreground mb-2">طريقة استخدام الكرت</p>
             <div className="space-y-1.5 text-[11px] text-muted-foreground">
               <div className="flex items-center gap-1.5"><CheckCircle className="w-3 h-3 text-green-500 flex-shrink-0" /><span>الاتصال بالشبكة اللاسلكية</span></div>
               <div className="flex items-center gap-1.5"><CheckCircle className="w-3 h-3 text-green-500 flex-shrink-0" /><span>افتح المتصفح وأدخل رمز الكرت</span></div>

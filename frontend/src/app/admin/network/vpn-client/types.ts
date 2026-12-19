@@ -21,11 +21,15 @@ export interface VpnClient {
   nasSecret?: string | null
 }
 
+export type VpnClientSummary = Omit<VpnClient,
+  'password' | 'apiUsername' | 'apiPassword' | 'clientPublicKey' | 'clientPrivateKey' | 'nasSecret' | 'vpnServer'>
+
 export interface VpnServer {
   id: string
   host: string
   name: string
   subnet: string
+  gateway?: string | null
   l2tpEnabled?: boolean
   sstpEnabled?: boolean
   pptpEnabled?: boolean
@@ -123,7 +127,7 @@ export interface VpsL2tpPeerMutateResponse {
 }
 
 export interface VpnClientListResponse {
-  clients: VpnClient[];
+  clients: VpnClientSummary[];
   vpnServers: VpnServer[];
 }
 

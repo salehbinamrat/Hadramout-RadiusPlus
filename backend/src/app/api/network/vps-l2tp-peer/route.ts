@@ -211,7 +211,7 @@ export async function POST(req: NextRequest) {
     let nasSecretForResponse: string | undefined
 
     try {
-      // Auto-create vpnServer built-in jika belum ada
+      // إنشاء سجل الخادم المحلي عند الحاجة.
       const existingL2tpServer = await prisma.vpnServer.findUnique({ where: { id: VPS_L2TP_SERVER_ID } })
       if (!existingL2tpServer) {
         const poolBase = typeof info.poolStart === 'string' && info.poolStart.includes('.')
@@ -230,7 +230,7 @@ export async function POST(req: NextRequest) {
         })
       }
 
-      // Upsert VPN client record saja — NAS/router tidak dibuat otomatis
+      // تحديث العميل فقط دون إنشاء الراوتر تلقائيًا.
       await prisma.vpnClient.upsert({
         where: { vpnServerId_vpnIp: { vpnServerId: VPS_L2TP_SERVER_ID, vpnIp } },
         create: {
@@ -337,8 +337,8 @@ export async function PATCH(req: NextRequest) {
     } catch { /* ignore */ }
   }
 
-  // Update subnet di DB hanya jika vpnServer sudah ada (dibuat saat pertama tambah client).
-  // PATCH tidak pernah create vpnServer baru — create terjadi via POST add client.
+  // تُحدّث الشبكة إذا كان سجل الخادم موجودًا.
+  // ينشأ سجل الخادم مع أول عميل عبر POST.
   try {
     const poolBase = typeof info.poolStart === 'string' && info.poolStart.includes('.')
       ? info.poolStart.split('.').slice(0, 3).join('.')

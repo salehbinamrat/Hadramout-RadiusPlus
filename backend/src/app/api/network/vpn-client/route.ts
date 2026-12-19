@@ -1,5 +1,6 @@
 ﻿import { NextResponse } from 'next/server'
-import { requirePermission } from '@/server/middleware/api-auth'
+import { vpnDirectory, vpnClientDetail } from '@/server/network/vpn-directory'
+import { checkPermission, requirePermission } from '@/server/middleware/api-auth'
 import { prisma } from '@/server/db/client'
 import { MikroTikConnection } from '@/server/services/mikrotik/client'
 import { generateKeyPairSync, randomUUID } from 'crypto'
@@ -107,69 +108,30 @@ async function getNextWinboxPort(vpnServerId: string): Promise<number> {
 }
 
 // GET - Load all VPN clients
-export async function GET() {
+export async function GET(request: Request) {
   const authCheck = await requirePermission('vpn.view')
   if (!authCheck.authorized) return authCheck.response
-
+  const params = new URL(request.url).searchParams
+  const view = params.get('view')
+  const headers = {'Cache-Control':'private, no-store'}
   try {
-    const clients = await prisma.vpnClient.findMany({
-      orderBy: { createdAt: 'desc' },
-    })
-
-    const VPS_BUILTIN_IDS = ['__vps_wg_server__', '__vps_l2tp_server__']
-    const vpnServers = await prisma.vpnServer.findMany({
-      where: { isActive: true, id: { notIn: VPS_BUILTIN_IDS } },
-      orderBy: { name: 'asc' },
-    })
-
-    // Fetch NAS secrets from router (nas) table for each client
-    // Primary: match by vpnClientId (linked); Fallback: match by nasname=vpnIp (older unlinked data)
-    const clientIds = clients.map((c: { id: string }) => c.id).filter(Boolean)
-    const clientVpnIps = clients.map((c: { vpnIp: string }) => c.vpnIp).filter(Boolean)
-    const [nasEntries, nasEntriesByIp] = await Promise.all([
-      clientIds.length > 0
-        ? prisma.router.findMany({
-            where: { vpnClientId: { in: clientIds } },
-            select: { vpnClientId: true, secret: true, nasname: true },
-          })
-        : Promise.resolve([]),
-      clientVpnIps.length > 0
-        ? prisma.router.findMany({
-            where: { nasname: { in: clientVpnIps } },
-            select: { vpnClientId: true, secret: true, nasname: true },
-          })
-        : Promise.resolve([]),
-    ])
-    type NasRow = { vpnClientId: string | null; secret: string; nasname: string }
-    const nasMapById = new Map((nasEntries as NasRow[]).map(n => [n.vpnClientId, n]))
-    const nasMapByIp = new Map((nasEntriesByIp as NasRow[]).map(n => [n.nasname, n]))
-
-    // Also find RADIUS server IP for frontend
-    const radiusServerClient = clients.find((c: { isRadiusServer: boolean }) => c.isRadiusServer)
-
-    const clientsWithNas = clients.map((c: { id: string; vpnIp: string }) => {
-      const nasByClientId = nasMapById.get(c.id)
-      const nasByIp = nasMapByIp.get(c.vpnIp)
-      const nas = nasByClientId || nasByIp
-      return {
-        ...c,
-        nasSecret: nas?.secret ?? null,
-      }
-    })
-
-    return NextResponse.json({
-      clients: clientsWithNas,
-      vpnServers,
-      radiusServerIp: radiusServerClient?.vpnIp ?? null,
-    })
-  } catch (error) {
-    console.error('Load clients error:', error)
-    return NextResponse.json({
-      error: 'Failed to load clients',
-      clients: [],
-      vpnServers: [],
-      radiusServerIp: null,
-    }, { status: 500 })
+    if (view === 'summary') return NextResponse.json(await vpnDirectory(prisma,'summary'),{headers})
+    if (view !== null && view !== 'l2tp' && view !== 'detail')
+      return NextResponse.json({error:'خيار العرض غير صالح.'},{status:400})
+    const access = await checkPermission(authCheck.userId,'vpn.manage')
+    if (view && !access.authorized) return access.response
+    if (view === 'detail') {
+      const id = params.get('id')?.trim()
+      if (!id) return NextResponse.json({error:'معرّف العميل مطلوب.'},{status:400})
+      const client = await vpnClientDetail(prisma,id)
+      return client ? NextResponse.json({client},{headers}) :
+        NextResponse.json({error:'لم يُعثر على العميل.'},{status:404})
+    }
+    // Preserve the management response used by the mobile app. View-only callers receive the summary.
+    const mode = view === 'l2tp' ? 'l2tp' : access.authorized ? 'full' : 'summary'
+    return NextResponse.json(await vpnDirectory(prisma,mode),{headers})
+  } catch {
+    return NextResponse.json({error:'تعذّر تحميل بيانات عملاء VPN.'},{status:500})
   }
 }
 
@@ -621,7 +583,7 @@ export async function DELETE(request: Request) {
       where: { id: client.vpnServerId },
     })
 
-    // ── VPS WireGuard built-in: hapus peer dari wg.conf di VPS ──
+    // حذف نظير WireGuard المدمج من ملف إعداد الخادم.
     if (client.vpnServerId === '__vps_wg_server__') {
       if (client.clientPublicKey) {
         try {
@@ -634,7 +596,7 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ success: true })
     }
 
-    // ── VPS L2TP built-in: tidak ada conf file peer, cukup hapus dari DB ──
+    // يُحذف عميل L2TP المدمج من قاعدة البيانات فقط.
     if (client.vpnServerId === '__vps_l2tp_server__') {
       await prisma.vpnClient.delete({ where: { id } })
       return NextResponse.json({ success: true })

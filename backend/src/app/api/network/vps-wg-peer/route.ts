@@ -46,11 +46,14 @@ function isValidCidr(value: string): boolean {
  * Read the wg server info file written by install-wg-server.sh
  * Returns null if not installed.
  */
-async function readWgInfo(): Promise<Record<string, any> | null> {
+async function readWgInfo(reportErrors = false): Promise<Record<string, any> | null> {
   try {
     const raw = await readFile(WG_INFO, 'utf8')
-    return JSON.parse(raw)
-  } catch {
+    const info = JSON.parse(raw)
+    if (!info || typeof info !== 'object' || Array.isArray(info)) throw Error('Invalid WireGuard settings')
+    return info
+  } catch (error) {
+    if (reportErrors && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return null
   }
 }
@@ -244,7 +247,7 @@ async function _syncPeersToDB(
 ): Promise<void> {
   if (confPeers.size === 0) return
   try {
-    // VPS WG adalah server itu sendiri — auto-create vpnServer dari info file jika belum ada.
+    // إنشاء سجل خادم WireGuard من ملف الإعدادات عند الحاجة.
     const serverExists = await prisma.vpnServer.findUnique({ where: { id: VPS_WG_SERVER_ID }, select: { id: true } })
     if (!serverExists) {
       await prisma.vpnServer.create({
@@ -295,11 +298,16 @@ async function _syncPeersToDB(
 
 // ─── GET /api/network/vps-wg-peer ────────────────────────────────────────
 // Returns WG server info + list of active peers from `wg show`
-export async function GET() {
+export async function GET(request: Request) {
   const authCheck = await requirePermission('vpn.view')
   if (!authCheck.authorized) return authCheck.response
 
-  const info = await readWgInfo()
+  let info
+  try {
+    info = await readWgInfo(true)
+  } catch {
+    return NextResponse.json({error:'تعذّرت قراءة إعدادات WireGuard. راجع الملف وصلاحياته.'},{status:503})
+  }
   if (!info) {
     return NextResponse.json({
       installed: false,
@@ -307,15 +315,20 @@ export async function GET() {
     })
   }
 
+  const { publicIp, publicKey, listenPort, subnet, poolStart, poolEnd, gatewayIp } = info
+  const details = {installed:true, publicIp, publicKey, listenPort, subnet, poolStart, poolEnd, gatewayIp}
+  const headers = {'Cache-Control':'private, no-store'}
+  if (new URL(request.url).searchParams.get('view') === 'summary')
+    return NextResponse.json(details,{headers})
+
   // Parse conf for peer names (needed for enrichment only)
   const confPeers = await parsePeerNamesFromConf()
 
-  // NOTE: syncPeersToDB dihapus — vpnClient hanya dibuat via tombol Tambah VPN Client,
-  // bukan otomatis saat page load.
+  let peersAvailable = true
 
   let peers: Array<{ publicKey: string; name?: string; endpoint?: string; allowedIps?: string; lastHandshake?: string; transfer?: string }> = []
   try {
-    const { stdout } = await execFile('wg', ['show', WG_IFACE, 'dump'])
+    const { stdout } = await execFile('wg', ['show', WG_IFACE, 'dump'], {timeout:3000, maxBuffer:2 * 1024 * 1024})
     const lines = stdout.trim().split('\n').slice(1) // skip server line
     peers = lines
       .filter((l) => l.trim())
@@ -330,9 +343,9 @@ export async function GET() {
           transfer: rxBytes && txBytes ? `↓${formatBytes(parseInt(rxBytes))} ↑${formatBytes(parseInt(txBytes))}` : undefined,
         }
       })
-  } catch { /* wg not running or no peers */ }
+  } catch { peersAvailable = false }
 
-  return NextResponse.json({ installed: true, ...info, peers })
+  return NextResponse.json({ ...details, peersAvailable, peers },{headers})
 }
 
 // ─── POST /api/network/vps-wg-peer ───────────────────────────────────────
@@ -370,8 +383,8 @@ export async function POST(req: NextRequest) {
       clientPublicKey = kp.publicKey
     }
 
-    // Bersihkan peer orphan di wg.conf (peer yang IP-nya sudah tidak ada di DB)
-    // agar IP pool bisa dipakai ulang oleh client baru
+    // تنظيف النظراء الذين لم تعد عناوينهم في قاعدة البيانات.
+    // يتيح ذلك إعادة تخصيص العناوين المتاحة.
     try {
       const dbClients = await prisma.vpnClient.findMany({
         where: { vpnServerId: VPS_WG_SERVER_ID },
@@ -395,8 +408,8 @@ export async function POST(req: NextRequest) {
     let apiUsernameForResponse: string | undefined
     let apiPasswordForResponse: string | undefined
 
-    // VPS WG adalah server built-in — auto-create vpnServer dari info file jika belum ada di DB.
-    // Tidak perlu setup manual di halaman VPN Server terlebih dahulu.
+    // إنشاء سجل خادم WireGuard المدمج عند الحاجة.
+    // لا يتطلب ذلك إعدادًا يدويًا من قائمة الخوادم.
     const existingWgServer = await prisma.vpnServer.findUnique({ where: { id: VPS_WG_SERVER_ID } })
     if (!existingWgServer) {
       await prisma.vpnServer.create({
@@ -415,7 +428,7 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      // Simpan VPN client ke DB — NAS/router tidak dibuat otomatis
+      // حفظ العميل دون إنشاء الراوتر تلقائيًا.
       const username = `wg-${nasName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Math.random().toString(36).substring(2, 6)}`
       const apiUsername = `api-${nasName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
       const apiPassword = generatePassword(16)
@@ -580,8 +593,8 @@ export async function PATCH(req: NextRequest) {
 
   await writeFile(WG_INFO, JSON.stringify(info, null, 2), 'utf8')
 
-  // Update subnet di DB hanya jika vpnServer sudah ada (dibuat saat pertama tambah client).
-  // PATCH tidak pernah create vpnServer baru — create terjadi via POST add client.
+  // تُحدّث الشبكة إذا كان سجل الخادم موجودًا.
+  // ينشأ سجل الخادم مع أول عميل عبر POST.
   try {
     await prisma.vpnServer.updateMany({
       where: { id: VPS_WG_SERVER_ID },

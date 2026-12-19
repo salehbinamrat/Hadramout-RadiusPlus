@@ -234,7 +234,7 @@ add list=payment-gateways address=sandbox.duitku.com comment="Duitku Sandbox"
 add list=payment-gateways address=www.nicepay.co.id comment="Nicepay"
 add list=payment-gateways address=dev.nicepay.co.id comment="Nicepay Dev"
 
-# OY! Indonesia
+# OY!
 add list=payment-gateways address=api.oyindonesia.com comment="OY! API"
 add list=payment-gateways address=pay.oyindonesia.com comment="OY! Pay"
 
@@ -337,13 +337,13 @@ ${firewallFilterScript}
 ${firewallNatScript}
 
 # ============================================
-# SETUP COMPLETED!
+# اكتمل الإعداد
 # ============================================
 # 
 # بعد تشغيل هذا السكربت:
 # 1. يُضاف المشترك المعزول إلى قائمة 'isolir' تلقائيًا عبر RADIUS
 # 2. يضيف النظام IP عبر API فور العزل دون انتظار إعادة الاتصال
-# 3. Bandwidth dibatasi: ${settings.isolationRateLimit}
+# 3. حدّ السرعة ${settings.isolationRateLimit}
 # 4. يقتصر وصول المشترك على:
 #    - DNS (port 53)
 #    - ICMP (ping)
@@ -351,14 +351,14 @@ ${firewallNatScript}
 #    - Payment gateway (Midtrans, Xendit, Duitku)
 # 5. تُحوَّل جميع طلبات HTTP/HTTPS إلى خادم الفوترة
 # 
-# CARA TEST:
+# طريقة الاختبار
 # 1. سجّل الدخول عبر PPPoE بحساب مشترك معزول
 # 2. افحص العنوان: /ppp active print (يجب أن يكون من pool-isolir)
 # 3. افحص القائمة: /ip firewall address-list print where list=isolir
 # 4. افتح المتصفح وحاول زيارة أي موقع
 # 5. يجب أن يُعاد التوجيه إلى صفحة /isolated
 # 
-# TROUBLESHOOTING:
+# تشخيص المشكلات
 # - إذا فتح الإنترنت بالكامل: راجع ترتيب قواعد Firewall Filter
 # - إذا تعذر السداد: راجع قائمة payment-gateways
 # - إذا لم يُعد التوجيه: راجع ترتيب قواعد NAT
@@ -420,15 +420,16 @@ ${firewallNatScript}
                   <strong className="text-rose-700 dark:text-rose-400">اضبط «عنوان IP الخادم (لـ MikroTik NAT)» في صفحة إعدادات العزل لضمان صحة السكربت!</strong>
                 </p>
                 <ul className="list-disc list-inside space-y-1 ml-4">
-                  <li>مثال صحيح: <code className="bg-black/30 px-2 py-0.5 rounded text-green-500">103.50.100.150</code></li>
-                  <li>مثال غير صحيح: <code className="bg-black/30 px-2 py-0.5 rounded text-red-500">billing.domain.com</code></li>
+                  <li>مثال صحيح: <code className="bg-black/30 px-2 py-0.5 rounded text-green-500">192.0.2.10</code></li>
+                  <li>مثال غير صحيح: <code className="bg-black/30 px-2 py-0.5 rounded text-red-500">billing.example.org</code></li>
                 </ul>
                 <p className="mt-3">
-                  <strong>Cara cek IP server:</strong>
+                  <strong>تحديد عنوان الخادم</strong>
                 </p>
                 <ul className="list-disc list-inside space-y-1 ml-4">
                   <li><strong>IP مباشر:</strong> عنوان IP العام للخادم أو الراوتر</li>
-                  <li><strong>VPN/Cloudflare:</strong> عنوان IP خادم VPN أو العنوان المحلول للنطاق</li>
+                  <li>عند استخدام VPN، اختر عنوان الخادم داخل النفق بعد التأكد من إمكانية الوصول إليه من الراوتر.</li>
+                  <li>عند استخدام Cloudflare Tunnel، قد يشير النطاق إلى عناوين Cloudflare المشتركة. استخدم عنوان خادم الفوترة الذي يستطيع الراوتر الوصول إليه مباشرةً.</li>
                 </ul>
               </div>
             </div>

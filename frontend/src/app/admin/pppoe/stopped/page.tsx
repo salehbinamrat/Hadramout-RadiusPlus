@@ -304,7 +304,7 @@ export default function StoppedSubscriptionsPage() {
         <div className="min-w-0">
           <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground flex items-center gap-3 tracking-tight">
             <span aria-hidden className="ao-gradient-primary hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm sm:inline-flex"><UserX className="h-5 w-5" /></span>
-            المشترك berhenti
+            المشتركون الموقوفون
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5 max-w-xl">
             {loading ? 'جاري التحميل…' : `${total} مشترك.`} الخدمة متوقفة ولا يمكن تسجيل الدخول، مع الاحتفاظ بالفواتير والسجل. يمكن إعادة تفعيل المشترك في أي وقت.
