@@ -1,0 +1,61 @@
+name: RadiusPlus 5A Debian boot and restore
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/phase5a/**'
+      - 'frontend/vps-install/**'
+      - 'deploy/ecosystem.config.js'
+      - '.github/workflows/phase5a.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/phase5a/**'
+      - 'frontend/vps-install/**'
+      - 'deploy/ecosystem.config.js'
+      - '.github/workflows/phase5a.yml'
+
+permissions:
+  contents: read
+concurrency:
+  group: phase5a-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  boot:
+    if: github.repository == 'salehbinamrat/Hadramout-RadiusPlus'
+    name: Debian ${{ matrix.major }} offline boot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ['12', '13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+      - name: Check lab guards and evidence validation
+        run: |
+          for file in scripts/phase5a/*.sh; do bash -n "$file"; done
+          node --test scripts/phase5a/*.test.mjs
+      - name: Install the local hypervisor
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils acl seabios genisoimage ipxe-qemu
+      - name: Build the two servers from the exact revision
+        run: bash scripts/phase5a/package.sh
+      - name: Test fresh services, restore and second boot without a NIC
+        run: bash scripts/phase5a/vm.sh ${{ matrix.major }}
+      - name: Store the checked summary only
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase5a-debian-${{ matrix.major }}
+          path: ${{ runner.temp }}/phase5a-report.json
+          if-no-files-found: error
+          retention-days: 30

@@ -23,7 +23,7 @@ function run(label, cwd, ...args) {
     console.error(label, child.error?.message || child.signal || 'exit ' + child.status);
   }
 }
-run('Node','.', '--test', ...files('backend/tests'), ...files('frontend/scripts'), ...files('scripts'), ...files('mobile/scripts'));
+run('Node','.', '--test', ...files('backend/tests'), ...files('frontend/scripts'), ...files('scripts'), ...files('scripts/phase5a'), ...files('mobile/scripts'));
 run('Branding','.', 'frontend/scripts/check-hadramout-branding.mjs');
 run('FreeRADIUS archive lab','backend','--conditions=react-server','--import','tsx','--test','tests/radiusplus-backup.lab.mjs');
 run('TypeScript','backend','--import','tsx','--test',

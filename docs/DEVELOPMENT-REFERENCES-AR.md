@@ -141,3 +141,9 @@
 | R042 | تمرير البحث وترقيم النتائج عبر التطبيق وقراءة الإخفاق وإعادة المحاولة | [اختبار واجهة الفني](../mobile/technician_app/test/network_search_test.dart). يعمل بمحاكاة النقل، ويُستكمل الاختبار على جهاز حقيقي ضمن التأهيل |
 | R038 | جعل معاملات الرابط مصدر البحث والحالة واستعادة الصفحة مع سجل المتصفح | [اختبار الانتقال في Next.js](../frontend/scripts/invoice-navigation-browser.mjs) |
 | R057 | دعم لوحة المفاتيح والتباين في الوضعين وتسميات الأرقام والجداول البديلة. استُخدم 44 بكسل هدفًا للمس في عناصر الهاتف المختبرة | [اختبار الرسوم](../frontend/scripts/phase4-dashboard-browser.mjs) و[الشاشات والنتائج](PHASE-04-AR.md). لا يشمل ذلك تقييم امتثال شامل لكل صفحات النظام |
+
+## تأهيل الخادم والاستعادة 5A
+
+- استُخدم R206 في [تجربة قاعدة البيانات](../scripts/phase5a/database-restore.py) لتفريغ نقطة زمنية مع المشغّلات ثم مطابقة البيانات وفحص الكتابة الأحدث في المصدر. استُخدم R207 لتطبيق ترحيلات Prisma المقفلة.
+- يعتمد [مختبر الإقلاع](../scripts/phase5a/vm.sh) على صور [Debian 12](https://cloud.debian.org/images/cloud/bookworm/latest/) و[Debian 13](https://cloud.debian.org/images/cloud/trixie/latest/) وملف SHA512SUMS الموافق. يستفيد من [انتظار جاهزية الضيف](../frontend/vps-install/safe-update/lab-guest-readiness.sh) دون الاعتماد على تاريخ مستودع مختلف.
+- يتحقق [اختبار الخدمات](../scripts/phase5a/guest.sh) من إعداد [PM2](../deploy/ecosystem.config.js) و[صحة الوسيط](../frontend/vps-install/safe-update/http-health.sh) ويختبر [تسجيل الدخول](../scripts/phase5a/login.mjs) بعد فصل الشبكة. ينحصر دليل الاستعادة في عينات مختبرية، وتبقى [شروط النشر](RADIUSPLUS-APPROVAL-AR.md) مستقلة.

@@ -32,7 +32,7 @@ jobs:
         run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       - name: Validate workflow syntax, expressions and contexts
         run: |
-          "$RUNNER_TEMP/radius2-ci-bin/actionlint" -color -shellcheck="" -pyflakes="" .github/workflows/check-web.yml .github/workflows/ci-workflow-validation.yml .github/workflows/canonical-main-qualification.yml
+          "$RUNNER_TEMP/radius2-ci-bin/actionlint" -color -shellcheck="" -pyflakes="" .github/workflows/phase5a.yml .github/workflows/check-web.yml .github/workflows/ci-workflow-validation.yml .github/workflows/canonical-main-qualification.yml
       - name: Check Debian fixture shell syntax
         run: |
           bash -n frontend/vps-install/safe-update/independent-schema-lab.sh
