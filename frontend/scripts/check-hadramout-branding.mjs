@@ -1931,7 +1931,20 @@ test('stored broadcast phones require explicit country code, never infer from am
 });
 test('rate limiter correlates duplicate phone results with distinct invoice identities', async () => {
   const messages = [{ phone: `${testYE}`, message: 'first', data: { invoiceId: 'A' } }, { phone: `${testYE}`, message: 'second', data: { invoiceId: 'B' } }];
-  const result = await sendWithRateLimit(messages, async m => { if (m.data.invoiceId === 'A') throw new Error('test failure'); }, { messagesPerBatch: 2, delayBetweenMessages: 0, delayBetweenBatches: 0 });
+  const log = console.log, report = console.error;
+  const lines = [];
+  const capture = (...args) => lines.push(args.join(' '));
+  let result;
+  try {
+    console.log = console.error = capture;
+    result = await sendWithRateLimit(messages, async m => {
+      if (m.data.invoiceId === 'A') throw new Error('test failure ' + m.phone);
+    }, { messagesPerBatch: 2, delayBetweenMessages: 0, delayBetweenBatches: 0 });
+  } finally {
+    console.log = log;
+    console.error = report;
+  }
+  assert.equal(lines.some(line => line.includes(testYE)), false, 'delivery logs must omit recipients');
   assert.equal(result.sent, 1);
   assert.equal(result.failed, 1);
   assert.deepEqual(result.results.map(r => [r.data.invoiceId, r.success]), [['A', false], ['B', true]]);

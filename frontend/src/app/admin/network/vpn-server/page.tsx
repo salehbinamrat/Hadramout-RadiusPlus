@@ -1,7 +1,8 @@
 'use client';
 import { sanitizeHtml } from '@/lib/sanitize-html';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
+import { configuredServer, vpnStatistics } from '@/lib/vpn-overview';
 import { createPortal } from 'react-dom';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { useToast } from '@/components/cyberpunk/CyberToast';
@@ -121,7 +122,7 @@ interface WgPeerAddResponse {
   allowedIps?: string;
 }
 
-/** @deprecated panel redundansi dihapus */
+/** @deprecated Retained for compatibility with the former redundancy panel. */
 function _VpnServerRedundancyPanel(_props: Record<string, unknown>) {
   return null;
 }
@@ -222,20 +223,19 @@ export default function VpnServerPage() {
   // ── React Query data loading ──────────────────────────────────────────────
   const queryClient = useQueryClient();
   const serversQuery = useApiQuery<VpnServerListResponse>('/api/network/vpn-server', { staleTime: 30000 });
-  const vpnClientsQuery = useApiQuery<VpnClientListForServerResponse>('/api/network/vpn-client', { staleTime: 30000 });
-
+  const vpnClientsQuery = useApiQuery<VpnClientListForServerResponse>('/api/network/vpn-client', {
+    params:{view:'l2tp'}, enabled:showL2tpControl, staleTime:0, queryOptions:{gcTime:0,retry:false},
+  });
   const servers = serversQuery.data?.servers || [];
   const loading = serversQuery.isLoading;
-  const vpnClients: VpnClientData[] = (vpnClientsQuery.data?.clients || []).map((c) => ({
-    id: c.id,
-    name: c.name,
-    username: c.username,
-    password: c.password,
-    vpnType: (c.vpnType || 'l2tp').toLowerCase(),
-    vpnServerId: c.vpnServerId,
-    vpnServerHost: (vpnClientsQuery.data?.vpnServers || []).find((s) => s.id === c.vpnServerId)?.host || '',
-    isRadiusServer: c.isRadiusServer ?? false,
-  }));
+  const vpnClients = useMemo<VpnClientData[]>(() => {
+    if (!showL2tpControl || !vpnClientsQuery.data || vpnClientsQuery.isError) return [];
+    const hosts = new Map(vpnClientsQuery.data.vpnServers.map(s => [s.id,s.host]));
+    return vpnClientsQuery.data.clients.map(c => ({
+      ...c, vpnType:(c.vpnType || 'l2tp').toLowerCase(),
+      vpnServerHost:hosts.get(c.vpnServerId) || '', isRadiusServer:!!c.isRadiusServer,
+    }));
+  },[showL2tpControl,vpnClientsQuery.data,vpnClientsQuery.isError]);
 
   useEffect(() => {
     // Restore saved SSH + L2TP credentials from localStorage
@@ -267,9 +267,9 @@ export default function VpnServerPage() {
 
   const handleConnectL2tp = async () => {
     const { host, port, username, password, vpnServerIp, l2tpUsername, l2tpPassword } = l2tpSshForm;
-    if (!host || !username || !password) { addToast({ type: 'error', title: 'SSH credentials مطلوب' }); return; }
+    if (!host || !username || !password) { addToast({ type: 'error', title: 'أدخل بيانات الاتصال عبر SSH.' }); return; }
     if (!vpnServerIp || !l2tpUsername || !l2tpPassword) { addToast({ type: 'error', title: 'جميع بيانات اتصال L2TP مطلوبة' }); return; }
-    // Block jika VPN Client tidak dikonfigurasi sebagai RADIUS Server
+    // Only a designated RADIUS client can supply the connection.
     const matchedClient = vpnClients.find(c => c.username === l2tpUsername && c.vpnType === 'l2tp');
     if (matchedClient && !matchedClient.isRadiusServer) {
       addToast({ type: 'error', title: `"${matchedClient.name}" غير مهيأ كخادم RADIUS. افتح عملاء VPN وفعّل «تعيين كخادم RADIUS».` });
@@ -362,7 +362,7 @@ export default function VpnServerPage() {
 
   const _handleConnectPptp = async () => {
     const { host, port, username, password } = pptpSshForm;
-    if (!host || !username || !password) { addToast({ type: 'error', title: 'SSH credentials مطلوب' }); return; }
+    if (!host || !username || !password) { addToast({ type: 'error', title: 'أدخل بيانات الاتصال عبر SSH.' }); return; }
     const server = editingServer!;
     const sshCreds = { host, port, username, password };
     setSavedSshCredentials(sshCreds);
@@ -757,11 +757,12 @@ export default function VpnServerPage() {
     }
   };
 
-  // Stats calculations
-  const totalServers = servers.length;
-  const activeServers = servers.filter(s => s.l2tpEnabled || s.sstpEnabled || s.pptpEnabled).length;
-  const l2tpServers = servers.filter(s => s.l2tpEnabled).length;
-  const sstpServers = servers.filter(s => s.sstpEnabled).length;
+  const {totalServers,activeServers,l2tpServers,sstpServers} = vpnStatistics(servers);
+  if (serversQuery.isError && !serversQuery.data) {
+    return <div className="ao-card p-5" role="alert">تعذّر تحميل خوادم VPN.
+      <button type="button" className="mx-2 underline" onClick={() => serversQuery.refetch()}>إعادة المحاولة</button>
+    </div>;
+  }
 
   if (loading) {
     return (
@@ -933,12 +934,13 @@ export default function VpnServerPage() {
 
 
 
+          {serversQuery.isError && <p role="alert" className="text-destructive">تعذر التحديث. تظهر آخر قراءة للخوادم.</p>}
           {/* Stats Cards */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             <StatCard title="إجمالي الخوادم" value={totalServers} icon={<Server />} tone="blue" />
-            <StatCard title="الخوادم النشطة" value={activeServers} icon={<Activity />} tone="emerald" />
-            <StatCard title="L2TP نشط" value={l2tpServers} icon={<Shield />} tone="violet" />
-            <StatCard title="SSTP نشط" value={sstpServers} icon={<Shield />} tone="sky" />
+            <StatCard title="خوادم مفعّلة ومهيأة" value={activeServers} icon={<Activity />} tone="emerald" />
+            <StatCard title="L2TP مفعّل" value={l2tpServers} icon={<Shield />} tone="violet" />
+            <StatCard title="SSTP مفعّل" value={sstpServers} icon={<Shield />} tone="sky" />
           </div>
 
           {/* Server List */}
@@ -1002,7 +1004,9 @@ export default function VpnServerPage() {
                             WireGuard
                           </span>
                         )}
-                        {!server.l2tpEnabled && !server.sstpEnabled && !server.pptpEnabled && !server.wgEnabled && (
+                        {server.openVpnEnabled && <span className="px-3 py-1.5 text-xs font-bold rounded-lg bg-muted">OpenVPN</span>}
+                        {!server.isActive && <span className="text-xs text-destructive">الخادم معطّل</span>}
+                        {!configuredServer(server) && (
                           <span className="px-3 py-1.5 bg-amber-500/20 text-amber-400 border border-amber-500/40 text-xs font-bold rounded-lg">
                             {t('network.notConfigured')}
                           </span>
@@ -1357,7 +1361,7 @@ export default function VpnServerPage() {
                 <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 mb-4">
                   <p className="text-sm text-amber-400 font-bold mb-1">خادم WireGuard غير مثبت بعد</p>
                   <p className="text-xs text-muted-foreground mb-3">{wgServerInfo.message}</p>
-                  <p className="text-xs text-muted-foreground">تشغيل di VPS:</p>
+                  <p className="text-xs text-muted-foreground">التشغيل على الخادم الافتراضي</p>
                   <pre className="text-xs font-mono bg-slate-900 text-green-700 dark:text-green-300 p-3 rounded-lg mt-1 overflow-x-auto">bash /var/www/salfanet-radius/vps-install/install-wg-server.sh</pre>
                 </div>
               )}
@@ -1473,16 +1477,18 @@ export default function VpnServerPage() {
               {/* Inline SSH + L2TP Credentials */}
               {!savedSshCredentials ? (
                 <div className="mb-6 p-4 rounded-xl border border-border bg-muted/50 dark:bg-slate-900/60">
-                  <p className="text-xs font-bold text-brand-500 mb-1">SSH Connection - VPS RADIUS Server</p>
+                  <p className="text-xs font-bold text-brand-500 mb-1">اتصال SSH بخادم RADIUS</p>
                   <p className="text-xs text-muted-foreground mb-3">Target: <span className="text-primary font-medium">{editingServer.name}</span> ({editingServer.host})</p>
-                  <input className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-2" placeholder="VPS IP/Hostname" value={l2tpSshForm.host} onChange={(e) => setL2tpSshForm(p => ({...p, host: e.target.value}))} />
+                  <input className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-2" placeholder="عنوان الخادم أو اسمه" value={l2tpSshForm.host} onChange={(e) => setL2tpSshForm(p => ({...p, host: e.target.value}))} />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
-                    <NumberInput className="px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm" placeholder="SSH Port" type="number" value={l2tpSshForm.port} onChange={(e) => setL2tpSshForm(p => ({...p, port: e.target.value}))} />
-                    <input className="px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm" placeholder="SSH Username" value={l2tpSshForm.username} onChange={(e) => setL2tpSshForm(p => ({...p, username: e.target.value}))} />
+                    <NumberInput className="px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm" placeholder="منفذ SSH" type="number" value={l2tpSshForm.port} onChange={(e) => setL2tpSshForm(p => ({...p, port: e.target.value}))} />
+                    <input className="px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm" placeholder="اسم مستخدم SSH" value={l2tpSshForm.username} onChange={(e) => setL2tpSshForm(p => ({...p, username: e.target.value}))} />
                   </div>
-                  <input className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-3" placeholder="SSH Password" type="password" value={l2tpSshForm.password} onChange={(e) => setL2tpSshForm(p => ({...p, password: e.target.value}))} />
+                  <input className="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground text-sm mb-3" placeholder="كلمة مرور SSH" type="password" value={l2tpSshForm.password} onChange={(e) => setL2tpSshForm(p => ({...p, password: e.target.value}))} />
                   <div className="border-t border-border pt-3">
-                    <p className="text-xs font-bold text-brand-500 mb-2">L2TP Connection Details</p>
+                    <p className="text-xs font-bold text-brand-500 mb-2">بيانات اتصال L2TP</p>
+                    {vpnClientsQuery.isLoading && <p role="status">جارٍ تحميل عملاء L2TP…</p>}
+                    {vpnClientsQuery.isError && <p role="alert" className="text-destructive">تعذّر تحميل عملاء L2TP. راجع صلاحيات الإدارة أو <button type="button" className="underline" onClick={() => vpnClientsQuery.refetch()}>أعد المحاولة</button>.</p>}
                     {(() => {
                       const radiusClients = vpnClients.filter(c => c.vpnType === 'l2tp' && c.isRadiusServer);
                       const allL2tp = vpnClients.filter(c => c.vpnType === 'l2tp');

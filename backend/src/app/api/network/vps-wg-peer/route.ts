@@ -46,11 +46,14 @@ function isValidCidr(value: string): boolean {
  * Read the wg server info file written by install-wg-server.sh
  * Returns null if not installed.
  */
-async function readWgInfo(): Promise<Record<string, any> | null> {
+async function readWgInfo(reportErrors = false): Promise<Record<string, any> | null> {
   try {
     const raw = await readFile(WG_INFO, 'utf8')
-    return JSON.parse(raw)
-  } catch {
+    const info = JSON.parse(raw)
+    if (!info || typeof info !== 'object' || Array.isArray(info)) throw Error('Invalid WireGuard settings')
+    return info
+  } catch (error) {
+    if (reportErrors && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return null
   }
 }
@@ -295,11 +298,16 @@ async function _syncPeersToDB(
 
 // ─── GET /api/network/vps-wg-peer ────────────────────────────────────────
 // Returns WG server info + list of active peers from `wg show`
-export async function GET() {
+export async function GET(request: Request) {
   const authCheck = await requirePermission('vpn.view')
   if (!authCheck.authorized) return authCheck.response
 
-  const info = await readWgInfo()
+  let info
+  try {
+    info = await readWgInfo(true)
+  } catch {
+    return NextResponse.json({error:'تعذّرت قراءة إعدادات WireGuard. راجع الملف وصلاحياته.'},{status:503})
+  }
   if (!info) {
     return NextResponse.json({
       installed: false,
@@ -307,11 +315,16 @@ export async function GET() {
     })
   }
 
+  if (new URL(request.url).searchParams.get('view') === 'summary') {
+    const { publicIp, publicKey, listenPort, subnet, poolStart, poolEnd, gatewayIp } = info
+    return NextResponse.json({installed:true, publicIp, publicKey, listenPort, subnet, poolStart, poolEnd, gatewayIp},
+      {headers:{'Cache-Control':'private, no-store'}})
+  }
+
   // Parse conf for peer names (needed for enrichment only)
   const confPeers = await parsePeerNamesFromConf()
 
-  // NOTE: syncPeersToDB dihapus — vpnClient hanya dibuat via tombol Tambah VPN Client,
-  // bukan otomatis saat page load.
+  // Loading this page must not create VPN clients.
 
   let peers: Array<{ publicKey: string; name?: string; endpoint?: string; allowedIps?: string; lastHandshake?: string; transfer?: string }> = []
   try {

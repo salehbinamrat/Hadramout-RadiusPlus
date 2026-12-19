@@ -202,11 +202,11 @@ const menuGroups: MenuGroup[] = [
       {
         titleKey: 'nav.router',
         icon: <Router className="w-4 h-4" />,
-        requiredPermission: 'routers.view',
+        // The router group is visible when any of its individually permissioned entries is visible.
         children: [
           { titleKey: 'nav.routerNas', href: '/admin/network/routers', requiredPermission: 'routers.view' },
-          { titleKey: 'nav.vpnServer', href: '/admin/network/vpn-server', requiredPermission: 'routers.view' },
-          { titleKey: 'nav.vpnClient', href: '/admin/network/vpn-client', requiredPermission: 'routers.view' },
+          { titleKey: 'nav.vpnServer', href: '/admin/network/vpn-server', requiredPermission: 'vpn.view' },
+          { titleKey: 'nav.vpnClient', href: '/admin/network/vpn-client', requiredPermission: 'vpn.view' },
         ],
       },
       {

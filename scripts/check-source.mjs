@@ -40,6 +40,14 @@ const required = [
     .map(name => 'frontend/vps-install/safe-update/' + name),
   'backend/src/server/update-readiness.ts', 'backend/src/server/server-update.ts',
   'frontend/src/components/admin/ServerUpdatePanel.tsx', 'frontend/src/lib/server-update-panel-status.ts',
+  'scripts/radiusplus-ci-summary.mjs', 'scripts/radiusplus-ci-summary.test.mjs', 'scripts/radiusplus-switch-lab.sh',
+  'frontend/scripts/tunnel-browser.mjs',
+  'backend/tests/network-overview.test.mjs', 'frontend/src/lib/vpn-overview.ts',
+  ...['tunnel-settings','tunnel-status','vpn-directory'].map(name => 'backend/src/server/network/' + name + '.ts'),
+  ...['admin/cloudflare-tunnel','network/vpn-server','network/vpn-client','network/vps-wg-peer','network/vps-l2tp-info']
+    .map(name => 'backend/src/app/api/' + name + '/route.ts'),
+  ...['settings/cloudflare-tunnel','network/vpn-server','network/vpn-client']
+    .map(name => 'frontend/src/app/admin/' + name + '/page.tsx'),
   'backend/tests/radiusplus-panel.test.mjs', 'frontend/vps-install/safe-update/host-readiness.sh',
   ...['install-radiusplus-debian', 'vps-installer-debian', 'vps-installer', 'common', 'install-nodejs', 'install-app', 'install-pm2',
     'install-freeradius', 'install-nginx', 'install-redis', 'debian/install-system',
