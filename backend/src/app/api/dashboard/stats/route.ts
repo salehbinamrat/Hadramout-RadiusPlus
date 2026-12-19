@@ -12,7 +12,7 @@ import {
   formatHadramoutCurrency,
 } from "@/server/finance/aden-period";
 import { getRecentActivities } from "@/server/services/activity-log.service";
-import { batchFetchMikrotikActiveSessions } from "@/server/services/mikrotik/active-sessions.service";
+import { readDashboardSessions } from "@/server/services/mikrotik/active-sessions.service";
 import { exec } from "child_process";
 import { promisify } from "util";
 
@@ -63,10 +63,9 @@ export async function GET(request: NextRequest) {
       ? (routerScope.where as Record<string, unknown>)
       : { routerId: '__DENIED__' };
 
-    const scopedRouterEntityWhere: Record<string, unknown> = operatorScope.isGlobal
-      ? (cleanRouterFilter ? { id: cleanRouterFilter } : {})
-      : intersectRouterScope(operatorScope, cleanRouterFilter, 'id').where;
-
+    const directoryScope = intersectRouterScope(operatorScope, null, 'id');
+    const unavailable: string[] = [];
+    let incompleteRouters = 0;
     const pppoeScopeResult = buildPppoeScopeWhere(operatorScope, cleanRouterFilter);
     const scopedPppoeWhere: Record<string, unknown> | undefined =
       pppoeScopeResult.allowed && Object.keys(pppoeScopeResult.where).length === 0
@@ -78,10 +77,15 @@ export async function GET(request: NextRequest) {
       : undefined;
 
     // Fetch authorized active routers first (used for NAS-scoped radacct + MikroTik supplement)
-    const scopedRouters = await prisma.router.findMany({
-      where: { isActive: true, ...(scopedRouterEntityWhere as any) },
+    const authorizedRouters = directoryScope.allowed ? await prisma.router.findMany({
+      where: { isActive: true, ...directoryScope.where },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       select: { id: true, name: true, nasname: true, authMode: true },
-    });
+    }) : [];
+    const scopedRouters = cleanRouterFilter ? authorizedRouters.filter(r => r.id === cleanRouterFilter) : authorizedRouters;
+    if (cleanRouterFilter && !scopedRouters.length) {
+      return NextResponse.json({ success: false, error: 'الشبكة المحددة غير متاحة.' }, { status: 404 });
+    }
     const scopedNasIps = scopedRouters.map((r) => r.nasname).filter(Boolean);
     const shouldFilterRadacctByNas = !operatorScope.isGlobal || Boolean(cleanRouterFilter);
 
@@ -129,6 +133,7 @@ export async function GET(request: NextRequest) {
         disabledVouchers = Number(rows?.[0]?.cnt ?? 0);
       }
     } catch (e) {
+      unavailable.push('vouchers');
       console.error('[Dashboard] Error counting hotspot vouchers:', e);
     }
 
@@ -153,6 +158,7 @@ export async function GET(request: NextRequest) {
         else if (st === 'suspended') suspendedCount += cnt;
       }
     } catch (e) {
+      unavailable.push('users');
       console.error('[Dashboard] Error counting PPPoE users:', e);
     }
 
@@ -224,19 +230,8 @@ export async function GET(request: NextRequest) {
 
       // Supplement from MikroTik active sessions on scoped routers (hard 12s budget)
       const localRouters = scopedRouters.filter((r) => r.authMode !== 'radius');
-      let mtSessions: any[] = [];
-      if (scopedRouters.length > 0) {
-        const MIKROTIK_BUDGET_MS = 12_000;
-        mtSessions = await Promise.race([
-          batchFetchMikrotikActiveSessions(scopedRouters, null),
-          new Promise<any[]>((resolve) =>
-            setTimeout(() => {
-              console.warn(`[Dashboard] MikroTik session fetch exceeded ${MIKROTIK_BUDGET_MS / 1000}s budget — radacct-only counts`);
-              resolve([]);
-            }, MIKROTIK_BUDGET_MS),
-          ),
-        ]);
-      }
+      const { sessions: mtSessions, incomplete } = await readDashboardSessions(scopedRouters);
+      incompleteRouters = incomplete;
 
       if (mtSessions.length > 0) {
         const mtUsernames = [...new Set(mtSessions.map((s: any) => s.username).filter(Boolean))];
@@ -282,6 +277,7 @@ export async function GET(request: NextRequest) {
       onlineHotspotUsers = onlineHotspotSet.size;
       onlinePppoeUsers = onlinePppoeSet.size;
     } catch (e) {
+      unavailable.push('sessions');
       console.error('[Dashboard] Error counting active sessions:', e);
     }
 
@@ -294,6 +290,7 @@ export async function GET(request: NextRequest) {
           })
         : 0;
     } catch (e) {
+      unavailable.push('registrations');
       console.error('[Dashboard] Error counting new registrations:', e);
     }
 
@@ -339,6 +336,7 @@ export async function GET(request: NextRequest) {
         ),
       }));
     } catch (e) {
+      unavailable.push('upcoming');
       console.error('[Dashboard] Error loading upcoming invoices:', e);
     }
 
@@ -373,6 +371,7 @@ export async function GET(request: NextRequest) {
       revenueHistoricalSnapshots = monthSummary.historicalSnapshotCount;
       unestablishedCount = monthSummary.unestablishedCount;
     } catch (e) {
+      unavailable.push('voucherRevenue');
       console.error('[Dashboard] Error calculating voucher revenue:', e);
     }
 
@@ -411,6 +410,7 @@ export async function GET(request: NextRequest) {
       unpaidInvoicesCount = unpaidCount;
       totalAllTimeInvoiceRevenue = Number(allTimeAgg._sum.amount) || 0;
     } catch (e) {
+      unavailable.push('invoiceRevenue');
       console.error('[Dashboard] Error calculating invoice revenue:', e);
     }
 
@@ -471,6 +471,7 @@ export async function GET(request: NextRequest) {
       agentSalesData.sort((a, b) => b.sold - a.sold);
       agentSalesData.splice(5);
     } catch (e) {
+      unavailable.push('agents');
       console.error('[Dashboard] Error loading agent sales:', e);
     }
 
@@ -498,7 +499,7 @@ export async function GET(request: NextRequest) {
     }
 
     // ==================== Recent Activities (Global SUPER_ADMIN only) ====================
-    const activities = operatorScope.isGlobal ? await getRecentActivities(10) : [];
+    const activities = operatorScope.isGlobal && !cleanRouterFilter ? await getRecentActivities(10) : [];
 
     // ==================== System Status ====================
     const databaseStatus = true;
@@ -577,7 +578,8 @@ export async function GET(request: NextRequest) {
         totalAllTimeRevenue: totalAllTimeInvoiceRevenue,
         totalAllTimeRevenueFormatted: formatHadramoutCurrency(totalAllTimeInvoiceRevenue),
       },
-      routers: scopedRouters.map((r) => ({ id: r.id, name: r.name, nasname: r.nasname })),
+      quality: { unavailable, incompleteRouters, measuredAt: now.toISOString() },
+      routers: authorizedRouters.map((r) => ({ id: r.id, name: r.name, nasname: r.nasname })),
       selectedRouterId: cleanRouterFilter || 'all',
       scope: {
         isGlobal: operatorScope.isGlobal,

@@ -1,3 +1,4 @@
+import { dashboardReader } from './dashboard-sessions'
 import { decryptSecretSafe } from '@/server/crypto/secret-vault';
 import 'server-only'
 import { RouterOSAPI } from 'node-routeros'
@@ -41,19 +42,22 @@ async function getRouterConfig(routerId: string) {
 // confuses the stream parser); every caller is bounded by this.
 const PRINT_TIMEOUT_MS = 12_000
 
-/**
- * Safe wrapper for api.write print queries — handles node-routeros !empty bug.
- */
-async function safePrint(api: any, path: string, args?: any[]): Promise<any[]> {
+async function withDeadline<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([
-      api.write(path, args || []),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`print timeout for ${path} after ${PRINT_TIMEOUT_MS / 1000}s`)), PRINT_TIMEOUT_MS)
-      ),
-    ])
+    return await Promise.race([task, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function safePrint(api: any, path: string, strict = false): Promise<any[]> {
+  try {
+    return await withDeadline<any[]>(api.write(path, []), PRINT_TIMEOUT_MS, 'Router print timeout: ' + path)
   } catch (err: any) {
-    if (err?.errno === 'UNKNOWNREPLY' || String(err?.message || '').includes('!empty')) {
+    if ((!strict && err?.errno === 'UNKNOWNREPLY') || String(err?.message || '').includes('!empty')) {
       return []
     }
     throw err
@@ -100,7 +104,7 @@ export async function listPppActiveStrict(routerId: string): Promise<MikrotikAct
   return fetchPppActive(routerId, true)
 }
 
-async function fetchPppActive(routerId: string, strict: boolean): Promise<MikrotikActiveSession[]> {
+async function fetchPppActive(routerId: string, strict: boolean, includeCounters = true): Promise<MikrotikActiveSession[]> {
   const router = await getRouterConfig(routerId)
   if (!router) {
     if (strict) throw new Error('router has no API credentials')
@@ -123,36 +127,33 @@ async function fetchPppActive(routerId: string, strict: boolean): Promise<Mikrot
     // chain, which otherwise crashes the whole process. This function is
     // polled every 30s from the customer dashboard, making it a hot path.
     api.on('error', (e: any) => console.error(`[ACTIVE_SESSIONS] RouterOSAPI socket error for ${host}:`, e?.message || e))
-    await Promise.race([
-      api.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000)
-      ),
-    ])
-    const active = await safePrint(api, '/ppp/active/print')
+    await withDeadline(api.connect(), 20_000, 'Router connection timed out')
+    const active = await safePrint(api, '/ppp/active/print', strict)
 
     // Fetch byte counters from /interface/print — PPPoE interfaces have
     // type="pppoe-in" and name="<pppoe-{username}>". We merge rx-byte/tx-byte
     // by matching the username extracted from the interface name.
-    let byteMap = new Map<string, { rx: number; tx: number }>()
-    try {
-      const ifaces = await safePrint(api, '/interface/print')
-      for (const iface of ifaces) {
-        if (iface.type === 'pppoe-in' && iface.name) {
-          // RouterOS v6 uses "<pppoe-username>", v7 uses "pppoe-username"
-          // Support both formats for byte counter matching.
-          let match = iface.name.match(/^<pppoe-(.+)>$/)
-          if (!match) match = iface.name.match(/^pppoe-(.+)$/)
-          if (match) {
-            byteMap.set(match[1], {
-              rx: Number(iface['rx-byte'] || 0),
-              tx: Number(iface['tx-byte'] || 0),
-            })
+    const byteMap = new Map<string, { rx: number; tx: number }>()
+    if (includeCounters) {
+      try {
+        const ifaces = await safePrint(api, '/interface/print')
+        for (const iface of ifaces) {
+          if (iface.type === 'pppoe-in' && iface.name) {
+            // RouterOS v6 uses "<pppoe-username>", v7 uses "pppoe-username"
+            // Support both formats for byte counter matching.
+            let match = iface.name.match(/^<pppoe-(.+)>$/)
+            if (!match) match = iface.name.match(/^pppoe-(.+)$/)
+            if (match) {
+              byteMap.set(match[1], {
+                rx: Number(iface['rx-byte'] || 0),
+                tx: Number(iface['tx-byte'] || 0),
+              })
+            }
           }
         }
+      } catch (e: any) {
+        console.error(`[MIKROTIK_SESSIONS] Interface byte fetch failed for ${router.name}:`, e?.message || e)
       }
-    } catch (e: any) {
-      console.error(`[MIKROTIK_SESSIONS] Interface byte fetch failed for ${router.name}:`, e?.message || e)
     }
 
     return active.map((s: any) => {
@@ -185,8 +186,15 @@ async function fetchPppActive(routerId: string, strict: boolean): Promise<Mikrot
  * Fetch active Hotspot sessions from a MikroTik router (/ip/hotspot/active/print).
  */
 export async function listHotspotActiveDetailed(routerId: string): Promise<MikrotikActiveSession[]> {
+  return fetchHotspotActive(routerId, false)
+}
+
+async function fetchHotspotActive(routerId: string, strict: boolean): Promise<MikrotikActiveSession[]> {
   const router = await getRouterConfig(routerId)
-  if (!router) return []
+  if (!router) {
+    if (strict) throw new Error('Router unavailable')
+    return []
+  }
 
   const host = router.ipAddress || router.nasname
   const apiPort = router.port || 8728
@@ -200,13 +208,8 @@ export async function listHotspotActiveDetailed(routerId: string): Promise<Mikro
       timeout: 15,
     })
     api.on('error', (e: any) => console.error(`[ACTIVE_SESSIONS] RouterOSAPI socket error for ${host}:`, e?.message || e))
-    await Promise.race([
-      api.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000)
-      ),
-    ])
-    const active = await safePrint(api, '/ip/hotspot/active/print')
+    await withDeadline(api.connect(), 20_000, 'Router connection timed out')
+    const active = await safePrint(api, '/ip/hotspot/active/print', strict)
     return active.map((s: any) => ({
       username: s.user || s.name || '',
       ipAddress: s.address || null,
@@ -222,6 +225,7 @@ export async function listHotspotActiveDetailed(routerId: string): Promise<Mikro
     })).filter((s: MikrotikActiveSession) => s.username)
   } catch (e: any) {
     console.error(`[MIKROTIK_SESSIONS] listHotspotActiveDetailed for ${router.name}:`, e?.message || e)
+    if (strict) throw e
     return []
   } finally {
     try { if (api) await api.close() } catch { /* ignore */ }
@@ -267,3 +271,7 @@ export async function batchFetchMikrotikActiveSessions(
 }
 
 export { parseUptime }
+
+// A count doesn't need a /interface/print or per-interface counters.
+export const readDashboardSessions = dashboardReader((id, kind) =>
+  kind === 'pppoe' ? fetchPppActive(id, true, false) : fetchHotspotActive(id, true))
