@@ -87,6 +87,13 @@ class _InvoicesScreenState extends State<InvoicesScreen> {
                 child: _InvoiceTile(invoice: invoice),
               )),
         ],
+        if (provider.historyError != null)
+          Text(provider.historyError!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        if (provider.hasMoreHistory)
+          OutlinedButton(
+            onPressed: provider.loading || provider.loadingMore ? null : provider.loadMoreHistory,
+            child: Text(provider.loadingMore ? 'جارٍ تحميل السجل…' : 'عرض فواتير أقدم'),
+          ),
       ],
     );
   }
@@ -168,6 +175,9 @@ class _InvoiceTile extends StatelessWidget {
   (String, Color, IconData) _statusOf(Invoice invoice, Brightness brightness) {
     if (invoice.isPaid) {
       return ('مسددة', StatusColors.success(brightness), Icons.check_circle_rounded);
+    }
+    if (invoice.status.toUpperCase() == 'CANCELLED') {
+      return ('ملغاة', StatusColors.warning(brightness), Icons.cancel_outlined);
     }
     if (invoice.isPendingReview) {
       return ('قيد المراجعة', StatusColors.warning(brightness), Icons.hourglass_top_rounded);

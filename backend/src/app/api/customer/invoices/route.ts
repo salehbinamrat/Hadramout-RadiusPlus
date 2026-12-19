@@ -50,9 +50,7 @@ export async function GET(request: NextRequest) {
 
     const invoices = await prisma.invoice.findMany({
       where,
-      orderBy: {
-        dueDate: 'desc',
-      },
+      orderBy: [{ dueDate: 'desc' }, { id: 'desc' }],
       skip,
       take: limit,
       select: {
