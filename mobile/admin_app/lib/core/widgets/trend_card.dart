@@ -49,6 +49,8 @@ class TrendCard extends StatelessWidget {
             ),
             const SizedBox(height: Gap.xs),
             Row(
+              // Match the painter's chronological x coordinates in both locales.
+              textDirection: TextDirection.ltr,
               children: [
                 for (final l in labels)
                   Expanded(child: Text(l, textAlign: TextAlign.center, maxLines: 1, style: TextStyle(fontSize: 11, color: muted))),
@@ -77,11 +79,12 @@ class _TrendPainter extends CustomPainter {
     final n = values.length;
     if (n == 0) return;
     final maxV = values.fold<double>(0, (a, b) => b > a ? b : a);
+    final minV = values.fold<double>(0, (a, b) => b < a ? b : a);
     const pad = 8.0;
     final usable = size.height - pad * 2;
     Offset pt(int i) {
       final x = (i + 0.5) / n * size.width;
-      final y = maxV <= 0 ? size.height - pad : size.height - pad - (values[i] / maxV) * usable;
+      final y = maxV == minV ? size.height - pad : size.height - pad - ((values[i] - minV) / (maxV - minV)) * usable;
       return Offset(x, y);
     }
 

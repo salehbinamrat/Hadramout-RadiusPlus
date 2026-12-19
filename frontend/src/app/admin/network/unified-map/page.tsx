@@ -1,14 +1,14 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
-import { useSearchParams } from 'next/navigation';
+import { useAdminPermissions } from '@/app/admin/admin-context';
 import dynamic from 'next/dynamic';
-import { X, SlidersHorizontal, ChevronDown, Loader2, Eye, EyeOff, Navigation, Move } from 'lucide-react';
+import { X, SlidersHorizontal, ChevronDown, Loader2, Eye, EyeOff, Navigation } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import FilterPanel from '@/components/network/FilterPanel';
-import NetworkNodePanel, { type MapEntity } from '@/components/network/NetworkNodePanel';
-import type { ConnectionLine, BasemapKey } from '@/components/network/UnifiedNetworkMap';
+import NetworkNodePanel from '@/components/network/NetworkNodePanel';
+import type { ConnectionLine, BasemapKey, MapEntity } from '@/components/network/UnifiedNetworkMap';
 import { apiAdmin } from '@/lib/api';
 
 // Dynamic imports (client-side only) - prevents Lucide icon hydration mismatch
@@ -16,15 +16,18 @@ const UnifiedNetworkMap = dynamic(
   () => import('@/components/network/UnifiedNetworkMap'),
   { ssr: false }
 );
-const AddNodePanel = dynamic(
-  () => import('@/components/network/AddNodePanel'),
-  { ssr: false, loading: () => null }
-);
-import type { AddNodeType } from '@/components/network/AddNodePanel';
 
 export default function UnifiedMapPage() {
+  const permissions = useAdminPermissions();
+  if (!permissions.includes('network.view')) {
+    return <p role="status" className="ao-card p-4" dir="rtl">الخريطة تتطلب صلاحية عرض الشبكة في موقعك.</p>;
+  }
+  const customers = permissions.includes('customers.view');
+  return <ScopedMap key={String(customers)} customers={customers} canReadSettings={permissions.includes('settings.view')} />;
+}
+
+function ScopedMap({ customers, canReadSettings }: { customers: boolean; canReadSettings: boolean }) {
   const { t } = useTranslation();
-  const searchParams = useSearchParams();
 
   const [filters, setFilters] = useState({
     types: ['ROUTER', 'OLT', 'OTB', 'JOINT_CLOSURE', 'ODC', 'ODP', 'CUSTOMER'],
@@ -34,19 +37,13 @@ export default function UnifiedMapPage() {
 
   const [entities, setEntities] = useState<MapEntity[]>([]);
   const [selectedEntity, setSelectedEntity] = useState<MapEntity | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [addMode, setAddMode] = useState(() => searchParams.get('addMode') === 'true');
-  const [addCoords, setAddCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [initialNodeType, setInitialNodeType] = useState<string | null>(() => searchParams.get('nodeType'));
-  const [pendingNodeType, setPendingNodeType] = useState<string | null>(null);
 
   // ── Connection lines state ─────────────────────────────────────────────
   const [connections, setConnections] = useState<ConnectionLine[]>([]);
   const [showConnections, setShowConnections] = useState(true);
 
-  // ── Basemap + move-marker mode (rendered in the shared top toolbar) ────
+  // ── Basemap (rendered in the shared top toolbar) ────
   const [mapLayer, setMapLayer] = useState<BasemapKey>('street');
-  const [moveMode, setMoveMode] = useState(false);
 
   // Mobile UI state
   const [showPanel, setShowPanel] = useState(false);
@@ -70,46 +67,52 @@ export default function UnifiedMapPage() {
     );
   };
 
-  // ── Load entities ──────────────────────────────────────────────────────
-  const loadEntities = useCallback(async () => {
-    try {
-      const [nodesData, customersData] = await Promise.all([
-        apiAdmin<{ data: Array<Record<string, unknown>> }>('/api/network/nodes?limit=2000'),
-        apiAdmin<{ data: Array<Record<string, unknown>> }>('/api/customers/with-location?limit=2000'),
-      ]);
-      setEntities([
-        ...(nodesData.data || []).map((n) => ({
-          id: String(n.id), type: String(n.type) as MapEntity['type'], code: String(n.code ?? ''), name: String(n.name ?? ''),
-          latitude: parseFloat(String(n.latitude ?? 0)), longitude: parseFloat(String(n.longitude ?? 0)),
-          status: String(n.status ?? ''), address: n.address ? String(n.address) : null,
-          metadata: { ...((n.metadata ?? {}) as Record<string, unknown>), upstreamId: n.upstreamId ?? null },
-        })),
-        ...(customersData.data || []).map((c) => ({
-          id: String(c.id), type: 'CUSTOMER' as const, code: String(c.username ?? ''), name: String(c.name ?? ''),
-          latitude: parseFloat(String(c.latitude)), longitude: parseFloat(String(c.longitude)),
-          status: String(c.status),
-          username: c.username ? String(c.username) : undefined,
-          package: (c.package_name ?? c.pppoe_profiles) ? String(c.package_name ?? c.pppoe_profiles) : undefined,
-          speed: c.speed ? String(c.speed) : undefined,
-          odpName: c.odpName ? String(c.odpName) : undefined,
-          address: c.address ? String(c.address) : null,
-          metadata: c,
-        })),
-      ]);
-    } catch (e: unknown) { console.error('Error loading entities:', e); }
-  }, []);
-
-  useEffect(() => { loadEntities(); }, [loadEntities, refreshKey]);
-
-  // ── Load connections ───────────────────────────────────────────────────
-  const loadConnections = useCallback(async () => {
-    try {
-      const data = await apiAdmin<{ connections: ConnectionLine[] }>('/api/network/connections');
-      setConnections(data.connections || []);
-    } catch (e: unknown) { console.error('Error loading connections:', e); }
-  }, []);
-
-  useEffect(() => { loadConnections(); }, [loadConnections, refreshKey]);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [lines, setLines] = useState<'hidden' | 'ready' | 'error'>('hidden');
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    const { signal } = request;
+    async function load() {
+      setState('loading');
+      setLines('hidden');
+      setConnections([]);
+      try {
+        type Rows = { data: Array<Record<string, unknown>> };
+        const [nodes, subscribers] = await Promise.all([
+          apiAdmin<Rows & { capabilities?: { connections?: boolean } }>('/api/network/nodes?limit=2000', { signal }),
+          customers ? apiAdmin<Rows>('/api/customers/with-location?limit=2000', { signal }) : { data: [] },
+        ]);
+        if (signal.aborted) return;
+        const points: MapEntity[] = [
+          ...nodes.data.map(n => ({
+            id: String(n.id), type: String(n.type) as MapEntity['type'], code: String(n.code ?? ''), name: String(n.name ?? ''),
+            latitude: Number(n.latitude), longitude: Number(n.longitude), status: String(n.status ?? ''),
+            address: n.address ? String(n.address) : null,
+            metadata: { ...(n.metadata as Record<string, unknown>), upstreamId: n.upstreamId ?? null },
+          })),
+          ...subscribers.data.map(c => ({
+            id: String(c.id), type: 'CUSTOMER' as const, code: String(c.username ?? ''), name: String(c.name ?? ''),
+            latitude: Number(c.latitude), longitude: Number(c.longitude), status: String(c.status ?? ''),
+            username: c.username ? String(c.username) : undefined,
+            package: c.package_name ? String(c.package_name) : undefined,
+            speed: c.speed ? String(c.speed) : undefined, odpName: c.odpName ? String(c.odpName) : undefined,
+            address: c.address ? String(c.address) : null,
+          })),
+        ];
+        setEntities(points.filter(p => Number.isFinite(p.latitude) && Number.isFinite(p.longitude)));
+        setState('ready');
+        if (nodes.capabilities?.connections === true) {
+          try {
+            const data = await apiAdmin<{ connections: ConnectionLine[] }>('/api/network/connections', { signal });
+            if (!signal.aborted) { setConnections(data.connections); setLines('ready'); }
+          } catch { if (!signal.aborted) setLines('error'); }
+        }
+      } catch { if (!signal.aborted) setState('error'); }
+    }
+    void load();
+    return () => request.abort();
+  }, [customers, refresh]);
 
   // ── Statistics ─────────────────────────────────────────────────────────
   const statistics = useMemo(() => {
@@ -130,34 +133,8 @@ export default function UnifiedMapPage() {
 
   // ── Handlers ───────────────────────────────────────────────────────────
   const handleEntityClick = (entity: MapEntity) => {
-    if (addMode) return;
     setSelectedEntity(entity);
     setShowPanel(false);
-  };
-
-  const handleDeleted = (id: string) => {
-    setEntities(prev => prev.filter(e => e.id !== id));
-    setSelectedEntity(null);
-    setRefreshKey(k => k + 1);
-  };
-
-  const handleUpdated = (updated: MapEntity) => {
-    setEntities(prev => prev.map(e => e.id === updated.id ? updated : e));
-    setRefreshKey(k => k + 1);
-  };
-
-  const handleMapClick = (lat: number, lng: number) => {
-    if (!addMode) return;
-    setSelectedEntity(null);
-    setAddCoords({ lat, lng });
-    setAddMode(false);
-  };
-
-  const handleNodeCreated = (_newEntity: Record<string, unknown>) => {
-    setAddCoords(null);
-    setInitialNodeType(null);
-    setPendingNodeType(null);
-    setRefreshKey(k => k + 1);
   };
 
   return (
@@ -166,7 +143,11 @@ export default function UnifiedMapPage() {
       <div className="bg-card border-b border-border px-4 py-3 shrink-0 flex items-center gap-3">
         <div className="flex-1 min-w-0">
           <h1 className="salfanet-page-title truncate text-foreground tracking-tight">{t('network.unifiedMap.title')}</h1>
-          <p className="hidden sm:block text-muted-foreground mt-0.5 text-sm">{t('network.unifiedMap.subtitle')}</p>
+          <p className="text-muted-foreground mt-1 text-xs">الخريطة للعرض فقط. تعديل نقاط الألياف غير مدعوم في هذا الإصدار.
+            {!customers && ' عرض المشتركين يتطلب صلاحية إضافية.'}
+            {state === 'ready' && lines === 'hidden' && ' خطوط الربط تتطلب صلاحية جميع المواقع.'}
+            {lines === 'error' && ' تعذّر تحميل خطوط الربط.'}
+          </p>
         </div>
       </div>
 
@@ -201,22 +182,20 @@ export default function UnifiedMapPage() {
 
         {/* Map area */}
         <div className="flex-1 relative overflow-hidden">
-          <UnifiedNetworkMap
+          {state === 'loading' ? <p role="status" className="p-5">جارٍ تحميل الخريطة…</p>
+            : state === 'error' ? <div role="alert" className="p-5">تعذّر تحميل بيانات الموقع.
+              <button className="p-3 underline" onClick={() => setRefresh(n => n + 1)}>إعادة المحاولة</button></div>
+            : <UnifiedNetworkMap
+            entities={entities}
+            canReadSettings={canReadSettings}
             filters={filters}
             onEntityClick={handleEntityClick}
-            onMapClick={handleMapClick}
-            addMode={addMode}
-            pendingPin={addCoords ? { lat: addCoords.lat, lng: addCoords.lng, nodeType: pendingNodeType ?? undefined } : null}
-            onPinMoved={(lat, lng) => setAddCoords({ lat, lng })}
-            refreshSignal={refreshKey}
             connections={connections}
             showConnections={showConnections}
             flyToLocation={userLocation}
             userLocation={userLocation}
             mapLayer={mapLayer}
-            moveMode={moveMode}
-            onMoveModeChange={setMoveMode}
-          />
+          />}
 
           {/* Mobile: Filter panel toggle */}
           <div className="lg:hidden absolute top-2 left-2 z-[600]">
@@ -259,7 +238,7 @@ export default function UnifiedMapPage() {
               {locatingUser ? <Loader2 className="w-4 h-4 animate-spin" /> : <Navigation className="w-4 h-4" />}
             </button>
             {/* Show/Hide connections toggle */}
-            <button
+            {lines === 'ready' && <button
               onClick={() => setShowConnections(v => !v)}
               title={showConnections ? 'إخفاء خطوط الربط' : 'إظهار خطوط الربط'}
               className={cn(
@@ -270,50 +249,9 @@ export default function UnifiedMapPage() {
               )}
             >
               {showConnections ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-            </button>
+            </button>}
 
-            {/* Move-marker mode: drag infrastructure markers to fix positions */}
-            <button
-              onClick={() => setMoveMode(v => {
-                const next = !v;
-                if (next) {
-                  setAddMode(false);
-                  setAddCoords(null);
-                }
-                return next;
-              })}
-              title="وضع السحب: اسحب علامة الجهاز لتصحيح موقعه"
-              className={cn(
-                'flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium shadow-lg transition border',
-                moveMode
-                  ? 'bg-sky-600 hover:bg-sky-700 text-white border-sky-700 ring-2 ring-white ring-offset-1 ring-offset-sky-500'
-                  : 'bg-card text-muted-foreground border-border hover:bg-muted',
-              )}
-            >
-              <Move className="w-4 h-4" />
-              <span className="hidden sm:inline">{moveMode ? 'مكتمل' : 'تحريك'}</span>
-            </button>
-
-            {/* Add mode is entered from Infrastruktur (OTB placement) — allow cancel */}
-            {addMode && (
-              <button
-                onClick={() => { setAddMode(false); setAddCoords(null); setInitialNodeType(null); }}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium shadow-lg transition bg-orange-500 hover:bg-orange-600 text-white"
-              >
-                <X className="w-4 h-4" />
-                <span className="hidden sm:inline">إلغاء</span>
-              </button>
-            )}
           </div>
-
-          {/* Add mode hint */}
-          {addMode && (
-            <div className="absolute inset-0 z-[500] cursor-crosshair pointer-events-none">
-              <div className="absolute top-12 left-1/2 -translate-x-1/2 bg-orange-500 text-white text-sm px-4 py-2 rounded-full shadow-lg font-medium whitespace-nowrap truncate overflow-hidden">
-                انقر على الخريطة لتحديد موقع العقدة الجديدة
-              </div>
-            </div>
-          )}
 
           {/* Legend - collapsible on mobile, always expanded on desktop */}
           <div className="absolute bottom-4 left-4 bg-white/95 dark:bg-gray-800/90 backdrop-blur rounded-lg shadow-lg text-xs z-[500] min-w-[180px]">
@@ -372,27 +310,14 @@ export default function UnifiedMapPage() {
           </div>
         </div>
 
-        {/* Node Detail / Edit Panel */}
-        {selectedEntity && !addCoords && (
+        {/* Node details */}
+        {selectedEntity && (
           <NetworkNodePanel
             entity={selectedEntity}
             onClose={() => setSelectedEntity(null)}
-            onDeleted={handleDeleted}
-            onUpdated={handleUpdated}
           />
         )}
 
-        {/* Add Node Panel */}
-        {addCoords && (
-          <AddNodePanel
-            lat={addCoords.lat}
-            lng={addCoords.lng}
-            onClose={() => { setAddCoords(null); setInitialNodeType(null); setPendingNodeType(null); }}
-            onCreated={handleNodeCreated}
-            initialNodeType={(initialNodeType as AddNodeType | null) ?? undefined}
-            onTypeChange={(type) => setPendingNodeType(type)}
-          />
-        )}
       </div>
     </div>
   );

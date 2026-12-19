@@ -154,6 +154,11 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     batchCode: inputBatchCode,
   } = data;
 
+  // Old clients can send false. Never issue unbound cards on a request
+  // that promises to restrict the first device, including resumed parts.
+  if (_lockMac !== false) {
+    throw Object.assign(new Error('ربط الكرت بأول جهاز غير مدعوم في خدمة الإصدار الحالية.'), { code: 'VALIDATION' });
+  }
   const codeType = requestedCodeType === 'alpha' ? 'alpha-upper' :
     requestedCodeType === 'alphanumeric' ? 'alphanumeric-upper' : requestedCodeType;
   const voucherType = normalizeVoucherCreationMode(requestedVoucherType);

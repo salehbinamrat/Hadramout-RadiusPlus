@@ -1,3 +1,30 @@
+/// One monthly reading in Yemeni rials. Missing readings must never look like zero.
+class DashboardFinancials {
+  const DashboardFinancials(this.collected, this.paymentCount, this.voucherSales, this.voucherCount, this.missingPrices);
+
+  final num collected;
+  final int paymentCount;
+  final num? voucherSales;
+  final int voucherCount;
+  final int missingPrices;
+
+  static DashboardFinancials? read(dynamic data, String month) {
+    if (data is! Map || month.isEmpty || data['monthKey'] != month ||
+        data['currency'] != 'YER' || data['timezone'] != 'Asia/Aden') return null;
+    final totals = data['totals'];
+    if (totals is! Map || totals['collected'] is! num || totals['paymentCount'] is! int) return null;
+    final priced = data['voucherSalesAvailable'] == true &&
+        totals['voucherSales'] is num && totals['voucherCount'] is int && totals['missingPrices'] is int;
+    return DashboardFinancials(
+      totals['collected'] as num,
+      totals['paymentCount'] as int,
+      priced ? totals['voucherSales'] as num : null,
+      priced ? totals['voucherCount'] as int : 0,
+      priced ? totals['missingPrices'] as int : 0,
+    );
+  }
+}
+
 /// Mirrors the object returned by GET /api/dashboard/stats
 /// (backend/src/app/api/dashboard/stats/route.ts). Top-line counters are
 /// typed; the nested lists are kept as raw maps and read where rendered.
@@ -7,6 +34,9 @@ class DashboardStats {
     required this.activePppoeUsers,
     required this.activeSessionsPPPoE,
     required this.activeSessionsHotspot,
+    this.onlinePppoeUsers,
+    this.onlineHotspotUsers,
+    this.financials,
     this.sessionNote,
     this.pendingSessionReads = false,
     this.oldestSampleAt,
@@ -41,6 +71,9 @@ class DashboardStats {
   final int activePppoeUsers;
   final int activeSessionsPPPoE;
   final int activeSessionsHotspot;
+  final int? onlinePppoeUsers;
+  final int? onlineHotspotUsers;
+  final DashboardFinancials? financials;
   final String? sessionNote;
   final bool pendingSessionReads;
   final DateTime? oldestSampleAt;
@@ -100,10 +133,14 @@ class DashboardStats {
     final auth = (json['radiusAuthStats'] as Map?)?.cast<String, dynamic>() ?? {};
     final live = json['sessionFreshness'] as Map?;
     final unavailable = json['unavailable'] as List? ?? const [];
-    final failed = unavailable.contains('sessions') || unavailable.contains('mikrotik');
+    final failed = unavailable.contains('sessions') || unavailable.contains('mikrotik') ||
+        _i(live?['stale']) > 0 || s['activeSessionsPPPoE'] is! int || s['activeSessionsHotspot'] is! int;
     final complete = _i(live?['ready']) == _i(live?['expected']);
     final pending = _i(live?['pending']) > 0;
     return DashboardStats(
+      onlinePppoeUsers: int.tryParse('${s['onlinePppoeUsers']}'),
+      onlineHotspotUsers: int.tryParse('${s['onlineHotspotUsers']}'),
+      financials: unavailable.contains('financials') ? null : DashboardFinancials.read(json['financials'], json['monthKey']?.toString() ?? ''),
       pendingSessionReads: pending,
       oldestSampleAt: DateTime.tryParse(live?['oldestSampleAt']?.toString() ?? ''),
       sessionNote: failed || !complete || pending

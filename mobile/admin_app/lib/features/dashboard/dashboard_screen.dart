@@ -52,14 +52,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.initState();
     PushService.instance.incoming.addListener(_refreshBell);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<DashboardProvider>().load();
-      context.read<NotificationsProvider>().load();
+      if (mounted) _refresh();
     });
   }
 
   /// Keeps the bell's unread count current when a push arrives or the app returns.
   void _refreshBell() {
-    if (mounted) context.read<NotificationsProvider>().load();
+    if (mounted && context.read<AuthProvider>().user?.can('notifications.view') == true) {
+      context.read<NotificationsProvider>().load();
+    }
   }
 
   @override
@@ -69,7 +70,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _refresh() async {
-    await Future.wait([context.read<DashboardProvider>().load(), context.read<NotificationsProvider>().load()]);
+    final user = context.read<AuthProvider>().user;
+    await Future.wait([
+      context.read<DashboardProvider>().load(user),
+      if (user?.can('notifications.view') == true) context.read<NotificationsProvider>().load(),
+    ]);
   }
 
   void _open(Widget screen) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
@@ -122,7 +127,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         title: const Text('حضرموت راديوس — الإدارة'),
         actions: [
           const GuideAction(),
-          IconButton(
+          if (context.watch<AuthProvider>().user?.can('notifications.view') == true) IconButton(
             tooltip: 'الإشعارات',
             onPressed: () => _open(const NotificationsScreen()),
             icon: Badge(
@@ -149,7 +154,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _content(BuildContext context, DashboardProvider dash) {
     final s = dash.stats!;
     final user = context.watch<AuthProvider>().user;
-    bool can(String key) => user?.can(key) ?? true;
+    bool can(String key) => user?.can(key) == true;
     final upcoming = s.upcomingInvoices;
 
     final extraActions = <_Quick>[
@@ -190,7 +195,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ],
                 ),
               ),
-              _MonthPicker(selected: s.monthKey, label: s.periodLabel, onSelected: (m) => context.read<DashboardProvider>().setMonth(m)),
+              _MonthPicker(selected: s.monthKey, label: s.periodLabel, onSelected: (m) => context.read<DashboardProvider>().setMonth(m, user)),
             ],
           ),
           const SizedBox(height: Gap.md),
@@ -199,8 +204,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             active: s.activePppoeUsers,
             inactive: (s.totalPppoeUsers - s.activePppoeUsers).clamp(0, 1 << 30),
             unpaid: s.unpaidInvoicesCount,
-            onCustomers: () => _openCustomers(),
-            onUnpaid: _openInvoices,
+            onCustomers: can('customers.view') ? () => _openCustomers() : null,
+            onUnpaid: can('invoices.view') ? _openInvoices : null,
           ),
           const SizedBox(height: Gap.lg),
 
@@ -271,12 +276,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
           ),
 
-          const SectionHeader('ملخص الإيرادات'),
-          _RevenueHero(stats: s, onTap: () => _open(const KeuanganScreen())),
-          if (dash.incomeExpense.any((m) => numOf(m, 'income') != 0)) ...[
+          if (can('keuangan.view')) ...[
+            const SectionHeader('تحصيل المدفوعات ومبيعات الكروت'),
+            _RevenueHero(stats: s, onTap: () => _open(const KeuanganScreen())),
+          ],
+          if (can('keuangan.view') && dash.incomeExpense.any((m) => numOf(m, 'income') != 0)) ...[
             const SizedBox(height: Gap.md),
             TrendCard(
-              title: 'اتجاه الإيرادات',
+              title: 'الدخل المسجل في الدفتر',
               subtitle: 'آخر ${dash.incomeExpense.length} أشهر من السجل المالي',
               labels: [for (final m in dash.incomeExpense) monthShort(str(m, 'month') ?? '')],
               values: [for (final m in dash.incomeExpense) numOf(m, 'income').toDouble()],
@@ -284,7 +291,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ],
           const SizedBox(height: Gap.xl),
 
-          if (upcoming.isNotEmpty) ...[
+          if (can('invoices.view') && upcoming.isNotEmpty) ...[
             const SizedBox(height: Gap.xl),
             SectionHeader('استحقاقات الأيام السبعة', action: 'جميع الفواتير', onAction: _openInvoices),
             _RowsCard(
@@ -298,7 +305,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ],
 
-          if (dash.payments.isNotEmpty) ...[
+          if (can('invoices.view') && dash.payments.isNotEmpty) ...[
             const SizedBox(height: Gap.xl),
             SectionHeader(
               'أحدث المدفوعات',
@@ -324,10 +331,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: _MetricCard(
                   icon: Icons.people_alt_rounded,
                   tone: Tone.primary,
-                  value: '${s.totalPppoeUsers}',
-                  label: 'المشترك',
-                  detail: '${s.activePppoeUsers} نشط',
-                  onTap: () => _openCustomers(),
+                  value: s.sessionNote == null && s.onlinePppoeUsers != null && s.onlineHotspotUsers != null
+                      ? '${s.onlinePppoeUsers! + s.onlineHotspotUsers!}' : '—',
+                  label: 'حسابات متصلة',
+                  detail: s.sessionNote ?? 'PPPoE ${s.onlinePppoeUsers ?? '—'} · Hotspot ${s.onlineHotspotUsers ?? '—'}',
+                  onTap: can('sessions.view') ? () => _open(const SessionListScreen()) : null,
                 ),
               ),
               const SizedBox(width: Gap.md),
@@ -340,7 +348,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ? 'جلسات آخر رصد'
                       : 'جلسات الرصد ${formatDateTime(s.oldestSampleAt!).split(' ').last}',
                   detail: s.sessionNote ?? 'PPPoE ${s.activeSessionsPPPoE} · Hotspot ${s.activeSessionsHotspot}',
-                  onTap: () => _open(const SessionListScreen()),
+                  onTap: can('sessions.view') ? () => _open(const SessionListScreen()) : null,
                 ),
               ),
             ],
@@ -355,7 +363,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   value: '${s.unusedVouchers}',
                   label: 'مخزون الكروت',
                   detail: 'لم يُستخدم بعد',
-                  onTap: () => _open(CrudListScreen(config: vouchersConfig())),
+                  onTap: can('vouchers.view') ? () => _open(CrudListScreen(config: vouchersConfig())) : null,
                 ),
               ),
               const SizedBox(width: Gap.md),
@@ -366,7 +374,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   value: '${s.radiusAcceptToday}',
                   label: 'مصادقات RADIUS',
                   detail: 'اليوم · ${s.radiusRejectToday} مرفوض',
-                  onTap: () => _open(CrudListScreen(config: authLogConfig())),
+                  onTap: can('settings.view') ? () => _open(CrudListScreen(config: authLogConfig())) : null,
                 ),
               ),
             ],
@@ -393,7 +401,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
 
-          if (s.agentSales.isNotEmpty) ...[
+          if (can('reports.view') && s.agentSales.isNotEmpty) ...[
             const SizedBox(height: Gap.xl),
             SectionHeader('مبيعات الوكلاء', action: 'تقرير الوكلاء', onAction: () => _open(const AgentReportScreen())),
             _RowsCard(
@@ -409,7 +417,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ],
 
-          if (dash.newCustomers.isNotEmpty) ...[
+          if (can('customers.view') && dash.newCustomers.isNotEmpty) ...[
             const SizedBox(height: Gap.xl),
             SectionHeader('مشتركون جدد · ${dash.newCustomers.length}'),
             _RowsCard(
@@ -425,13 +433,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ],
 
-          if (dash.incomeExpense.any((m) => numOf(m, 'income') != 0 || numOf(m, 'expense') != 0)) ...[
+          if (can('keuangan.view') && dash.incomeExpense.any((m) => numOf(m, 'income') != 0 || numOf(m, 'expense') != 0)) ...[
             const SizedBox(height: Gap.xl),
             SectionHeader('الحركة المالية لستة أشهر', action: 'سجل المعاملات', onAction: () => _open(const KeuanganScreen())),
             _RowsCard(children: [for (final m in dash.incomeExpense.reversed) _LedgerRow(month: m)]),
           ],
 
-          if (s.activities.isNotEmpty) ...[
+          if (can('settings.view') && s.activities.isNotEmpty) ...[
             const SizedBox(height: Gap.xl),
             SectionHeader('أحدث الأنشطة', action: 'عرض الكل', onAction: () => _open(const ActivityLogScreen())),
             _RowsCard(
@@ -457,8 +465,8 @@ class _MonthPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
-    final key = DateFormat('yyyy-MM');
+    final now = DateTime.now().toUtc().add(const Duration(hours: 3));
+    final key = DateFormat('yyyy-MM', 'en_US');
     final name = DateFormat('MMMM yyyy', 'ar');
     final months = [for (var i = 0; i < 12; i++) DateTime(now.year, now.month - i)];
     return PopupMenuButton<String>(
@@ -502,12 +510,12 @@ class _CustomerHero extends StatelessWidget {
   final int active;
   final int inactive;
   final int unpaid;
-  final VoidCallback onCustomers;
-  final VoidCallback onUnpaid;
+  final VoidCallback? onCustomers;
+  final VoidCallback? onUnpaid;
 
   @override
   Widget build(BuildContext context) {
-    Widget mini(String label, int v, Tone tone, VoidCallback onTap) {
+    Widget mini(String label, int v, Tone tone, VoidCallback? onTap) {
       final c = context.tone(tone);
       return Expanded(
         child: InkWell(
@@ -559,7 +567,7 @@ class _CustomerHero extends StatelessWidget {
                       ],
                     ),
                   ),
-                  Icon(Icons.chevron_right_rounded, color: context.colors.outline),
+                  if (onCustomers != null) Icon(Icons.chevron_right_rounded, color: context.colors.outline),
                 ],
               ),
             ),
@@ -682,7 +690,13 @@ class _RevenueHero extends StatelessWidget {
   Widget build(BuildContext context) {
     final onBrand = context.colors.primary;
     final soft = context.colors.onSurfaceVariant;
-    final today = stats.isCurrentMonth;
+    final totals = stats.financials;
+    if (totals == null) {
+      return Card(child: Padding(
+        padding: const EdgeInsets.all(Gap.md),
+        child: Text('تعذّر تأكيد مبالغ ${stats.periodLabel}. حدّث اللوحة لإعادة المحاولة.'),
+      ));
+    }
     return Ink(
       decoration: BoxDecoration(
         color: Color.alphaBlend(onBrand.withValues(alpha: 0.08), context.colors.surface),
@@ -701,7 +715,7 @@ class _RevenueHero extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      'إيرادات الفواتير (${stats.periodLabel})',
+                      'المقبوضات · ${stats.periodLabel} · توقيت عدن',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: soft, fontSize: 12.5, fontWeight: FontWeight.w600),
@@ -715,7 +729,7 @@ class _RevenueHero extends StatelessWidget {
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  stats.invoiceRevenueFormatted,
+                  formatCurrency(totals.collected),
                   style: TextStyle(color: onBrand, fontSize: 20, fontWeight: FontWeight.w700, height: 1.15),
                 ),
               ),
@@ -724,31 +738,16 @@ class _RevenueHero extends StatelessWidget {
               const SizedBox(height: Gap.sm),
               Row(
                 children: [
-                  if (today)
-                    Expanded(
-                      child: _HeroStat(label: 'فواتير اليوم', value: stats.invoiceRevenueTodayFormatted),
-                    ),
-                  if (today) const SizedBox(width: Gap.sm),
-                  if (today)
-                    Expanded(
-                      child: _HeroStat(label: 'كروت اليوم', value: stats.voucherRevenueTodayFormatted),
-                    ),
-                  if (today) const SizedBox(width: Gap.sm),
-                  Expanded(
-                    child: _HeroStat(label: 'مبيعات الكروت الشهرية', value: stats.voucherRevenueFormatted),
-                  ),
-                  if (!today)
-                    Expanded(
-                      child: _HeroStat(label: 'الفواتير الصادرة', value: '${stats.invoiceCountMonth}'),
-                    ),
+                  Expanded(child: _HeroStat(label: 'دفعات مكتملة', value: '${totals.paymentCount}')),
+                  const SizedBox(width: Gap.sm),
+                  Expanded(child: _HeroStat(
+                    label: totals.voucherSales == null ? 'مبيعات الكروت' : 'مبيعات الكروت · ${totals.voucherCount}',
+                    value: totals.voucherSales == null ? 'غير متاحة' : formatCurrency(totals.voucherSales!),
+                  )),
                 ],
               ),
-              const SizedBox(height: Gap.md),
-              Text(
-                '${stats.invoiceCountMonth} فاتورة صادرة · الإجمالي الكلي ${stats.totalAllTimeRevenueFormatted}',
-                maxLines: 2,
-                style: TextStyle(color: soft, fontSize: 11.5, height: 1.35),
-              ),
+              if (totals.missingPrices > 0)
+                Text('المبيعات تستثني ${totals.missingPrices} كرتًا دون سعر مثبت.'),
             ],
           ),
         ),
@@ -995,7 +994,7 @@ class _MetricCard extends StatelessWidget {
   final String value;
   final String label;
   final String detail;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1026,7 +1025,7 @@ class _MetricCard extends StatelessWidget {
               const SizedBox(height: 2),
               Text(
                 detail,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 11.5, color: context.colors.onSurfaceVariant),
               ),

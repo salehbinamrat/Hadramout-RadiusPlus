@@ -23,7 +23,7 @@ class NetworkHubScreen extends StatelessWidget {
       (Icons.wifi_tethering_rounded, 'الجلسات المتصلة', 'جلسات PPPoE والهوتسبوت المتصلة', Tone.success, 'sessions.view', (_) => const SessionListScreen()),
       (Icons.router_rounded, 'الراوترات / NAS', 'راوترات MikroTik وإعدادات RADIUS', Tone.primary, 'routers.view', (_) => CrudListScreen(config: routersConfig())),
     ];
-    final visible = [for (final i in items) if (user?.can(i.$5) ?? true) i];
+    final visible = [for (final i in items) if (user?.can(i.$5) == true) i];
     return Scaffold(
       appBar: AppBar(title: const Text('الشبكة')),
       body: visible.isEmpty

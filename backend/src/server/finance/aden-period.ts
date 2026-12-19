@@ -142,3 +142,9 @@ export function formatHadramoutCurrency(amount: number, currencySymbol = 'ر.ي'
     maximumFractionDigits: 0,
   }).format(safe)} ${currencySymbol}`;
 }
+
+/** Include the current millisecond, without counting future-dated records.
+ * A future reporting month has an empty interval. */
+export function dashboardPeriodEnd(period: AdenMonthRange, now: Date) {
+  return new Date(Math.max(+period.startUtc, Math.min(+period.endExclusiveUtc, +now + 1)));
+}

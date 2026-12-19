@@ -13,6 +13,18 @@ void main() {
         },
       });
 
+  test('missing data and a mismatched accounting month cannot be reported as zero receipts', () {
+    const financials = {
+      'monthKey': '2026-10', 'currency': 'YER', 'timezone': 'Asia/Aden', 'voucherSalesAvailable': false,
+      'totals': {'collected': 0, 'paymentCount': 0, 'voucherSales': 0, 'voucherCount': 0, 'missingPrices': 0},
+    };
+    expect(DashboardFinancials.read(null, '2026-10'), isNull);
+    expect(DashboardFinancials.read(financials, '2026-11'), isNull);
+    final reading = DashboardFinancials.read(financials, '2026-10');
+    expect(reading?.collected, 0);
+    expect(reading?.voucherSales, isNull);
+  });
+
   test('Complete zero, pending and failed observations are distinct', () {
     final empty = read(2, 0);
     expect(empty.activeSessionsPPPoE + empty.activeSessionsHotspot, 0);

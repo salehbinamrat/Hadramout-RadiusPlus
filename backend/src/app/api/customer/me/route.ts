@@ -1,4 +1,5 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
+import { customerCapabilities } from '@/server/services/customer-capabilities';
 import { prisma } from '@/server/db/client';
 
 
@@ -33,6 +34,7 @@ export async function GET(request: NextRequest) {
         where: { id: session.userId },
         select: {
           id: true,
+          routerId: true,
           username: true,
           name: true,
           phone: true,
@@ -65,10 +67,12 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const { routerId, ...profile } = user;
     return NextResponse.json({
       success: true,
-      user,
-    });
+      user: profile,
+      capabilities: customerCapabilities({ routerId }),
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error: any) {
     console.error('Get customer data error:', error);
     return NextResponse.json(

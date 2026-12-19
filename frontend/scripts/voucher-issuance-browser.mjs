@@ -8,6 +8,7 @@ import path from 'node:path';
 
 const frontend = path.resolve(process.argv[2] || '.', 'frontend');
 const fixtures={
+  '@/app/admin/admin-context':"export const useAdminPermissions=()=>location.search==='?denied'?[]:location.search==='?view'?['vouchers.view']:['vouchers.view','vouchers.generate','hotspot.view'];",
   '@/lib/api/hooks':`
     export function useApiQuery(p) {
       const data=p==='/api/hotspot/profiles' ? {profiles:[{id:'m07',name:'باقة تجريبية',sellingPrice:200}]} :
@@ -62,9 +63,16 @@ try{
     const errors=[];
     page.setDefaultTimeout(6000);
     page.on('pageerror',e=>errors.push(e.message));
-    await page.goto('http://127.0.0.1:'+server.address().port);
+    const base = 'http://127.0.0.1:' + server.address().port;
+    await page.goto(base + '?denied');
+    await page.getByText(/عرض الكروت يتطلب/).waitFor();
+    await page.goto(base + '?view');
+    await page.getByText(/إصدار الكروت يتطلب/).waitFor();
+    assert.equal(await page.getByRole('button',{name:'إضافة مجموعة'}).count(),0);
+    await page.goto(base);
     await page.getByRole('button',{name:'إضافة مجموعة'}).click();
     const dialog=page.getByRole('dialog');
+    await dialog.getByText(/خدمة الإصدار الحالية لا تفرض الربط/).waitFor();
     await dialog.getByRole('combobox').first().click();
     await page.getByRole('option',{name:/باقة تجريبية/}).click();
     await dialog.locator('input[max="25000"]').fill('4000');
@@ -75,6 +83,7 @@ try{
     await page.getByText('تم إنشاء الكروت بنجاح!').waitFor();
     const calls=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('requests')));
     assert.deepEqual(calls.map(c=>c.part),[1,2,2]);
+    assert.ok(calls.every(c => !('lockMac' in c)));
     assert.deepEqual(calls[1],calls[2]);
     assert.equal(calls[0].batchCode,calls[2].batchCode);
     assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('voucher-issue-v1:')).length),0);

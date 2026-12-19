@@ -26,21 +26,26 @@ String _secret() {
   return List.generate(16, (_) => chars[r.nextInt(chars.length)]).join();
 }
 
+bool supportsRouterApi(Json row) =>
+    row['type'] == 'mikrotik' && row['isActive'] == true && str(row, 'id') != null && str(row, 'ipAddress') != null;
+
 /// Router / NAS — mirrors /admin/network/routers.
 CrudConfig routersConfig() => CrudConfig(
   title: 'الراوترات وأجهزة الوصول',
+  writePermission: 'routers.manage',
   noun: 'الراوتر',
   icon: Icons.router_rounded,
   fetch: (_) async {
     final res = _map(await _api.get('/api/network/routers'));
     final routers = extractList(res, listKey: 'routers');
-    if (routers.isNotEmpty) {
+    final supported = routers.where(supportsRouterApi).toList();
+    if (supported.isNotEmpty) {
       try {
         final st = _map(
           await _api.post(
             '/api/network/routers/status',
             data: {
-              'routerIds': [for (final r in routers) r['id']],
+              'routerIds': [for (final r in supported) r['id']],
             },
           ),
         );
@@ -60,7 +65,7 @@ CrudConfig routersConfig() => CrudConfig(
     if (mapOf(r, '_status')?['uptime'] != null) 'Up ${mapOf(r, '_status')!['uptime']}',
     str(mapOf(r, 'vpnClient'), 'name'),
   ].whereType<String>().join(' · '),
-  toneOf: (r) => mapOf(r, '_status')?['online'] == true ? Tone.success : Tone.danger,
+  toneOf: (r) => mapOf(r, '_status') == null ? Tone.neutral : mapOf(r, '_status')?['online'] == true ? Tone.success : Tone.danger,
   statusOf: (r) => mapOf(r, '_status') == null
       ? null
       : StatusPill(
@@ -72,6 +77,7 @@ CrudConfig routersConfig() => CrudConfig(
       title: 'الاتصال',
       rows: [
         InfoRow('النوع', str(r, 'type')),
+        if (!supportsRouterApi(r)) InfoRow('المتابعة', 'تتطلب راوتر MikroTik نشطًا بعنوان اتصال مسجّل.'),
         InfoRow('Mode auth', (str(r, 'authMode') ?? 'radius').toUpperCase()),
         InfoRow('IP API', str(r, 'ipAddress'), copyable: true),
         InfoRow('NAS IP', str(r, 'nasname'), copyable: true),
@@ -132,31 +138,25 @@ CrudConfig routersConfig() => CrudConfig(
   update: (r, v) => _api.put('/api/network/routers', data: {'id': r['id'], ...v, 'nasname': isBlank(v['nasIpAddress']) ? v['ipAddress'] : v['nasIpAddress']}),
   delete: CrudRoutes.deleteWithQueryId('/api/network/routers'),
   itemActions: [
-    CrudAction('اختبار اتصال API', Icons.network_check_rounded, (ctx, r) async {
-      final res = _map(
-        await _api.post(
-          '/api/network/routers/test',
-          data: {'ipAddress': r['ipAddress'], 'username': r['username'], 'password': r['password'], 'port': r['port']},
-        ),
-      );
+    CrudAction('تحديث حالة الاتصال', Icons.network_check_rounded, (ctx, r) async {
+      final response = _map(await _api.post('/api/network/routers/status', data: {
+        'routerIds': [r['id']],
+      }));
       if (!ctx.mounted) return false;
-      showToast(
-        ctx,
-        res['success'] == true
-            ? 'متصل بـ ${res['identity'] ?? 'router'} (port ${res['usedPort'] ?? r['port']}).'
-            : '${res['message'] ?? 'تعذر الاتصال.'}',
-      );
+      final status = mapOf(mapOf(response, 'statusMap'), '${r['id']}');
+      showToast(ctx, status?['online'] == true ? 'الراوتر متصل.' : 'تعذّر تأكيد اتصال الراوتر.');
       return false;
-    }),
-    CrudAction('Ping gateway', Icons.wifi_tethering_rounded, (ctx, r) async {
+    }, visible: supportsRouterApi),
+    CrudAction('التحقق من البوابة', Icons.wifi_tethering_rounded, (ctx, r) async {
       final res = _map(await _api.post('/api/network/routers/test-gateway', data: {'ipAddress': r['ipAddress']}));
       if (ctx.mounted) showToast(ctx, str(res, 'message') ?? (res['success'] == true ? 'تم الاتصال بنجاح.' : 'تعذر الوصول.'));
       return false;
-    }),
+    }, visible: (r) => r['type'] == 'gateway' && r['isActive'] == true && str(r, 'ipAddress') != null),
     CommonActions.showResult(
       'سكربت RADIUS',
       Icons.code_rounded,
       (r) => '/api/network/routers/${r['id']}/setup-radius',
+      visible: supportsRouterApi,
       intro: 'الصق في طرفية MikroTik (اختر إصدار RouterOS المناسب).',
       labels: const {'scriptRos7': 'RouterOS 7', 'scriptRos6': 'RouterOS 6', 'script': 'السكربت'},
     ),
@@ -164,10 +164,11 @@ CrudConfig routersConfig() => CrudConfig(
       'سكربت العزل',
       Icons.block_rounded,
       (r) => '/api/network/routers/${r['id']}/setup-isolir',
+      visible: supportsRouterApi,
       intro: 'سكربت الجدار الناري ونطاق العزل لهذا الراوتر.',
     ),
-    CommonActions.showResult('كشف عنوان الإنترنت العام', Icons.public_rounded, (r) => '/api/network/routers/${r['id']}/detect-public-ip'),
-    CommonActions.showResult('واجهات الشبكة', Icons.settings_ethernet_rounded, (r) => '/api/network/routers/${r['id']}/interfaces', method: 'GET'),
+    CommonActions.showResult('كشف عنوان الإنترنت العام', Icons.public_rounded, (r) => '/api/network/routers/${r['id']}/detect-public-ip', visible: supportsRouterApi),
+    CommonActions.showResult('واجهات الشبكة', Icons.settings_ethernet_rounded, (r) => '/api/network/routers/${r['id']}/interfaces', method: 'GET', visible: supportsRouterApi),
   ],
 );
 

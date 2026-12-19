@@ -8,7 +8,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useSession, signOut, SessionProvider } from 'next-auth/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Image from 'next/image';
-import { LayoutDashboard, BookOpen, Users, Wrench, Wifi, Receipt, CreditCard, Wallet, Clock, MessageSquare, Settings, Menu, X, ChevronDown, ChevronLeft, Shield, LogOut, Router, AlertTriangle, Timer, Server, Bell, UserCheck, Gift, Globe, BarChart3, FileText, Activity, SatelliteDish, GitBranch, Mail, MessageCircle, Send, Inbox, TrendingDown, Landmark, Heart, Search, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { LayoutDashboard, BookOpen, Users, Wrench, Wifi, Receipt, CreditCard, Wallet, Clock, Settings, Menu, X, ChevronDown, ChevronLeft, Shield, LogOut, Router, AlertTriangle, Timer, Server, Bell, UserCheck, Gift, Globe, BarChart3, FileText, Activity, SatelliteDish, GitBranch, Mail, MessageCircle, Send, Inbox, TrendingDown, Landmark, Heart, Search, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { apiAdmin, onUnauthorized } from '@/lib/api';
 import { useAppStore } from '@/lib/store';
@@ -1117,8 +1117,8 @@ function AdminLayoutContent({
 
       {/* Main */}
       <div className={cn('min-h-dvh flex flex-col relative z-10 transition-[padding] duration-200', isCollapsed ? 'lg:pr-[76px]' : 'lg:pr-[264px]')}>
-        <header className="salfanet-portal-header sticky top-0 z-30 border-b border-border safe-area-inset-top">
-          <div className="flex h-16 items-center gap-2 px-3 sm:gap-3 sm:px-6">
+        <header className="salfanet-portal-header sticky top-0 z-30 border-b border-border safe-area-inset-top max-md:[&_button]:min-h-[44px] max-md:[&_button]:min-w-[44px]">
+          <div className="flex h-16 items-center gap-1 px-2 sm:gap-3 sm:px-6">
             <button
               onClick={() => setSidebarOpen(true)}
               className="ao-focus lg:hidden flex h-10 w-10 items-center justify-center rounded-xl text-foreground hover:bg-muted"
@@ -1143,7 +1143,7 @@ function AdminLayoutContent({
               </nav>
             </div>
 
-            {/* Global search: pages + customers, invoices, tickets */}
+            {/* Global search: pages, customers and invoices */}
             <GlobalSearch ref={headerSearchRef} menu={menuEntries} className="hidden md:block w-64 lg:w-80 xl:w-96" />
 
             {now && (
@@ -1155,7 +1155,7 @@ function AdminLayoutContent({
               </div>
             )}
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 max-md:gap-0">
               <button
                 onClick={() => { setMobileSearch(true); setTimeout(() => mobileSearchRef.current?.focus(), 50); }}
                 className="ao-focus md:hidden flex h-10 w-10 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -1216,8 +1216,8 @@ function AdminLayoutContent({
             <button className="absolute inset-0 bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm" aria-label="إغلاق البحث" onClick={() => setMobileSearch(false)} />
             <div className="relative border-b border-border bg-background p-3 pt-[calc(0.75rem+env(safe-area-inset-top))]">
               <div className="flex items-center gap-2">
-                <GlobalSearch ref={mobileSearchRef} menu={menuEntries} className="flex-1" onNavigate={() => setMobileSearch(false)} />
-                <button onClick={() => setMobileSearch(false)} className="ao-focus flex h-10 w-10 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted" aria-label="إغلاق">
+                <GlobalSearch ref={mobileSearchRef} menu={menuEntries} className="min-w-0 flex-1" onNavigate={() => setMobileSearch(false)} />
+                <button onClick={() => setMobileSearch(false)} className="ao-focus flex size-[44px] shrink-0 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted" aria-label="إغلاق">
                   <X className="h-5 w-5" />
                 </button>
               </div>

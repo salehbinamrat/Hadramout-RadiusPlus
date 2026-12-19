@@ -4,9 +4,6 @@
 import { apiAdmin } from './client';
 import type {
   RouterListResponse,
-  RouterResponse,
-  OLTListResponse,
-  OLTResponse,
   RadiusStatus,
   DashboardStats,
   DashboardAnalytics,
@@ -17,21 +14,6 @@ export const networkApi = {
   /** List routers/NAS */
   listRouters(): Promise<RouterListResponse> {
     return apiAdmin<RouterListResponse>('/api/network/routers');
-  },
-
-  /** Get router by ID */
-  getRouter(id: string): Promise<RouterResponse> {
-    return apiAdmin<RouterResponse>(`/api/network/routers/${id}`);
-  },
-
-  /** List OLTs */
-  listOlts(): Promise<OLTListResponse> {
-    return apiAdmin<OLTListResponse>('/api/network/olts');
-  },
-
-  /** Get OLT by ID */
-  getOlt(id: string): Promise<OLTResponse> {
-    return apiAdmin<OLTResponse>(`/api/network/olts/${id}`);
   },
 
   /** Get system radius status */

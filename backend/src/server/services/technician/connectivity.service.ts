@@ -1,9 +1,9 @@
 import 'server-only'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/server/db/client'
-import { getTimezoneOffsetMs } from '@/lib/timezone'
-import { cleanupStaleSessions } from '@/server/services/radius/stale-sessions'
-import { listPppActiveStrict, parseUptime, type MikrotikActiveSession } from '@/server/services/mikrotik/active-sessions.service'
+import { displaySessions } from '@/server/services/mikrotik/display-sampler'
+import { radiusTargets } from '@/server/services/radius/target'
+import { parseUptime, type MikrotikActiveSession } from '@/server/services/mikrotik/active-sessions.service'
 
 /**
  * One definition of "online / offline / unknown / isolated" for the whole
@@ -41,6 +41,9 @@ export interface LiveSession {
 
 export interface ConnectivitySnapshot {
   at: number
+  where: Prisma.pppoeUserWhereInput
+  routers: Array<{ id: string; name: string }>
+  nas: Map<string, { id: string; name: string }>
   sessions: Map<string, LiveSession>
   unreachableRouterIds: string[]
   unreachableRouters: Array<{ id: string; name: string }>
@@ -48,79 +51,80 @@ export interface ConnectivitySnapshot {
 
 export type ConnectionState = 'online' | 'offline' | 'unknown' | 'isolated' | 'stopped'
 
-const TTL_MS = 8_000
-let cached: ConnectivitySnapshot | null = null
-let inflight: Promise<ConnectivitySnapshot> | null = null
-
-async function buildSnapshot(): Promise<ConnectivitySnapshot> {
-  await cleanupStaleSessions()
-
-  const [rows, routers] = await Promise.all([
-    prisma.radacct.findMany({
-      where: { acctstoptime: null },
-      select: {
-        radacctid: true,
-        acctsessionid: true,
-        username: true,
-        framedipaddress: true,
-        callingstationid: true,
-        nasipaddress: true,
-        acctstarttime: true,
-        acctinputoctets: true,
-        acctoutputoctets: true,
-      },
-      orderBy: { acctstarttime: 'desc' },
-      take: 5000,
-    }),
+// Never cache a tenant's account list or assignment. Only physical device
+// observations may be shared, keyed by router and protocol by displaySessions.
+export async function getConnectivitySnapshot(scope: Prisma.pppoeUserWhereInput, routerId: string): Promise<ConnectivitySnapshot | null> {
+  const [customers, directory] = await Promise.all([
+    prisma.pppoeUser.findMany({ where: scope, select: { username: true, routerId: true } }),
+    // Resolve duplicate addresses against ALL assignments, even in another area.
     prisma.router.findMany({
-      where: { isActive: true },
-      select: { id: true, name: true, ipAddress: true, nasname: true },
+      select: { id: true, name: true, isActive: true, ipAddress: true, nasname: true, authMode: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
     }),
   ])
-
-  const routerByNas = new Map<string, { id: string; name: string }>()
-  for (const r of routers) {
-    if (r.ipAddress) routerByNas.set(r.ipAddress, { id: r.id, name: r.name })
-    if (r.nasname) routerByNas.set(r.nasname, { id: r.id, name: r.name })
-  }
-
-  // Live /ppp/active from every active router. A router that fails is
-  // recorded, not treated as "empty".
-  const results = await Promise.allSettled(routers.map((r) => listPppActiveStrict(r.id)))
+  const owners = new Map(customers.map(u => [u.username, u.routerId]))
+  const permitted = new Set(owners.values())
+  const routers = directory.filter(r => r.isActive && permitted.has(r.id)).map(({id,name}) => ({id,name}))
+  if (routerId && !routers.some(r => r.id === routerId)) return null
+  const where = routerId ? { AND: [scope, { routerId }] } : scope
+  const selected = routers.filter(r => !routerId || r.id === routerId)
+  const ids = new Set(selected.map(r => r.id))
+  const routerByNas = new Map([...radiusTargets(directory)].filter(([, r]) => ids.has(r.id)))
+  const sample = await displaySessions([...ids], 'pppoe', 1500)
   const live = new Map<string, MikrotikActiveSession>()
-  const unreachable: Array<{ id: string; name: string }> = []
-  results.forEach((res, i) => {
-    if (res.status === 'fulfilled') {
-      for (const s of res.value) if (!live.has(s.username)) live.set(s.username, s)
-    } else {
-      unreachable.push({ id: routers[i].id, name: routers[i].name })
-    }
-  })
-
-  const nowMs = Date.now() + getTimezoneOffsetMs() // radacct times are WIB-as-UTC
+  for (const row of sample.sessions) {
+    if (owners.get(row.username) === row.routerId && !live.has(row.username)) live.set(row.username, row)
+  }
+  const ready = new Set(sample.freshness.observations.filter(o => o.status === 'ready').map(o => o.routerId))
+  const unreachable = selected.filter(r => !ready.has(r.id))
+  const nowMs = Date.now()
   const sessions = new Map<string, LiveSession>()
-
-  // RADIUS sessions first (rows are newest-first, keep one per customer).
-  for (const s of rows) {
-    if (sessions.has(s.username)) continue
-    const nas = s.nasipaddress ? routerByNas.get(s.nasipaddress) : undefined
-    const mt = live.get(s.username)
-    const startMs = s.acctstarttime ? new Date(s.acctstarttime).getTime() : nowMs
-    const radiusUptime = Math.max(0, Math.floor((nowMs - startMs) / 1000))
-    sessions.set(s.username, {
-      username: s.username,
-      source: 'radius',
-      sessionId: s.acctsessionid ?? '',
-      ip: s.framedipaddress || mt?.ipAddress || null,
-      mac: s.callingstationid || mt?.macAddress || null,
-      startTime: s.acctstarttime ? new Date(s.acctstarttime).toISOString() : null,
-      // The router's own uptime/counters are live; radacct only refreshes on interim-update.
-      uptimeSec: mt?.uptime ? parseUptime(mt.uptime) : radiusUptime,
-      rxBytes: mt ? mt.rxBytes : Number(s.acctinputoctets ?? 0),
-      txBytes: mt ? mt.txBytes : Number(s.acctoutputoctets ?? 0),
-      routerId: nas?.id ?? mt?.routerId ?? null,
-      routerName: nas?.name ?? mt?.routerName ?? null,
+  // This GET must not end accounting rows. Read current records in keyset
+  // batches, including the 5001st identity even if earlier rows are duplicates.
+  let cursor = 0n
+  const addresses = [...routerByNas.keys()]
+  const last = addresses.length ? await prisma.radacct.findFirst({
+    where: { acctstoptime: null, nasipaddress: { in: addresses } }, orderBy: { radacctid: 'desc' }, select: { radacctid: true },
+  }) : null
+  while (last && cursor < last.radacctid) {
+    const rows = await prisma.radacct.findMany({
+      where: {
+        acctstoptime: null, nasipaddress: { in: addresses }, radacctid: { gt: cursor, lte: last.radacctid },
+        OR: [{ acctupdatetime: null }, { acctupdatetime: { gte: new Date(nowMs - 8 * 3600000) } }],
+        NOT: [{ acctsessionid: { startsWith: 'mt-sync-' } }, { acctsessionid: { startsWith: 'hs-sync-' } }],
+      },
+      select: {
+        radacctid: true, acctsessionid: true, username: true, framedipaddress: true, callingstationid: true,
+        nasipaddress: true, acctstarttime: true, acctinputoctets: true, acctoutputoctets: true,
+      },
+      orderBy: { radacctid: 'asc' }, take: 1000,
     })
+    if (!rows.length) break
+    cursor = rows[rows.length - 1].radacctid
+    for (const s of rows) {
+      const nas = s.nasipaddress ? routerByNas.get(s.nasipaddress) : undefined
+      if (!nas || owners.get(s.username) !== nas.id) continue
+      const previous = sessions.get(s.username)
+      if (previous?.startTime && (!s.acctstarttime || +s.acctstarttime < Date.parse(previous.startTime))) continue
+      const mt = live.get(s.username)
+      const startMs = s.acctstarttime ? new Date(s.acctstarttime).getTime() : nowMs
+      const radiusUptime = Math.max(0, Math.floor((nowMs - startMs) / 1000))
+      sessions.set(s.username, {
+        username: s.username,
+        source: 'radius',
+        sessionId: s.acctsessionid ?? '',
+        ip: s.framedipaddress || mt?.ipAddress || null,
+        mac: s.callingstationid || mt?.macAddress || null,
+        startTime: s.acctstarttime ? new Date(s.acctstarttime).toISOString() : null,
+        // The router's own uptime/counters are live; radacct only refreshes on interim-update.
+        uptimeSec: mt?.uptime ? parseUptime(mt.uptime) : radiusUptime,
+        rxBytes: mt ? mt.rxBytes : Number(s.acctinputoctets ?? 0),
+        txBytes: mt ? mt.txBytes : Number(s.acctoutputoctets ?? 0),
+        routerId: nas?.id ?? mt?.routerId ?? null,
+        routerName: nas?.name ?? mt?.routerName ?? null,
+      })
+    }
+
   }
 
   // Sessions only the router knows about (local-auth, or accounting missing).
@@ -142,30 +146,11 @@ async function buildSnapshot(): Promise<ConnectivitySnapshot> {
   }
 
   return {
-    at: Date.now(),
+    at: Date.now(), where, routers, nas: routerByNas,
     sessions,
     unreachableRouterIds: unreachable.map((r) => r.id),
     unreachableRouters: unreachable,
   }
-}
-
-/**
- * Shared snapshot, cached briefly: the Online page polls every few seconds
- * from several technicians, and each build asks every router.
- */
-export async function getConnectivitySnapshot(): Promise<ConnectivitySnapshot> {
-  if (cached && Date.now() - cached.at < TTL_MS) return cached
-  if (!inflight) {
-    inflight = buildSnapshot()
-      .then((snap) => {
-        cached = snap
-        return snap
-      })
-      .finally(() => {
-        inflight = null
-      })
-  }
-  return inflight
 }
 
 export function classifyCustomer(
@@ -185,6 +170,7 @@ export function classifyCustomer(
  */
 export function offlineWhere(snap: ConnectivitySnapshot, state: 'offline' | 'unknown' | 'all'): Prisma.pppoeUserWhereInput {
   const where: Prisma.pppoeUserWhereInput[] = [
+    snap.where,
     { status: 'active' },
     snap.sessions.size ? { username: { notIn: [...snap.sessions.keys()] } } : {},
   ]
@@ -238,16 +224,20 @@ export async function loadPaymentStatus(userIds: string[]): Promise<Map<string, 
 }
 
 /** Latest time each customer was seen online (last closed RADIUS session). */
-export async function loadLastOnline(usernames: string[]): Promise<Map<string, string>> {
+export async function loadLastOnline(users: { username: string; routerId: string | null }[], snap: ConnectivitySnapshot): Promise<Map<string, string>> {
   const map = new Map<string, string>()
-  if (!usernames.length) return map
+  const owners = new Map(users.map(u => [u.username, u.routerId]))
+  if (!users.length || !snap.nas.size) return map
   const rows = await prisma.radacct.groupBy({
-    by: ['username'],
-    where: { username: { in: usernames }, acctstoptime: { not: null } },
+    by: ['username', 'nasipaddress'],
+    where: { username: { in: [...owners.keys()] }, nasipaddress: { in: [...snap.nas.keys()] }, acctstoptime: { not: null } },
     _max: { acctstoptime: true },
   })
   for (const r of rows) {
-    if (r._max.acctstoptime) map.set(r.username, new Date(r._max.acctstoptime).toISOString())
+    if (r._max.acctstoptime && snap.nas.get(r.nasipaddress)?.id === owners.get(r.username)) {
+      const date = r._max.acctstoptime.toISOString()
+      if ((map.get(r.username) ?? '') < date) map.set(r.username, date)
+    }
   }
   return map
 }

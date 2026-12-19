@@ -3,8 +3,9 @@ import { prisma } from "@/server/db/client";
 import { requirePermission } from "@/server/middleware/api-auth";
 import { resolveSessionOperatorScope } from "@/server/auth/resolve-operator-scope";
 import { buildPppoeScopeWhere, intersectRouterScope } from "@/server/auth/tenant-scope";
-import { ADEN_OFFSET_MS, getAdenMonthKey } from "@/server/finance/aden-period";
+import { ADEN_OFFSET_MS, dashboardPeriodEnd, getAdenMonthKey, parseAdenMonthRange } from "@/server/finance/aden-period";
 import { readRevenueSeries, emptyRevenue, customerPredicate } from '@/server/finance/revenue-series';
+import { voucherSaleWhere } from '@/server/finance/dashboard-financials';
 import { Prisma } from '@prisma/client';
 
 export const dynamic = 'force-dynamic';
@@ -54,9 +55,12 @@ export async function GET(request: NextRequest) {
     }
 
     const useGlobalLedger = operatorScope.isGlobal && !cleanRouterId;
-    const now = new Date();
-    const [currentYear, currentMonthOneBased] = getAdenMonthKey(now).split('-').map(Number);
-    const currentMonth = currentMonthOneBased - 1;
+    const measuredAt = new Date();
+    const period = parseAdenMonthRange(searchParams.get('month'), measuredAt);
+    if (!period.valid) return NextResponse.json({ success: false, error: period.error }, { status: 400 });
+    const currentYear = period.year, currentMonth = period.month - 1;
+    const end = dashboardPeriodEnd(period, measuredAt);
+    const now = new Date(+end - 1);
 
     const result: Record<string, unknown> = {};
 
@@ -65,7 +69,7 @@ export async function GET(request: NextRequest) {
       return { ...bounds, key: getAdenMonthKey(bounds.startUtc) };
     });
     const grouped = ['all','financial','revenue'].includes(type)
-      ? await readRevenueSeries(prisma, operatorScope, cleanRouterId, months[0].startUtc, months[11].endExclusiveUtc, 'month')
+      ? await readRevenueSeries(prisma, operatorScope, cleanRouterId, months[0].startUtc, end, 'month')
       : new Map<string, ReturnType<typeof emptyRevenue>>();
     const currentRevenue = grouped.get(months[11].key) ?? emptyRevenue();
 
@@ -75,7 +79,6 @@ export async function GET(request: NextRequest) {
         revenue: grouped.get(m.key)?.income ?? 0,
         unestablishedCount: grouped.get(m.key)?.unestablishedCount ?? 0,
       }));
-      const currentBounds = adenMonthBounds(currentYear, currentMonth);
       let revenueByCategory: Array<{ category: string; amount: number }> = [];
 
       if (useGlobalLedger) {
@@ -83,7 +86,7 @@ export async function GET(request: NextRequest) {
           by: ['categoryId'],
           where: {
             type: 'INCOME',
-            date: { gte: currentBounds.startUtc, lt: currentBounds.endExclusiveUtc },
+            date: { gte: period.startUtc, lt: end },
           },
           _sum: { amount: true },
         });
@@ -139,7 +142,7 @@ export async function GET(request: NextRequest) {
         SELECT CASE WHEN u.createdAt < ${months[0].startUtc} THEN 'earlier'
           ELSE DATE_FORMAT(DATE_ADD(u.createdAt, INTERVAL 3 HOUR), '%Y-%m') END AS bucket,
           COUNT(*) AS qty FROM pppoe_users u
-        WHERE ${customerPredicate(pppoeScope)} AND u.createdAt < ${months[11].endExclusiveUtc}
+        WHERE ${customerPredicate(pppoeScope)} AND u.createdAt < ${end}
         GROUP BY bucket`;
       const counts = new Map(growth.map(r => [r.bucket, Number(r.qty)]));
       let cumulativeTotal = counts.get('earlier') ?? 0;
@@ -160,14 +163,12 @@ export async function GET(request: NextRequest) {
       const voucherBaseWhere = routerScope.allowed
         ? (routerScope.where as Record<string, unknown>)
         : { id: '__DENIED__' };
-      const currentBounds = adenMonthBounds(currentYear, currentMonth);
 
       const vouchersByProfile = await prisma.hotspotVoucher.groupBy({
         by: ['profileId'],
         where: {
           ...(voucherBaseWhere as any),
-          status: { in: ['ACTIVE', 'EXPIRED'] },
-          createdAt: { gte: currentBounds.startUtc, lt: currentBounds.endExclusiveUtc },
+          ...voucherSaleWhere(period.startUtc, end),
         },
         _count: true,
       });
@@ -208,8 +209,15 @@ export async function GET(request: NextRequest) {
         where: { ...routerIdScope.where, authMode: 'radius' }, select: { nasname: true, ipAddress: true },
       }) : [];
       const ips = [...new Set(routers.flatMap(r => [r.nasname, r.ipAddress]).filter(Boolean))];
-      const nas = useGlobalLedger ? Prisma.sql`1=1` : ips.length
+      const allowedNas = useGlobalLedger ? Prisma.sql`1=1` : ips.length
         ? Prisma.sql`nasipaddress IN (${Prisma.join(ips)})` : Prisma.sql`0=1`;
+      // A branch restriction must apply to the history query as well as
+      // the live PPPoE counts. Exclude synthetic synchronization sessions.
+      const area = operatorScope.allowedAreaId ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM pppoe_users u WHERE u.username = radacct.username AND ${customerPredicate(pppoeScope)}
+      )` : Prisma.empty;
+      const nas = Prisma.sql`${allowedNas} AND acctsessionid NOT LIKE 'mt-sync-%'
+        AND acctsessionid NOT LIKE 'hs-sync-%' ${area}`;
       const hour = 3600000, day = 24 * hour;
       const firstHour = now.getTime() - day;
       const lastDay = Math.floor((now.getTime() + ADEN_OFFSET_MS) / day) * day - ADEN_OFFSET_MS;
@@ -225,7 +233,7 @@ export async function GET(request: NextRequest) {
         prisma.$queryRaw<Array<{ bucket: string; up: bigint; down: bigint }>>`
           SELECT DATE_FORMAT(DATE_ADD(acctstarttime, INTERVAL 3 HOUR),'%Y-%m-%d') AS bucket,
             SUM(acctinputoctets) AS up, SUM(acctoutputoctets) AS down FROM radacct
-          WHERE ${nas} AND acctstarttime >= ${new Date(lastDay - 6 * day)} AND acctstarttime < ${new Date(lastDay + day)}
+          WHERE ${nas} AND acctstarttime >= ${new Date(lastDay - 6 * day)} AND acctstarttime < ${end}
           GROUP BY bucket`,
       ]);
       const sessionsData = Array.from({ length: 24 }, (_, i) => ({
@@ -260,7 +268,6 @@ export async function GET(request: NextRequest) {
         unestablishedCount: grouped.get(m.key)?.unestablishedCount ?? 0,
       }));
 
-      const currentBounds = adenMonthBounds(currentYear, currentMonth);
       let topRevenueData: Array<{ source: string; amount: number }> = [];
 
       if (useGlobalLedger) {
@@ -268,7 +275,7 @@ export async function GET(request: NextRequest) {
           by: ['description'],
           where: {
             type: 'INCOME',
-            date: { gte: currentBounds.startUtc, lt: currentBounds.endExclusiveUtc },
+            date: { gte: period.startUtc, lt: end },
           },
           _sum: { amount: true },
           orderBy: { _sum: { amount: 'desc' } },
@@ -294,6 +301,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      monthKey: period.monthKey,
       data: result,
     });
   } catch (error) {

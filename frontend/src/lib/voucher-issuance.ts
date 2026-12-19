@@ -7,7 +7,7 @@ export interface VoucherIssueDraft {
   totalQuantity: number;
   options: {
     profileId: string; routerId: string; agentId: string; codeLength: number;
-    prefix: string; voucherType: string; codeType: string; lockMac: boolean;
+    prefix: string; voucherType: string; codeType: string; lockMac?: boolean;
   };
 }
 
@@ -49,11 +49,13 @@ export async function issueVoucherParts(
   checkpoint: (draft: VoucherIssueDraft) => void,
 ) {
   const { batchCode, totalQuantity } = draft;
+  const { lockMac = false, ...options } = draft.options;
+  if (lockMac !== false) throw new Error('لا يمكن استئناف دفعة تطلب ربط الكرت بأول جهاز. راجع الكروت الصادرة قبل إنشاء دفعة جديدة.');
   let issued = draft.confirmed;
   while (issued < totalQuantity) {
     const part = 1 + issued / SIZE;
     const quantity = Math.min(totalQuantity - issued, SIZE);
-    const receipt = await post({ ...draft.options, batchCode, part, totalQuantity, quantity });
+    const receipt = await post({ ...options, batchCode, part, totalQuantity, quantity });
     // A replay can acknowledge several already committed parts. Do not accumulate counts locally.
     if (receipt.batchCode !== batchCode || receipt.part !== part || receipt.count !== quantity ||
         receipt.totalQuantity !== totalQuantity || !Number.isInteger(receipt.issued) ||

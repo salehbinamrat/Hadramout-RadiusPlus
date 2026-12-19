@@ -114,6 +114,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       data: paged,
+      capabilities: { connections: !restricted },
       pagination: {
         page,
         limit,
@@ -121,7 +122,7 @@ export async function GET(request: NextRequest) {
         totalPages: Math.ceil(filtered.length / limit),
       },
     });
-  } catch (error: any) {
+  } catch {
     return NextResponse.json(
       { error: 'تعذّر تحميل أجهزة الشبكة.' },
       { status: 500 }

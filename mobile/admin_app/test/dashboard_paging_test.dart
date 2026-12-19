@@ -30,14 +30,22 @@ class _Fixtures implements HttpClientAdapter {
     final q = uri.queryParameters;
     switch (uri.path) {
       case '/api/dashboard/stats':
-        final current = q['month'] == null;
+        final aden = DateTime.now().toUtc().add(const Duration(hours: 3));
+        final current = q['month'] == DateFormat('yyyy-MM').format(aden);
         return {
           'success': true,
+          'financials': {
+            'monthKey': q['month'] ?? '2026-10',
+            'currency': 'YER', 'timezone': 'Asia/Aden', 'voucherSalesAvailable': true,
+            'totals': {'collected': current ? 105600 : 1500, 'paymentCount': 26, 'voucherSales': 4300, 'voucherCount': 8, 'missingPrices': 1},
+          },
           'stats': {
             'totalPppoeUsers': 1240,
             'activePppoeUsers': 1180,
-            'activeSessionsPPPoE': 1102,
-            'activeSessionsHotspot': 37,
+            'activeSessionsPPPoE': 2,
+            'onlinePppoeUsers': 1,
+            'activeSessionsHotspot': 0,
+            'onlineHotspotUsers': 0,
             'unusedVouchers': 450,
             'isolatedCount': 21,
             'suspendedCount': 3,
@@ -167,6 +175,17 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  test('a dashboard viewer never requests inaccessible panels', () async {
+    final provider = DashboardProvider();
+    addTearDown(provider.dispose);
+    await provider.load(null);
+    expect(fixtures.requests, isEmpty);
+    await provider.load(AdminUser(id: '1', username: 'viewer', name: 'Viewer', role: 'VIEWER', permissions: {'dashboard.view'}));
+    expect(fixtures.requests.map((u) => u.path), ['/api/dashboard/stats']);
+    expect(provider.incomeExpense, isEmpty);
+    expect(provider.payments, isEmpty);
+  });
+
   for (final width in [320.0, 360.0]) {
     for (final theme in {'light': AppTheme.light, 'dark': AppTheme.dark}.entries) {
       final label = '${width.toInt()}dp ${theme.key}';
@@ -175,7 +194,10 @@ void main() {
         await pump(tester, const DashboardScreen(), theme.value, width);
         await _shot(tester, 'dashboard-${width.toInt()}-${theme.key}');
         for (final text in [
-          '182,750,000 ر.ي',
+          '105,600 ر.ي',
+          '4,300 ر.ي',
+          'PPPoE 1 · Hotspot 0',
+          'PPPoE 2 · Hotspot 0',
           'تحتاج إلى متابعة',
           '3 مستحقة خلال 7 أيام أو متأخرة',
           'استحقاقات الأيام السبعة',
@@ -193,22 +215,27 @@ void main() {
         ]) {
           expect(find.text(text), findsWidgets, reason: text);
         }
-        expect(find.textContaining('الإجمالي الكلي 2,481,300,000 ر.ي'), findsOneWidget);
+        expect(find.text('182,750,000 ر.ي'), findsNothing);
+        expect(find.textContaining('دون سعر مثبت'), findsOneWidget);
       });
 
       testWidgets('Dashboard month picker refetches that month at $label', (tester) async {
         await pump(tester, const DashboardScreen(), theme.value, width);
         await tester.tap(find.byTooltip('اختر الشهر'));
         await tester.pumpAndSettle();
-        final now = DateTime.now();
+        final now = DateTime.now().toUtc().add(const Duration(hours: 3));
         final previous = DateTime(now.year, now.month - 1);
         await tester.tap(find.text(DateFormat('MMMM yyyy', 'ar').format(previous)).last);
         await tester.pumpAndSettle();
         final stats = fixtures.requests.lastWhere((u) => u.path == '/api/dashboard/stats');
         expect(stats.queryParameters['month'], DateFormat('yyyy-MM').format(previous));
-        // "Today" figures are hidden for a past month.
+        for (final path in ['payment-activity', 'analytics', 'new-customers']) {
+          final panel = fixtures.requests.lastWhere((u) => u.path == '/api/dashboard/$path');
+          expect(panel.queryParameters['month'], stats.queryParameters['month']);
+        }
         expect(find.text('فواتير اليوم'), findsNothing);
-        expect(find.text('الفواتير الصادرة'), findsOneWidget);
+        expect(find.text('1,500 ر.ي'), findsOneWidget);
+        expect(find.text('105,600 ر.ي'), findsNothing);
       });
     }
   }

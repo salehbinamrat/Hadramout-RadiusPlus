@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { logActivity } from '@/server/services/activity-log.service';
@@ -28,9 +30,9 @@ type Candidate = {
   manualStop: boolean;
 };
 
-async function findCandidates(): Promise<Candidate[]> {
+async function findCandidates(scope: Record<string, unknown>): Promise<Candidate[]> {
   const stopped = await prisma.pppoeUser.findMany({
-    where: { status: 'stop' },
+    where: { status: 'stop', ...scope },
     select: {
       id: true, username: true, name: true, customerId: true,
       subscriptionType: true, expiredAt: true, updatedAt: true,
@@ -105,11 +107,13 @@ export async function GET() {
   if (!authCheck.authorized) return authCheck.response;
 
   try {
-    const candidates = await findCandidates();
+    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
+    if (!scope.allowed) return NextResponse.json({ error: 'لا يمكنك عرض هذه القائمة.' }, { status: 403 });
+    const candidates = await findCandidates(scope.where);
     return NextResponse.json({ success: true, data: candidates });
-  } catch (e: any) {
+  } catch (e) {
     console.error('[REPAIR_AUTO_STOP] list failed:', e);
-    return NextResponse.json({ success: false, error: e?.message || 'Failed' }, { status: 500 });
+    return NextResponse.json({ success: false, error: 'تعذّرت مراجعة الإيقاف التلقائي.' }, { status: 500 });
   }
 }
 
@@ -127,16 +131,18 @@ export async function POST(request: NextRequest) {
 
     // Only customers the list above flags. Activating any other stopped
     // customer is the ordinary status change, not this repair.
-    const allowed = new Set((await findCandidates()).map((c) => c.id));
+    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(session));
+    if (!scope.allowed) return NextResponse.json({ error: 'لا يمكنك تعديل هذه القائمة.' }, { status: 403 });
+    const allowed = new Set((await findCandidates(scope.where)).map((c) => c.id));
     const results = [];
-    for (const id of userIds as string[]) {
+    for (const id of new Set(userIds as string[])) {
       if (!allowed.has(id)) {
-        results.push({ username: id, restored: false, message: 'غير مؤهل لإصلاح الإيقاف التلقائي' });
+        results.push({ id, username: id, restored: false, message: 'غير مؤهل لإصلاح الإيقاف التلقائي' });
         continue;
       }
       try {
-        const r = await restoreUserAccess(id, ['stop'], 'REPAIR_AUTO_STOP');
-        results.push(r);
+        const r = await restoreUserAccess(id, ['stop'], 'REPAIR_AUTO_STOP', scope.where);
+        results.push({ id, ...r });
         if (r.restored) {
           await logActivity({
             username: session.user?.email || 'system',
@@ -146,11 +152,11 @@ export async function POST(request: NextRequest) {
             module: 'pppoe',
             status: 'success',
             metadata: { userId: id, repair: 'auto_stop' },
-            request: request as any,
-          });
+            request,
+          }).catch(() => console.warn('[REPAIR_AUTO_STOP] Activity log unavailable'));
         }
-      } catch (e: any) {
-        results.push({ username: id, restored: false, message: e?.message || String(e) });
+      } catch {
+        results.push({ id, restored: false, message: 'تعذّرت إعادة التفعيل.' });
       }
     }
 
@@ -159,8 +165,8 @@ export async function POST(request: NextRequest) {
       restored: results.filter((r) => r.restored).length,
       results,
     });
-  } catch (e: any) {
+  } catch (e) {
     console.error('[REPAIR_AUTO_STOP] restore failed:', e);
-    return NextResponse.json({ success: false, error: e?.message || 'Failed' }, { status: 500 });
+    return NextResponse.json({ success: false, error: 'تعذّرت مراجعة الإيقاف التلقائي.' }, { status: 500 });
   }
 }

@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../auth/auth_provider.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/files.dart';
@@ -17,7 +19,8 @@ import 'session_actions.dart';
 /// Live RADIUS sessions (PPPoE and hotspot) with disconnect, mirroring the
 /// web panel's Sesi PPPoE / Sesi Hotspot pages.
 class SessionListScreen extends StatefulWidget {
-  const SessionListScreen({super.key});
+  const SessionListScreen({super.key, this.hotspot = false});
+  final bool hotspot;
 
   @override
   State<SessionListScreen> createState() => _SessionListScreenState();
@@ -31,11 +34,16 @@ class _SessionListScreenState extends State<SessionListScreen> {
   bool _syncing = false;
   bool _loading = true;
   String? _error;
-  String _type = 'pppoe';
+  late String _type = widget.hotspot ? 'hotspot' : 'pppoe';
   String _search = '';
   Timer? _debounce;
   Timer? _probe;
   Map<String, dynamic>? _freshness;
+
+  bool get _canManage {
+    final user = context.read<AuthProvider>().user;
+    return user?.can('customers.isolate') == true || user?.can('network.edit') == true;
+  }
 
   bool get _partial => numOf(_freshness, 'ready') < numOf(_freshness, 'expected') || numOf(_freshness, 'stale') > 0;
 
@@ -53,7 +61,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
   }
 
   Future<void> _load({int? page, int retry = 0}) async {
-    if (!mounted) return;
+    if (!mounted || context.read<AuthProvider>().user?.can('sessions.view') != true) return;
     _probe?.cancel();
     final request = ++_request;
     final target = page ?? _data.page;
@@ -88,7 +96,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
   }
 
   Future<void> _disconnect(BuildContext ctx, List<SessionRow> rows, {bool fromSheet = false}) async {
-    if (_disconnecting || _syncing || rows.isEmpty) return;
+    if (!_canManage || _disconnecting || _syncing || rows.isEmpty) return;
     final ok = await confirmAction(
       ctx,
       title: 'قطع الاتصال',
@@ -117,7 +125,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
   }
 
   Future<void> _sync() async {
-    if (_syncing || _disconnecting) return;
+    if (!_canManage || _syncing || _disconnecting) return;
     final type = _type;
     final ok = await confirmAction(
       context,
@@ -232,7 +240,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
               InfoRow('الباقة', str(user, 'profile')),
               InfoRow('المنطقة', str(area, 'name')),
               InfoRow('الهاتف', str(user, 'phone'), copyable: true),
-              InfoRow(
+              if (context.read<AuthProvider>().user?.can('customers.view') == true) InfoRow(
                 'تفاصيل المشترك',
                 user['id'] == null ? null : 'فتح',
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PppoeDetailScreen(userId: user['id'].toString()))),
@@ -251,7 +259,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
           ),
       ],
       actions: (sheet) => [
-        if (canDisconnect(s))
+        if (_canManage && canDisconnect(s))
           ActionSpec('قطع الجلسة', Icons.link_off_rounded, () => _disconnect(sheet, [s], fromSheet: true), kind: ActionKind.danger),
       ],
     );
@@ -294,7 +302,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
     return EntityTile(
       icon: _type == 'pppoe' ? Icons.person_rounded : Icons.confirmation_number_rounded,
       tone: Tone.success,
-      leading: Checkbox(
+      leading: !_canManage ? null : Checkbox(
         value: _selected.contains(s['id']),
         semanticLabel: 'تحديد جلسة ${s['username']}',
         onChanged: !canDisconnect(s) || _disconnecting
@@ -325,6 +333,9 @@ class _SessionListScreenState extends State<SessionListScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (context.watch<AuthProvider>().user?.can('sessions.view') != true) {
+      return Scaffold(appBar: AppBar(), body: const Center(child: Text('عرض الجلسات غير متاح لصلاحيات هذا الحساب.')));
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('الجلسات المتصلة'),
@@ -340,7 +351,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
               query: {'format': 'excel', 'type': _type, 'mode': 'active', if (_search.isNotEmpty) 'search': _search},
             ),
           ),
-          IconButton(
+          if (_canManage) IconButton(
             tooltip: 'مزامنة الجلسات من الراوتر',
             icon: const Icon(Icons.sync_rounded),
             onPressed: _disconnecting || _syncing ? null : _sync,
@@ -377,7 +388,7 @@ class _SessionListScreenState extends State<SessionListScreen> {
             ),
           if (_disconnecting || _syncing)
             const LinearProgressIndicator()
-          else if (_selected.isNotEmpty && !_loading && _error == null)
+          else if (_canManage && _selected.isNotEmpty && !_loading && _error == null)
             TextButton.icon(
               icon: const Icon(Icons.link_off_rounded),
               label: Text('قطع الجلسات المحددة (${_selected.length})'),

@@ -27,6 +27,24 @@ export function customerPredicate(scope: ScopedWhere) {
   return Prisma.sql`${router} AND u.areaId = ${area}`;
 }
 
+type Comparison = { previousEnd: Date; currentStart: Date };
+
+/** Preserve index range scans on each raw UTC timestamp. During a partial
+ * period the gap between previousEnd and currentStart must not count. */
+export function revenueRange(start: Date, end: Date, comparison?: Comparison) {
+  return (stamp: Prisma.Sql) => comparison && +comparison.previousEnd < +comparison.currentStart
+    ? Prisma.sql`((${stamp} >= ${start} AND ${stamp} < ${comparison.previousEnd})
+        OR (${stamp} >= ${comparison.currentStart} AND ${stamp} < ${end}))`
+    : Prisma.sql`(${stamp} >= ${start} AND ${stamp} < ${end})`;
+}
+
+export function voucherSalePredicate(cards: ScopedWhere, range: ReturnType<typeof revenueRange>) {
+  return Prisma.sql`${routerPredicate(cards, Prisma.sql`v.routerId`)} AND (
+    (v.status IN ('ACTIVE','EXPIRED','SOLD') AND ${range(Prisma.sql`v.firstLoginAt`)})
+    OR (v.status = 'SOLD' AND v.firstLoginAt IS NULL AND ${range(Prisma.sql`v.createdAt`)})
+  )`;
+}
+
 export function emptyRevenue() {
   return { income: 0, expense: 0, hotspot: 0, broadband: 0, historicalSnapshots: 0, unestablishedCount: 0 };
 }
@@ -35,34 +53,34 @@ export function emptyRevenue() {
  * for index range scans. Only the group label is shifted to Asia/Aden. */
 export async function readRevenueSeries(
   db: Db, operator: OperatorScope, routerId: string | null,
-  start: Date, endExclusive: Date, period: 'day' | 'month',
+  start: Date, endExclusive: Date, period: 'day' | 'month', comparison?: Comparison,
 ) {
   if (operator.isDenied) throw new Error('Report denied');
+  const range = revenueRange(start, endExclusive, comparison);
   const fmt = period === 'day' ? '%Y-%m-%d' : '%Y-%m';
   const requests: Array<Promise<Row[]>> = [];
   if (operator.isGlobal && !routerId) {
     requests.push(db.$queryRaw<Row[]>`
       SELECT DATE_FORMAT(DATE_ADD(t.date, INTERVAL 3 HOUR), ${fmt}) AS bucket,
         t.type AS category, SUM(t.amount) AS total, 0 AS known, 0 AS missing
-      FROM transactions t WHERE t.date >= ${start} AND t.date < ${endExclusive}
+      FROM transactions t WHERE ${range(Prisma.sql`t.date`)}
       GROUP BY bucket, t.type`);
   } else {
     const cards = intersectRouterScope(operator, routerId);
     const customers = buildPppoeScopeWhere(operator, routerId);
     if (cards.allowed) requests.push(db.$queryRaw<Row[]>`
-      SELECT DATE_FORMAT(DATE_ADD(v.firstLoginAt, INTERVAL 3 HOUR), ${fmt}) AS bucket,
+      SELECT DATE_FORMAT(DATE_ADD(COALESCE(v.firstLoginAt, v.createdAt), INTERVAL 3 HOUR), ${fmt}) AS bucket,
         'hotspot' AS category, SUM(v.snapshot_selling_price) AS total,
         COUNT(v.snapshot_selling_price) AS known, COUNT(*) - COUNT(v.snapshot_selling_price) AS missing
       FROM hotspot_vouchers v
-      WHERE ${routerPredicate(cards, Prisma.sql`v.routerId`)} AND v.status IN ('ACTIVE','EXPIRED','SOLD')
-        AND v.firstLoginAt >= ${start} AND v.firstLoginAt < ${endExclusive}
+      WHERE ${voucherSalePredicate(cards, range)}
       GROUP BY bucket`);
     if (customers.allowed) requests.push(db.$queryRaw<Row[]>`
       SELECT DATE_FORMAT(DATE_ADD(i.paidAt, INTERVAL 3 HOUR), ${fmt}) AS bucket,
         'broadband' AS category, SUM(i.amount) AS total, 0 AS known, 0 AS missing
       FROM invoices i JOIN pppoe_users u ON u.id = i.userId
       WHERE ${customerPredicate(customers)} AND i.status = 'PAID'
-        AND i.paidAt >= ${start} AND i.paidAt < ${endExclusive}
+        AND ${range(Prisma.sql`i.paidAt`)}
       GROUP BY bucket`);
   }
   const series = new Map<string, ReturnType<typeof emptyRevenue>>();

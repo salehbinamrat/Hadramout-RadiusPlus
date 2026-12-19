@@ -347,8 +347,8 @@ test('Shared portal navigation and search expose Arabic display labels', () => {
   {
     "path": "frontend/src/components/ao/GlobalSearch.tsx",
     "expected": [
-      "بحث عن مشترك أو فاتورة أو تذكرة أو قائمة…",
-      "بحث عن مشترك أو فاتورة أو تذكرة أو قائمة",
+      "بحث عن مشترك أو فاتورة أو قائمة…",
+      "بحث عن مشترك أو فاتورة أو قائمة",
       "اكتب حرفين على الأقل…"
     ]
   },
@@ -1686,7 +1686,7 @@ test('Arabic customer WiFi and referrals preserve validation and financial ident
     "expected": [
       "تأكيد تغيير إعدادات WiFi:\\nSSID: ${ssid}\\nكلمة المرور: ${password ? '*'.repeat(password.length) : '(دون تغيير)'}\\n\\nسيُعاد تشغيل الجهاز لفترة وجيزة بعد تطبيق التغييرات.",
       "لم تُقرأ بيانات WiFi بتردد 5 GHz بعد. يجري طلبها من الجهاز؛ أعد تحميل الصفحة خلال 1-2 دقيقة.",
-      "إعادة تشغيل المودم / ONT؟\\n\\nسيُعاد تشغيل الجهاز وينقطع الإنترنت مؤقتًا لمدة 1-2 دقيقة."
+      "إدارة الشبكة اللاسلكية"
     ]
   },
   {
@@ -1702,7 +1702,8 @@ test('Arabic customer WiFi and referrals preserve validation and financial ident
     for (const label of expected) assert.ok(source.includes(label), path + ': ' + label);
   }
   const wifi = read('frontend/src/app/customer/wifi/page.tsx');
-  for (const term of ['ssid.length < 1', 'ssid.length > 32', 'password.length < 8', 'password.length > 63', "'*'.repeat(password.length)", 'password: password || undefined', '/api/customer/ont/reboot', '/api/customer/wifi']) assert.ok(wifi.includes(term), term);
+  assert.ok(!wifi.includes('/api/customer/ont/reboot'));
+  for (const term of ['ssid.length < 1', 'ssid.length > 32', 'password.length < 8', 'password.length > 63', "'*'.repeat(password.length)", 'password: password || undefined', 'useDeviceAccess()', 'access?.available', '/api/customer/wifi']) assert.ok(wifi.includes(term), term);
   const referral = read('frontend/src/app/customer/referral/page.tsx');
   for (const term of ["toLocaleString('en-US')} ر.ي", "rewardType === 'FIRST_PAYMENT'", "reward.status === 'CREDITED'", "reward.status === 'PENDING'", '/api/customer/referral', "yemenMobile(config.adminPhone)"]) assert.ok(referral.includes(term), term);
 });
@@ -2121,11 +2122,11 @@ test('monitor counters reject missing, nonfinite, negative and noninteger values
   assert.equal(validMonitorStats({ ...empty, online: 300, total: 400 }), true);
   for (const value of [null, {}, { ...empty, unknown: undefined }, { ...empty, online: -1 }, { ...empty, offline: NaN }, { ...empty, total: Infinity }, { ...empty, active: 1.5 }, { ...empty, online: '0' }]) assert.equal(validMonitorStats(value), false);
 });
-test('technician general monitor displays freshness and existing limits without replacing connection semantics', () => {
+test('technician monitor keeps freshness and requests searchable pages across all results', () => {
   const page = read('frontend/src/app/technician/(portal)/monitor/page.tsx');
-  for (const term of ['requestGate.begin(isPoll)', 'requestGate.current(request)', 'requestGate.finish(request)', 'requestGate.invalidate()', 'validMonitorStats(data.stats)', 'setLoadError(true)', 'setLoadError(false)', 'lastRefresh ? s.value', 'lastRefresh && !loadError', 'setInterval(() => loadData(true), 30000)', 'stats.online > sessions.length', 'stats.isolated > isolatedCustomers.length', 'حد العرض 300', 'حد العرض 100', 'آخر تحديث ناجح', 'إعادة المحاولة', 'UnreachableNotice', '[401, 403].includes(error.status)', 'setLastRefresh(null)']) assert.ok(page.includes(term), term);
+  for (const term of ['requestGate.begin(isPoll)', 'requestGate.current(request)', 'requestGate.finish(request)', 'requestGate.invalidate()', 'validMonitorStats(data.stats)', 'setLoadError(true)', 'setLoadError(false)', 'lastRefresh ? s.value', 'lastRefresh && !loadError', 'setInterval(() => loadData(true), 30000)', "params.set('search', search.trim())", "setPage(1); setSearch", "validMonitorPage(info", "<Pagination", 'آخر تحديث ناجح', 'إعادة المحاولة', 'UnreachableNotice', '[401, 403].includes(error.status)', 'setLastRefresh(null)']) assert.ok(page.includes(term), term);
   const route = read('backend/src/app/api/technician/monitor/route.ts');
-  for (const term of ['verifyTechnician(req)', 'getConnectivitySnapshot()', "offlineWhere(snap, 'offline')", "offlineWhere(snap, 'unknown')", 'take: 100', '.slice(0, 300)', "'Cache-Control': 'private, no-store'"]) assert.ok(route.includes(term), term);
+  for (const term of ['monitorAccess(req)', 'onlineWhere(q)', "offlineWhere(snap, 'offline')", "offlineWhere(snap, 'unknown')", 'skip: (pagination.page - 1) * q.limit', 'take: q.limit', 'isolatedPagination', "'Cache-Control': 'private, no-store'"]) assert.ok(route.includes(term), term);
 });
 
 

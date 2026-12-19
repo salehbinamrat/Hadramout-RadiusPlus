@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../auth/auth_provider.dart';
 
 import '../../core/theme/feature_colors.dart';
 import '../more/guide_screen.dart';
@@ -15,7 +17,7 @@ class _HubItem {
   final FeatureAccent accent;
   final String title;
   final String subtitle;
-  final Widget page;
+  final Widget? page;
 }
 
 class _HubBody extends StatelessWidget {
@@ -78,9 +80,9 @@ class _HubCard extends StatelessWidget {
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => Navigator.of(
+        onTap: item.page == null ? null : () => Navigator.of(
           context,
-        ).push(MaterialPageRoute(builder: (_) => item.page)),
+        ).push(MaterialPageRoute(builder: (_) => item.page!)),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           child: Row(
@@ -112,7 +114,7 @@ class _HubCard extends StatelessWidget {
                 ),
               ),
               Icon(
-                Icons.chevron_right_rounded,
+                item.page == null ? Icons.info_outline_rounded : Icons.chevron_right_rounded,
                 size: 20,
                 color: scheme.onSurfaceVariant,
               ),
@@ -130,9 +132,10 @@ class PackageHubScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const _HubBody(
+    final auth = context.watch<AuthProvider>();
+    return _HubBody(
       title: 'الباقة',
-      intro: 'إدارة اشتراكك ورصيدك وإعدادات الواي فاي.',
+      intro: 'إدارة اشتراكك ورصيدك.',
       items: [
         _HubItem(
           Icons.event_repeat_rounded,
@@ -159,8 +162,8 @@ class PackageHubScreen extends StatelessWidget {
           Icons.router_rounded,
           FeatureColors.wifi,
           'شبكة واي فاي الخاصة بي',
-          'تغيير اسم شبكة الواي فاي وكلمة المرور',
-          WifiScreen(),
+          auth.wifiAvailable ? 'تغيير اسم شبكة الواي فاي وكلمة المرور' : auth.wifiReason,
+          auth.wifiAvailable ? const WifiScreen() : null,
         ),
         _HubItem(
           Icons.pause_circle_outline_rounded,

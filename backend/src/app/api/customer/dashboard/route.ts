@@ -1,4 +1,5 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
+import { customerCapabilities } from '@/server/services/customer-capabilities';
 import { prisma } from '@/server/db/client';
 import { listPppActiveDetailed, parseUptime } from '@/server/services/mikrotik/active-sessions.service';
 import { cacheAside } from '@/server/cache/redis';
@@ -187,6 +188,7 @@ export async function GET(request: NextRequest) {
     });
 
     return {
+      capabilities: customerCapabilities(user),
       user: {
         id: user.id.toString(),
         customerId: user.customerId || '',

@@ -45,6 +45,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final auth = context.read<AuthProvider>();
+      if (!auth.capabilitiesRead) auth.fetchMe();
       context.read<InvoiceProvider>().load();
       context.read<DashboardProvider>().load();
       context.read<NotificationsProvider>().load();
@@ -563,12 +566,13 @@ class _QuickMenu extends StatelessWidget {
         FeatureColors.invoice,
         () => onNavigateToTab(1),
       ),
-      _QuickMenuItem(
-        Icons.router_rounded,
-        'WiFi',
-        FeatureColors.wifi,
-        () => _push(context, const WifiScreen()),
-      ),
+      if (context.watch<AuthProvider>().wifiAvailable)
+        _QuickMenuItem(
+          Icons.router_rounded,
+          'واي فاي',
+          FeatureColors.wifi,
+          () => _push(context, const WifiScreen()),
+        ),
       _QuickMenuItem(
         Icons.account_balance_wallet_rounded,
         'شحن الرصيد',

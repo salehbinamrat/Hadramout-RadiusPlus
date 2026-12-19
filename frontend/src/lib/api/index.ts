@@ -25,7 +25,7 @@ export type { Installer } from './installers';
 export { customerApi } from './customer';
 export { agentApi } from './agent';
 export { networkApi, dashboardApi } from './network';
-export { settingsApi, adminApi } from './settings';
+export { settingsApi } from './settings';
 
 // Re-export all API contract types
 export type * from '@/types/api';

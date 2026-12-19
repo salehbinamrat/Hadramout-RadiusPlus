@@ -89,10 +89,10 @@ export const pppoeApi = {
   },
 
   /** Update user status (active, suspended, stop, etc.) */
-  updateStatus(userId: string, status: string): Promise<UpdateUserStatusResponse> {
+  updateStatus(userId: string, status: string, expectedStatus?: 'stop'): Promise<UpdateUserStatusResponse> {
     return apiAdmin<UpdateUserStatusResponse>('/api/pppoe/users/status', {
       method: 'PUT',
-      body: JSON.stringify({ userId, status }),
+      body: JSON.stringify({ userId, status, expectedStatus }),
     });
   },
 
@@ -145,11 +145,14 @@ export const pppoeApi = {
     });
   },
 
-  /** Bulk delete users - NOTE: backend may not have this endpoint, falls back to individual deletes */
-  bulkDelete(userIds: string[]): Promise<{ deleted: number }> {
-    return apiAdmin<{ deleted: number }>('/api/pppoe/users/bulk-delete', {
+  /** Delete stopped subscriptions only. Each id has its own transaction and result. */
+  deleteStopped(userIds: string[], confirmPassword: string) {
+    return apiAdmin<{
+      success: boolean; deleted: number; failed: number;
+      results: Array<{ id: string; deleted: boolean; error?: string }>;
+    }>('/api/pppoe/users', {
       method: 'DELETE',
-      body: JSON.stringify({ userIds }),
+      body: JSON.stringify({ userIds, confirmPassword }),
     });
   },
 

@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   RefreshCw,
   Ticket,
-  TrendingUp,
   PieChart as PieChartIcon,
   Store,
   ChevronLeft,
@@ -37,6 +36,9 @@ import { formatWIB, getTimezoneInfo, getCurrentTimezone, nowWIB } from '@/lib/ti
 import { arabicDashboardDate } from '@/lib/hadramout-display-brand';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useApiQuery } from '@/lib/api/hooks';
+import { MonthlyPerformance } from './_components/monthly-performance';
+import { SessionObservations } from './_components/session-observations';
+import type { MonthlyFinancials } from '@/lib/dashboard-measures';
 import { RevenueTrendChart, StatusDonut } from './_components/dashboard-charts';
 import { StatCard, SectionCard, QuickActionCard, StatusPill, EmptyState, SkeletonRows, type Tone } from '@/components/ao';
 import { useAdminPermissions } from './admin-context';
@@ -199,6 +201,7 @@ interface AgentSaleEntry {
 interface DashboardStatsResponse {
   success: boolean;
   stats: DashboardStats;
+  financials?: MonthlyFinancials | null;
   routers?: ScopedRouterOption[];
   selectedRouterId?: string;
   unavailable?: string[];
@@ -281,7 +284,7 @@ const WelcomeClock = React.memo(function WelcomeClock({ displayName, roleLabel, 
           {username && <span className="font-mono">@{username}</span>}
         </p>
       )}
-      <p className="mt-1.5 text-sm text-muted-foreground">إدارة كروت الهوتسبوت، الإيرادات الشاملة، الشبكات والبرودباند عبر نظام RADIUS المركزي.</p>
+      <p className="mt-1.5 text-sm text-muted-foreground">راقب الشبكات والجلسات، وتابع تحصيل الفواتير ومبيعات الكروت.</p>
       <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />{currentDate}</span>
         <span aria-hidden>·</span><span className="tabular-nums" dir="ltr" title={tzInfo.name}>{currentTime} {tzInfo.abbreviation}</span>
@@ -335,7 +338,7 @@ export default function AdminDashboard() {
 
   // ─── React Query: Analytics (5min visibility-aware polling) ───────────────
   const analyticsQuery = useApiQuery<AnalyticsResponse>('/api/dashboard/analytics', {
-    params: { type: 'all', ...routerFilter },
+    params: { type: 'all', month: dashboardMonth, ...routerFilter },
     refetchInterval: 300000,
     staleTime: 0,
     queryOptions: { refetchIntervalInBackground: false },
@@ -349,7 +352,7 @@ export default function AdminDashboard() {
 
   // ─── React Query: Recent payment activity (1min visibility-aware polling) ─
   const paymentActivityQuery = useApiQuery<PaymentActivityResponse>('/api/dashboard/payment-activity', {
-    params: { limit: 15, ...routerFilter },
+    params: { limit: 15, month: dashboardMonth, ...routerFilter },
     refetchInterval: 60000,
     staleTime: 0,
     queryOptions: { refetchIntervalInBackground: false },
@@ -382,7 +385,6 @@ export default function AdminDashboard() {
   const quality = dashboardQuery.data?.quality;
   const unavailable = dashboardQuery.data?.unavailable ?? [];
   const missing = (part: string) => !!quality?.unavailable.includes(part) || unavailable.includes(part);
-  const revenueIncomplete = missing('invoiceRevenue') || missing('voucherRevenue');
   const sessionPartial = !live && !!quality?.incompleteRouters;
   // Live samples have their own warning and retry control below.
   const missingIndicators = quality?.unavailable.some(key => key !== 'sessions' && key !== 'mikrotik');
@@ -444,7 +446,7 @@ export default function AdminDashboard() {
   // Revenue trend: monthly (analytics) or daily from /api/dashboard/revenue-trend.
   const [trendPeriod, setTrendPeriod] = useState<TrendPeriod>(30);
   const dailyTrendQuery = useApiQuery<RevenueTrendResponse>('/api/dashboard/revenue-trend', {
-    params: { days: trendPeriod === 'months' ? 30 : trendPeriod, ...routerFilter },
+    params: { days: trendPeriod === 'months' ? 30 : trendPeriod, month: dashboardMonth, ...routerFilter },
     enabled: trendPeriod !== 'months',
     refetchInterval: 300000,
     queryOptions: { retry: false, refetchIntervalInBackground: false },
@@ -454,9 +456,16 @@ export default function AdminDashboard() {
     ? ((daily.totals.income - daily.totals.previousIncome) / daily.totals.previousIncome) * 100
     : null;
 
-  const totalMonthRevenue = stats ? (stats.totalRevenueMonth ?? (stats.invoiceRevenue + stats.voucherRevenue)) : 0;
-  const totalTodayRevenue = stats ? (stats.totalRevenueToday ?? (stats.invoiceRevenueToday + stats.voucherRevenueToday)) : 0;
   const period = periodLabel || t('dashboard.thisMonth');
+  const network = selectedRouterId === 'all' ? 'جميع الشبكات المتاحة' : routers.find(r => r.id === selectedRouterId)?.name || 'الشبكة المحددة';
+  const readAt = failedStats ? dashboardQuery.errorUpdatedAt : quality?.measuredAt ? Date.parse(quality.measuredAt) : dataUpdatedAt;
+  const sessionReading = readAt ? {
+    at: readAt,
+    hotspot: hotspotMissing ? null : stats?.activeSessionsHotspot ?? null,
+    pppoe: pppoeMissing ? null : stats?.activeSessionsPPPoE ?? null,
+    hotspotAccounts: hotspotMissing ? null : stats?.onlineHotspotUsers ?? null,
+    pppoeAccounts: pppoeMissing ? null : stats?.onlinePppoeUsers ?? null,
+  } : null;
   const trend = analyticsData?.financial?.incomeExpense ?? emptySeries;
   const statusData = useMemo(() => (analyticsData?.users?.byStatus ?? []).map((d) => {
     const key = String(d.name).toLowerCase();
@@ -480,6 +489,7 @@ export default function AdminDashboard() {
     { label: 'جلسات PPPoE', href: '/admin/sessions/pppoe', icon: <Activity />, tone: 'sky', perm: 'sessions.view' },
     { label: 'التقارير', href: '/admin/laporan', icon: <BarChart3 />, tone: 'violet', perm: 'reports.view' },
   ];
+  const voucherUrl = '/admin/hotspot/voucher' + (selectedRouterId === 'all' ? '' : '?routerId=' + encodeURIComponent(selectedRouterId));
   const visibleActions = quickActions.filter((a) => can(a.perm));
 
   const refreshAll = () => {
@@ -527,7 +537,7 @@ export default function AdminDashboard() {
                 id="dashboard-router-filter"
                 value={selectedRouterId}
                 onChange={(e) => setSelectedRouterId(e.target.value)}
-                className="bg-transparent text-sm font-medium text-foreground focus:outline-none"
+                className="h-11 min-w-0 max-w-56 bg-transparent text-sm font-medium text-foreground focus-visible:outline-primary"
               >
                 <option value="all">جميع الشبكات ({numberFormat.format(routers.length)})</option>
                 {selectedRouterId !== 'all' && !routers.some(r => r.id === selectedRouterId) && (
@@ -541,14 +551,14 @@ export default function AdminDashboard() {
 
             {/* Period Selector */}
             <div className="flex h-11 items-center gap-1 rounded-xl border border-border bg-card px-1 shadow-[var(--ao-shadow-sm)]" role="group" aria-label="الفترة">
-              <button onClick={() => shiftMonth(-1)} className="ao-focus flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={t('dashboard.prevMonth')}>
+              <button onClick={() => shiftMonth(-1)} className="ao-focus flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground" aria-label={t('dashboard.prevMonth')}>
                 <ChevronLeft className="h-4 w-4" />
               </button>
               <span className="min-w-[132px] px-1 text-center text-sm">
                 <span className="text-muted-foreground">الفترة: </span>
                 <span className="font-semibold text-foreground">{periodLabel || '…'}</span>
               </span>
-              <button onClick={() => shiftMonth(1)} disabled={isCurrentMonth} className="ao-focus flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30" aria-label={t('dashboard.nextMonth')}>
+              <button onClick={() => shiftMonth(1)} disabled={isCurrentMonth} className="ao-focus flex h-11 w-11 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30" aria-label={t('dashboard.nextMonth')}>
                 <ChevronRight className="h-4 w-4" />
               </button>
             </div>
@@ -613,9 +623,9 @@ export default function AdminDashboard() {
             <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#800020]" aria-hidden />
             مؤشرات الهوتسبوت والكروت
           </h2>
-          <Link href="/admin/hotspot/voucher" className="text-xs font-semibold text-[#800020] hover:underline dark:text-rose-300">
+          {can('vouchers.view') && <Link href={voucherUrl} className="text-xs font-semibold text-[#800020] hover:underline dark:text-rose-300">
             إدارة الكروت والطباعة ←
-          </Link>
+          </Link>}
         </div>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <StatCard
@@ -623,16 +633,16 @@ export default function AdminDashboard() {
             value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.totalVouchers, statsError)}
             icon={<Layers />}
             tone="violet"
-            href="/admin/hotspot/voucher"
+            href={can('vouchers.view') ? voucherUrl : undefined}
             loading={loading}
             hint="إجمالي المخزون ضمن النطاق"
           />
           <StatCard
-            title={expired || hotspotMissing ? "متصلو الهوتسبوت" : "المتصلون الآن"}
-            value={hotspotMissing ? 'غير متاح' : fmtNum(stats?.onlineHotspotUsers ?? stats?.activeSessionsHotspot, statsError)}
+            title={expired || hotspotMissing ? "حسابات الهوتسبوت" : "الحسابات المتصلة"}
+            value={hotspotMissing ? 'غير متاح' : fmtNum(stats?.onlineHotspotUsers, statsError || !!stats)}
             icon={<Wifi />}
             tone="emerald"
-            href="/admin/sessions/hotspot"
+            href={can('sessions.view') ? "/admin/sessions/hotspot" : undefined}
             loading={loading}
             hint={hotspotMissing ? 'تعذّر تأكيد الإجمالي' : stats ? `${hotspotValue} جلسة ${expired ? 'في آخر رصد' : 'نشطة'}` : 'مستخدمون متصلون حاليًا'}
           />
@@ -641,7 +651,7 @@ export default function AdminDashboard() {
             value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.activeVouchers, statsError)}
             icon={<CheckCircle2 />}
             tone="sky"
-            href={`/admin/hotspot/voucher?status=ACTIVE${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}`}
+            href={can('vouchers.view') ? `/admin/hotspot/voucher?status=ACTIVE${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}` : undefined}
             loading={loading}
             hint="كروت مفعّلة قيد الاستخدام"
           />
@@ -650,7 +660,7 @@ export default function AdminDashboard() {
             value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.unusedVouchers, statsError)}
             icon={<Ticket />}
             tone="blue"
-            href={`/admin/hotspot/voucher?status=WAITING${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}`}
+            href={can('vouchers.view') ? `/admin/hotspot/voucher?status=WAITING${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}` : undefined}
             loading={loading}
             hint="جاهزة للبيع والطباعة"
           />
@@ -659,7 +669,7 @@ export default function AdminDashboard() {
             value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.expiredVouchers, statsError)}
             icon={<Clock />}
             tone="amber"
-            href={`/admin/hotspot/voucher?status=EXPIRED${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}`}
+            href={can('vouchers.view') ? `/admin/hotspot/voucher?status=EXPIRED${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}` : undefined}
             loading={loading}
             hint="انتهت صلاحيتها أو رصيدها"
           />
@@ -668,7 +678,7 @@ export default function AdminDashboard() {
             value={missing('vouchers') ? 'غير متاح' : fmtNum(stats?.disabledVouchers, statsError)}
             icon={<Ban />}
             tone="red"
-            href={`/admin/hotspot/voucher?status=DISABLED${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}`}
+            href={can('vouchers.view') ? `/admin/hotspot/voucher?status=DISABLED${selectedRouterId !== "all" ? `&routerId=${encodeURIComponent(selectedRouterId)}` : ""}` : undefined}
             loading={loading}
             hint="محظورة عبر RADIUS (قد تتداخل مع الحالات الأخرى)"
           />
@@ -676,57 +686,12 @@ export default function AdminDashboard() {
       </section>
 
       {/* 2. STANDALONE COMPREHENSIVE TOTAL REVENUE CARD + COMPACT BROADBAND SUMMARY TABLE */}
+      <MonthlyPerformance key={dashboardMonth + '/' + selectedRouterId} period={period} network={network}
+        month={dashboardMonth} pending={dashboardQuery.isPending} onRetry={() => void refreshStats()}
+        data={failedStats || missing('financials') ? null : dashboardQuery.data?.financials} />
+
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        {/* Standalone Comprehensive Revenue Card */}
-        <section
-          aria-label="إجمالي الإيرادات الشامل"
-          className="ao-card relative overflow-hidden border-[#800020]/25 flex flex-col justify-between bg-gradient-to-br from-[#831b3b] via-[#6b1634] to-[#441022] p-5 text-white shadow-md xl:col-span-5"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-rose-100/90">
-                إجمالي الإيرادات الشامل · {period}
-              </p>
-              <p className="mt-2 text-3xl font-extrabold tabular-nums tracking-tight sm:text-4xl" dir="ltr">
-                {revenueIncomplete ? 'غير متاح' : stats ? (stats.totalRevenueMonthFormatted || fmtYER(totalMonthRevenue)) : statsError ? 'غير متاح' : '…'}
-              </p>
-              <p className="mt-1 text-xs text-rose-100/80">
-                يشمل مبيعات كروت الهوتسبوت (بالتسعير التاريخي) وفواتير البرودباند المسددة بدون تكرار.
-              </p>
-            </div>
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/15 backdrop-blur-sm">
-              <TrendingUp className="h-5 w-5 text-white" />
-            </span>
-          </div>
-
-          <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div className="rounded-xl bg-white/10 p-3 backdrop-blur-sm">
-              <p className="text-[11px] text-rose-100/80">إيرادات الهوتسبوت</p>
-              <p className="mt-0.5 text-sm font-bold tabular-nums" dir="ltr">
-                {missing('voucherRevenue') ? 'غير متاح' : stats ? stats.voucherRevenueFormatted : statsError ? 'غير متاح' : '—'}
-              </p>
-            </div>
-            <div className="rounded-xl bg-white/10 p-3 backdrop-blur-sm">
-              <p className="text-[11px] text-rose-100/80">إيرادات البرودباند</p>
-              <p className="mt-0.5 text-sm font-bold tabular-nums" dir="ltr">
-                {missing('invoiceRevenue') ? 'غير متاح' : stats ? stats.invoiceRevenueFormatted : statsError ? 'غير متاح' : '—'}
-              </p>
-            </div>
-            <div className="rounded-xl bg-white/15 p-3 backdrop-blur-sm">
-              <p className="text-[11px] text-rose-100/90">تحصيل اليوم</p>
-              <p className="mt-0.5 text-sm font-bold tabular-nums" dir="ltr">
-                {revenueIncomplete ? 'غير متاح' : stats ? (stats.totalRevenueTodayFormatted || fmtYER(totalTodayRevenue)) : statsError ? 'غير متاح' : '—'}
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/15 pt-3 text-xs text-rose-100/90">
-            <span>الفواتير المسددة هذا الشهر: <strong className="tabular-nums">{missing('invoiceRevenue') ? 'غير متاح' : fmtNum(stats?.invoiceCountMonth, statsError)}</strong></span>
-            <Link href="/admin/laporan" className="font-semibold text-white underline-offset-4 hover:underline">
-              التقرير المالي التفصيلي ←
-            </Link>
-          </div>
-        </section>
+        <SessionObservations key={selectedRouterId} network={network} reading={sessionReading} />
 
         {/* Compact Broadband / PPPoE Summary Table */}
         <SectionCard
@@ -735,7 +700,7 @@ export default function AdminDashboard() {
           description="جدول مختصر لحالة مشتركي البرودباند والجلسات والفواتير"
           icon={<Users />}
           tone="sky"
-          action={<Link href="/admin/pppoe/users" className="ao-focus rounded text-xs font-semibold text-primary hover:underline dark:text-brand-300">إدارة المشتركين</Link>}
+          action={can('customers.view') && <Link href="/admin/pppoe/users" className="ao-focus rounded text-xs font-semibold text-primary hover:underline dark:text-brand-300">إدارة المشتركين</Link>}
           bodyClassName="px-0 pb-0 sm:px-0 sm:pb-0"
         >
           <div className="overflow-x-auto">
@@ -755,7 +720,8 @@ export default function AdminDashboard() {
                     <td className="px-4 py-2.5 text-sm font-bold tabular-nums text-foreground sm:px-5" dir="ltr">{row.value}</td>
                     <td className="px-4 py-2.5 sm:px-5"><StatusPill tone={row.tone} dot={false}>{row.statusText}</StatusPill></td>
                     <td className="px-4 py-2.5 text-end sm:px-5">
-                      <Link href={row.href} className="text-xs font-semibold text-[#800020] hover:underline dark:text-rose-300">عرض</Link>
+                      {can(row.href.includes('/sessions/') ? 'sessions.view' : row.href === '/admin/invoices' ? 'invoices.view' : 'customers.view') ?
+                        <Link href={row.href} className="ao-focus inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-[#800020] hover:underline dark:text-rose-300">عرض</Link> : '—'}
                     </td>
                   </tr>
                 ))}
@@ -770,7 +736,7 @@ export default function AdminDashboard() {
         <SectionCard
           className="xl:col-span-2"
           title="الاتجاهات المالية"
-          description={`${showExpenses ? 'دفتر الشركة' : 'تحصيل الشبكة دون مصروفات الشركة'} · آخر ${trendPeriod === 'months' ? '6 أشهر' : trendPeriod + ' يومًا'} حتى اليوم`}
+          description={`${showExpenses ? 'دفتر الشركة' : 'الفواتير المسدّدة ومبيعات الكروت'} · ${network} · ${trendPeriod === 'months' ? '6 أشهر' : trendPeriod + ' يومًا'} حتى ${isCurrentMonth ? 'اليوم' : 'نهاية ' + period}`}
           icon={<LineChartIcon />}
           tone="blue"
           action={
@@ -781,7 +747,7 @@ export default function AdminDashboard() {
                   role="tab"
                   aria-selected={trendPeriod === o.value}
                   onClick={() => setTrendPeriod(o.value)}
-                  className={`ao-focus rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 ${trendPeriod === o.value ? 'ao-gradient-primary text-white shadow-[0_4px_10px_-4px_rgba(128,0,32,0.45)]' : 'text-muted-foreground hover:text-foreground'}`}
+                  className={`ao-focus min-h-11 min-w-11 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3 ${trendPeriod === o.value ? 'ao-gradient-primary text-white shadow-[0_4px_10px_-4px_rgba(128,0,32,0.45)]' : 'text-muted-foreground hover:text-foreground'}`}
                 >
                   {o.label}
                 </button>
@@ -791,22 +757,10 @@ export default function AdminDashboard() {
         >
           {trendPeriod === 'months' ? (
             <>
-              {stats && !revenueIncomplete && (
-                <div className="mb-3 flex flex-wrap items-end gap-x-6 gap-y-2">
-                  <div>
-                    <p className="text-xs text-muted-foreground">{t('dashboard.voucherRevenue')} · {period}</p>
-                    <p className="text-xl font-bold tabular-nums text-foreground sm:text-2xl" dir="ltr">{stats.voucherRevenueFormatted}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">{t('dashboard.invoiceRevenue')} · {period}</p>
-                    <p className="text-base font-semibold tabular-nums text-foreground" dir="ltr">{stats.invoiceRevenueFormatted}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">إجمالي الفواتير منذ البداية</p>
-                    <p className="text-base font-semibold tabular-nums text-foreground" dir="ltr">{stats.totalAllTimeRevenueFormatted}</p>
-                  </div>
-                </div>
-              )}
+              {trend.length > 0 && <div className="mb-3 flex flex-wrap gap-5 text-xs text-muted-foreground">
+                <span>إيرادات الأشهر الستة <bdi className="text-base font-bold text-foreground">{fmtYER(trend.reduce((sum,row) => sum + row.income, 0))}</bdi></span>
+                {showExpenses && <span>المصروفات <bdi className="text-base font-bold text-foreground">{fmtYER(trend.reduce((sum,row) => sum + row.expense, 0))}</bdi></span>}
+              </div>}
               <RevenueTrendChart showExpenses={showExpenses} data={trend} loading={analyticsLoading && trend.length === 0} height={250} />
             </>
           ) : (
@@ -838,7 +792,7 @@ export default function AdminDashboard() {
           )}
         </SectionCard>
 
-        <SectionCard title={t('dashboard.customerStatus')} description="توزيع حالات اشتراكات المشتركين" icon={<PieChartIcon />} tone="violet">
+        <SectionCard title={t('dashboard.customerStatus')} description={"الحالة الحالية للاشتراكات · " + network} icon={<PieChartIcon />} tone="violet">
           <StatusDonut data={statusData} loading={analyticsLoading && statusData.length === 0} height={168} centerLabel="المشتركون" colors={statusColors} />
         </SectionCard>
       </div>
@@ -877,15 +831,15 @@ export default function AdminDashboard() {
             )}
           </ul>
           <div className="mt-3 flex flex-wrap gap-2">
-            {can('routers.view') && <Link href="/admin/network/routers" className="ao-focus inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><RouterIcon className="h-3.5 w-3.5" />الراوترات / NAS</Link>}
-            {can('network.view') && <Link href="/admin/network/health" className="ao-focus inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><Activity className="h-3.5 w-3.5" />مركز الصحة</Link>}
-            {can('settings.view') && <Link href="/admin/freeradius/status" className="ao-focus inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><Server className="h-3.5 w-3.5" />FreeRADIUS</Link>}
+            {can('routers.view') && <Link href="/admin/network/routers" className="ao-focus inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><RouterIcon className="h-3.5 w-3.5" />الراوترات / NAS</Link>}
+            {can('network.view') && <Link href="/admin/network/health" className="ao-focus inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><Activity className="h-3.5 w-3.5" />مركز الصحة</Link>}
+            {can('settings.view') && <Link href="/admin/freeradius/status" className="ao-focus inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><Server className="h-3.5 w-3.5" />FreeRADIUS</Link>}
           </div>
         </SectionCard>
 
         <SectionCard
           title={t('dashboard.paymentActivity')}
-          description={t('dashboard.paymentActivitySubtitle')}
+          description={'آخر المقبوضات الخارجية · ' + period}
           icon={<Wallet />}
           tone="emerald"
           bodyClassName="pt-2 sm:pt-2"
@@ -921,7 +875,7 @@ export default function AdminDashboard() {
           description={stats?.upcomingInvoices?.length ? `${stats.upcomingInvoices.length} مشتركًا (خلال 7 أيام حتى الاستحقاق)` : 'المشتركون الذين اقترب موعد استحقاق فواتيرهم'}
           icon={<CalendarClock />}
           tone="red"
-          action={<Link href="/admin/invoices" className="ao-focus rounded text-xs font-semibold text-primary hover:underline dark:text-brand-300">عرض الكل</Link>}
+          action={can('invoices.view') && <Link href="/admin/invoices" className="ao-focus rounded text-xs font-semibold text-primary hover:underline dark:text-brand-300">عرض الكل</Link>}
           bodyClassName="pt-2 sm:pt-2"
         >
           {!stats && !statsError ? (
@@ -968,7 +922,7 @@ export default function AdminDashboard() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <SectionCard
           title={t('dashboard.agentVoucherSales')}
-          description={t('dashboard.agentVoucherSalesSubtitle')}
+          description={period + ' · ' + network}
           icon={<Store />}
           tone="violet"
           action={!statsError && !missing('agents') && <StatusPill tone="violet" dot={false}>{numberFormat.format(agentSalesTotal.count)} {t('dashboard.agentVouchersSold')}</StatusPill>}

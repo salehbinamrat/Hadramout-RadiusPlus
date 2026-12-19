@@ -7,10 +7,12 @@ import { buildPppoeScopeWhere, intersectRouterScope } from "@/server/auth/tenant
 import { aggregateVoucherRevenueFromDb } from "@/server/finance/historical-pricing";
 import {
   parseAdenMonthRange,
+  dashboardPeriodEnd,
   startOfAdenDayUtc,
   combineComprehensiveRevenue,
   formatHadramoutCurrency,
 } from "@/server/finance/aden-period";
+import { readDashboardFinancials, voucherSaleWhere } from "@/server/finance/dashboard-financials";
 import { getRecentActivities } from "@/server/services/activity-log.service";
 import { displaySessions, localAccountKey, localSessionCounts } from "@/server/services/mikrotik/display-sampler";
 import { readSessionCounts } from "@/server/services/radius/session-page";
@@ -55,8 +57,10 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const { startUtc: startOfMonth, endExclusiveUtc: startOfNextMonth, periodLabel, monthKey, isCurrentMonth } = period;
+    const { startUtc: startOfMonth, periodLabel, monthKey, isCurrentMonth } = period;
     const startOfToday = startOfAdenDayUtc(now);
+    const endOfTodaySoFar = new Date(+now + 1);
+    const monthEnd = dashboardPeriodEnd(period, now);
 
     // Unified scope filters for all entities
     const cleanRouterFilter = routerIdParam && routerIdParam !== 'all' ? routerIdParam.trim() : null;
@@ -262,6 +266,16 @@ export async function GET(request: NextRequest) {
       console.error('[Dashboard] Error loading upcoming invoices:', e);
     }
 
+    // External receipts and voucher sales are separate measures. Preserve
+    // legacy face-value invoice fields for clients that still show them.
+    let financials: Awaited<ReturnType<typeof readDashboardFinancials>> | null = null;
+    try {
+      financials = await readDashboardFinancials(prisma, operatorScope, cleanRouterFilter, scopedRouters, period, monthEnd);
+    } catch (e) {
+      unavailable.push('financials');
+      console.error('[Dashboard] Error reading period financials:', e);
+    }
+
     // ==================== 6. Hotspot Voucher Revenue (Historical Snapshot Pricing) ====================
     let voucherRevenue = 0;
     let voucherRevenueToday = 0;
@@ -269,20 +283,8 @@ export async function GET(request: NextRequest) {
     let unestablishedCount = 0;
     try {
       // V23 B10/C02/C03: Database-side grouped aggregation (avoids hydrating all sold vouchers into memory).
-      const soldTodayWhere = {
-        ...(scopedVoucherWhere as any),
-        OR: [
-          { status: { in: ['ACTIVE', 'EXPIRED', 'SOLD'] }, firstLoginAt: { gte: startOfToday } },
-          { status: 'SOLD', firstLoginAt: null, createdAt: { gte: startOfToday } },
-        ],
-      };
-      const soldMonthWhere = {
-        ...(scopedVoucherWhere as any),
-        OR: [
-          { status: { in: ['ACTIVE', 'EXPIRED', 'SOLD'] }, firstLoginAt: { gte: startOfMonth, lt: startOfNextMonth } },
-          { status: 'SOLD', firstLoginAt: null, createdAt: { gte: startOfMonth, lt: startOfNextMonth } },
-        ],
-      };
+      const soldTodayWhere = { ...scopedVoucherWhere, ...voucherSaleWhere(startOfToday, endOfTodaySoFar) };
+      const soldMonthWhere = { ...scopedVoucherWhere, ...voucherSaleWhere(startOfMonth, monthEnd) };
       const [todaySummary, monthSummary] = await Promise.all([
         aggregateVoucherRevenueFromDb(prisma, soldTodayWhere),
         aggregateVoucherRevenueFromDb(prisma, soldMonthWhere),
@@ -307,12 +309,12 @@ export async function GET(request: NextRequest) {
     try {
       const [todayAgg, monthAgg, unpaidCount, allTimeAgg] = await Promise.all([
         prisma.invoice.aggregate({
-          where: { ...(scopedInvoiceWhere as any), status: 'PAID', paidAt: { gte: startOfToday } },
+          where: { ...(scopedInvoiceWhere as any), status: 'PAID', paidAt: { gte: startOfToday, lt: endOfTodaySoFar } },
           _sum: { amount: true },
           _count: { id: true },
         }),
         prisma.invoice.aggregate({
-          where: { ...(scopedInvoiceWhere as any), status: 'PAID', paidAt: { gte: startOfMonth, lt: startOfNextMonth } },
+          where: { ...(scopedInvoiceWhere as any), status: 'PAID', paidAt: { gte: startOfMonth, lt: monthEnd } },
           _sum: { amount: true },
           _count: { id: true },
         }),
@@ -354,7 +356,7 @@ export async function GET(request: NextRequest) {
       const agentBaseWhere = {
         ...(scopedVoucherWhere as any),
         agentId: { not: null },
-        firstLoginAt: { gte: startOfMonth, lt: startOfNextMonth },
+        ...voucherSaleWhere(startOfMonth, monthEnd),
       };
       const snapByAgent = await prisma.hotspotVoucher.groupBy({
         by: ['agentId'], where: agentBaseWhere,
@@ -500,6 +502,7 @@ export async function GET(request: NextRequest) {
         totalAllTimeRevenue: totalAllTimeInvoiceRevenue,
         totalAllTimeRevenueFormatted: formatHadramoutCurrency(totalAllTimeInvoiceRevenue),
       },
+      financials,
       sessionFreshness,
       unavailable,
       quality: {

@@ -3,7 +3,7 @@ import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
-import { parseAdenMonthRange } from '@/server/finance/aden-period';
+import { dashboardPeriodEnd, parseAdenMonthRange } from '@/server/finance/aden-period';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -35,7 +35,8 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const range = parseAdenMonthRange(searchParams.get('month'));
+    const now = new Date();
+    const range = parseAdenMonthRange(searchParams.get('month'), now);
     if (!range.valid) {
       return NextResponse.json({ success: false, error: range.error }, { status: 400 });
     }
@@ -43,7 +44,7 @@ export async function GET(request: NextRequest) {
     const customers = await prisma.pppoeUser.findMany({
       where: {
         ...(pppoeScope.where as Record<string, unknown>),
-        createdAt: { gte: range.startUtc, lt: range.endExclusiveUtc },
+        createdAt: { gte: range.startUtc, lt: dashboardPeriodEnd(range, now) },
       },
       select: {
         id: true,

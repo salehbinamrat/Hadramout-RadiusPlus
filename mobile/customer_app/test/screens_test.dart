@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -10,6 +11,7 @@ import 'package:customer_app/core/theme/app_theme.dart';
 import 'package:customer_app/features/auth/auth_provider.dart';
 import 'package:customer_app/features/auth/login_screen.dart';
 import 'package:customer_app/features/dashboard/dashboard_provider.dart';
+import 'package:customer_app/features/hub/hub_screens.dart';
 import 'package:customer_app/features/dashboard/promo_provider.dart';
 import 'package:customer_app/features/invoices/invoice_detail_screen.dart';
 import 'package:customer_app/features/invoices/invoice_provider.dart';
@@ -82,7 +84,9 @@ class _Fixtures implements HttpClientAdapter {
           },
         };
       case '/api/customer/me':
-        return {'success': true, 'user': _customer};
+        return {'success': true, 'user': _customer, 'capabilities': {
+          'wifi': {'available': wifiEnabled, 'reason': 'هذه الشبكة لا تتيح إدارة المودم.'},
+        }};
       case '/api/customer/usage':
         if (legacyUsage) {
           return {
@@ -149,7 +153,7 @@ class _Fixtures implements HttpClientAdapter {
         return {
           'success': true,
           'device': {
-            'model': 'ZTE F670L',
+            '_id': 'device-1', 'model': 'ZTE F670L',
             'status': 'Online',
             'ipAddress': '10.20.30.44',
             'uptime': '5 أيام 22 ساعة',
@@ -254,6 +258,7 @@ class _Fixtures implements HttpClientAdapter {
   }
 
   bool legacyUsage = false;
+  bool wifiEnabled = false;
   final requests = <RequestOptions>[];
   String? failGateway;
 
@@ -393,6 +398,48 @@ void main() {
     expect(find.text('مدة التجديد 7 أيام'), findsOneWidget);
     expect(find.text('المبلغ المطلوب 4,500 ر.ي'), findsOneWidget);
     expect(find.text('الخصم 500 ر.ي'), findsOneWidget);
+  });
+
+  testWidgets('unavailable WiFi never calls the device route from the hub or a direct screen', (tester) async {
+    await pump(tester, const PackageHubScreen(), false, 360);
+    expect(find.text(AuthProvider.unavailableWifi), findsOneWidget);
+    await tester.tap(find.text('شبكة واي فاي الخاصة بي'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WifiScreen), findsNothing);
+    await pump(tester, const WifiScreen(), false, 360);
+    expect(find.text('الخدمة غير متاحة'), findsOneWidget);
+    expect(fixtures.requests.where((r) => r.path == '/api/customer/wifi'), isEmpty);
+  });
+
+  testWidgets('verified site enables WiFi, revocation prevents further device queries', (tester) async {
+    await pump(tester, const PackageHubScreen(), false, 360);
+    final context = tester.element(find.byType(PackageHubScreen));
+    final auth = context.read<AuthProvider>();
+
+    Future<void> refreshAccess(bool enabled) async {
+      fixtures.wifiEnabled = enabled;
+      // Dio queues work on the widget test clock. Advance it while the
+      // fixture is in flight, including when no frame has been scheduled.
+      bool? loaded;
+      unawaited(auth.fetchMe().then<void>((ok) {
+        loaded = ok;
+      }));
+      for (var frame = 0; loaded == null && frame < 30; frame++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(loaded, isTrue, reason: 'The customer profile must finish loading');
+      expect(auth.wifiAvailable, enabled);
+      await tester.pumpAndSettle();
+    }
+
+    await refreshAccess(true);
+    await tester.tap(find.text('شبكة واي فاي الخاصة بي'));
+    await tester.pumpAndSettle();
+    expect(find.text('ZTE F670L'), findsOneWidget);
+    await refreshAccess(false);
+    expect(find.text('هذه الشبكة لا تتيح إدارة المودم.'), findsOneWidget);
+    expect(find.text('ZTE F670L'), findsNothing);
+    expect(fixtures.requests.where((r) => r.path == '/api/customer/wifi'), hasLength(1));
   });
 
   testWidgets('Beranda shows full action labels and speeds on narrow phones', (tester) async {

@@ -63,11 +63,6 @@ export const customerApi = {
     });
   },
 
-  /** Suspend subscription */
-  suspend(): Promise<CustomerActionResponse> {
-    return apiCustomer<CustomerActionResponse>('/api/customer/suspend', { method: 'POST' });
-  },
-
   /** Get notifications */
   notifications(): Promise<CustomerNotificationListResponse> {
     return apiCustomer<CustomerNotificationListResponse>('/api/customer/notifications');

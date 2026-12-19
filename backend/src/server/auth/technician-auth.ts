@@ -23,6 +23,7 @@ export async function verifyTechnician(req: NextRequest): Promise<TechnicianSess
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, TECH_JWT_SECRET);
+    if (typeof payload.id !== 'string' || !payload.id || payload.role !== 'technician') return null;
     if (payload.type === 'admin_user') {
       const admin = await prisma.adminUser.findUnique({
         where: { id: payload.id as string },

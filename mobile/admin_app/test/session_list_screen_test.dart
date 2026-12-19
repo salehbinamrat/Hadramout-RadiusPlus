@@ -7,6 +7,7 @@ import 'package:admin_app/features/sessions/session_list_screen.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'test_support.dart';
 
 class _SessionApi implements HttpClientAdapter {
   bool partial = false;
@@ -54,7 +55,7 @@ void main() {
   testWidgets('partial readings remain visible when switching pages', (tester) async {
     final api = _SessionApi()..partial = true;
     ApiClient.instance.initForTest(api);
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.light, home: const SessionListScreen()));
+    await tester.pumpWidget(AuthMaterialApp(theme: AppTheme.light, home: const SessionListScreen()));
     await tester.pumpAndSettle();
     expect(find.text('150 (جزئي)'), findsOneWidget);
     await tester.tap(find.text('التالي'));
@@ -71,7 +72,7 @@ void main() {
   testWidgets('the operator sees all 150 sessions and only unconfirmed rows stay selected', (tester) async {
     final api = _SessionApi();
     ApiClient.instance.initForTest(api);
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.light, home: const SessionListScreen()));
+    await tester.pumpWidget(AuthMaterialApp(theme: AppTheme.light, home: const SessionListScreen()));
     await tester.pumpAndSettle();
     expect(find.text('150'), findsOneWidget);
     await tester.tap(find.text('التالي'));
