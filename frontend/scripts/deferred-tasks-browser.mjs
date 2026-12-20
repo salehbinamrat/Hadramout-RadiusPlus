@@ -65,6 +65,7 @@ try {
       fetches++;
       if (pathname.endsWith('/failed')) return respond({success:true,data:[
         {...sample,entityType:'local_cleanup',id:'review',routerId:'previous-router',entityId:'subscriber-id',canRetry:false},
+        {...sample,entityType:'disconnect_review',id:'review-2',routerId:'original-nas',entityId:'subscriber-id'},
         {...sample,entityType:'device',entityId:'agent-1'}]});
       if (pathname.endsWith('/radius-sync')) {
         const owner=account;
@@ -88,6 +89,9 @@ try {
     await page.getByText(/current-private/).waitFor();
     hold.resolve();
     await page.getByText(/previous-router/).waitFor();
+    const held = page.getByText('original-nas').locator('xpath=ancestor::li');
+    await held.waitFor();
+    assert.equal(await held.getByRole('button').count(),0);
     assert.equal(await page.getByText(/delayed-private/).count(),0);
     const buttons=page.getByRole('button',{name:'إعادة الإدراج للمحاولة'});
     assert.equal(await buttons.count(),2);
@@ -102,7 +106,7 @@ try {
     await show('scoped');
     await page.getByText('Denied').waitFor();
     assert.equal(await buttons.count(),0);
-    assert.doesNotMatch(await page.locator('body').innerText(),/previous-router|current-private|delayed-private|subscriber-id/);
+    assert.doesNotMatch(await page.locator('body').innerText(),/original-nas|previous-router|current-private|delayed-private|subscriber-id/);
     assert.deepEqual(errors,[]);
     await page.close();
     console.log('PASS', width, 'identity binding, late response, read-only local cleanup, versioned retry, conflict and revocation');

@@ -293,12 +293,12 @@ class PushService with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openNotifications() async {
+  void _openNotifications() {
     final nav = navigatorKey.currentState;
-    if (nav == null) return;
-    // A stale notification tapped after logout has nowhere useful to go —
-    // the API calls the screen makes would just 401.
-    if (await SecureStorage.instance.readToken() == null) return;
+    // Only a verified account owns a navigator. Invalidation is synchronous,
+    // even before the next frame replaces the old account's routes.
+    if (nav == null || !nav.mounted || _session == null ||
+        _session != ApiClient.instance.uploads.generation) return;
     // Avoid stacking duplicate copies if the user taps more than one
     // notification, or is already looking at the list.
     nav.popUntil((route) => route.isFirst);

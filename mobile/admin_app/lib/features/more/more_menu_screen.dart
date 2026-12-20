@@ -433,7 +433,7 @@ const _permissions = <String, String>{
   'الاعتمادات': 'registrations.approve',
   'طلبات الإيقاف المؤقت': 'customers.view',
   'باقات PPPoE': 'customers.view',
-  'المناطق': 'customers.view',
+  'المناطق': pppoeAreasViewPermission,
   'الخدمات الإضافية': 'customers.view',
   'فنيو التركيب': 'customers.view',
   'IP Pool RADIUS': 'settings.view',

@@ -3,35 +3,37 @@ import { prisma } from '@/server/db/client';
 import { logActivity } from '@/server/services/activity-log.service';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { cacheAside, invalidateKey, CACHE_KEYS, CACHE_TTL } from '@/server/cache/redis';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
-// GET - List all areas
+const privateHeaders = { 'Cache-Control': 'private, no-store' };
+
 export async function GET() {
   const authCheck = await requirePermission('customers.view');
   if (!authCheck.authorized) return authCheck.response;
   try {
-    const areas = await cacheAside(
-      CACHE_KEYS.areas,
-      CACHE_TTL.static,
-      async () => {
-        const result = await prisma.pppoeArea.findMany({
-          include: {
-            _count: {
-              select: { users: true },
-            },
-          },
-          orderBy: { name: 'asc' },
-        });
-        return result.map((area: any) => ({
-          ...area,
-          userCount: area._count.users,
-        }));
-      }
-    );
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    const visible = buildPppoeScopeWhere(scope);
+    if (!visible.allowed || scope.userId !== authCheck.userId || scope.role !== authCheck.session.user.role) {
+      return NextResponse.json({ error: 'تعذّر الوصول إلى المناطق ضمن نطاق الحساب.' },
+        { status: 403, headers: privateHeaders });
+    }
 
-    return NextResponse.json({
-      areas,
-      count: areas.length,
-    });
+    // Keep assigned areas visible even when empty. Router-only staff see
+    // areas with a visible subscriber. Both count fields use that same scope.
+    const load = async () => {
+      const result = await prisma.pppoeArea.findMany({
+        where: scope.isGlobal ? {} : scope.allowedAreaId
+          ? { id: scope.allowedAreaId }
+          : { users: { some: visible.where } },
+        include: { _count: { select: { users: { where: visible.where } } } },
+        orderBy: { name: 'asc' },
+      });
+      return result.map(area => ({ ...area, userCount: area._count.users }));
+    };
+    const areas = scope.isGlobal ? await cacheAside(CACHE_KEYS.areas, CACHE_TTL.static, load) : await load();
+    return NextResponse.json({ areas, count: areas.length }, { headers: privateHeaders });
   } catch (error) {
     console.error('Get areas error:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
@@ -41,7 +43,7 @@ export async function GET() {
 // POST - Create new area
 export async function POST(request: NextRequest) {
   try {
-    const authCheck = await requirePermission('customers.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('customers.edit'));
     if (!authCheck.authorized) return authCheck.response;
     const session = authCheck.session;
     const body = await request.json();
@@ -91,7 +93,7 @@ export async function POST(request: NextRequest) {
 // PUT - Update area
 export async function PUT(request: NextRequest) {
   try {
-    const authCheck = await requirePermission('customers.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('customers.edit'));
     if (!authCheck.authorized) return authCheck.response;
     const session = authCheck.session;
     const body = await request.json();
@@ -154,7 +156,7 @@ export async function PUT(request: NextRequest) {
 // DELETE - Delete area
 export async function DELETE(request: NextRequest) {
   try {
-    const authCheck = await requirePermission('customers.delete');
+    const authCheck = await requireGlobalOperation(requirePermission('customers.delete'));
     if (!authCheck.authorized) return authCheck.response;
     const session = authCheck.session;
     const { searchParams } = new URL(request.url);
@@ -190,9 +192,18 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    await prisma.pppoeArea.delete({
-      where: { id },
+    // A SetNull on an employee with both area and router assignments
+    // would silently expand access. Recheck all links in the write itself.
+    const removed = await prisma.pppoeArea.deleteMany({
+      where: {
+        id, users: { none: {} }, customers: { none: {} }, registrations: { none: {} },
+        adminUsers: { none: {} }, technicianAreas: { none: {} },
+        networkDevices: { none: {} }, starlinkTerminals: { none: {} },
+      },
     });
+    if (removed.count !== 1) {
+      return NextResponse.json({ error: 'راجع ارتباطات الموظفين والفنيين والسجلات بالمنطقة قبل حذفها.' }, { status: 409 });
+    }
 
     // Log activity
     await logActivity({

@@ -127,6 +127,7 @@ test('retired splice detail and deletion never access persisted records', async 
 // Keep a separate list of expected operations. Loading these handlers uses only
 // the in-memory authorization record. No network, file store or command is available.
 const machineOperations = {
+  'pppoe/areas': 'POST PUT DELETE',
   'admin/cloudflare-tunnel': 'GET POST',
   'admin/ippool/[...path]': 'GET POST PUT DELETE',
   'admin/ippool': 'POST DELETE',
@@ -228,4 +229,32 @@ test('preparing a script on an assigned router cannot create global RADIUS defau
   f.actor.role = f.session.user.role = 'SUPER_ADMIN';
   assert.equal((await run(f.request,target('west'))).status,200);
   assert.deepEqual(f.events,['read','write']);
+});
+
+test('scoped area counts never read or populate the shared global cache', async () => {
+  const f = fixture();
+  let cached;
+  f.deps['@/server/cache/redis'] = {
+    CACHE_KEYS: { areas: 'areas' }, CACHE_TTL: { static: 30 },
+    cacheAside: async (key, _ttl, load) => {
+      f.events.push(key);
+      return cached ??= await load();
+    },
+  };
+  f.deps['@/server/db/client'].prisma.pppoeArea = { findMany: async args => {
+    const where = args.include._count.select.users.where;
+    if (!where.routerId) return [{ id: 'global', _count: { users: 99 } }];
+    assert.deepEqual(where, { routerId: { in: ['west'] }, areaId: 'branch' });
+    assert.deepEqual(args.where, { id: 'branch' });
+    return [{ id: 'branch', _count: { users: 2 } }];
+  } };
+  const read = f.route('pppoe/areas').GET;
+  f.actor.role = f.session.user.role = 'SUPER_ADMIN';
+  assert.equal((await (await read()).json()).areas[0].userCount,99);
+  f.actor.role = f.session.user.role = 'VIEWER';
+  f.actor.areaId = 'branch';
+  assert.deepEqual(await (await read()).json(), { areas: [{ id: 'branch', _count: { users: 2 }, userCount: 2 }], count: 1 });
+  f.actor.isActive = false;
+  assert.equal((await read()).status,403);
+  assert.deepEqual(f.events, ['areas']);
 });

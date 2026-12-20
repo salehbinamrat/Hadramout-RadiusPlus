@@ -82,7 +82,9 @@ function TaskList({ queue }: { queue: Queue }) {
             <li className="py-3 space-y-2 break-words" key={row.id}>
               <p className="font-medium"><bdi>{row.operation || row.syncType || row.id}</bdi> · <bdi>{row.status}</bdi></p>
               <p>المعرّف <bdi>{row.entityId || row.pppoeUserId || row.id}</bdi> · المحاولات {row.retryCount}</p>
-              {row.entityType === 'local_cleanup'
+              {row.entityType === 'disconnect_review' ? (
+                <p>لم يتأكد فصل الجلسات السابقة على الراوتر <bdi>{row.routerId || 'غير محدد'}</bdi>. راجع سجل الجلسات قبل أي إجراء.</p>
+              ) : row.entityType === 'local_cleanup'
                 ? <p>راجع الحساب يدويًا على الراوتر الأصلي <bdi>{row.routerId || 'غير محدد'}</bdi>. لا تُعد إرسال الحذف بالاسم.</p>
                 : !row.canRetry && <p>تتطلب مراجعة السجل الحالي قبل أي إجراء.</p>}
               {retryBody(queue, row, grants, global) && (

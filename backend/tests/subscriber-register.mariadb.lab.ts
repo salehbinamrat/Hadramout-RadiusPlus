@@ -764,6 +764,10 @@ test('a local transfer retains an independent, non-executable review of the orig
     expect((await edit(mutate({ id: subscriber, routerId: target }))).status).toBe(403);
     await restoreGlobal();
     expect((await edit(mutate({ id: subscriber, routerId: target }))).status).toBe(200);
+    expect(await db.pppoeUser.findUniqueOrThrow({ where: { id: subscriber } })).toMatchObject({
+      routerId: target, syncedToRadius: true,
+    });
+    expect(await db.radcheck.count({ where: { username: subscriber, nas_identifier: target } })).toBe(1);
     const response = await failed(request(''));
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     const { data } = await response.json();
@@ -786,6 +790,73 @@ test('a local transfer retains an independent, non-executable review of the orig
     await db.radcheck.deleteMany({ where: { username: subscriber } });
     await db.radusergroup.deleteMany({ where: { username: subscriber } });
     await db.pppoeUser.deleteMany({ where: { id: subscriber } });
+    await db.router.update({ where: { id: source }, data: { authMode: 'radius' } });
+    await restoreGlobal();
+  }
+});
+
+test.each(['PPPOE', 'HOTSPOT'] as const)('local %s moves keep local ownership and reject ambiguous destinations', async connectionType => {
+  const subscriber = id(connectionType === 'PPPOE' ? 919 : 920);
+  const source = id(1), target = id(2);
+  const move = (fields = {}) => edit(mutate({ id: subscriber, routerId: target, ...fields }));
+  const where = { entityType: 'pppoe_user', entityId: subscriber };
+  const reviews = async () => (await db.externalTask.findMany({ where: { entityType: 'local_cleanup' } }))
+    .filter(row => (row.payload as { ownerId?: string })?.ownerId === subscriber);
+  try {
+    await restoreGlobal();
+    await db.router.updateMany({ where: { id: { in: [source, target] } }, data: { authMode: 'local' } });
+    await db.pppoeUser.create({ data: {
+      id: subscriber, username: subscriber, name: subscriber, phone: '', password: 'hidden-local-move',
+      routerId: source, syncedToRadius: false, connectionType,
+    } });
+    await asCollector(1);
+    expect((await move()).status).toBe(403);
+    await restoreGlobal();
+    expect((await move({ username: subscriber + '-renamed' })).status).toBe(400);
+    expect((await move({ connectionType: connectionType === 'PPPOE' ? 'HOTSPOT' : 'PPPOE' })).status).toBe(400);
+    await db.router.update({ where: { id: target }, data: { authMode: 'unknown' } });
+    expect((await move()).status).toBe(400);
+    await db.router.update({ where: { id: target }, data: { authMode: 'local', isActive: false } });
+    expect((await move()).status).toBe(400);
+    await db.router.update({ where: { id: target }, data: { ipAddress: '192.0.2.1', isActive: true } });
+    expect((await move()).status).toBe(400);
+    const router = await db.router.update({ where: { id: target }, data: { ipAddress: '192.0.2.2' } });
+    const foreign = await db.radcheck.create({ data: {
+      username: subscriber, nas_identifier: target, attribute: 'Auth-Type', op: ':=', value: 'Reject',
+    } });
+    expect((await move()).status).toBe(400);
+    expect(await db.radcheck.findUnique({ where: { id: foreign.id } })).toEqual(foreign);
+    await db.radcheck.delete({ where: { id: foreign.id } });
+    expect(await db.pppoeUser.findUniqueOrThrow({ where: { id: subscriber } })).toMatchObject({
+      routerId: source, username: subscriber, connectionType, syncedToRadius: false,
+    });
+    expect(await db.externalTask.count({ where })).toBe(0);
+    expect(await reviews()).toHaveLength(0);
+
+    const response = await move();
+    expect(response.status).toBe(200);
+    expect((await response.json()).user).toMatchObject({ routerId: target, syncedToRadius: false });
+    expect(await db.radcheck.count({ where: { username: subscriber } })).toBe(0);
+    expect(await db.radusergroup.count({ where: { username: subscriber } })).toBe(0);
+    const jobs = await db.externalTask.findMany({ where });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({
+      status: 'PENDING', operation: connectionType === 'PPPOE' ? 'sync_mikrotik_create' : 'sync_mikrotik_hotspot_update',
+      payload: { routerId: target, routerRevision: router.updatedAt.toISOString(), username: subscriber },
+    });
+    const held = await reviews();
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({
+      status: 'FAILED', nextRetryAt: null, maxRetries: 0, payload: { routerId: source, ownerId: subscriber },
+    });
+    expect(JSON.stringify([jobs, held])).not.toContain('hidden-local-move');
+  } finally {
+    const ids = (await reviews()).map(row => row.id);
+    await db.externalTask.deleteMany({ where: { OR: [where, { id: { in: ids } }] } });
+    await db.radcheck.deleteMany({ where: { username: subscriber } });
+    await db.radusergroup.deleteMany({ where: { username: subscriber } });
+    await db.pppoeUser.deleteMany({ where: { id: subscriber } });
+    await db.router.update({ where: { id: target }, data: { authMode: 'radius', ipAddress: '192.0.2.2', isActive: true } });
     await db.router.update({ where: { id: source }, data: { authMode: 'radius' } });
     await restoreGlobal();
   }

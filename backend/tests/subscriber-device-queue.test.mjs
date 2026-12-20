@@ -26,7 +26,7 @@ const lab = (operation = 'sync_mikrotik_create', payload = {}) => {
   const task = { id: 'pppoe_user:owner:' + operation, entityId: user.id, entityType: 'pppoe_user', operation,
     payload: { routerId: router.id, username: user.username, password: 'stale', ...payload },
     createdAt: new Date(200), status: 'PENDING', retryCount: 0, maxRetries: 5, nextRetryAt: new Date(100) };
-  const state = { calls: [], router, user, task, sessions: [], peers: [router], exists: true, ack: true };
+  const state = { calls: [], router, user, task, reviews: [], sessions: [], peers: [router], exists: true, ack: true };
   const matches = where => (!where.id || where.id === task.id) &&
     (!where.status || typeof where.status === 'string' && where.status === task.status || where.status?.not && where.status.not !== task.status) &&
     (!where.lastAttemptAt || +where.lastAttemptAt === +task.lastAttemptAt);
@@ -40,7 +40,8 @@ const lab = (operation = 'sync_mikrotik_create', payload = {}) => {
         Object.assign(task, data);
         return { count: 1 };
       },
-      upsert: () => task,
+      upsert: () => ({ ...task }),
+      create: ({ data }) => state.reviews.push({ ...data, id: 'held-' + state.reviews.length, updatedAt: new Date() }),
     },
     pppoeUser: {
       findFirst: ({ where }) => state.exists && (!where.id || where.id === user.id) ? user : null,
@@ -196,6 +197,66 @@ test('deletion cannot disconnect a recycled login or a session started after the
   const removed = await queueDisconnect(true);
   assert.equal((await removed.run()).succeeded, 1);
   assert.deepEqual(removed.sessions.map(row => !!row.acctstoptime), [true, false, false]);
+});
+
+test('a second transfer preserves the first pending disconnect for review without following the new owner', async () => {
+  const s = await queueDisconnect();
+  s.task.payload.expected.routerId = 'second';
+  s.task.payload.password = 'private-old-password';
+  const source = s.router.id;
+  Object.assign(s.router, { id: 'second', ipAddress: '192.0.2.40', nasname: '192.0.2.41' });
+  const previous = { ...s.user, routerId: 'second' };
+  s.user.routerId = 'third';
+  const next = await s.service.snapshotDisconnect(s.db, previous, s.user);
+  assert.deepEqual(next.sessions, []);
+  await s.service.enqueueTask(s.db, 'pppoe_user', s.user.id, 'coa_disconnect', next);
+  assert.equal(s.reviews.length, 1);
+  const review = s.reviews[0];
+  assert.deepEqual(review.payload, { ownerId: s.user.id, routerId: source, radacctIds: ['1'] });
+  assert.equal(review.entityType, 'disconnect_review');
+  assert.equal(review.status, 'FAILED');
+  assert.equal(review.maxRetries, 0);
+  assert.equal(review.nextRetryAt, null);
+  assert.doesNotMatch(JSON.stringify(review), /private-old-password|account|session-1|192\.0\.2/);
+  s.task.nextRetryAt = new Date(0);
+  assert.equal((await s.run()).succeeded, 1);
+  assert.equal(s.calls.length, 0);
+  assert.ok(s.sessions.every(row => !row.acctstoptime));
+
+  s.db.externalTask.findMany = ({ select }) => s.reviews.map(row =>
+    Object.fromEntries(Object.keys(select).map(key => [key, row[key]])));
+  const [visible] = await s.service.getFailedTasks();
+  assert.equal(visible.entityId, s.user.id);
+  assert.equal(visible.routerId, source);
+  assert.equal(visible.canRetry, false);
+  assert.equal('payload' in visible, false);
+  Object.assign(s.task, review, { status: 'DEAD', maxRetries: 5 });
+  assert.equal(await s.service.manualRetryTask(review.id), false);
+  s.db.externalTask.updateMany = ({ where }) => {
+    assert.ok(where.NOT.entityType.in.includes('disconnect_review'));
+    return { count: 0 };
+  };
+  assert.equal(await s.service.claimTask(s.db, review.id), null);
+});
+
+test('a replacement must cover each original session, and cannot replace a worker claim', async () => {
+  const s = await queueDisconnect();
+  const queue = payload => s.service.enqueueTask(s.db, 'pppoe_user', s.user.id, 'coa_disconnect', payload);
+  const next = await s.service.snapshotDisconnect(s.db, s.user, s.user);
+  assert.equal(next.sessions.length, 2);
+  await queue(next);
+  assert.equal(s.reviews.length, 0);
+  s.task.status = 'PROCESSING';
+  await assert.rejects(queue({ ...next, sessions: [] }), { code: 'EXTERNAL_TASK_BUSY' });
+  assert.equal(s.task.status, 'PROCESSING');
+  assert.deepEqual(s.task.payload, next);
+  assert.equal(s.reviews.length, 0);
+  s.task.status = 'FAILED';
+  await queue({ ...next, sessions: next.sessions.slice(1) });
+  assert.deepEqual(s.reviews[0].payload.radacctIds, ['1', '3']);
+  s.task.status = 'SUCCESS';
+  await queue({ ...next, sessions: [] });
+  assert.equal(s.reviews.length, 1);
 });
 
 test('legacy static IP updates read the bound IP and new values from the owner, never the queued MAC', async () => {

@@ -8,6 +8,10 @@
 
 يرسل [الويب](../frontend/src/lib/api/customer.ts) و[تطبيق المشترك عبر postForm](../mobile/customer_app/lib/features/topup/topup_provider.dart) إلى [POST /api/customer/topup-request](../backend/src/app/api/customer/topup-request/route.ts). في `multipart/form-data` يقبل الخادم حقل `requestId` أو ترويسة `Idempotency-Key` بنمط `^[A-Za-z0-9_-]{16,96}$`. إذا أُرسلا معًا فيجب تطابقهما. تكرار الحقل أو تعارض المعرّفين يعيد 400. تغيير البيانات الصالحة مع المعرّف نفسه للحساب نفسه يعيد 409. يعيد الطلب المطابق 200 مع `replayed: true` ونفس `transaction.id` وحالته `PENDING` أو `SUCCESS` أو `FAILED`. يبقى رد الإنشاء الجديد `replayed: false`. راجع [حدود التوافق](../TEST-RESULTS.md) للعملاء بلا مفتاح.
 
+#### ضبط المناطق والأوامر المعلّقة
+
+تتطلب قراءة [المناطق](../backend/src/app/api/pppoe/areas/route.ts) إذن `customers.view` ونطاقًا حيًا. يجمع الرد بين `userCount` و`_count.users` بالمرشّح نفسه. يُعاد 403 لمن لا يملك نطاقًا، و409 عند محاولة حذف منطقة مرتبطة بموظف. التعديل والحذف والإنشاء للمدير العام فقط. تظهر سجلات `disconnect_review` في قائمة الأوامر المتعثّرة بقيمة `canRetry=false`، دون حمولة التنفيذ.
+
 #### فاتورة المشترك
 
 يدعم [POST /api/invoices/generate](../backend/src/app/api/invoices/generate/route.ts) طريقتين لا يجوز خلطهما. يُشترط `invoices.create` في كل طلب.

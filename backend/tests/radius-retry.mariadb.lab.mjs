@@ -10,10 +10,13 @@ const { prisma: db } = await import('../src/server/db/client.ts');
 const { enqueueFailedSync, processRetryQueue, syncSingleUserToRadius } =
   await import('../src/server/services/radius/radius-sync-queue.service.ts');
 const { runReconciliation } = await import('../src/server/services/radius/radius-reconciliation.service.ts');
+const { claimTask, enqueueTask, getFailedTasks, manualRetryTask, snapshotDisconnect } =
+  await import('../src/server/services/external-task.service.ts');
 
 const id = randomUUID();
 const west = id + '-west', east = id + '-east';
 const username = id, password = 'synthetic';
+const taskIds = ['pppoe_user:' + id + ':coa_disconnect'];
 const read = () => db.pppoeUser.findUniqueOrThrow({ where: { id }, include: { router: true } });
 const where = { username, attribute: 'Cleartext-Password', nas_identifier: west };
 const count = () => db.radcheck.count({ where });
@@ -28,6 +31,7 @@ const schedule = async () => {
 };
 try {
   assert.equal(await db.radiusSyncQueue.count(), 0);
+  assert.equal(await db.externalTask.count(), 0);
   assert.equal(await db.pppoeUser.count(), 0);
   assert.equal(await db.telegramBackupSettings.count(), 0);
   await db.router.createMany({ data: [west, east].map((name, n) => ({
@@ -61,11 +65,43 @@ try {
   await syncSingleUserToRadius(id);
   assert.equal(await db.radusergroup.count({ where: { username, nas_identifier: west, groupname: 'isolir' } }), 1);
   await schedule();
-  await db.pppoeUser.update({ where: { id }, data: { routerId: east } });
+  const original = await read();
+  const session = await db.radacct.create({ data: {
+    username, acctsessionid: id, acctuniqueid: id.replaceAll('-', ''), nasipaddress: '192.0.2.1',
+    acctstarttime: new Date(+original.createdAt + 1000), framedipaddress: '192.0.2.30',
+    calledstationid: '', callingstationid: '', acctterminatecause: '',
+  } });
+  const enqueue = (tx, payload) => enqueueTask(tx, 'pppoe_user', id, 'coa_disconnect', payload);
+  const moved = await db.$transaction(async tx => {
+    const updated = await tx.pppoeUser.update({ where: { id }, data: { routerId: east } });
+    await enqueue(tx, await snapshotDisconnect(tx, original, updated));
+    return updated;
+  });
   assert.equal((await processRetryQueue()).dead, 1);
   assert.equal(await db.radcheck.count({ where: { ...where, nas_identifier: east, value: 'foreign' } }), 1);
-  console.log('PASS: atomic retry, isolation, independent controls, NAS transfer and cursor reconciliation');
+  const replacement = await snapshotDisconnect(db, moved, null);
+  assert.deepEqual(replacement.sessions, []);
+  await assert.rejects(db.$transaction(async tx => {
+    await enqueue(tx, replacement);
+    throw Error('ROLLBACK_TEST');
+  }), /ROLLBACK_TEST/);
+  assert.equal(await db.externalTask.count(), 1);
+  assert.equal((await db.externalTask.findFirstOrThrow()).payload.routerId, west);
+  await enqueue(db, replacement);
+  const hold = await db.externalTask.findFirstOrThrow({ where: { entityType: 'disconnect_review' } });
+  taskIds.push(hold.id);
+  assert.deepEqual(hold.payload, { ownerId: id, routerId: west, radacctIds: [String(session.radacctid)] });
+  assert.equal(await claimTask(db, hold.id), null);
+  assert.equal(await manualRetryTask(hold.id), false);
+  const [display] = await getFailedTasks();
+  assert.equal(display.entityId, id);
+  assert.equal(display.routerId, west);
+  assert.equal(display.canRetry, false);
+  assert.equal(await db.radacct.count({ where: { username, acctstoptime: null } }), 1);
+  console.log('PASS: atomic retry, isolation, independent controls, NAS transfer, disconnect supersession and cursor reconciliation');
 } finally {
+  await db.externalTask.deleteMany({ where: { id: { in: taskIds } } });
+  await db.radacct.deleteMany({ where: { username } });
   await db.radiusSyncQueue.deleteMany({ where: { pppoeUserId: id } });
   for (const table of ['radcheck', 'radusergroup', 'radreply']) await db[table].deleteMany({ where: { username } });
   await db.pppoeUser.deleteMany({ where: { id } });

@@ -14,7 +14,7 @@ export function readTasks(queue: Queue, value: unknown): Task[] {
 }
 
 export function retryBody(queue: Queue, row: Task, grants: string[], global: boolean) {
-  if (!global || row.canRetry !== true || row.entityType === 'local_cleanup' ||
+  if (!global || row.canRetry !== true || row.entityType === 'local_cleanup' || row.entityType === 'disconnect_review' ||
       !grants.includes('settings.cron') || !grants.includes('settings.view') ||
       !grants.includes(queue === 'external' ? 'dashboard.view' : 'customers.view') ||
       !grants.includes(queue === 'external' ? 'network.edit' : 'customers.edit')) return null;

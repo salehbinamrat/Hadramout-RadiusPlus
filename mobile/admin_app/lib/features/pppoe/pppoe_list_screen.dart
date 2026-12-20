@@ -61,6 +61,7 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
       case 'profiles':
         await CrudListScreen.open(context, pppoeProfilesConfig());
       case 'areas':
+        if (context.read<AuthProvider>().user?.can(pppoeAreasViewPermission) != true) return;
         await CrudListScreen.open(context, pppoeAreasConfig());
       case 'addons':
         await CrudListScreen.open(context, addonTypesConfig());
@@ -130,7 +131,8 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
           onSelected: _tool,
           itemBuilder: (_) => [
             _menuItem('profiles', Icons.speed_rounded, 'باقات PPPoE'),
-            _menuItem('areas', Icons.map_rounded, 'Area'),
+            if (account?.can(pppoeAreasViewPermission) == true)
+              _menuItem('areas', Icons.map_rounded, 'المناطق'),
             _menuItem('addons', Icons.extension_rounded, 'الخدمات الإضافية'),
             const PopupMenuDivider(),
             if (canEdit) _menuItem('import_mt', Icons.download_rounded, 'استيراد من MikroTik'),

@@ -89,3 +89,10 @@ test('staff, collectors, technicians and office settlements require a verified g
     assert.ok(settlement.includes(pair + ',') && settlement.includes(pair + '.toString(),'));
   }
 });
+
+test('customer notification taps use only the navigator for the active verified login', () => {
+  const push = read(resolve(mobile, 'customer_app/lib/core/push/push_service.dart'));
+  const open = push.slice(push.indexOf('void _openNotifications()'), push.indexOf('Future<void> _setupLocalNotifications()'));
+  assert.match(open, /_session == null[\s\S]*?_session != ApiClient.instance.uploads.generation\) return;[\s\S]*?nav.push\(/);
+  assert.doesNotMatch(open, /await\s/);
+});

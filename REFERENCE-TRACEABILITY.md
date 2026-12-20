@@ -100,3 +100,8 @@
 | R003 · [FreeRADIUS](https://github.com/FreeRADIUS/freeradius-server) · README ومخطط 3.2.x المثبّت أعلاه · GPL-2.0 | ميّزنا حفظ الحالة في قاعدة RADIUS عن إقرار فصل جلسة على الراوتر. اختبر [مختبر الطابور](backend/tests/phase01-closure-cost.lab.mjs) الفقد والتكرار على مستوى الصفوف وحدها. |
 | R005 · [OpenWISP RADIUS](https://github.com/openwisp/openwisp-radius) · وصف واجهة REST · GPL-3.0 | استُخدم لمقارنة حدود مسؤولية الواجهة. يُراجع النطاق في الخادم ولو أُخفي الزر في العميل. يختبر [عقد الموظف](backend/tests/active-operator.test.mjs) تغيّر الدور والمرشّحات. |
 | R143 · [OpenAPI 3.2.1](https://spec.openapis.org/oas/v3.2.1.html#parameter-object) · Apache-2.0 | طوبقت الطريقة والمسار والمعاملات الديناميكية في [الجرد](frontend/scripts/phase01-census.test.mjs) و[مصفوفة API](docs/API-MATRIX-AR.md). عُزلت الأصول الثابتة والاستدعاءات المغلّفة عن العد المباشر. لا يثبت الجرد وحده صحة كل حمولة. |
+
+### متابعة قرارات التدقيق
+
+- طُبّق قرار R005 في [قائمة المناطق](backend/src/app/api/pppoe/areas/route.ts) عند بناء شرط القراءة وحساب المشتركين، مع فصل قراءة الفرع عن الذاكرة المشتركة. أثبت [مختبر MariaDB](backend/tests/network-inventory.mariadb.lab.ts) عزل العدد ورفض إزالة قيد الموظف. يوضّح [عقد الواجهة](docs/API-MATRIX-AR.md) دلالات الردود وفق فصل الأفعال في R143.
+- استنادًا إلى فصل سجل المحاسبة عن إقرار الجهاز في R003، تحفظ [دالة الاستبدال](backend/src/server/services/external-task.service.ts) معرّفات المراجعة فقط عند تغيّر هدف الفصل. أثبت [اختبار التراجع](backend/tests/radius-retry.mariadb.lab.mjs) بقاء الجلسة مفتوحة. راجع [قياس عدد الصفوف](PERFORMANCE-REPORT.md). لم تتغير التبعيات أو التراخيص.

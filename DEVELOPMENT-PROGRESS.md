@@ -2,6 +2,17 @@
 
 [الخطة](MASTER-DEVELOPMENT-PLAN.md) · [المشكلات](ISSUES-REGISTER.md) · [الاختبارات](TEST-RESULTS.md) · [القياسات](PERFORMANCE-REPORT.md) · [الاستئناف](NEXT-TASK.md)
 
+## 20 ديسمبر 2026 · استكمال الصلاحيات والأوامر المؤجلة
+
+بدأ الاستكمال من [1d89c8c](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/1d89c8c363ad74987cdb184a970810d9ebb31fa3) ضمن [الطلب 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22). يضم الجرد المحدّث 815 ملف خادم و239 ملف واجهة خارج الصفحات و160 صفحة، وفيها مجتمعة 12,504 دوال بما فيها الاستدعاءات الراجعة. بقي 475 مسارًا و703 أزواج من طرق HTTP والمسارات.
+
+- تتحقق [إدارة الموظفين](frontend/src/app/admin/management/page.tsx) من هوية المشرف قبل طلب البيانات. يحافظ تعديل الاسم أو البريد على توريث الدور أو تخصيص الحساب. تُلغى النوافذ والتأكيدات عند تبدّل الجلسة.
+- يتقيد [جرد المناطق](backend/src/app/api/pppoe/areas/route.ts) بالفرع والراوتر في القائمة والعدد. تظل تعريفات المناطق المشتركة للمدير العام، ويُرفض الحذف إذا كان سيوسّع صلاحية مستخدم أو يفصل سجلات مرتبطة.
+- يحتفظ [طابور الأجهزة](backend/src/server/services/external-task.service.ts) بمرجع الفصل السابق عند تغيّر الهدف. تُراجع الحالات غير المحسومة من الإعدادات والمهام المجدولة. يمنع [نقل اشتراك محلي](backend/src/server/services/pppoe.service.ts) إنشاء بيانات دخول RADIUS ضمنيًا عند الانتقال بين جهازين محليين.
+- تميّز [تجربة المشترك](mobile/customer_app/test/widget_test.dart) بين أول تشغيل ووجود خادم محفوظ. تربط الإشعارات بواجهة الجلسة المعتمدة وحدها.
+
+توضح [نتائج الاستكمال](TEST-RESULTS.md#phase-01-final) حدود الفحوص المحلية. يُثبَت الدمج ونتائج الفرع الرئيسي في الطلب بعد تحقق GitHub.
+
 ## 20 ديسمبر 2026 · الدفعة السادسة وإغلاق تدقيق 01
 
 بدأت المراجعة من [0b02618d](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/0b02618da7809fa7c40f0677acbb4aaae026761c) فوق [الأساس 33880839](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/33880839bdaaa3144c09924cfe820e3e25c78df1). يجمع [طلب 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22) دفعات المرحلة، ومعرّفات الاختبار والدمج ونتيجة التحقق على main. ينتهي نطاق التنفيذ الحالي عند التحقق من الدمج.

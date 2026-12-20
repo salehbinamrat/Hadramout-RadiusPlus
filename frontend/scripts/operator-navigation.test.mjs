@@ -68,6 +68,7 @@ test('queue review binds eligible attempts to the version seen and does not impl
     for (const missing of perms) assert.equal(retryBody(kind,task,perms.filter(p=>p!==missing),true),null);
     assert.equal(retryBody(kind,{...row,canRetry:false},perms,true),null);
     assert.equal(retryBody(kind,{...row,entityType:'local_cleanup'},perms,true),null);
+    assert.equal(retryBody(kind,{...row,entityType:'disconnect_review'},perms,true),null);
     assert.throws(()=>readTasks(kind,{success:false}));
     assert.throws(()=>readTasks(kind,{success:true,data:[{}],failedSyncs:[{}]}));
   }

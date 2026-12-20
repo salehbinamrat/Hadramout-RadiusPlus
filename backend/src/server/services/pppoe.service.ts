@@ -1030,39 +1030,49 @@ export async function updatePppoeUser(
       const effectiveStatus = data.status || currentUser.status;
 
       const { enqueueTask, snapshotDisconnect, recordLocalCleanup } = await import('./external-task.service');
-      // Keep an explicitly local subscriber local. Never turn this edit into
-      // an implicit RADIUS migration, or infer local ownership from a router alone.
-      if (currentUser.syncedToRadius === false && finalRouterId && finalRouterId === currentUser.routerId &&
-          !connectionTypeChanged && ['PPPOE', 'HOTSPOT'].includes(newConnectionType)) {
-        const target = await tx.router.findUnique({
-          where: { id: finalRouterId }, select: { id: true, authMode: true, updatedAt: true },
+      // The original device may retain a local entry after a transfer.
+      // Preserve an independent review instead of deleting by login or IP.
+      const previousArp = oldConnectionType === 'STATIC_IP';
+      const moving = oldNasIdentifier !== nasIdentifier;
+      let localSource = false;
+      if (oldNasIdentifier && (previousArp || !currentUser.syncedToRadius) &&
+          (moving || connectionTypeChanged ||
+            (previousArp && data.ipAddress !== undefined && !data.ipAddress))) {
+        const previous = await tx.router.findUnique({
+          where: { id: oldNasIdentifier }, select: { id: true, authMode: true, type: true },
         });
-        if (target?.id === finalRouterId && target.authMode === 'local' &&
-            !await tx.radcheck.findFirst({ where: { username: oldUsername }, select: { id: true } }) &&
-            !await tx.hotspotVoucher.findUnique({ where: { code: oldUsername }, select: { id: true } })) {
+        localSource = previous?.id === oldNasIdentifier && previous.authMode === 'local' && previous.type === 'mikrotik';
+        if (previousArp || previous?.authMode !== 'radius') {
+          const cleanup = previousArp ? 'sync_mikrotik_arp_delete' :
+            oldConnectionType === 'HOTSPOT' ? 'sync_mikrotik_hotspot_delete' : 'sync_mikrotik_delete';
+          await recordLocalCleanup(tx, currentUser, cleanup);
+        }
+      }
+
+      // A local move must preserve the source review and provision only the
+      // verified destination. Roll back both records on ambiguous ownership.
+      if (finalRouterId && ['PPPOE', 'HOTSPOT'].includes(newConnectionType) &&
+          (moving || (currentUser.syncedToRadius === false && !connectionTypeChanged))) {
+        const target = await tx.router.findUnique({
+          where: { id: finalRouterId }, select: { ...onlineRouterSelect, type: true, updatedAt: true },
+        });
+        if (target?.id !== finalRouterId || (localSource && !['local', 'radius'].includes(target.authMode))) {
+          throw Object.assign(new Error('تعذّر التحقق من هوية الراوتر الوجهة أو نوع المصادقة.'), { code: 'VALIDATION' });
+        }
+        if (target.authMode === 'local') {
           if (newUsername !== oldUsername) throw Object.assign(
             new Error('يتطلب تغيير اسم الحساب المحلي التحقق من ملكية الحسابين.'), { code: 'VALIDATION' });
+          if (currentUser.syncedToRadius || (moving && (!localSource || connectionTypeChanged ||
+              target.type !== 'mikrotik' || !(await subscriberRouterEvidence(tx, [target])).get(target.id)?.liveHost)) ||
+              await tx.radcheck.findFirst({ where: { username: oldUsername }, select: { id: true } }) ||
+              await tx.hotspotVoucher.findUnique({ where: { code: oldUsername }, select: { id: true } })) {
+            throw Object.assign(new Error('تعذّر التحقق من ملكية الحساب المحلي أو الراوتر الوجهة.'), { code: 'VALIDATION' });
+          }
           await enqueueTask(tx, 'pppoe_user', id,
             newConnectionType === 'PPPOE' ? 'sync_mikrotik_create' : 'sync_mikrotik_hotspot_update',
             { routerId: finalRouterId, routerRevision: target.updatedAt.toISOString(),
               areaId: user.areaId, username: user.username });
           return user;
-        }
-      }
-
-      // The original device may retain a local entry after a transfer.
-      // Preserve an independent review instead of deleting by login or IP.
-      const previousArp = oldConnectionType === 'STATIC_IP';
-      if (oldNasIdentifier && (previousArp || !currentUser.syncedToRadius) &&
-          (oldNasIdentifier !== nasIdentifier || connectionTypeChanged ||
-            (previousArp && data.ipAddress !== undefined && !data.ipAddress))) {
-        const previous = await tx.router.findUnique({
-          where: { id: oldNasIdentifier }, select: { id: true, authMode: true },
-        });
-        if (previousArp || previous?.authMode !== 'radius') {
-          const cleanup = previousArp ? 'sync_mikrotik_arp_delete' :
-            oldConnectionType === 'HOTSPOT' ? 'sync_mikrotik_hotspot_delete' : 'sync_mikrotik_delete';
-          await recordLocalCleanup(tx, currentUser, cleanup);
         }
       }
 

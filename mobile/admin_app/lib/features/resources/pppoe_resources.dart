@@ -140,12 +140,16 @@ CrudConfig pppoeProfilesConfig() {
   );
 }
 
-/// Area — mirrors /admin/pppoe/areas.
+// The server scopes the list and subscriber counts. Area definitions are
+// shared, so even branch accounts that edit subscribers only get to browse.
+const pppoeAreasViewPermission = 'customers.view';
+
 CrudConfig pppoeAreasConfig() => CrudConfig(
-  title: 'Area',
-  noun: 'Area',
+  title: 'المناطق',
+  noun: 'المنطقة',
   icon: Icons.map_rounded,
   tone: Tone.accent,
+  writePermission: 'global',
   fetch: (_) => _api.get('/api/pppoe/areas'),
   listKey: 'areas',
   titleOf: (a) => str(a, 'name') ?? '-',

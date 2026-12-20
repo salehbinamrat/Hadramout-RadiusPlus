@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { Plus, Pencil, Trash2, MapPin, Users, Search, X } from 'lucide-react';
-import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
+import { showSuccess, showError } from '@/lib/sweetalert';
 import { usePermissions } from '@/hooks/usePermissions';
 import { PERMISSIONS } from '@/lib/permissions';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -31,10 +31,27 @@ interface Area {
 }
 
 export default function AreasPage() {
-  const { hasPermission, loading: permLoading } = usePermissions();
+  const { hasPermission, isSuperAdmin, cacheScope, loading } = usePermissions();
+  const { t } = useTranslation();
+  if (loading) return <div role="status">{t('common.loading')}</div>;
+  if (!cacheScope || !hasPermission(PERMISSIONS.CUSTOMERS_VIEW)) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh]">
+        <MapPin className="w-12 h-12 text-muted-foreground mb-3" />
+        <h2 className="text-lg font-bold text-foreground mb-1">{t('pppoe.accessDenied')}</h2>
+        <p className="text-xs text-muted-foreground">{t('pppoe.noPermission')}</p>
+      </div>
+    );
+  }
+  // Drop rows, pending dialogs and late responses when the session changes.
+  return <AreaList key={cacheScope} canManage={isSuperAdmin} />;
+}
+
+function AreaList({ canManage }: { canManage: boolean }) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [areas, setAreas] = useState<Area[]>([]);
+  const [failed, setFailed] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingArea, setEditingArea] = useState<Area | null>(null);
   const [deleteAreaId, setDeleteAreaId] = useState<string | null>(null);
@@ -52,8 +69,12 @@ export default function AreasPage() {
   const loadData = async () => {
     try {
       const data = await pppoeApi.listAreas();
-      setAreas(data.areas || []);
+      if (!Array.isArray(data.areas)) throw new Error('Invalid area list');
+      setAreas(data.areas);
+      setFailed(false);
     } catch (error) {
+      setAreas([]);
+      setFailed(true);
       console.error('Load areas error:', error);
     } finally {
       setLoading(false);
@@ -62,6 +83,7 @@ export default function AreasPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManage) return;
     try {
       const payload = { ...formData, ...(editingArea && { id: editingArea.id }) };
       await pppoeApi.saveArea(payload);
@@ -87,9 +109,8 @@ export default function AreasPage() {
   };
 
   const handleDelete = async () => {
-    if (!deleteAreaId) return;
-    const confirmed = await showConfirm(t('common.deleteAreaConfirm'));
-    if (!confirmed) return;
+    // The open dialog already asks for confirmation.
+    if (!canManage || !deleteAreaId) return;
 
     try {
       await pppoeApi.deleteArea(deleteAreaId);
@@ -118,17 +139,8 @@ export default function AreasPage() {
   const totalUsers = areas.reduce((sum, area) => sum + (area.userCount ?? 0), 0);
   const activeAreas = areas.filter((a) => a.isActive).length;
 
-  const canView = hasPermission('customers.view');
-  const canCreate = hasPermission(PERMISSIONS.CUSTOMERS_CREATE);
-
-  if (!permLoading && !canView) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh]">
-        <MapPin className="w-12 h-12 text-muted-foreground mb-3" />
-        <h2 className="text-lg font-bold text-foreground mb-1">{t('pppoe.accessDenied')}</h2>
-        <p className="text-xs text-muted-foreground">{t('pppoe.noPermission')}</p>
-      </div>
-    );
+  if (failed) {
+    return <p role="alert">تعذّر تحميل المناطق. تحقّق من الاتصال والصلاحيات وأعد تحميل الصفحة.</p>;
   }
 
   if (loading) {
@@ -149,7 +161,7 @@ export default function AreasPage() {
             </p>
           </div>
           <div className="flex gap-1.5">
-            {canCreate && (
+            {canManage && (
               <button
                 onClick={() => {
                   resetForm();
@@ -246,10 +258,10 @@ export default function AreasPage() {
                     <p className="mt-0.5"><span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-primary/20 text-primary"><Users className="h-2.5 w-2.5 mr-1" />{area.userCount}</span></p>
                   </div>
                 </div>
-                <div className="flex justify-end gap-1 border-t border-border pt-2">
-                  <button onClick={() => handleEdit(area)} className="p-2 text-muted-foreground hover:bg-muted rounded" title="Edit Area"><Pencil className="h-3.5 w-3.5" /></button>
-                  <button onClick={() => setDeleteAreaId(area.id)} className="p-2 text-destructive hover:bg-destructive/10 rounded" title="حذف Area"><Trash2 className="h-3.5 w-3.5" /></button>
-                </div>
+                {canManage && <div className="flex justify-end gap-1 border-t border-border pt-2">
+                  <button onClick={() => handleEdit(area)} className="p-2 text-muted-foreground hover:bg-muted rounded" title={t('pppoe.editArea')}><Pencil className="h-3.5 w-3.5" /></button>
+                  <button onClick={() => setDeleteAreaId(area.id)} className="p-2 text-destructive hover:bg-destructive/10 rounded" title={t('pppoe.deleteArea')}><Trash2 className="h-3.5 w-3.5" /></button>
+                </div>}
               </div>
             ))
           )}
@@ -276,15 +288,15 @@ export default function AreasPage() {
                   <th className="px-3 py-2 text-center text-[11px] font-semibold text-muted-foreground">
                     {t('common.status')}
                   </th>
-                  <th className="px-3 py-2 text-right text-[11px] font-semibold text-muted-foreground">
+                  {canManage && <th className="px-3 py-2 text-right text-[11px] font-semibold text-muted-foreground">
                     {t('common.actions')}
-                  </th>
+                  </th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {filteredAreas.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-3 py-8 text-center text-muted-foreground text-xs">
+                    <td colSpan={canManage ? 5 : 4} className="px-3 py-8 text-center text-muted-foreground text-xs">
                       {areas.length === 0 ? t('pppoe.noArea') : t('pppoe.noMatchArea')}
                     </td>
                   </tr>
@@ -316,24 +328,24 @@ export default function AreasPage() {
                           {area.isActive ? t('common.active') : t('common.inactive')}
                         </span>
                       </td>
-                      <td className="px-3 py-2 text-right">
+                      {canManage && <td className="px-3 py-2 text-right">
                         <div className="flex justify-end gap-0.5">
                           <button
                             onClick={() => handleEdit(area)}
                             className="p-1 text-muted-foreground hover:bg-muted rounded"
-                            title="Edit Area"
+                            title={t('pppoe.editArea')}
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
                           <button
                             onClick={() => setDeleteAreaId(area.id)}
                             className="p-1 text-destructive hover:bg-destructive/10 rounded"
-                            title="حذف Area"
+                            title={t('pppoe.deleteArea')}
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
                         </div>
-                      </td>
+                      </td>}
                     </tr>
                   ))
                 )}
@@ -343,7 +355,7 @@ export default function AreasPage() {
         </div>
 
         {/* Add/Edit Dialog */}
-        <SimpleModal isOpen={isDialogOpen} onClose={() => { setIsDialogOpen(false); setEditingArea(null); resetForm(); }} size="md">
+        <SimpleModal isOpen={canManage && isDialogOpen} onClose={() => { setIsDialogOpen(false); setEditingArea(null); resetForm(); }} size="md">
           <ModalHeader>
             <ModalTitle>{editingArea ? t('pppoe.editArea') : t('pppoe.addArea')}</ModalTitle>
             <ModalDescription>{editingArea ? t('pppoe.updateArea') : t('pppoe.createArea')}</ModalDescription>
@@ -371,7 +383,7 @@ export default function AreasPage() {
         </SimpleModal>
 
         {/* Delete Dialog */}
-        <SimpleModal isOpen={!!deleteAreaId} onClose={() => setDeleteAreaId(null)} size="sm">
+        <SimpleModal isOpen={canManage && !!deleteAreaId} onClose={() => setDeleteAreaId(null)} size="sm">
           <ModalBody className="text-center py-6">
             <div className="w-14 h-14 bg-red-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-500/50">
               <Trash2 className="w-7 h-7 text-rose-700 dark:text-rose-400" />
