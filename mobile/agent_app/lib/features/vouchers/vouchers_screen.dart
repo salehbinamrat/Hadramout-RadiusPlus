@@ -825,6 +825,8 @@ class _GenerateSheetState extends State<_GenerateSheet> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text("${quote.data['profileName']} × ${quote.data['quantity']}", style: const TextStyle(fontWeight: FontWeight.bold)),
+                    if (quote.data['commissionBps'] is int)
+                      Text("نسبة الباقة ${quote.amount('commissionBps') / 100}%"),
                     Text('حصتك من عمولة الدفعة ${formatCurrency(quote.own * quote.amount('quantity'))}'),
                     if (quote.deferred) ...[
                       Text("إصدار آجل · المديونية بعده ${formatCurrency(quote.data['credit']['after'])}"),

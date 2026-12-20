@@ -3,7 +3,6 @@ import { z } from 'zod';
 
 export const distributionFields = z.object({
   creditLimit: z.number().int().min(0).max(2147483647).optional(),
-  commissionBps: z.number().int().min(0).max(10000).nullable().optional(),
   parentShareBps: z.number().int().min(0).max(10000).optional(),
   parentAgentId: z.string().min(1).max(191).nullable().optional(),
   canIssue: z.boolean().optional(),

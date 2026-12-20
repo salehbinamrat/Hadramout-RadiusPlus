@@ -1,4 +1,5 @@
-﻿import { NextResponse } from 'next/server'
+﻿import { profileTerms } from '@/server/finance/distribution-terms'
+import { NextResponse } from 'next/server'
 import { prisma } from '@/server/db/client'
 import { profileImpact, staleImpact } from '@/server/services/hotspot-profile-impact'
 import { parseHotspotSpeed } from '@/lib/hotspot-speed'
@@ -68,8 +69,6 @@ export async function POST(request: Request) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return NextResponse.json({ error: 'بيانات الباقة غير صالحة' }, { status: 400 })
     const {
       name,
-      costPrice,
-      resellerFee,
       speed: requestedSpeed,
       speedMode,
       groupProfile,
@@ -95,8 +94,12 @@ export async function POST(request: Request) {
       )
     }
 
-    if (!validProfile(body)) return NextResponse.json({ error: 'راجع اسم الباقة والأسعار الصحيحة غير السالبة وعدد الأجهزة والصلاحية والحصة.' }, { status: 400 })
-    const sellingPrice = parseInt(costPrice) + (parseInt(resellerFee) || 0)
+    const terms = body.commissionPercent === undefined
+      ? null : profileTerms(body.sellingPrice, body.commissionPercent)
+    if (body.commissionPercent !== undefined && !terms) return NextResponse.json({error:'راجع سعر البيع ونسبة العمولة من صفر إلى ١٠٠ بمنزلتين عشريتين كحد أقصى.'},{status:422})
+    if (!validProfile(terms ? {...body,...terms} : body)) return NextResponse.json({ error: 'راجع اسم الباقة والأسعار الصحيحة غير السالبة وعدد الأجهزة والصلاحية والحصة.' }, { status: 400 })
+    const prices = terms ?? { costPrice:Number(body.costPrice), resellerFee:Number(body.resellerFee || 0),
+      sellingPrice:Number(body.costPrice)+Number(body.resellerFee || 0), commissionBps:null }
 
     const cleanVoucherTemplateId = typeof voucherTemplateId === 'string' && voucherTemplateId.trim() ? voucherTemplateId.trim() : null;
     if (cleanVoucherTemplateId) {
@@ -109,9 +112,7 @@ export async function POST(request: Request) {
       data: {
         id: crypto.randomUUID(),
         name: name.trim(),
-        costPrice: parseInt(costPrice),
-        resellerFee: parseInt(resellerFee) || 0,
-        sellingPrice,
+        ...prices,
         speed,
         groupProfile,
         sharedUsers: parseInt(sharedUsers) || 1,
@@ -180,8 +181,6 @@ export async function PUT(request: Request) {
     const {
       id,
       name,
-      costPrice,
-      resellerFee,
       speed: requestedSpeed,
       speedMode,
       groupProfile,
@@ -201,8 +200,12 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: 'Profile ID required' }, { status: 400 })
     }
 
-    if (!validProfile(body)) return NextResponse.json({ error: 'راجع اسم الباقة والأسعار الصحيحة غير السالبة وعدد الأجهزة والصلاحية والحصة.' }, { status: 400 })
-    const sellingPrice = parseInt(costPrice) + (parseInt(resellerFee) || 0)
+    const terms = body.commissionPercent === undefined
+      ? null : profileTerms(body.sellingPrice, body.commissionPercent)
+    if (body.commissionPercent !== undefined && !terms) return NextResponse.json({error:'راجع سعر البيع ونسبة العمولة من صفر إلى ١٠٠ بمنزلتين عشريتين كحد أقصى.'},{status:422})
+    if (!validProfile(terms ? {...body,...terms} : body)) return NextResponse.json({ error: 'راجع اسم الباقة والأسعار الصحيحة غير السالبة وعدد الأجهزة والصلاحية والحصة.' }, { status: 400 })
+    const prices = terms ?? { costPrice:Number(body.costPrice), resellerFee:Number(body.resellerFee || 0),
+      sellingPrice:Number(body.costPrice)+Number(body.resellerFee || 0), commissionBps:null }
 
     const usage = parseProfileUsageDuration(usageDuration, usageDurationUnit)
     if (!usage) return NextResponse.json({ error: 'مدة الاستخدام أو وحدتها غير صالحة' }, { status: 400 })
@@ -225,13 +228,13 @@ export async function PUT(request: Request) {
         const current = await profileImpact(tx, id)
         if (!current || current.snapshot !== body.expectedImpact) return null
       }
+      // An old client must not silently revert a percentage-priced profile.
+      if (!terms && (await tx.hotspotProfile.findUnique({where:{id},select:{commissionBps:true}}))?.commissionBps != null) return null
       return tx.hotspotProfile.update({
         where: { id },
         data: {
           name: name.trim(),
-          costPrice: parseInt(costPrice),
-          resellerFee: parseInt(resellerFee) || 0,
-          sellingPrice,
+          ...prices,
           speed,
           groupProfile,
           sharedUsers: parseInt(sharedUsers) || 1,

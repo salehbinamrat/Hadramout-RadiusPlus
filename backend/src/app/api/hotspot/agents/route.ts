@@ -84,7 +84,7 @@ export async function GET(request: NextRequest) {
         parentAgentId: agent.parentAgentId, canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
         dailyIssueLimit: agent.dailyIssueLimit, monthlyIssueLimit: agent.monthlyIssueLimit,
         creditLimit: agent.creditLimit, creditUsed: agent.creditUsed,
-        commissionBps: agent.commissionBps, parentShareBps: agent.parentShareBps,
+        parentShareBps: agent.parentShareBps,
         balance: agent.balance,
         minBalance: agent.minBalance,
         router: agent.router,

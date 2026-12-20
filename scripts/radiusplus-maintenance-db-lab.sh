@@ -117,7 +117,8 @@ prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
 check_history cash
 prisma migrate deploy
 check_history complete
-[[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND creditUsed=0 AND creditLimit=0 AND commissionBps IS NULL AND parentShareBps=0") = 1 ]]
+[[ $(sql "SELECT COUNT(*) FROM hotspot_profiles WHERE id='lab-profile' AND commissionBps IS NULL") = 1 ]]
+[[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND creditUsed=0 AND creditLimit=0 AND parentShareBps=0") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND canSell=0") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM hotspot_vouchers WHERE id='lab-card' AND soldAt IS NULL") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND balance=400 AND parentAgentId IS NULL

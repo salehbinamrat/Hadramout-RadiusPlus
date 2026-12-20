@@ -298,8 +298,8 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
       await db.agent.create({data:{id:main,name:main,phone:main,routerId}});
       await db.agent.create({data:{id:sub,name:sub,phone:sub,routerId,parentAgentId:main,parentShareBps:5000}});
       try {
-        await setProfile({costPrice:150,sellingPrice:200});
-        await setAgent({balance:0,creditLimit:150,commissionBps:2000,parentShareBps:2500,parentAgentId:sub,monthlyIssueLimit:null});
+        await setProfile({costPrice:160,sellingPrice:200,commissionBps:2000,resellerFee:40});
+        await setAgent({balance:0,creditLimit:160,parentShareBps:2500,parentAgentId:sub,monthlyIssueLimit:null});
         const a=(await (await offer()).json()).quote;
         const b=(await (await offer()).json()).quote;
         assert.deepEqual(a.allocation,{own:30,parent:5,principal:5});
@@ -315,7 +315,8 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
         assert.equal((await (await offer()).json()).quote.eligible,false);
         const account=await db.agent.findUniqueOrThrow({where:{id:agentId}});
         assert.equal(account.balance,0);
-        assert.equal(account.creditUsed,150);
+        assert.equal(account.creditUsed,160);
+        assert.equal(receipt.quote.commissionBps,2000);
         const shares=await db.agentSale.findMany({where:{voucherCode:receipt.vouchers[0].code}});
         assert.deepEqual(Object.fromEntries(shares.map(s=>[s.agentId,s.amount])),{[agentId]:30,[sub]:5,[main]:5});
         assert.equal(receipt.vouchers[0].snapshotResellerFee,40);

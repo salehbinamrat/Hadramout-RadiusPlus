@@ -68,6 +68,7 @@ export const agentVoucherQuoteSchema = z.object({
     limit: z.number().int().nonnegative(), used: z.number().int().nonnegative(),
     after: z.number().int().nonnegative(),
   }).optional(),
+  commissionBps: z.number().int().min(0).max(10000).optional(),
   allocation: z.object({
     own: z.number().int().nonnegative(), parent: z.number().int().nonnegative(),
     principal: z.number().int().nonnegative(),

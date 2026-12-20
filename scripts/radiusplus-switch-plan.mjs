@@ -50,7 +50,7 @@ const cashInputs = [
   ...expected.slice(-3),
 ];
 
-const creditRevision = '4c0b1ccbdf683519a124c6adbe33ef3f745656ff';
+const creditRevision = '5f556b488ae66ecd652ec667bd70ff8c274c0efe';
 const creditInputs = [
   'backend/prisma/migrations/20261220009000_agent_credit/migration.sql',
   ...expected.slice(-3),

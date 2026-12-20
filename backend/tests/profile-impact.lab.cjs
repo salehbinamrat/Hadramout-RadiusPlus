@@ -63,6 +63,14 @@ test('Preview profile edits, reject stale counts and retain records on incomplet
     assert.equal((await update(current.snapshot)).status,200);
     assert.equal((await inspect()).speed,'3M/4M');
     assert.equal((await update(current.snapshot)).status,409);
+    const reprice=commissionPercent=>PUT(new Request(path,{method:'PUT',body:JSON.stringify({
+      ...data,sellingPrice:1000,commissionPercent,resellerFee:999,costPrice:1,
+    })}));
+    assert.equal((await reprice('10.001')).status,422);
+    assert.equal((await reprice('10')).status,200);
+    const priced=await db.hotspotProfile.findUniqueOrThrow({where:{id}});
+    assert.deepEqual([priced.sellingPrice,priced.commissionBps,priced.resellerFee,priced.costPrice],[1000,1000,100,900]);
+    assert.equal((await update((await inspect()).snapshot)).status,409);
     await db.hotspotVoucher.delete({where:{id}});
     await db.voucherOrder.create({data:{id,orderNumber:id,profileId:id,customerName:id,customerPhone:'0',totalAmount:100}});
     assert.equal((await remove((await inspect()).snapshot)).status,409);

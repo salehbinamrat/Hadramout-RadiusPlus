@@ -45,7 +45,6 @@ interface Agent {
   balance: number;
   creditLimit: number;
   creditUsed: number;
-  commissionBps: number | null;
   parentShareBps: number;
   minBalance: number;
   routerId: string | null;
@@ -150,7 +149,7 @@ export default function AgentPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const currentMonthName = formatWIB(new Date(), 'MMMM yyyy');
 
-  const defaultPolicy = {creditLimit:'0',commissionBps:'',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
+  const defaultPolicy = {creditLimit:'0',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
   const [formData, setFormData] = useState({
     ...defaultPolicy,
     name: '',
@@ -169,7 +168,6 @@ export default function AgentPage() {
       const payload = {
         ...formData, ...(editingAgent && { id: editingAgent.id }),
         creditLimit:Number(formData.creditLimit),
-        commissionBps:formData.commissionBps === '' ? null : Math.round(Number(formData.commissionBps)*100),
         parentShareBps:Math.round(Number(formData.parentShareBps)*100),
         parentAgentId: formData.parentAgentId || null,
         dailyIssueLimit: formData.dailyIssueLimit === '' ? null : Number(formData.dailyIssueLimit),
@@ -192,7 +190,7 @@ export default function AgentPage() {
   const handleEdit = (agent: Agent) => {
     setEditingAgent(agent);
     setFormData({
-      creditLimit:String(agent.creditLimit), commissionBps:agent.commissionBps == null ? '' : String(agent.commissionBps / 100),
+      creditLimit:String(agent.creditLimit),
       parentShareBps:String(agent.parentShareBps / 100),
       parentAgentId: agent.parentAgentId || '',
       canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
@@ -720,9 +718,6 @@ export default function AgentPage() {
                 <div><ModalLabel>سقف الآجل بالريال</ModalLabel>
                   <ModalInput type="number" min={editingAgent?.creditUsed ?? 0} step={1} value={formData.creditLimit}
                     onChange={e=>setFormData({...formData,creditLimit:e.target.value})}/></div>
-                <div><ModalLabel>العمولة من سعر البيع %</ModalLabel>
-                  <ModalInput type="number" min={0} max={100} step={0.01} placeholder="عمولة الباقة الثابتة" value={formData.commissionBps}
-                    onChange={e=>setFormData({...formData,commissionBps:e.target.value})}/></div>
                 {formData.parentAgentId && <div><ModalLabel>حصة الحساب الأعلى من العمولة %</ModalLabel>
                   <ModalInput type="number" min={0} max={100} step={0.01} value={formData.parentShareBps}
                     onChange={e=>setFormData({...formData,parentShareBps:e.target.value})}/></div>}

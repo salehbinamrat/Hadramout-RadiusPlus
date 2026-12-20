@@ -68,8 +68,10 @@ export async function quoteAgentVouchers(
       throw new AgentQuoteError(409, 'تجاوز الطلب حد الإصدار اليومي أو الشهري.');
     }
   }
-  const { costPrice, sellingPrice } = profile;
-  const { pool: resellerFee, ...allocation } = allocateCommission(agent, sellingPrice, profile.resellerFee);
+  const { costPrice, sellingPrice, resellerFee, commissionBps } = profile;
+  if (commissionBps != null && (Math.floor(sellingPrice * commissionBps / 10000) !== resellerFee ||
+      sellingPrice - resellerFee !== costPrice)) throw new AgentQuoteError(409, 'راجع تسعير الباقة.');
+  const allocation = allocateCommission(agent, resellerFee);
   const { balance, minBalance } = agent;
   if ([costPrice, sellingPrice, resellerFee, minBalance].some(n => n < 0)) {
     throw new AgentQuoteError(409, 'تحتاج أسعار الباقة أو الحد الأدنى إلى مراجعة الإدارة.');
@@ -89,7 +91,8 @@ export async function quoteAgentVouchers(
     margin: sellingPrice - costPrice, totalCost, balance, minBalance, remaining, deficit,
     eligible: deficit === 0,
     ...(deferred ? {credit:{limit:agent.creditLimit, used:agent.creditUsed, after}} : {}),
-    ...(agent.commissionBps !== null || allocation.own !== resellerFee ? {allocation} : {}),
+    ...(commissionBps != null ? {commissionBps} : {}),
+    ...(allocation.own !== resellerFee ? {allocation} : {}),
   });
   return { quote, profile };
 }
