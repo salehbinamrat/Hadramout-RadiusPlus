@@ -21,7 +21,7 @@ copy_application_files() {
     local SOURCE_DIR
     SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)" || return 1
     [ -f "$SOURCE_DIR/pnpm-lock.yaml" ] && [ -f "$SOURCE_DIR/pnpm-workspace.yaml" ] &&
-        [ "$(cat "$SOURCE_DIR/VERSION")" = 24.0.3 ] &&
+        [[ $(cat "$SOURCE_DIR/VERSION") =~ ^24[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$ ]] &&
         node "$SOURCE_DIR/scripts/check-source.mjs" || {
             print_error "تعذر التحقق من ملفات نسخة التثبيت المحلية والهجرات."
             return 1
@@ -493,12 +493,32 @@ EOF
     print_success "VAPID keys generated and added to .env"
 }
 
+# The worker switches the application tree. Keep user data outside that tree
+# and make only the individual stores writable by the service account.
+prepare_radiusplus_storage() {
+    local parent=$1 base="$1/salfanet" store
+    if [ ! -e "$parent" ]; then mkdir -m 755 -- "$parent" || return 1; fi
+    [[ -d "$parent" && ! -L "$parent" && $(stat -c %u "$parent") = "$EUID" ]] &&
+        (( (8#$(stat -c %a "$parent") & 022) == 0 )) || return 1
+    # Never adopt or change ownership of previous installations.
+    mkdir -m 755 -- "$base" || return 1
+    for store in uploads baileys_auth backups apk firebase gradle-cache; do
+        install -d -m 700 -o "$APP_USER" -g "$APP_GROUP" "$base/$store" || return 1
+    done
+}
+
 install_app() {
     print_step "Step 4: Setting up application and database schema"
     
     copy_application_files || return 1
     verify_critical_files || return 1
     create_app_user || return 1
+    if [ -n "${RADIUSPLUS_PANEL_SHA:-}" ]; then
+        prepare_radiusplus_storage /var/data || {
+            print_error "تعذر إنشاء مجلدات بيانات التطبيق خارج مسار التحديث."
+            return 1
+        }
+    fi
     create_env_file || return 1
     install_dependencies || return 1
     generate_vapid_keys || true

@@ -13,8 +13,8 @@ const read=(file)=>readFileSync(path.join(root,file),'utf8');
 const api=(part)=>read('backend/src/app/api/'+part+'/route.ts');
 
 test('V24 release manifest and strict builds',()=>{
-  for (const p of ['','backend/','frontend/','packages/shared-types/']) assert.equal(JSON.parse(read(p+'package.json')).version,'24.0.3');
-  assert.equal(read('VERSION').trim(),'24.0.3');
+  for (const p of ['','backend/','frontend/','packages/shared-types/']) assert.equal(JSON.parse(read(p+'package.json')).version,read('VERSION').trim());
+  assert.match(read('VERSION').trim(),/^24\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
   for (const app of ['backend','frontend']) {
     assert.doesNotMatch(read(app+'/next.config.ts'),/ignoreBuildErrors:\s*true/);
     assert.match(read(app+'/tsconfig.json'),/"strict":\s*true/);

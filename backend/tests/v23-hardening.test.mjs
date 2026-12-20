@@ -59,14 +59,15 @@ describe('V23 Package A — Data Protection, Migrations & Version Management', (
 
   it('A08: unified V24 version identifier across VERSION, package.json files, and getReleaseMetadata()', () => {
     const versionFile = fs.readFileSync(path.join(repoRoot, 'VERSION'), 'utf8').trim();
-    assert.equal(versionFile, '24.0.3');
+    assert.match(versionFile, /^24\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+    assert.ok(Number(versionFile.split('.')[1]) > 0 || Number(versionFile.split('.')[2]) >= 3);
     for (const rel of ['package.json', 'backend/package.json', 'frontend/package.json']) {
       const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, rel), 'utf8'));
-      assert.equal(pkg.version, '24.0.3', `${rel} should be 24.0.3`);
+      assert.equal(pkg.version, versionFile, `${rel} should match VERSION`);
     }
-    assert.equal(getAppVersion(repoRoot), '24.0.3');
+    assert.equal(getAppVersion(repoRoot), versionFile);
     const meta = getReleaseMetadata(repoRoot);
-    assert.equal(meta.version, '24.0.3');
+    assert.equal(meta.version, versionFile);
     assert.equal(meta.releaseTag, 'V24');
   });
 });

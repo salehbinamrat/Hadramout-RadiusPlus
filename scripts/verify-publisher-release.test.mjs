@@ -129,6 +129,17 @@ test('offline publisher signs only the accepted upgrade and exports a single ver
   assert.equal(data.version,'1.0.1');
   assert.equal(data.notes,'تحسين وظائف التحديث');
   assert.equal(data.keyId,createHash('sha256').update(pem).digest('hex').slice(0,24));
+  const publishCli=join(project,'scripts/publish-approved-release.mjs');
+  const probe=(sha,manifest)=>spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',
+    'const {verifyInput}=await import(process.argv[2]);await verifyInput(...process.argv.slice(3))',
+    'verification-test',publishCli,base,sha,join(keys,'publisher.pem'),manifest],{cwd,env,encoding:'utf8'});
+  const signed=join(out,'hadramout-server-update.json');
+  const checked=probe(target,signed);
+  assert.equal(checked.status,0,checked.stderr);
+  assert.notEqual(probe(base,signed).status,0);
+  const altered=join(dir,'altered.json');
+  writeFileSync(altered,JSON.stringify({...data,notes:'changed'}));
+  assert.notEqual(probe(target,altered).status,0);
   assert.notEqual(run(target),0);
   const other=join(dir,'other');
   const rejected=sha=>assert.notEqual(run(sha,'--lab-accepted',base,other),0);

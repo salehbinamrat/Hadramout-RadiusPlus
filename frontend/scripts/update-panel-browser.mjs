@@ -18,7 +18,7 @@ const bundle=await build({
 });
 const js=bundle.outputFiles[0].text;
 const a='a'.repeat(40),b='b'.repeat(40),digest='d'.repeat(64);
-let status={phase:'idle'},offer={ready:true,hasUpdate:true,localCommit:a,remoteCommit:b,mainCommit:b,approval:{commit:b,archiveSha256:digest},commits:[{hash:'bbbbbbb',subject:'CI fixture'}]};
+let status={phase:'idle'},offer={ready:true,hasUpdate:true,localCommit:a,remoteCommit:b,mainCommit:b,approval:{commit:b,archiveSha256:digest,version:'24.0.5',fromVersion:'24.0.4',expiresAt:new Date(Date.now()+86400000).toISOString()},commits:[{hash:'bbbbbbb',subject:'CI fixture'}]};
 let offline=false,posts=0,dropPost=false,stallStatus=false;
 const received=[];
 const server=createServer(async(req,res)=>{
@@ -60,6 +60,8 @@ try{
  await page.goto(url);
  await visible('متطلبات التحديث غير مكتملة');
  await visible('مفتاح التحقق العام للناشر');
+ await page.getByText('بصمات اعتماد التحديث').click();
+ await visible(a);await visible(b);
  await enabled('تحديث الآن',false);
  assert.equal(await page.locator('a[href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main"]').count(),1);
  assert.equal(posts,0);
@@ -68,8 +70,11 @@ try{
  await visible('لم يُثبت فحص الاستعادة بعد الإقلاع');
  await enabled('تحديث الآن',false);
  assert.equal(posts,0);
+ offer={...accepted,approval:{...accepted.approval,expiresAt:new Date(0).toISOString()}};
+ await page.reload();await visible('انتهت صلاحية العرض');await enabled('تحديث الآن',false);
  offer={...accepted,checks:{source:true,build:true,supervisor:true,publisher:true,recovery:true}};
  await page.reload();await enabled('تحديث الآن',true);
+ await visible('تنتهي صلاحية الاعتماد');
  await button('تحديث الآن').click();await button('إلغاء').click();assert.equal(posts,0);
  // A pending read must time out. In particular, it must not keep the old offer actionable.
  stallStatus=true;
@@ -112,7 +117,9 @@ try{
  const c='c'.repeat(40);offer={...offer,localCommit:a,remoteCommit:c,mainCommit:c,approval:{commit:c,archiveSha256:digest}};
  await page.reload();await visible('آخر تحديث مسجل يختلف');await visible('سجل تحديث سابق');await enabled('تحديث الآن',true);
  assert.equal(await page.getByText('اكتمل التحديث وفحص الصحة',{exact:true}).count(),0);
- await page.getByText('بصمات الإصدار المعتمد',{exact:true}).click();await visible(c);await visible(digest);
+ await page.getByText('بصمات الإصدار المعتمد',{exact:true}).click();const approved=page.locator('details').filter({hasText:'بصمات الإصدار المعتمد'});
+ await approved.getByText(c,{exact:true}).waitFor({state:'visible'});
+ await approved.getByText(digest,{exact:true}).waitFor({state:'visible'});
  // Unknown installed identity is never actionable.
  status={phase:'idle'};offer={...offer,localCommit:'unknown'};
  await button('التحقق من التحديثات').click();await visible('تعذر التحقق من الإصدار المعتمد');await enabled('تحديث الآن',false);assert.equal(posts,1);

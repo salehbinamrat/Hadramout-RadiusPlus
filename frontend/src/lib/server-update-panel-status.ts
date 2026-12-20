@@ -17,8 +17,9 @@ export function validUpdatePanelStatus(value: unknown): value is UpdatePanelStat
   if (typeof v.phase!=='string' || !['running','done','error'].includes(v.phase) || typeof v.targetCommit !== 'string' || !sha.test(v.targetCommit)) return false;
   return v.phase !== 'done' || (v.step === 'complete' && v.newCommit === v.targetCommit);
 }
-export function canConfirmUpdate(input: { fresh: boolean; phase?: UpdatePhase; checking: boolean; pending: boolean; ready?: boolean; hasUpdate?: boolean; target?: string; installed?: string }): boolean {
-  return input.fresh && (input.phase === 'idle' || input.phase === 'done' || input.phase === 'error') && !input.checking && !input.pending && !!input.ready && !!input.hasUpdate &&
+export function canConfirmUpdate(input: { fresh: boolean; phase?: UpdatePhase; checking: boolean; pending: boolean; ready?: boolean; hasUpdate?: boolean; target?: string; installed?: string; expiresAt?: string }): boolean {
+  return (input.expiresAt === undefined || Date.parse(input.expiresAt) > Date.now()) &&
+    input.fresh && (input.phase === 'idle' || input.phase === 'done' || input.phase === 'error') && !input.checking && !input.pending && !!input.ready && !!input.hasUpdate &&
     typeof input.target === 'string' && sha.test(input.target) && typeof input.installed === 'string' && sha.test(input.installed) && input.target !== input.installed;
 }
 
@@ -43,6 +44,7 @@ export function validUpdateOffer(value: unknown): boolean {
   if (typeof v.localCommit !== 'string' || !sha.test(v.localCommit) || typeof v.mainCommit !== 'string' || !sha.test(v.mainCommit)) return false;
   if (!v.approval || typeof v.approval !== 'object') return false;
   const a = v.approval as Record<string, unknown>;
+  if (a.version !== undefined && (typeof a.expiresAt !== 'string' || !Number.isFinite(Date.parse(a.expiresAt)))) return false;
   return typeof a.commit === 'string' && sha.test(a.commit) && a.commit === v.remoteCommit &&
     a.commit !== v.localCommit && typeof a.archiveSha256 === 'string' && /^[a-f0-9]{64}$/.test(a.archiveSha256);
 }

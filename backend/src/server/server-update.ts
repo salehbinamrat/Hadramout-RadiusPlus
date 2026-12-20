@@ -55,7 +55,9 @@ async function discover() {
     failureStage='fetch';
     scratch=mkdtempSync(join(tmpdir(),'hadramout-offer-'));
     await command(['init','--bare','--quiet']);
-    await command(['fetch','--quiet','--no-tags','--no-recurse-submodules',SERVER_ORIGIN,'refs/heads/main:refs/remotes/origin/main']);
+    // Discovery needs ancestry, trees and small version files. The privileged
+    // worker still clones and hashes the entire approved archive independently.
+    await command(['fetch','--quiet','--no-tags','--filter=blob:limit=131072','--no-recurse-submodules',SERVER_ORIGIN,'refs/heads/main:refs/remotes/origin/main']);
     failureStage='main';
     if (await command(['rev-parse','refs/remotes/origin/main'])!==mainCommit)
       return unavailable('تغيّر فرع main أثناء الفحص. أعد المحاولة.');
