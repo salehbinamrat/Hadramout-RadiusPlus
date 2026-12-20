@@ -38,6 +38,11 @@ export async function POST(request: NextRequest) {
     const normalizedStatus = String(statusType).toLowerCase();
 
     if (normalizedStatus === "start") {
+      const held = await prisma.hotspotVoucher.findUnique({where:{code:username},select:{pausedAt:true}});
+      if (held?.pausedAt) {
+        const {retryPausedSession} = await import('@/server/services/voucher-access');
+        await retryPausedSession(username);
+      }
       return new NextResponse(null, { status: 204 });
     }
 
@@ -52,7 +57,7 @@ export async function POST(request: NextRequest) {
         select: {
           id: true,
           code: true,
-          status: true,
+          status: true, pausedAt: true,
           updatedAt: true,
           profile: {
             select: {
@@ -65,6 +70,11 @@ export async function POST(request: NextRequest) {
         },
       });
 
+      if (voucher?.pausedAt && normalizedStatus !== 'stop') {
+        const {retryPausedSession} = await import('@/server/services/voucher-access');
+        await retryPausedSession(username);
+        return new NextResponse(null, {status:204});
+      }
       if (voucher) {
         const quotaLimit =
           voucher.profile.usageQuota !== null && voucher.profile.usageQuota !== undefined

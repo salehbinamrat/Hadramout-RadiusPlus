@@ -1,0 +1,78 @@
+import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
+import { prisma } from '@/server/db/client';
+import { hotspotVoucherGroup } from '@/lib/hotspot-speed';
+import { snapshotVoucherPrices } from '@/server/finance/historical-pricing';
+import { attributes, unlinkedRows, voucherInputError } from './voucher-deletion';
+import { syncVoucherToRadius } from './radius/hotspot-sync.service';
+
+export async function transferStock(ids: string[], changes: Record<string, unknown>, scope: Record<string, unknown>,
+  actor: string, preview: boolean, expected?: string) {
+  const invalid = (message: string) => voucherInputError(message, 'CONFLICT');
+  if (!ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== 'string' || !id.trim()) ||
+      Object.values(changes).some(x => x !== null && (typeof x !== 'string' || !x.trim()))) {
+    throw voucherInputError('حدّد حتى 500 كرت مختلف من الصفحة الحالية.');
+  }
+  return prisma.$transaction(async tx => {
+    const where = { id: { in: ids }, ...scope, status: 'WAITING' as const, pausedAt: null,
+      OR: [{expiresAt:null},{expiresAt:{gt:new Date()}}] };
+    const stock = await tx.hotspotVoucher.findMany({ where, select: { ...attributes, snapshotSellingPrice:true }, orderBy: {id:'asc'} });
+    if (stock.length !== ids.length || (await unlinkedRows(tx, stock)).length !== stock.length)
+      throw invalid('النقل متاح للمخزون غير المستخدم وغير المباع داخل نطاقك فقط.');
+    const names = stock.map(v=>v.code);
+    if (await tx.radcheck.count({where:{username:{in:names},attribute:'Auth-Type',value:'Reject'}}) ||
+        await tx.pppoeUser.count({where:{username:{in:names}}})) throw invalid('الاختيار يتضمن كرتًا موقوفًا أو اسمًا مشتركًا.');
+    const target = typeof changes.profileId === 'string' ? await tx.hotspotProfile.findUnique({where:{id:changes.profileId}}) : null;
+    if (changes.profileId && !target?.isActive) throw invalid('الباقة الجديدة موقوفة أو غير موجودة.');
+    const nextRouter = changes.routerId as string | null | undefined;
+    const nextAgent = changes.agentId as string | null | undefined;
+    if (nextRouter && !await tx.router.findFirst({where:{id:nextRouter,isActive:true,authMode:'radius'}}))
+      throw invalid('حدّد راوتر RADIUS نشطًا.');
+    const agentIds = [...new Set(stock.map(v=>nextAgent === undefined ? v.agentId : nextAgent).filter((id): id is string=>!!id))];
+    const agents = await tx.agent.findMany({where:{id:{in:agentIds},isActive:true},select:{id:true,routerId:true}});
+    for (const v of stock) {
+      const agent = nextAgent === undefined ? v.agentId : nextAgent;
+      const router = nextRouter === undefined ? v.routerId : nextRouter;
+      if (agent && (!agents.some(a=>a.id===agent && a.routerId===router) || (target && !target.agentAccess)))
+        throw invalid('ارتباط الوكيل لا يطابق الشبكة أو صلاحيات الباقة.');
+    }
+    const moving = target ? stock.filter(v=>v.profileId!==target.id) : [];
+    const batches = [...new Set(stock.map(v=>v.batchCode).filter((x): x is string=>!!x))];
+    const issues = await tx.voucherIssueBatch.findMany({where:{batchCode:{in:batches}},select:{batchCode:true,issued:true,total:true,printCount:true}});
+    if (issues.some(b=>b.issued!==b.total || b.printCount>0))
+      throw invalid('تضم القائمة دفعة غير مكتملة أو سبق تجهيز ملفها. راجع المخزون قبل النقل.');
+    const snapshot = createHash('sha256').update(JSON.stringify([actor,changes,target?.updatedAt,stock,agents.sort((a,b)=>a.id.localeCompare(b.id))])).digest('hex');
+    const summary = {snapshot, count:stock.length, moving:moving.length, price:target?.sellingPrice ?? null};
+    if (preview) return summary;
+    if (expected !== snapshot) throw invalid('تغيّرت معاينة النقل. راجع الاختيار من جديد.');
+    if (target) {
+      for (const v of moving) {
+        const memberships = await tx.radusergroup.findMany({where:{username:v.code},take:2});
+        const old = memberships[0];
+        const group = hotspotVoucherGroup(target.name,v.code);
+        if (group.length>64 || memberships.length!==1 || old.nas_identifier!==null ||
+            !old.groupname.startsWith('hotspot-') || !old.groupname.endsWith('-'+v.code)) throw invalid('تعذر التحقق من مجموعة الكرت.');
+        const groups = {groupname:{in:[old.groupname,group]}};
+        if (await tx.radusergroup.count({where:groups})!==1 || await tx.radgroupcheck.count({where:groups}) ||
+            (group!==old.groupname && await tx.radgroupreply.count({where:{groupname:group}})))
+          throw invalid('تعذر نقل مجموعة مشتركة أو مستخدمة.');
+        await tx.radusergroup.delete({where:{id:old.id}});
+        await tx.radgroupreply.deleteMany({where:{groupname:old.groupname}});
+        await tx.hotspotVoucher.update({where:{id:v.id},data:{profileId:target.id,...snapshotVoucherPrices(target)}});
+        await syncVoucherToRadius(v.id,undefined,undefined,undefined,tx);
+      }
+    }
+    const result = await tx.hotspotVoucher.updateMany({where,data:changes as Prisma.hotspotVoucherUncheckedUpdateManyInput});
+    if (result.count!==stock.length) throw invalid('لم يكتمل النقل. أُلغي التعديل.');
+    if (moving.length) {
+      for (const b of issues.filter(b=>moving.some(v=>v.batchCode===b.batchCode))) {
+        const prior = await tx.voucherIssueBatch.findUniqueOrThrow({where:{batchCode:b.batchCode}});
+        await tx.voucherIssueBatch.update({where:{batchCode:b.batchCode},data:{
+          profileSnapshot:JSON.stringify({...JSON.parse(prior.profileSnapshot),transferred:true}),
+        }});
+      }
+    }
+    return summary;
+  }, {isolationLevel:'Serializable',timeout:60000});
+}

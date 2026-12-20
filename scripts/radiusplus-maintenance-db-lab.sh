@@ -87,8 +87,14 @@ git archive "$voucher_schema" -- backend/prisma/schema.prisma backend/prisma/mig
 prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
 check_history vouchers
 sql "INSERT INTO starlink_terminals (id,name,site,updatedAt) VALUES ('lab-kit','Lab','Test',UTC_TIMESTAMP(3))"
+readonly starlink_schema=5dbb114aab9573217eb64edfe6ab912a1b4d94f7
+git merge-base --is-ancestor "$starlink_schema" HEAD
+git archive "$starlink_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history starlink
 prisma migrate deploy
 check_history complete
+[[ $(sql "SELECT COUNT(*) FROM hotspot_vouchers WHERE id='lab-card' AND pausedAt IS NULL AND pauseRevision=0") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM starlink_terminals WHERE id='lab-kit' AND name='Lab' AND site='Test'
           AND routerId IS NULL AND areaId IS NULL AND wanPort IS NULL AND linkVersion=1") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM starlink_readings") = 0 ]]
@@ -109,4 +115,4 @@ sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,ac
 [[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
           AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
           AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
-echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 16 migrations, schema parity, retained data and both accounting triggers.'
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 17 migrations, schema parity, retained data and both accounting triggers.'

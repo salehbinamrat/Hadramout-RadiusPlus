@@ -63,7 +63,7 @@ export async function importVoucherCsv(
         const existing = await tx.hotspotVoucher.findUnique({ where: { code } });
         if (existing) {
           // Reconcile only an exact, unused import. Never reissue or reprice a sold card.
-          if (existing.code !== code || existing.batchCode !== batch.batchCode ||
+          if (existing.pausedAt || existing.code !== code || existing.batchCode !== batch.batchCode ||
               existing.routerId !== batch.routerId || existing.profileId !== batch.profileId ||
               existing.status !== 'WAITING' || existing.firstLoginAt || existing.expiresAt ||
               existing.lastUsedBy || existing.agentId || existing.orderId ||

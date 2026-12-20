@@ -35,9 +35,9 @@ function voucherSelection(scope: OperatorScope, input: VoucherFilters) {
 
 const MAX_EXPIRED = 2000;
 const CHUNK = 200;
-const attributes = {
+export const attributes = {
   id: true, code: true, routerId: true, agentId: true, updatedAt: true, profileId: true,
-  status: true, firstLoginAt: true, orderId: true, lastUsedBy: true, batchCode: true, profile: { select: { name: true } },
+  pausedAt: true, status: true, firstLoginAt: true, orderId: true, lastUsedBy: true, batchCode: true, profile: { select: { name: true } },
 } as const;
 type Voucher = Prisma.hotspotVoucherGetPayload<{ select: typeof attributes }>;
 type Transaction = Pick<Prisma.TransactionClient,
@@ -51,9 +51,9 @@ const voucherReferences = (v: Voucher) => [v.id, v.code, 'VOUCHER-' + v.code, 'C
 
 // A sale, electronic order or accounting record may survive even if the
 // current status was changed. Keep these vouchers available to historical reports.
-async function unlinkedRows(tx: Transaction, rows: Voucher[]) {
+export async function unlinkedRows(tx: Transaction, rows: Voucher[]) {
   const candidates = rows.filter(v =>
-    (v.status === 'WAITING' || v.status === 'EXPIRED') && !v.firstLoginAt && !v.orderId && !v.lastUsedBy,
+    !v.pausedAt && (v.status === 'WAITING' || v.status === 'EXPIRED') && !v.firstLoginAt && !v.orderId && !v.lastUsedBy,
   );
   const eligible: Voucher[] = [];
   for (let offset = 0; offset < candidates.length; offset += 1000) {

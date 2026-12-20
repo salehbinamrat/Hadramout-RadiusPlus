@@ -1,0 +1,166 @@
+import type { Prisma, hotspotVoucher } from '@prisma/client';
+import { prisma } from '@/server/db/client';
+import { intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
+import { decryptSecret } from '@/server/crypto/secret-vault';
+import { voucherCalendarDeadlineMs } from '@/lib/voucher-calendar-validity';
+import { normalizeVoucherCreationMode } from '@/lib/voucher-creation-mode';
+import { sendDisconnectRequest } from './radius/coa.service';
+import { voucherInputError } from './voucher-deletion';
+
+const conflict = (message = 'تغيّرت حالة الكرت. حدّث القائمة ثم راجع العملية.') => voucherInputError(message, 'CONFLICT');
+const leaseMs = 120_000;
+type Actor = Pick<OperatorScope, 'userId' | 'username' | 'role'>;
+type Tx = Prisma.TransactionClient;
+type Send = typeof sendDisconnectRequest;
+
+async function audit(tx: Tx, actor: Actor, id: string, action: string, reason: string, data: object) {
+  await tx.activityLog.create({ data: {
+    userId: actor.userId, username: actor.username, userRole: actor.role,
+    module: 'voucher', action, description: reason, metadata: JSON.stringify({ voucherId: id, ...data }),
+  } });
+}
+
+async function changeReject(tx: Tx, v: hotspotVoucher, resume: boolean) {
+  const username = v.code;
+  const usernameOnly = normalizeVoucherCreationMode(v.voucherType) === 'username_only';
+  const rows = await tx.radcheck.findMany({ where: { username, attribute: 'Auth-Type' }, take: 2 });
+  // Never adopt or clear an unrelated ban, including a NAS-specific one.
+  const row = rows[0];
+  if (rows.length > 1 || (row && (row.nas_identifier !== null || row.op !== ':=' || row.username !== username)))
+    throw conflict('يوجد قرار دخول مستقل للكرت. راجع إعدادات RADIUS.');
+  if (resume) {
+    if (!row || row.id !== v.pauseCheckId || row.value !== 'Reject') throw conflict('تغيّر سبب المنع. راجع إعدادات RADIUS.');
+    if (usernameOnly) await tx.radcheck.update({ where: { id: row.id }, data: { value: 'Accept' } });
+    else await tx.radcheck.delete({ where: { id: row.id } });
+    return null;
+  }
+  if (row && (!usernameOnly || row.value !== 'Accept')) throw conflict('الكرت موقوف مسبقًا بقرار مستقل.');
+  if (row) return (await tx.radcheck.update({ where: { id: row.id }, data: { value: 'Reject' } })).id;
+  return (await tx.radcheck.create({ data: { username, attribute: 'Auth-Type', op: ':=', value: 'Reject' } })).id;
+}
+
+const openSessions = (username: string) => ({ username, acctstoptime: null });
+async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
+  const token = v.pauseAttempt;
+  if (!token) throw conflict();
+  const live = openSessions(v.code);
+  const sessions = await prisma.radacct.findMany({ where: live, orderBy: { radacctid: 'asc' }, take: 32,
+    select: { radacctid: true, acctuniqueid: true, username: true, nasipaddress: true, acctsessionid: true, framedipaddress: true, acctstarttime: true } });
+  let confirmed = 0;
+  for (const row of sessions) {
+    // A lease can be reclaimed after process failure. Never start a late send.
+    if (!v.pauseLeaseUntil || v.pauseLeaseUntil.getTime() <= Date.now() + 20000) break;
+    if (!row.acctsessionid || row.username !== v.code || (row.acctstarttime && row.acctstarttime < v.createdAt) ||
+        /^(hs-sync-|mt-sync-)/.test(row.acctsessionid)) continue;
+    const ip = row.nasipaddress;
+    const routers = await prisma.router.findMany({
+      where: { OR: [{ nasname: ip }, { ipAddress: ip }] }, take: 2,
+      select: { id: true, authMode: true, isActive: true, secret: true },
+    });
+    const router = routers[0];
+    if (routers.length !== 1 || !router?.secret || !router.isActive || router.authMode !== 'radius' ||
+        (v.routerId && v.routerId !== router.id)) continue;
+    const identity = { ...live, acctsessionid: row.acctsessionid, nasipaddress: ip };
+    if (await prisma.radacct.count({ where: identity }) !== 1 ||
+        !await prisma.radacct.findFirst({ where: { ...identity, radacctid: row.radacctid, acctuniqueid: row.acctuniqueid } })) continue;
+    if (!await prisma.hotspotVoucher.findFirst({ where: { id: v.id, pauseAttempt: token, pausedAt: { not: null },
+      pauseLeaseUntil: { gt: new Date(Date.now() + 20000) } }, select: { id: true } })) break;
+    try {
+      const nasSecret = decryptSecret(router.secret);
+      if (!nasSecret) continue;
+      const result = await send({ username: v.code, acctSessionId: row.acctsessionid, nasIpAddress: ip,
+        nasSecret, framedIpAddress: row.framedipaddress || undefined });
+      if (!result.success) continue;
+      confirmed++;
+      await prisma.radacct.updateMany({ where: { ...identity, radacctid: row.radacctid, acctuniqueid: row.acctuniqueid },
+        data: { acctstoptime: new Date(), acctterminatecause: 'Admin-Reset' } });
+    } catch { /* Keep unconfirmed sessions open for a targeted retry. */ }
+  }
+  return prisma.$transaction(async tx => {
+    const remaining = await tx.radacct.count({ where: live });
+    const disconnectState = remaining ? 'pending' : confirmed ? 'confirmed' : 'idle';
+    const changed = await tx.hotspotVoucher.updateMany({
+      where: { id: v.id, pauseAttempt: token, pauseRevision: v.pauseRevision, pausedAt: { not: null } },
+      data: { pauseAttempt: null, pauseLeaseUntil: null, disconnectState },
+    });
+    if (!changed.count) throw conflict();
+    await audit(tx, actor, v.id, 'VOUCHER_DISCONNECT', 'نتيجة فصل جلسات الكرت', { confirmed, remaining, disconnectState, revision: v.pauseRevision });
+    return { paused: true, revision: v.pauseRevision, disconnectState, confirmed, remaining };
+  });
+}
+
+export async function changeVoucherAccess(scope: OperatorScope, input: unknown, send: Send = sendDisconnectRequest) {
+  const { id, action, revision, reason } = (input ?? {}) as Record<string, unknown>;
+  if (typeof id !== 'string' || !id.trim() || id.length > 191 ||
+      (action !== 'pause' && action !== 'stop' && action !== 'resume' && action !== 'retry') ||
+      typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 ||
+      typeof reason !== 'string' || !reason.trim() || reason.length > 180)
+    throw voucherInputError('حدد الكرت والإجراء والسبب.');
+  const access = intersectRouterScope(scope, null, 'routerId');
+  if (!access.allowed || scope.isDenied) throw voucherInputError('خارج نطاق الإدارة.', 'FORBIDDEN');
+  const result = await prisma.$transaction(async tx => {
+    // Serialize transitions, but never wait for the NAS inside the transaction.
+    const found = await tx.hotspotVoucher.findFirst({ where: { id, ...access.where }, select: { id: true } });
+    if (!found) throw voucherInputError('الكرت غير متاح ضمن نطاقك.', 'FORBIDDEN');
+    const v = await tx.hotspotVoucher.findUniqueOrThrow({ where: { id }, include: { profile: true } });
+    if (v.pauseRevision !== revision) throw conflict();
+    if (await tx.pppoeUser.findUnique({ where: { username: v.code }, select: { id: true } }))
+      throw conflict('تعارض مع اسم اشتراك. لم يُغيّر الكرت.');
+    const now = new Date();
+    if (v.pauseLeaseUntil && v.pauseLeaseUntil > now) throw conflict('التحقق من الفصل قيد التنفيذ.');
+    const where = { id, pauseRevision: revision, updatedAt: v.updatedAt, ...access.where };
+    if (action === 'resume') {
+      if (!v.pausedAt || v.status === 'EXPIRED') throw conflict('الكرت غير معلّق أو منتهي الصلاحية.');
+      if (await tx.radacct.count({ where: openSessions(v.code) })) throw conflict('توجد جلسة لم يتأكد فصلها. أعد محاولة الفصل أولًا.');
+      const expiresAt = v.pauseFreeze && v.pauseDeadline
+        ? new Date(now.getTime() + v.pauseDeadline.getTime() - v.pausedAt.getTime()) : v.expiresAt;
+      if (expiresAt && expiresAt <= now) throw conflict('انتهت صلاحية الكرت أثناء الإيقاف.');
+      await changeReject(tx, v, true);
+      const changed = await tx.hotspotVoucher.updateMany({ where, data: {
+        expiresAt, pausedAt: null, pauseDeadline: null, pauseFreeze: false, pauseCheckId: null,
+        pauseRevision: { increment: 1 }, disconnectState: null, pauseAttempt: null, pauseLeaseUntil: null,
+      } });
+      if (changed.count !== 1) throw conflict();
+      await audit(tx, scope, id, 'VOUCHER_RESUME', reason.trim(), { revision: revision + 1, expiresAt, pausedAt: v.pausedAt });
+      return { resumed: true as const, expiresAt };
+    }
+    const lease = { pauseAttempt: crypto.randomUUID(), pauseLeaseUntil: new Date(now.getTime() + leaseMs), disconnectState: 'working' };
+    if (action === 'retry') {
+      if (!v.pausedAt) throw conflict();
+      const claim = await tx.hotspotVoucher.updateMany({ where, data: lease });
+      if (!claim.count) throw conflict();
+      await audit(tx, scope, id, 'VOUCHER_RETRY_DISCONNECT', reason.trim(), { revision });
+    } else {
+      if (v.pausedAt || v.status === 'EXPIRED') throw conflict('الكرت موقوف أو منتهٍ مسبقًا.');
+      const deadline = v.firstLoginAt && !v.expiresAt
+        ? new Date(voucherCalendarDeadlineMs(now.getTime(), v.firstLoginAt.getTime(), null, v.profile.validityValue, v.profile.validityUnit))
+        : v.expiresAt;
+      if (deadline && deadline <= now) throw conflict('لا يمكن تعليق كرت انتهت صلاحيته.');
+      const pauseCheckId = await changeReject(tx, v, false);
+      const freeze = action === 'pause';
+      const changed = await tx.hotspotVoucher.updateMany({ where, data: {
+        pausedAt: now, pauseDeadline: deadline, pauseFreeze: freeze, pauseCheckId, pauseRevision: { increment: 1 },
+        expiresAt: freeze ? null : deadline, ...lease,
+      } });
+      if (!changed.count) throw conflict();
+      await audit(tx, scope, id, freeze ? 'VOUCHER_PAUSE' : 'VOUCHER_STOP', reason.trim(),
+        { revision: revision + 1, pausedAt: now, deadline, freeze });
+    }
+    return { resumed: false as const, voucher: await tx.hotspotVoucher.findUniqueOrThrow({ where: { id } }) };
+  }, { isolationLevel: 'Serializable', timeout: 10000 });
+  if (result.resumed) return { paused: false, revision: revision + 1, expiresAt: result.expiresAt, remaining: 0, disconnectState: null };
+  return disconnect(result.voucher, scope, send);
+}
+
+// An accounting Start can arrive after the administrator's first session scan.
+export async function retryPausedSession(username: string) {
+  const v = await prisma.hotspotVoucher.findUnique({ where: { code: username },
+    select: { id: true, pausedAt: true, pauseRevision: true, pauseLeaseUntil: true } });
+  if (!v?.pausedAt) return;
+  if (v.pauseLeaseUntil && v.pauseLeaseUntil > new Date()) return;
+  if (!await prisma.radacct.count({ where: openSessions(username) })) return;
+  return changeVoucherAccess({ userId: 'system', username: 'RADIUS', role: 'SYSTEM', isGlobal: true,
+    isDenied: false, allowedRouterIds: null, allowedAreaId: null }, {
+    id: v.id, revision: v.pauseRevision, action: 'retry', reason: 'وصول محاسبة جلسة لكرت موقوف',
+  });
+}

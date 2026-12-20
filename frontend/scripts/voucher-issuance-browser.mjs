@@ -8,11 +8,13 @@ import path from 'node:path';
 
 const frontend = path.resolve(process.argv[2] || '.', 'frontend');
 const fixtures={
-  '@/app/admin/admin-context':"export const useAdminPermissions=()=>location.search==='?denied'?[]:location.search==='?view'?['vouchers.view']:['vouchers.view','vouchers.generate','hotspot.view'];",
+  '@/app/admin/admin-context':"export const useAdminPermissions=()=>location.search==='?denied'?[]:location.search==='?view'?['vouchers.view']:['vouchers.view','vouchers.generate','hotspot.view','hotspot.manage'];",
   '@/lib/api/hooks':`
     export function useApiQuery(p) {
       const data=p==='/api/hotspot/profiles' ? {profiles:[{id:'m07',name:'باقة تجريبية',sellingPrice:200}]} :
-        p==='/api/voucher-templates'?[] : {};
+        p==='/api/voucher-templates'?[] : p==='/api/hotspot/voucher' && location.search==='?access' ?
+          {total:1,totalPages:1,vouchers:[{id:'card1',code:'LAB',profile:{name:'باقة'},createdAt:'2026-01-01T00:00:00',
+            status:'ACTIVE',pauseRevision:0,...JSON.parse(sessionStorage.getItem('access')||'{}')}]} : {};
       return {isLoading:false, data, refetch:async()=>{}};
     }
     export const useQueryClient=()=>({invalidateQueries:()=>{}});
@@ -20,6 +22,15 @@ const fixtures={
   '@/lib/api':`
     export const buildUrl=p=>p;
     export const apiAdmin=async(p,o)=>{
+      if(p==='/api/hotspot/voucher/access'){
+        const b=JSON.parse(o.body);
+        const state=JSON.parse(sessionStorage.getItem('access')||'{}');
+        if(b.id!=='card1'||b.revision!==(state.pauseRevision??0)||b.reason!=='اختبار')throw Error('stale');
+        const pause=b.action==='pause';
+        sessionStorage.setItem('access',JSON.stringify({pauseRevision:b.revision+1,pausedAt:pause?'2026-01-02':null,
+          pauseFreeze:pause,frozenMs:3600000,disconnectState:'confirmed'}));
+        return {paused:pause,revision:b.revision+1,remaining:0}
+      }
       if(p!=='/api/hotspot/voucher/issue/part'||o.method!=='POST') throw Error('Unexpected request');
       const body=JSON.parse(o.body);
       const requests=JSON.parse(sessionStorage.getItem('requests')||'[]');
@@ -94,13 +105,28 @@ try{
     await page.getByText('تجهيز PDF لنفس الكروت').click();
     await page.getByText('فتح PDF',{exact:true}).waitFor();
     assert.equal(pdf.length,2);
-    assert.deepEqual(pdf[0],pdf[1]);
+    assert.deepEqual({...pdf[0],reprint:true},pdf[1]);
     assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('requests')).length),3);
     assert.deepEqual(calls.map(c=>c.part),[1,2,2]);
     assert.ok(calls.every(c => !('lockMac' in c)));
     assert.deepEqual(calls[1],calls[2]);
     assert.equal(calls[0].batchCode,calls[2].batchCode);
     assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('voucher-issue-v1:')).length),0);
+    await page.goto(base+'?access');
+    await page.getByRole('button',{name:'إيقاف أو تعليق'}).first().click();
+    const pause=page.getByRole('button',{name:'تأكيد تعليق وتجميد المدة'});
+    assert.ok(await pause.isDisabled());
+    await page.getByLabel('سبب الإجراء').fill('اختبار');
+    await pause.click();
+    await page.waitForFunction(()=>sessionStorage.getItem('access')!==null);
+    await page.reload();
+    await page.getByText('01:00:00',{exact:true}).filter({visible:true}).first().waitFor();
+    await page.getByRole('button',{name:'إعادة التفعيل'}).first().click();
+    await page.getByLabel('سبب الإجراء').fill('اختبار');
+    await page.getByRole('button',{name:'تأكيد إعادة التفعيل'}).click();
+    await page.waitForFunction(()=>JSON.parse(sessionStorage.getItem('access')).pauseRevision===2);
+    assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('access')).pausedAt),null);
+    console.log('PASS: '+width+'px required reason, stored frozen balance and resume.');
     assert.deepEqual(errors,[]);
     await page.close();
     console.log('PASS: '+width+'px RTL, lost part 2 acknowledgement, refresh, identical retry, completion and local draft removal.');

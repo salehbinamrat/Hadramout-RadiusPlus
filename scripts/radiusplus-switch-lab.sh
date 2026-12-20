@@ -26,8 +26,8 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-16)
-    echo 'Routine update blocked. Running separate 9-to-16 maintenance rehearsal.'
+  maintenance-9-to-17)
+    echo 'Routine update blocked. Running separate 9-to-17 maintenance rehearsal.'
     bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
     ;;
   *) exit 1 ;;
@@ -53,6 +53,7 @@ mariadb -uroot -e "CREATE DATABASE phase2_print;
   export TEST_DATABASE_URL="$DATABASE_URL"
   pnpm --filter @salfanet/backend exec prisma migrate deploy
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-pdf.lab.cjs
+  pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-access.lab.cjs
 )
 
 # Run each financial and subscriber scenario against a fresh, separate fixture.

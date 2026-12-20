@@ -14,6 +14,7 @@ import { randomInt, createHash } from 'node:crypto';
 import { prisma } from '@/server/db/client';
 import { hotspotRateReply } from '@/lib/hotspot-speed';
 import { logActivity } from '@/server/services/activity-log.service';
+import { transferStock } from './voucher-transfer';
 import { deleteVoucherSelection, voucherInputError } from '@/server/services/voucher-deletion';
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service';
 import { formatInTimeZone } from 'date-fns-tz';
@@ -24,6 +25,7 @@ import type { Prisma } from '@prisma/client';
 // ─── Code generation helpers ──────────────────────────────────────────────────
 
 export const CODE_TYPES: Record<string, { name: string; chars: string }> = {
+  clear: { name: 'Clear', chars: 'ACDEFGHJKMNPQRTUVWXY346' },
   'alpha-upper': { name: 'ABCDEFGHJKLMN', chars: 'ABCDEFGHJKLMNPQRSTUVWXYZ' },
   'alpha-lower': { name: 'abcdefghjklmnp', chars: 'abcdefghjklmnpqrstuvwxyz' },
   'alpha-mixed': {
@@ -102,6 +104,13 @@ export async function listVouchers(params: ListVouchersParams) {
     orderBy: { batchCode: 'desc' },
   });
 
+  const first = vouchers[0];
+  const pdfBatch = params.batchCode && first && first.batchCode === params.batchCode && /^BATCH-[a-f0-9]{24}$/.test(params.batchCode)
+    ? await prisma.voucherIssueBatch.findUnique({ where: { batchCode: params.batchCode },
+        select: { batchCode: true, issued: true, total: true, printCount: true, lastPdfAt: true } })
+    : null;
+  const batchPdf = pdfBatch && pdfBatch.total === pdfBatch.issued && pdfBatch.total === total
+    ? { ...pdfBatch, profileId: first.profileId } : null;
   const codeTypes = Object.entries(CODE_TYPES).map(([key, value]) => ({
     value: key,
     label: value.name,
@@ -116,7 +125,7 @@ export async function listVouchers(params: ListVouchersParams) {
   }));
 
   return {
-    vouchers: vouchersWithLocalTime,
+    batchPdf, vouchers: vouchersWithLocalTime,
     batches: batches.map((b) => b.batchCode).filter(Boolean),
     codeTypes,
     total,
@@ -419,7 +428,7 @@ export async function patchVouchers(
     routerId?: string | null;
     agentId?: string | null;
     clearAgent?: boolean;
-    clearRouter?: boolean;
+    clearRouter?: boolean; preview?: boolean; snapshot?: string;
   },
   session: Session | null,
   operatorScope?: OperatorScope | null
@@ -451,10 +460,9 @@ export async function patchVouchers(
     throw Object.assign(new Error('ليس لديك صلاحية تعديل هذه الكروت'), { code: 'FORBIDDEN' });
   }
 
-  const result = await prisma.hotspotVoucher.updateMany({
-    where: { id: { in: ids }, ...(scopeWhere.where as Record<string, unknown>) },
-    data: updateData,
-  });
+  if (!operatorScope || operatorScope.isDenied) throw voucherInputError('خارج نطاقك.', 'FORBIDDEN');
+  const result = await transferStock(ids, updateData, scopeWhere.where, operatorScope.userId, fields.preview === true, fields.snapshot);
+  if (fields.preview) return { ...result, updated: 0 };
 
   try {
     await logActivity({

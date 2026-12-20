@@ -266,8 +266,8 @@ export async function disconnectExpiredSessions() {
           
           // Also update voucher status to EXPIRED if not already
           if (voucher.status !== 'EXPIRED') {
-            await prisma.hotspotVoucher.update({
-              where: { id: voucher.id },
+            await prisma.hotspotVoucher.updateMany({
+              where: { id: voucher.id, updatedAt: voucher.updatedAt, pauseFreeze: false },
               data: { status: 'EXPIRED' },
             })
             console.log(`[CoA] Updated voucher ${session.username} status to EXPIRED`)

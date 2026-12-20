@@ -41,7 +41,7 @@ test('Admin voucher creation page uses LTR English inputs and Arabic labels with
   assert.match(voucherPage, /import\s+\{[^}]*LTR_ENGLISH_INPUT_PROPS[^}]*\}\s+from\s+'@\/lib\/latin-input'/);
   assert.match(voucherPage, /sanitizeVoucherPrefix\(e\.target\.value/);
   assert.match(voucherPage, /حروف إنجليزية كبيرة \(A-Z\)/);
-  assert.match(voucherPage, /أرقام إنجليزية فقط \(0-9\)/);
+  assert.match(voucherPage, /أرقام إنجليزية فقط \(1-9\)/);
   assert.doesNotMatch(voucherPage, /Termasuk prefix\. Misal:/);
 });
 
