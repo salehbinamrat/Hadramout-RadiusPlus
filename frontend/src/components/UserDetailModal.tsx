@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useSession } from 'next-auth/react';
 import { useQuery } from '@tanstack/react-query';
 import { useSubscriberBilling } from '@/hooks/useSubscriberBilling';
@@ -992,12 +992,12 @@ export default function UserDetailModal({
 
           {/* Add-ons Tab */}
           {activeTab === 'addons' && (
-            <CustomerAddonsTab userId={user.id} />
+            <CustomerAddonsTab key={JSON.stringify([subject, user.id])} userId={user.id} />
           )}
 
           {/* Janji Bayar Tab */}
           {activeTab === 'promise' && (
-            <PaymentPromiseTab userId={user.id} userStatus={user.status} />
+            <PaymentPromiseTab key={JSON.stringify([subject, user.id])} userId={user.id} userStatus={user.status} />
           )}
 
           {activeTab === 'photos' && !docs && <p role="status">الوثائق غير متاحة.</p>}
@@ -1154,22 +1154,22 @@ function CustomerAddonsTab({ userId }: { userId: string }) {
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({ addonTypeId: '', priceOverride: '', startDate: todayWIBStr(), notes: '' });
 
-  const loadAddons = async () => {
+  const loadAddons = useCallback(async () => {
     try {
       const data = await apiAdmin<{ addons?: any[] }>(`/api/pppoe/users/${userId}/addons`);
       setAddons(data.addons || []);
     } catch (e) { console.error('Load addons error:', e); }
     finally { setLoading(false); }
-  };
+  }, [userId]);
 
-  const loadAddonTypes = async () => {
+  const loadAddonTypes = useCallback(async () => {
     try {
       const data = await apiAdmin<{ addons?: any[] }>('/api/addon-types');
       setAddonTypes(data.addons || []);
     } catch (e) { console.error('Load addon types error:', e); }
-  };
+  }, []);
 
-  useEffect(() => { loadAddons(); loadAddonTypes(); }, [userId]);
+  useEffect(() => { void loadAddons(); void loadAddonTypes(); }, [loadAddons, loadAddonTypes]);
 
   const handleAssign = async () => {
     if (!form.addonTypeId) { await showError('اختر نوع الخدمة الإضافية'); return; }
@@ -1341,15 +1341,15 @@ function PaymentPromiseTab({ userId, userStatus: _userStatus }: { userId: string
   const [promiseDate, setPromiseDate] = useState('');
   const [promiseNotes, setPromiseNotes] = useState('');
 
-  const loadPromises = async () => {
+  const loadPromises = useCallback(async () => {
     try {
       const data = await apiAdmin<{ promises?: any[] }>(`/api/pppoe/users/${userId}/promise`);
       setPromises(data.promises || []);
     } catch (e) { console.error('Load promises error:', e); }
     finally { setLoading(false); }
-  };
+  }, [userId]);
 
-  useEffect(() => { loadPromises(); }, [userId]);
+  useEffect(() => { void loadPromises(); }, [loadPromises]);
 
   const getCurrentPosition = (): Promise<{ latitude: number; longitude: number } | null> =>
     new Promise((resolve) => {

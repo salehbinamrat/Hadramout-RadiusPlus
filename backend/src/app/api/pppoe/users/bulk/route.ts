@@ -140,7 +140,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({ error: 'Invalid type parameter' }, { status: 400 });
-  } catch (error) {
+  } catch {
     console.error('Subscriber export failed');
     return NextResponse.json(
       { error: 'Failed to process request' },
@@ -728,7 +728,7 @@ export async function POST(request: NextRequest) {
       success: true,
       results,
     });
-  } catch (error) {
+  } catch {
     console.error('Subscriber import rolled back');
     return NextResponse.json(
       { error: 'Failed to import users' },

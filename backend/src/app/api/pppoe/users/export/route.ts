@@ -191,7 +191,7 @@ export async function GET(req: NextRequest) {
       }
     });
 
-  } catch (error) {
+  } catch {
     console.error('Subscriber export failed');
     return NextResponse.json({ error: 'Export failed' }, { status: 500 });
   }

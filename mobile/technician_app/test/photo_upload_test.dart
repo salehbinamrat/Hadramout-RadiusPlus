@@ -19,7 +19,7 @@ class _PhotoAdapter implements HttpClientAdapter {
     final entry = form.files.single;
     expect(entry.key, 'file');
     expect(entry.value.filename, 'report.png');
-    expect(entry.value.contentType.mimeType, 'image/png');
+    expect(entry.value.contentType?.mimeType, 'image/png');
     await body!.drain<void>();
     return ResponseBody.fromString(jsonEncode({'success': true, 'url': url}), 200,
         headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});

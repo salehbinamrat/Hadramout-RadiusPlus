@@ -14,6 +14,7 @@ import { GET as billing } from '@/app/api/pppoe/users/[id]/billing/route';
 import { GET as exportUsers } from '@/app/api/pppoe/users/export/route';
 import { GET as reveal } from '@/app/api/pppoe/users/[id]/password/route';
 import { GET as csv, POST as importCsv } from '@/app/api/pppoe/users/bulk/route';
+import { GET as history, POST as promise, DELETE as cancelPromise } from '@/app/api/pppoe/users/[id]/promise/route';
 import { GET as pending, POST as decide } from '@/app/api/pppoe/approvals/route';
 import { parseAdenMonthRange } from '@/server/finance/aden-period';
 
@@ -47,9 +48,12 @@ async function readRouter(routerId: string) {
   return new Set(live.get(routerId) ?? (routerId === id(1) ? [id(51)] : []));
 }
 vi.mock('@/server/services/mikrotik/ppp-secret.service', () => ({
-  listPppActive: readRouter, shouldCreatePppSecret: () => ({ shouldCreate: false, disabled: true }),
+  listPppActive: readRouter, shouldManagePppSecretForSuspend: () => false, shouldCreatePppSecret: () => ({ shouldCreate: false, disabled: true }),
   batchListPppActive: async (ids: string[]) => new Set((await Promise.all(ids.map(readRouter))).flatMap(names => [...names])),
 }));
+vi.mock('@/server/services/notifications/isolation-notice.service', () => ({ sendIsolationNotice: vi.fn(async () => ({})) }));
+vi.mock('@/server/services/radius/coa.service', () => ({ sendDisconnectRequest: vi.fn() }));
+vi.mock('@/server/services/radius/verified-disconnect', () => ({ disconnectSessions: async () => 0 }));
 vi.mock('@/server/services/activity-log.service', () => ({ logActivity: vi.fn() }));
 vi.mock('@/server/cache/redis', () => ({ CACHE_KEYS: { profiles: 'test' }, invalidateKey: vi.fn() }));
 
@@ -578,7 +582,7 @@ test('CSV imports keep the old password when omitted and cannot move, unblock or
   try {
     await asCollector(1, 2);
     await db.pppoeUser.update({ where: { id: id(18) }, data: { status: 'stop' } });
-    await db.pppoeUser.update({ where: { id: id(7) }, data: { approvalStatus: "pending" } });
+    await db.pppoeUser.update({ where: { id: id(7) }, data: { approvalStatus: 'pending' } });
     expect((await send([])).status).toBe(400);
     expect((await send(Array(1001).fill(record(20)))).status).toBe(400);
     const response = await send([record(17, 2), record(18), record(7), record(19, 1, 'blocked'), record(20)]);
@@ -592,5 +596,48 @@ test('CSV imports keep the old password when omitted and cannot move, unblock or
   } finally {
     await db.radcheck.deleteMany({ where: { username: { startsWith: tag } } });
     await restoreGlobal();
+  }
+});
+
+test('payment promises reject a foreign branch and serialize two concurrent submissions without leaking GPS', async () => {
+  const username = id(21);
+  const input = { promiseDate: new Date(Date.now() + 86400000).toISOString(), notes: 'visit', latitude: 15, longitude: 48 };
+  const create = (n: number) => promise(mutate(input, 'POST'), reqId(n));
+  const read = () => history(request('/promise'), reqId(21));
+  const cancel = () => cancelPromise(mutate({}, 'DELETE'), reqId(21));
+  try {
+    await asCollector(2);
+    expect((await read()).status).toBe(404);
+    expect((await create(21)).status).toBe(404);
+    await asCollector(1);
+    // id(201) belongs to subscriber 51. Neither a foreign nor a paid bill is eligible.
+    for (const [n, invoice] of [[21, 201], [51, 203]]) {
+      expect((await promise(mutate({ ...input, invoiceId: id(invoice) }, 'POST'), reqId(n))).status).toBe(400);
+    }
+    const results = await Promise.all([create(21), create(21)]);
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(await db.paymentPromise.count({ where: { pppoeUserId: username, status: 'active' } })).toBe(1);
+    const scoped = await (await read()).json();
+    expect(scoped.promises).toHaveLength(1);
+    expect(scoped.promises[0].notes).toBe('visit');
+    for (const field of ['latitude', 'longitude', 'password']) expect(scoped.promises[0]).not.toHaveProperty(field);
+    await restoreGlobal();
+    expect((await (await read()).json()).promises[0]).toMatchObject({ latitude: 15, longitude: 48 });
+    await asCollector(2);
+    expect((await cancel()).status).toBe(404);
+    expect(await db.paymentPromise.count({ where: { pppoeUserId: username, status: 'active' } })).toBe(1);
+    await asCollector(1);
+    await db.radusergroup.create({ data: { username, groupname: 'keep', nas_identifier: id(2), priority: 1 } });
+    expect((await cancel()).status).toBe(200);
+    expect(await db.radusergroup.count({ where: { username, groupname: 'keep', nas_identifier: id(2) } })).toBe(1);
+    expect(await db.radusergroup.count({ where: { username, groupname: 'isolir', nas_identifier: id(1) } })).toBe(1);
+    expect(await db.paymentPromise.count({ where: { pppoeUserId: username, status: 'active' } })).toBe(0);
+    expect(await db.pppoeUser.findUnique({ where: { id: username } })).toMatchObject({ status: 'isolated' });
+  } finally {
+    await restoreGlobal();
+    await db.paymentPromise.deleteMany({ where: { pppoeUserId: username } });
+    await db.radcheck.deleteMany({ where: { username } });
+    await db.radreply.deleteMany({ where: { username } });
+    await db.radusergroup.deleteMany({ where: { username } });
   }
 });
