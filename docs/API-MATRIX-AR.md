@@ -2,6 +2,14 @@
 
 [الفحص والجدول](FUNCTIONAL-AUDIT-AR.md) · [صفحات الويب](OPTIONS-MATRIX-AR.md) · [نسخة الفحص 970f453](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/970f4535297cb9b0158792abeb4bdf4e58328e89)
 
+### تحديث المرحلة 01 · [الطلب 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22)
+
+على الأساس `33880839` بلغ الجرد 473 مسارًا و701 زوج فعل ومسار. تُضاف إلى الجرد التاريخي [معاينة أثر الباقة GET](../backend/src/app/api/hotspot/profiles/impact/route.ts) و[التحكم في وصول الكرت POST](../backend/src/app/api/hotspot/voucher/access/route.ts) و[إخراج دفعة PDF عبر POST](../backend/src/app/api/hotspot/voucher/issue/pdf/route.ts).
+
+يرسل [الويب](../frontend/src/lib/api/customer.ts) و[تطبيق المشترك عبر postForm](../mobile/customer_app/lib/features/topup/topup_provider.dart) إلى [POST /api/customer/topup-request](../backend/src/app/api/customer/topup-request/route.ts). في `multipart/form-data` يقبل الخادم حقل `requestId` أو ترويسة `Idempotency-Key` بنمط `^[A-Za-z0-9_-]{16,96}$`. إذا أُرسلا معًا فيجب تطابقهما. تكرار الحقل أو تعارض المعرّفين يعيد 400. تغيير البيانات الصالحة مع المعرّف نفسه للحساب نفسه يعيد 409. يعيد الطلب المطابق 200 مع `replayed: true` ونفس `transaction.id` وحالته `PENDING` أو `SUCCESS` أو `FAILED`. يبقى رد الإنشاء الجديد `replayed: false`. راجع [حدود التوافق](../TEST-RESULTS.md) للعملاء بلا مفتاح.
+
+### ملاحظات الفهرس التاريخي
+
 في [5C.2](PHASE-05C2-AR.md) يدعم [ستارلينك](../backend/src/app/api/network/starlink/route.ts) البحث والترقيم وربط الطرفية والتحقق من السجل أثناء الفحص. يتتبع عرض الخريطة صفحات [العقد](../backend/src/app/api/network/nodes/route.ts) و[الوصلات](../backend/src/app/api/network/connections/route.ts) و[المشتركين](../backend/src/app/api/customers/with-location/route.ts) ونطاقها.
 
 أضافت [5C.1](PHASE-05C1-AR.md) مسار [جرد الشبكة](../backend/src/app/api/network/inventory/route.ts) بأفعال GET وPOST وPUT وPATCH للويب وتطبيق الإدارة. تتطلب القراءة صلاحية عرض الراوترات وتخضع الكتابة لفحص الإدارة والنطاق. في الجلسات اللحظية افحص حالة كل مصدر، فتعذّر المصدرين يعيد 503.
