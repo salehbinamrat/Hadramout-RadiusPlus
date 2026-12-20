@@ -22,6 +22,12 @@ jobs:
             lab: agent-dashboard
           - database: phase2_print
             lab: print-stock
+          - database: phase2_print
+            lab: voucher-access
+          - database: phase2_issue
+            lab: voucher-issue
+          - database: phase3_job
+            lab: voucher-minute
     services:
       mariadb:
         image: mariadb:11.4
