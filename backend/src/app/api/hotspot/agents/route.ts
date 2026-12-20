@@ -85,6 +85,7 @@ export async function GET(request: NextRequest) {
         parentAgentId: agent.parentAgentId, canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
         dailyIssueLimit: agent.dailyIssueLimit, monthlyIssueLimit: agent.monthlyIssueLimit,
         creditLimit: agent.creditLimit, creditUsed: agent.creditUsed,
+        accrualPoint:agent.accrualPoint,creditReserved:agent.creditReserved,balanceReserved:agent.balanceReserved,
         parentShareBps: agent.parentShareBps,
         balance: agent.balance,
         minBalance: agent.minBalance,
@@ -276,8 +277,9 @@ export async function PUT(request: NextRequest) {
       (phone && phone !== existing.phone);
     const agent = await prisma.$transaction(async tx => {
       const locked = await tx.agent.findUniqueOrThrow({where:{id}});
-      if ((moving && locked.creditUsed > 0) || (policy.data.creditLimit ?? locked.creditLimit) < locked.creditUsed) {
-        throw new InvalidAssignment('سدّد المديونية قبل نقل الحساب أو خفض الحد دون المبلغ المستخدم.');
+      if ((moving && (locked.creditUsed || locked.creditReserved || locked.balanceReserved)) ||
+          (policy.data.creditLimit ?? locked.creditLimit) < locked.creditUsed + locked.creditReserved) {
+        throw new InvalidAssignment('راجع المديونية والحجوزات قبل نقل الحساب أو خفض حد الائتمان.');
       }
       await validateProfiles(tx,policy.data.allowedProfileIds);
       if (moving) await validateAssignment(tx, existing.id, nextRouter, parentId, true);

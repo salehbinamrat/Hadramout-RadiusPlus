@@ -1,3 +1,4 @@
+import { accrueVoucher, shareKeys } from './agent-accrual';
 import type { PrismaClient } from '@prisma/client';
 import { distributionAccess, tree } from '@/server/auth/agent-distribution';
 import { agentInventory } from '@/server/auth/agent-inventory';
@@ -35,10 +36,10 @@ export async function registerCashSale(db: PrismaClient, agentId: string, vouche
       }
       return {id, price, soldAt:v.soldAt, replayed:true};
     }
-    const shares = await tx.agentSale.findMany({where:{id:{in:['sale_'+v.id,'parent_'+v.id,'principal_'+v.id]}}});
+    const shares = await tx.agentSale.findMany({where:{id:{in:shareKeys(v.id)}}});
     const commission = shares.find(s=>s.id==='sale_'+v.id);
     const total = shares.reduce((sum,s)=>sum+s.amount,0);
-    if (!v.batchCode?.startsWith('AGENT-') || !commission || commission.agentId !== agentId ||
+    if ((!v.batchCode?.startsWith('AGENT-') && v.settlementPoint!=='ASSIGNMENT') || !commission || commission.agentId !== agentId ||
         shares.some(s=>s.voucherCode !== v.code || s.amount < 0) || total !== fee || v.soldAt ||
         !(await availableVouchers(tx,[v])).length) {
       throw new SaleConflict(409,'البيع متاح للكروت الصادرة غير المستخدمة فقط.');
@@ -50,9 +51,10 @@ export async function registerCashSale(db: PrismaClient, agentId: string, vouche
       data:{status:'SOLD',soldAt},
     });
     if (result.count !== 1) throw new SaleConflict(409,'تغيّرت حالة الكرت.');
+    await accrueVoucher(tx,v,'SALE',soldAt);
     const entries = [
       {type:'INCOME' as const,categoryId:'cat-income-hotspot',amount:price,description:'بيع كرت نقدي'},
-      {type:'EXPENSE' as const,categoryId:'cat-expense-komisi',amount:fee,description:'عمولة كرت نقدي'},
+      {type:'EXPENSE' as const,categoryId:'cat-expense-komisi',amount:v.settlementPoint==='ACTIVATION'?0:fee,description:'عمولة كرت نقدي'},
     ];
     for (const entry of entries) {
       if (!entry.amount) continue;

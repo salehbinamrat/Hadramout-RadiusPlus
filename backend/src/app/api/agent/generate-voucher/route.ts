@@ -1,3 +1,4 @@
+import { delayed, commissionRows } from '@/server/finance/agent-accrual';
 import { distributionAccess } from '@/server/auth/agent-distribution';
 import { availableVouchers } from '@/server/services/voucher-availability';
 import { randomInt } from 'node:crypto';
@@ -100,13 +101,18 @@ export async function POST(request: NextRequest) {
         throw new AgentQuoteError(409, 'تغيّر الرصيد أو شروط الباقة. راجع العرض الجديد قبل الإصدار.');
       }
       if (!quote.eligible) throw new AgentQuoteError(409, quote.credit ? 'تجاوز حد الائتمان.' : 'الرصيد بعد الخصم أقل من الحد الأدنى.');
+      const reserve = delayed(quote.accrualPoint);
+      if (!quote.credit && reserve && agent.balanceReserved + quote.totalCost > 2147483647)
+        throw new AgentQuoteError(409,'تجاوزت حدود المبالغ المحجوزة.');
       const debit = await tx.agent.updateMany({
         where: {
           id: agentId, isActive: true, routerId: agent.routerId, minBalance: quote.minBalance,
-          ...(quote.credit ? { creditLimit: quote.credit.limit, creditUsed: quote.credit.used }
+          ...(quote.credit ? { creditLimit: quote.credit.limit, creditUsed: quote.credit.used, creditReserved:quote.credit.reserved ?? 0 }
             : {balance: { equals: quote.balance, gte: quote.totalCost + quote.minBalance }}),
         },
-        data: quote.credit ? {creditUsed: {increment: quote.totalCost}} : {balance: {decrement: quote.totalCost}},
+        data: quote.credit
+          ? (reserve ? {creditReserved:{increment:quote.totalCost}} : {creditUsed:{increment:quote.totalCost}})
+          : {balance:{decrement:quote.totalCost},...(reserve && {balanceReserved:{increment:quote.totalCost}})},
       });
       if (debit.count !== 1) throw new AgentQuoteError(409, 'تغيّر الرصيد. راجع عرض السعر.');
 
@@ -124,16 +130,12 @@ export async function POST(request: NextRequest) {
           data: {
             id: crypto.randomUUID(), code, profileId, routerId: agent.routerId,
             agentId, batchCode, status: 'WAITING', voucherType, codeType, password,
+            settlementPoint:quote.accrualPoint ?? 'ISSUE',fundingSource:quote.credit?'CREDIT':'WALLET',
+            settledAt:reserve ? null : new Date(),
             ...snapshotVoucherPrices({...profile,resellerFee:quote.resellerFee}),
           },
         });
-        const split = quote.allocation;
-        const common = {voucherCode: voucher.code, profileName: profile.name, createdAt: nowWIB()};
-        await tx.agentSale.createMany({data:[
-          {...common, id:'sale_'+voucher.id, agentId, amount:split?.own ?? quote.resellerFee},
-          ...(split?.parent ? [{...common,id:'parent_'+voucher.id,agentId:agent.parentAgent!.id,amount:split.parent}] : []),
-          ...(split?.principal ? [{...common,id:'principal_'+voucher.id,agentId:agent.parentAgent!.parentAgent!.id,amount:split.principal}] : []),
-        ]});
+        await tx.agentSale.createMany({data:commissionRows(agent,voucher,profile.name,quote.resellerFee,reserve,nowWIB())});
         await syncVoucherToRadius(voucher.id, undefined, profile.groupProfile || profile.name, undefined, tx);
         vouchers.push(voucher);
       }
@@ -171,7 +173,7 @@ export async function POST(request: NextRequest) {
         [agent.parentAgent, quote.allocation?.parent],
         [agent.parentAgent?.parentAgent, quote.allocation?.principal],
       ] as const) {
-        if (!recipient || !share) continue;
+        if (!recipient || !share || reserve) continue;
         await tx.activityLog.create({ data: {
           userId:recipient.id, username:recipient.name, userRole:'AGENT', module:'agent',
           action:'AGENT_COMMISSION_SHARE', description:'حصة من عمولة إصدار تابع',
@@ -189,7 +191,8 @@ export async function POST(request: NextRequest) {
         await createAgentNotificationAndPush(agentId, {
           type: 'voucher_generated',
           title: 'تم إنشاء الكروت بنجاح',
-          message: quote.credit ? `إصدار آجل بمبلغ ${totalCost} ر.ي. المديونية ${quote.credit.after} ر.ي.` : `تم إنشاء ${quantity} كرت لباقة ${profile.name}. التكلفة: ${totalCost.toLocaleString('en-US')}. الرصيد المتبقي: ${quote.remaining.toLocaleString('en-US')}`,
+          message: delayed(quote.accrualPoint) ? `حُجز ${totalCost} ر.ي حتى ${quote.accrualPoint==='SALE'?'البيع':'التفعيل'}.`
+            : quote.credit ? `إصدار آجل بمبلغ ${totalCost} ر.ي. المديونية ${quote.credit.used+totalCost} ر.ي.` : `تم إنشاء ${quantity} كرت لباقة ${profile.name}. التكلفة: ${totalCost.toLocaleString('en-US')}. الرصيد المتبقي: ${quote.remaining.toLocaleString('en-US')}`,
         });
 
         // Create notification for admin about agent voucher generation

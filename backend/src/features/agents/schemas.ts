@@ -64,7 +64,9 @@ export const agentVoucherQuoteSchema = z.object({
   remaining: z.number().int(),
   deficit: z.number().int().nonnegative(),
   eligible: z.boolean(),
+  accrualPoint:z.enum(['ASSIGNMENT','SALE','ACTIVATION']).optional(),
   credit: z.object({
+    reserved:z.number().int().nonnegative().optional(),
     limit: z.number().int().nonnegative(), used: z.number().int().nonnegative(),
     after: z.number().int().nonnegative(),
   }).optional(),

@@ -83,7 +83,8 @@ export async function quoteAgentVouchers(
     throw new AgentQuoteError(403, 'الشراء الآجل غير متاح لهذا الحساب أو الباقة.');
   }
   const remaining = deferred ? balance : balance - totalCost;
-  const after = agent.creditUsed + totalCost;
+  const after = agent.creditUsed + agent.creditReserved + totalCost;
+  if (agent.creditReserved < 0 || agent.balanceReserved < 0) throw new AgentQuoteError(409,'راجع الحجوزات المالية.');
   const deficit = Math.max(0, deferred ? after - agent.creditLimit : minBalance - remaining);
   // Gross margin and the booked commission can differ in older profiles.
   const quote = agentVoucherQuoteSchema.parse({
@@ -92,7 +93,9 @@ export async function quoteAgentVouchers(
     version: profile.updatedAt.toISOString(), quantity, sellingPrice, costPrice, resellerFee,
     margin: sellingPrice - costPrice, totalCost, balance, minBalance, remaining, deficit,
     eligible: deficit === 0,
-    ...(deferred ? {credit:{limit:agent.creditLimit, used:agent.creditUsed, after}} : {}),
+    ...(agent.accrualPoint !== 'ISSUE' ? {accrualPoint:agent.accrualPoint} : {}),
+    ...(deferred ? {credit:{limit:agent.creditLimit, used:agent.creditUsed, after,
+      ...(agent.creditReserved ? {reserved:agent.creditReserved} : {})}} : {}),
     ...(commissionBps != null ? {commissionBps} : {}),
     ...(allocation.own !== resellerFee ? {allocation} : {}),
   });

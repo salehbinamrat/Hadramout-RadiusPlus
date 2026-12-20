@@ -131,7 +131,7 @@ async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
 }
 
 export async function changeVoucherAccess(scope: OperatorScope, input: unknown, send: Send = sendDisconnectRequest) {
-  const { id, action, revision, reason, requestId, reject } = (input ?? {}) as Record<string, unknown>;
+  const { id, action, revision, reason, requestId, reject, cancelAmount } = (input ?? {}) as Record<string, unknown>;
   if (typeof id !== 'string' || !id.trim() || id.length > 191 ||
       (action !== 'pause' && action !== 'stop' && action !== 'resume' && action !== 'retry') ||
       typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 ||
@@ -145,9 +145,10 @@ export async function changeVoucherAccess(scope: OperatorScope, input: unknown, 
     if (!found) throw voucherInputError('الكرت غير متاح ضمن نطاقك.', 'FORBIDDEN');
     const v = await tx.hotspotVoucher.findUniqueOrThrow({ where: { id }, include: { profile: true } });
     if (reject !== undefined && (typeof reject !== 'boolean' || requestId === undefined)) throw conflict();
+    if (cancelAmount !== undefined && (requestId===undefined || reject || action!=='stop')) throw conflict();
     if (requestId !== undefined) {
-      await decideAccessRequest(tx,requestId,v,action,revision,reject === true);
-      await audit(tx,scope,id,reject ? 'ACCESS_REJECTED' : 'ACCESS_APPROVED',reason.trim(),{requestId,revision,action});
+      await decideAccessRequest(tx,requestId,v,action,revision,reject === true,scope.userId,cancelAmount);
+      await audit(tx,scope,id,reject ? 'ACCESS_REJECTED' : 'ACCESS_APPROVED',reason.trim(),{requestId,revision,action,cancelAmount});
       if (reject) return {rejected:true as const};
     }
     if (v.pauseRevision !== revision) throw conflict();
@@ -157,7 +158,7 @@ export async function changeVoucherAccess(scope: OperatorScope, input: unknown, 
     if (v.pauseLeaseUntil && v.pauseLeaseUntil > now) throw conflict('التحقق من الفصل قيد التنفيذ.');
     const where = { id, pauseRevision: revision, updatedAt: v.updatedAt, ...access.where };
     if (action === 'resume') {
-      if (!v.pausedAt || v.status === 'EXPIRED') throw conflict('الكرت غير معلّق أو منتهي الصلاحية.');
+      if (!v.pausedAt || v.cancelledAt || v.status === 'EXPIRED') throw conflict('الكرت غير معلّق أو منتهي الصلاحية.');
       if (await tx.radacct.count({ where: openSessions(v.code) })) throw conflict('توجد جلسة لم يتأكد فصلها. أعد محاولة الفصل أولًا.');
       const expiresAt = v.pauseFreeze && v.pauseDeadline
         ? new Date(now.getTime() + v.pauseDeadline.getTime() - v.pausedAt.getTime()) : v.expiresAt;
@@ -186,6 +187,7 @@ export async function changeVoucherAccess(scope: OperatorScope, input: unknown, 
       const pauseCheckId = await changeReject(tx, v, false);
       const freeze = action === 'pause';
       const changed = await tx.hotspotVoucher.updateMany({ where, data: {
+        ...(cancelAmount!==undefined && {cancelledAt:now}),
         pausedAt: now, pauseDeadline: deadline, pauseFreeze: freeze, pauseCheckId, pauseRevision: { increment: 1 },
         expiresAt: freeze ? null : deadline, ...lease,
       } });

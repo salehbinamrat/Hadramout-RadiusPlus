@@ -62,9 +62,24 @@ const profileInputs = [
   ...expected.slice(-3),
 ];
 
+const settlementRevision = '56b1d133217282a1f5d2d5fece6bc3386af3c733';
+const settlementInputs = [
+  'backend/prisma/migrations/20261220011000_agent_settlement/migration.sql',
+  ...expected.slice(-3),
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
+  if (changed === [...expected.slice(0,-3), distributionInputs[0], cashInputs[0], creditInputs[0], profileInputs[0], ...settlementInputs, ...uploadChanges].join('\0') + '\0' &&
+      git(['merge-base', profileRevision, settlementRevision]).trim() === profileRevision &&
+      git(['merge-base', settlementRevision, target]).trim() === settlementRevision &&
+      git(['diff', '--name-only', '--no-renames', '-z', profileRevision, settlementRevision, '--', ...protectedPaths, ...gatewayInputs])
+        === settlementInputs.join('\0') + '\0' &&
+      git(['diff', '--name-only', '--no-renames', '-z', settlementRevision, target, '--', ...protectedPaths, ...gatewayInputs]) === '' &&
+      switchPlan(git, baseline, profileRevision) === 'maintenance-9-to-22-uploads') {
+    return 'maintenance-9-to-23-uploads';
+  }
   if (changed === [...expected.slice(0,-3), distributionInputs[0], cashInputs[0], creditInputs[0], ...profileInputs, ...uploadChanges].join('\0') + '\0' &&
       git(['merge-base', creditRevision, profileRevision]).trim() === creditRevision &&
       git(['merge-base', profileRevision, target]).trim() === profileRevision &&

@@ -10,6 +10,7 @@ export function allowedProfiles(value:string|null):string[]|null {
 }
 
 export const distributionFields = z.object({
+  accrualPoint:z.enum(['ISSUE','ASSIGNMENT','SALE','ACTIVATION']).optional(),
   printContact:z.boolean().optional(),
   allowedProfileIds:profileList.transform(ids=>JSON.stringify(ids)).nullable().optional(),
   creditLimit: z.number().int().min(0).max(2147483647).optional(),

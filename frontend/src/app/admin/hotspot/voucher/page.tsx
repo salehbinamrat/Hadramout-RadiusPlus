@@ -606,10 +606,12 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
         setEditSaving(false)
         return
       }
-      const preview = await apiAdmin<{count:number; moving:number; price:number|null; snapshot:string}>('/api/hotspot/voucher', {
+      const preview = await apiAdmin<{charge?:number|null; count:number; moving:number; price:number|null; snapshot:string}>('/api/hotspot/voucher', {
         method:'PATCH', body: JSON.stringify({...body,preview:true}),
       })
-      if (!await showConfirm('تعديل ' + preview.count + ' كرت؟ ' + (preview.moving
+      if (!await showConfirm('تعديل ' + preview.count + ' كرت؟ ' +
+        (preview.charge!=null ? 'سيُخصم صافي التخصيص من محفظة الوكيل بمبلغ '+preview.charge+' ر.ي وتستحق العمولة فورًا. ' : '') +
+        (preview.moving
         ? 'سيُنقل ' + preview.moving + ' إلى الباقة الجديدة بسعر ' + preview.price + ' للكرت مع تحديث قيود الخدمة. ستُطبع الكروت من المخزون حسب الباقة بعد النقل.'
         : 'سيُحفظ ربط الشبكة والوكيل المحدد.'))) return
       const data = await apiAdmin<VoucherEditResponse>('/api/hotspot/voucher', { method: 'PATCH', body: JSON.stringify({...body,snapshot:preview.snapshot}) })

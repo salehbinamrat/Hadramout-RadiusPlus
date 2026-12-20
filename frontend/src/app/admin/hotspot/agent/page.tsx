@@ -47,6 +47,9 @@ interface Agent {
   isActive: boolean;
   balance: number;
   creditLimit: number;
+  accrualPoint:string;
+  balanceReserved:number;
+  creditReserved:number;
   creditUsed: number;
   parentShareBps: number;
   minBalance: number;
@@ -85,12 +88,14 @@ interface MonthDetail {
 }
 
 type Operation = { id: string; actor: string; createdAt: string; count: number } & (
-  | { kind:'access'; voucherId:string; action:'pause'|'resume'|'stop'; revision:number; status:string }
+  | { kind:'access'; voidAmount?:number; source?:string; voucherId:string; action:'pause'|'resume'|'stop'; revision:number; status:string }
   | { kind: 'sale'; batch: string; price: number; commission: number }
   | { kind: 'print'; paper: string; status: string }
+  | { kind:'void'; price?:number; batch:string;commission:number;debt?:number }
+  | { kind:'accrual'; price?:number; batch:string;commission:number;debt?:number }
   | { kind:'share'; batch:string; profile:string; commission:number }
   | { kind:'adjustment'; type:'add'|'subtract'|'repay'; amount:number; balance:number; debt?:number }
-  | { kind: 'issue'; deferred:boolean; debt?:number; batch: string; profile: string; debit: number; commission: number }
+  | { kind: 'issue'; point?:string; deferred:boolean; debt?:number; batch: string; profile: string; debit: number; commission: number }
 );
 
 function ExportReport({table}:{table:ReportTable}) {
@@ -123,7 +128,9 @@ function movement(op:Operation) {
     case 'adjustment': return op.type==='repay' ? 'تحصيل دين' : op.type==='add' ? 'إضافة رصيد' : 'خصم رصيد';
     case 'access': return op.action==='pause' ? 'طلب تعليق وتجميد' : op.action==='resume' ? 'طلب استئناف' : 'طلب إيقاف غير مستخدم للمراجعة المالية';
     case 'sale': return 'بيع نقدي';
-    case 'issue': return op.deferred ? 'إصدار آجل' : 'إصدار مسبق الدفع';
+    case 'void': return 'إلغاء وعكس حصة العمولة';
+    case 'accrual': return 'استحقاق الكرت';
+    case 'issue': return op.point==='SALE'?'حجز للبيع':op.point==='ACTIVATION'?'حجز للتفعيل':op.deferred ? 'إصدار آجل' : 'إصدار مسبق الدفع';
     case 'share': return 'حصة من إصدار تابع';
     case 'print': return 'طباعة · ' + op.status;
   }
@@ -137,14 +144,14 @@ function AgentOperations({ id }: { id: string }) {
     { params: {view: 'operations', page}, staleTime: 0, refetchInterval: page === 1 ? 30000 : false,
       cacheScope: 'agent-operations-' + id },
   );
-  async function decide(op:Extract<Operation,{kind:'access'}>,reject:boolean) {
+  async function decide(op:Extract<Operation,{kind:'access'}>,reject:boolean,reverse=false) {
     if (busy || !await showConfirm((reject?'رفض ':'اعتماد ')+movement(op)+'؟'+
-        (!reject && op.action==='stop' ? ' يلزم توثيق التسوية المالية منفصلة. لن يرد رصيد تلقائيًا.' : ''))) return;
+        (reverse ? ' إلغاء نهائي للكرت وعكس '+op.voidAmount+' ر.ي وإلغاء حصص العمولة غير المصروفة؟' : !reject && op.action==='stop' ? ' يلزم توثيق التسوية المالية منفصلة. لن يرد رصيد تلقائيًا.' : ''))) return;
     setBusy(true);
     try {
       const result=await apiAdmin<{remaining?:number}>('/api/hotspot/voucher/access',{
         method:'POST',body:JSON.stringify({id:op.voucherId,requestId:op.id,action:op.action,revision:op.revision,
-          reason:movement(op),reject}),
+          reason:movement(op),reject,...(reverse&&{cancelAmount:op.voidAmount})}),
       });
       await showSuccess(result.remaining ? 'مُنع الدخول ويحتاج فصل الجلسة إلى متابعة في إدارة الكروت.' : 'سُجّل القرار.');
     } catch(e) {
@@ -160,8 +167,8 @@ function AgentOperations({ id }: { id: string }) {
       title:'كشف الصفحة',summary:[{label:'الحساب',value:id},{label:'الصفحة',value:page},{label:'العملة',value:'ر.ي'}],
       headers:['توقيت عدن','العملية','العدد','المبلغ','حصة العمولة','الدين المتبقي','المرجع'],
       rows:data.operations.map(op=>[formatWIB(new Date(op.createdAt),'yyyy-MM-dd HH:mm'),movement(op),op.count,
-        op.kind==='sale'?op.price:op.kind==='issue'?op.debit:op.kind==='adjustment'?op.amount:'',
-        op.kind==='issue'||op.kind==='share'?op.commission:'','debt' in op?op.debt??'':'',
+        op.kind==='void'?-(op.price??0):op.kind==='accrual'?op.price??'':op.kind==='sale'?op.price:op.kind==='issue'?op.debit:op.kind==='adjustment'?op.amount:'',
+        op.kind==='void'?-op.commission:op.kind==='accrual'||op.kind==='issue'||op.kind==='share'?op.commission:'','debt' in op?op.debt??'':'',
         'batch' in op?op.batch:op.id]),
     }}/>}
     {isError ? <p role="alert">تعذّر تحميل العمليات</p> : !data ? <p>جاري التحميل…</p> :
@@ -171,11 +178,14 @@ function AgentOperations({ id }: { id: string }) {
         {op.kind === 'access' ? <>
           <p>{movement(op)} · <bdi className="break-all">{op.voucherId}</bdi></p>
           {op.status==='PENDING' ? <div className="flex gap-4 py-2">
-            <button type="button" disabled={busy} onClick={()=>decide(op,false)}>اعتماد</button>
+            <button type="button" disabled={busy} onClick={()=>decide(op,false)}>{op.action==='stop'?'إيقاف فقط':'اعتماد'}</button>
+            {op.action==='stop' && op.voidAmount!=null && <button type="button" disabled={busy}
+              onClick={()=>decide(op,false,true)}>إلغاء وعكس {op.voidAmount} ر.ي · {op.source==='CREDIT'?'ائتمان':'رصيد'}</button>}
             <button type="button" disabled={busy} onClick={()=>decide(op,true)}>رفض</button>
           </div> : op.status==='APPROVED' ? 'معتمد' : 'مرفوض'}
         </> : op.kind === 'adjustment' ? <p>{movement(op)} · {op.amount} ر.ي · رصيد {op.balance}
           {op.debt != null && <> · مديونية {op.debt}</>} · <bdi>{op.id}</bdi></p>
+          : op.kind === 'accrual' || op.kind === 'void' ? <p>{movement(op)} · {op.price!=null && <>التكلفة {op.price} ر.ي · </>}حصة العمولة {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
           : op.kind === 'share' ? <p>{movement(op)} · {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
           : op.kind === 'sale' ? <p>بيع نقدي · {op.price} ر.ي · العمولة {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
           : op.kind === 'issue' ? <>
@@ -227,7 +237,7 @@ export default function AgentPage() {
   const currentMonthName = formatWIB(new Date(), 'MMMM yyyy');
 
   const {data:catalog} = useApiQuery<{profiles:{id:string;name:string;isActive:boolean;agentAccess:boolean}[]}>('/api/hotspot/profiles');
-  const defaultPolicy = {allowedProfileIds:null as string[]|null, printContact:false,creditLimit:'0',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
+  const defaultPolicy = {accrualPoint:'ISSUE',allowedProfileIds:null as string[]|null, printContact:false,creditLimit:'0',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
   const [formData, setFormData] = useState({
     ...defaultPolicy,
     name: '',
@@ -269,7 +279,7 @@ export default function AgentPage() {
     setEditingAgent(agent);
     setFormData({
       allowedProfileIds:agent.allowedProfileIds ?? null, printContact:agent.printContact,
-      creditLimit:String(agent.creditLimit),
+      accrualPoint:agent.accrualPoint ?? 'ISSUE',creditLimit:String(agent.creditLimit),
       parentShareBps:String(agent.parentShareBps / 100),
       parentAgentId: agent.parentAgentId || '',
       canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
@@ -466,7 +476,7 @@ export default function AgentPage() {
               {label:'تاريخ التقرير',value:formatDate(new Date().toISOString())}],
             headers:['الحساب','الشبكة','الحالة','الرصيد','المديونية','الائتمان المتاح','مبيعات الشهر بالعدد','عمولة الكروت قبل التقسيم','المخزون'],
             rows:agents.map(a=>[a.name,a.router?.name??'',a.isActive?'نشط':'موقوف',a.balance,a.creditUsed,
-              a.creditLimit-a.creditUsed,a.stats.currentMonth.count,a.stats.currentMonth.total,a.voucherStock]),
+              a.creditLimit-a.creditUsed-a.creditReserved,a.stats.currentMonth.count,a.stats.currentMonth.total,a.voucherStock]),
           }}/>
           <nav aria-label="إدارة التوزيع والمبيعات" className="flex flex-wrap gap-2 text-sm"><span aria-current="page" className="rounded-lg bg-primary text-primary-foreground px-3 py-2">الموزعون</span><Link href="/admin/hotspot/agent-report" className="rounded-lg border border-border px-3 py-2 hover:bg-muted">تقارير الموزعين</Link><Link href="/admin/hotspot/rekap-voucher" className="rounded-lg border border-border px-3 py-2 hover:bg-muted">ملخص الكروت</Link></nav>
           <div className="flex flex-wrap gap-2">
@@ -789,6 +799,17 @@ export default function AgentPage() {
                     .map(a => <option key={a.id} value={a.id}>{a.name} · {a.parentAgentId ? 'نقطة بيع تابعة للموزع' : 'موزع تابع للوكيل'}</option>)}
                 </ModalSelect>
               </div>
+              <div>
+                <ModalLabel>استحقاق قيمة الكرت والعمولة للإصدارات الجديدة</ModalLabel>
+                <ModalSelect value={formData.accrualPoint} onChange={e=>setFormData({...formData,accrualPoint:e.target.value})}>
+                  <option value="ISSUE">عند الإصدار</option>
+                  <option value="ASSIGNMENT">عند التخصيص للوكيل</option>
+                  <option value="SALE">عند البيع أو أول استخدام</option>
+                  <option value="ACTIVATION">عند أول تفعيل</option>
+                </ModalSelect>
+                <p className="text-xs">يُخصّص إصدار التطبيق فورًا للمنفذ. يُحجز صافي التكلفة عند تأجيل الاستحقاق.</p>
+                {editingAgent && <p className="text-xs">محجوز من المحفظة {formatCurrency(editingAgent.balanceReserved)} · من الائتمان {formatCurrency(editingAgent.creditReserved)}</p>}
+              </div>
               <fieldset className="space-y-2 rounded border border-border p-2 text-xs">
                 <legend>باقات الوكيل</legend>
                 <label><input type="checkbox" checked={formData.allowedProfileIds!==null}
@@ -821,7 +842,7 @@ export default function AgentPage() {
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div><ModalLabel>سقف الآجل بالريال</ModalLabel>
-                  <ModalInput type="number" min={editingAgent?.creditUsed ?? 0} step={1} value={formData.creditLimit}
+                  <ModalInput type="number" min={(editingAgent?.creditUsed ?? 0)+(editingAgent?.creditReserved ?? 0)} step={1} value={formData.creditLimit}
                     onChange={e=>setFormData({...formData,creditLimit:e.target.value})}/></div>
                 {formData.parentAgentId && <div><ModalLabel>حصة الحساب الأعلى من العمولة %</ModalLabel>
                   <ModalInput type="number" min={0} max={100} step={0.01} value={formData.parentShareBps}
