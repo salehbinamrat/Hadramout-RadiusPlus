@@ -220,6 +220,12 @@ model hotspotProfile {
   @@map("hotspot_profiles")
 }
 
+// Never cascade from stock to the reservation history.
+model voucherCodeHistory {
+  digest String @id @db.Char(64)
+  @@map("voucher_code_history")
+}
+
 model hotspotVoucher {
   id           String                  @id
   code         String                  @unique
