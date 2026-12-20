@@ -8,8 +8,8 @@ import { parseAdenMonthRange } from '@/server/finance/aden-period';
 import { installerIdForTechnician, validateInstallerId } from '@/server/services/installer.service';
 import { prisma } from '@/server/db/client';
 import { logActivity } from '@/server/services/activity-log.service';
-import { subscriberNasAddresses } from '@/server/services/radius/access-policy';
-import { batchListPppActive, shouldCreatePppSecret, getMikrotikProfileName } from '@/server/services/mikrotik/ppp-secret.service';
+import { onlineRouterSelect, subscriberRouterEvidence } from '@/server/services/radius/access-policy';
+import { listPppActive, shouldCreatePppSecret, getMikrotikProfileName } from '@/server/services/mikrotik/ppp-secret.service';
 import { resolveOnlineUsernames } from '@/server/services/radius/online-status.service';
 import { invalidateKey, CACHE_KEYS } from '@/server/cache/redis';
 import { generateUniqueReferralCode } from '@/server/services/referral.service';
@@ -135,6 +135,7 @@ export interface UpdatePppoeUserInput {
 // â”€â”€â”€ List â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export interface ListPppoeUsersParams extends SubscriberFilters {
+  allowFleet: boolean;
   includeDebt?: boolean;
   page?: number | null;
   limit?: number | null;
@@ -174,16 +175,16 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
 
   const sessionMatches = params.session ? await filterBySession(await prisma.pppoeUser.findMany({
     where: whereClause,
-    select: { id: true, username: true, status: true, router: { select: { id: true } } },
+    select: { id: true, username: true, status: true, router: { select: onlineRouterSelect } },
     orderBy: [...orderBy],
-  }), params.session) : null;
+  }), params.session, params.allowFleet) : null;
   const [users, total, statusGroups, registrationsThisMonth, renewalsThisMonth] = await Promise.all([
     prisma.pppoeUser.findMany({
       where: sessionMatches ? { ...whereClause, id: { in: sessionMatches.slice(skip, skip + limit).map(row => row.id) } } : whereClause,
       include: {
         ...(params.includeDebt ? { _count: { select: { invoices: { where: unpaid } } } } : {}),
         profile: true,
-        router: { select: { id: true, name: true, ipAddress: true, nasname: true, shortname: true, authMode: true } },
+        router: { select: { ...onlineRouterSelect, name: true, shortname: true } },
         area: true,
         odpAssignment: { include: { odp: true } },
         pppoeCustomer: { select: { id: true, customerId: true, name: true, phone: true, email: true } },
@@ -208,7 +209,7 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
   // Same online rule as the online-status endpoint and the detail view
   // (radius/online-status.service). Stopped users can't be online, so they
   // are left out of the MikroTik polling.
-  const onlineSet = sessionMatches ? null : await resolveOnlineUsernames(users.filter(u => u.status !== 'stop'));
+  const onlineSet = sessionMatches ? null : await resolveOnlineUsernames(users.filter(u => u.status !== 'stop'), params.allowFleet);
   const invoiceCounts: Record<string, number> = {};
   const mappedUsers = users.map(({ _count, ...user }) => {
     if (_count?.invoices) invoiceCounts[user.id] = _count.invoices;
@@ -253,7 +254,9 @@ export async function getPppoeUserById(id: string, scopeWhere: Record<string, un
 
   if (!user) return null;
 
-  const addresses = isGlobal ? null : await subscriberNasAddresses(prisma, user.router);
+  const evidence = !isGlobal && user.router
+    ? (await subscriberRouterEvidence(prisma, [user.router])).get(user.router.id) : null;
+  const addresses = isGlobal ? null : evidence?.addresses ?? [];
   const activeSession = addresses?.length === 0 ? null : await prisma.radacct.findFirst({
     where: {
       username: user.username, acctstoptime: null,
@@ -277,10 +280,11 @@ export async function getPppoeUserById(id: string, scopeWhere: Record<string, un
   let isOnline = user.status !== 'stop' && activeSession !== null;
   if (user.status !== 'stop' && !activeSession) {
     if (isGlobal) {
-      isOnline = (await resolveOnlineUsernames([user])).has(user.username);
-    } else if (user.router?.isActive && (user.router.authMode === 'local' ||
-        addresses?.includes(user.router.ipAddress || user.router.nasname))) {
-      isOnline = (await batchListPppActive([user.router.id])).has(user.username);
+      isOnline = (await resolveOnlineUsernames([user], true)).has(user.username);
+    } else if (user.router && evidence?.liveHost) {
+      const live = await listPppActive(user.router.id, { host: evidence.liveHost, authMode: user.router.authMode })
+        .catch(() => new Set<string>());
+      isOnline = live.has(user.username);
     }
   }
 

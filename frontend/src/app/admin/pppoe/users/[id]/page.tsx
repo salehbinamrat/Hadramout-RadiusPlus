@@ -28,6 +28,7 @@ interface PppoeUserDetail {
   email: string | null;
   address: string | null;
   status: string;
+  isOnline?: boolean;
   ipAddress: string | null;
   macAddress: string | null;
   comment: string | null;
@@ -81,25 +82,27 @@ function formatDuration(seconds: number) {
 
 export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  return <SubscriberDetail key={id} id={id} />;
+  const access = usePermissions();
+  return <SubscriberDetail key={JSON.stringify([access.operatorKey, id])} id={id} access={access} />;
 }
 
-function SubscriberDetail({ id }: { id: string }) {
+function SubscriberDetail({ id, access }: { id: string; access: ReturnType<typeof usePermissions> }) {
   const router = useRouter();
-  const { hasPermission, loading: checkingPermission } = usePermissions();
+  const { hasPermission, loading: checkingPermission, cacheScope } = access;
+  const canRead = !checkingPermission && hasPermission('customers.view');
   const canReadDebt = hasPermission('invoices.view');
   const endpoint = `/api/pppoe/users/${encodeURIComponent(id)}`;
   const profile = useQuery({
-    queryKey: [endpoint],
-    queryFn: ({ signal }) => apiAdmin<{ user: PppoeUserDetail; activeSession: ActiveSession | null }>(endpoint, { signal }),
-    retry: false, gcTime: 0,
+    queryKey: [endpoint, cacheScope],
+    queryFn: ({ signal }) => apiAdmin<{ user: PppoeUserDetail; activeSession: ActiveSession | null }>(endpoint, { signal, cache: 'no-store' }),
+    enabled: canRead, retry: false, gcTime: 0,
   });
-  const user = profile.data?.user?.id === id ? profile.data.user : undefined;
+  const user = canRead && !profile.isError && profile.data?.user?.id === id ? profile.data.user : undefined;
   const activeSession = profile.data?.activeSession;
-  const billing = useSubscriberBilling(id, !!user && canReadDebt);
+  const billing = useSubscriberBilling(id, !!user && canReadDebt, cacheScope);
   const history = useQuery({
-    queryKey: [endpoint, 'sessions'],
-    queryFn: ({ signal }) => apiAdmin<{ data: SessionRecord[] }>(`${endpoint}/activity?type=sessions&limit=10`, { signal }),
+    queryKey: [endpoint, 'sessions', cacheScope],
+    queryFn: ({ signal }) => apiAdmin<{ data: SessionRecord[] }>(`${endpoint}/activity?type=sessions&limit=10`, { signal, cache: 'no-store' }),
     enabled: !!user, retry: false, gcTime: 0,
   });
   const bill = !billing.isError && canReadDebt ? billing.data : undefined;
@@ -198,7 +201,7 @@ function SubscriberDetail({ id }: { id: string }) {
     }
   };
 
-  if (profile.isPending) {
+  if (checkingPermission || (canRead && profile.isPending)) {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
         <RefreshCw className="w-8 h-8 animate-spin text-primary" />
@@ -211,7 +214,7 @@ function SubscriberDetail({ id }: { id: string }) {
       <div className="max-w-2xl mx-auto p-6 text-center">
         <AlertTriangle className="w-12 h-12 mx-auto mb-3 text-destructive" />
         <p role="alert" className="text-muted-foreground">تعذّر عرض المشترك. تحقّق من الاتصال والصلاحية.</p>
-        <button onClick={fetchData} className="mx-3 text-primary">إعادة المحاولة</button>
+        {canRead && <button onClick={fetchData} className="mx-3 text-primary">إعادة المحاولة</button>}
         <button onClick={() => router.back()} className="mt-4 px-4 py-2 bg-primary/10 border border-primary/30 rounded text-sm text-primary hover:bg-primary/20">
           رجوع
         </button>
@@ -220,6 +223,7 @@ function SubscriberDetail({ id }: { id: string }) {
   }
 
   const isExpired = user.expiredAt ? new Date(user.expiredAt) < new Date() : false;
+  const online = user.status !== 'stop' && (user.isOnline ?? !!activeSession);
 
   return (
     <div className="max-w-4xl mx-auto space-y-4 pb-8">
@@ -263,9 +267,9 @@ function SubscriberDetail({ id }: { id: string }) {
                 <CheckCircle2 className="w-2.5 h-2.5" /> Tersinkron
               </span>
             )}
-            {activeSession && (
+            {online && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-                <Wifi className="w-2.5 h-2.5" /> Online
+                <Wifi className="w-2.5 h-2.5" /> متصل
               </span>
             )}
           </div>
@@ -483,7 +487,7 @@ function SubscriberDetail({ id }: { id: string }) {
           <div className="px-4 py-3 bg-emerald-500/5 border-b border-emerald-500/20 flex items-center gap-2">
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             <Wifi className="w-4 h-4 text-emerald-500" />
-            <span className="font-semibold text-sm text-foreground">جلسة نشطة</span>
+            <span className="font-semibold text-sm text-foreground">{online ? 'جلسة نشطة' : 'سجل محاسبة مفتوح'}</span>
             <span className="ml-auto text-xs text-muted-foreground">منذ {formatDateTime(activeSession.acctstarttime)}</span>
           </div>
           <div className="p-4 grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
@@ -535,8 +539,10 @@ function SubscriberDetail({ id }: { id: string }) {
         </div>
       ) : (
         <div className="bg-card border border-border rounded-xl px-4 py-3 flex items-center gap-3">
-          <WifiOff className="w-4 h-4 text-gray-400 shrink-0" />
-          <span className="text-sm text-muted-foreground">لا توجد جلسة نشطة حاليًا</span>
+          {online ? <Wifi className="w-4 h-4 text-success shrink-0" /> : <WifiOff className="w-4 h-4 text-gray-400 shrink-0" />}
+          <span className="text-sm text-muted-foreground">
+            {online ? 'رصد الراوتر اتصالًا مباشرًا دون سجل محاسبة مفتوح.' : 'لا تظهر جلسة نشطة ضمن نطاقك حاليًا.'}
+          </span>
         </div>
       )}
 

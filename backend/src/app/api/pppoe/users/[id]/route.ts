@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { ok, notFound, serverError, conflict, badRequest } from '@/lib/api-response';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
@@ -20,7 +20,7 @@ export async function GET(
     if (!scope.allowed) return notFound('User');
     const result = await getPppoeUserById(id, scope.where, operator.isGlobal);
     if (!result) return notFound('User');
-    return ok(result);
+    return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Get user error:', error);
     return serverError();

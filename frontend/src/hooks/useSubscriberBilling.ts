@@ -22,7 +22,7 @@ interface SubscriberBilling {
 }
 
 export async function readSubscriberBilling(userId: string, signal?: AbortSignal) {
-  const bill = await apiAdmin<SubscriberBilling>(`/api/pppoe/users/${encodeURIComponent(userId)}/billing`, { signal });
+  const bill = await apiAdmin<SubscriberBilling>(`/api/pppoe/users/${encodeURIComponent(userId)}/billing`, { signal, cache: 'no-store' });
   if (!Array.isArray(bill.invoices) || !Number.isSafeInteger(bill.total) || bill.total < bill.invoices.length ||
       !Number.isSafeInteger(bill.unpaidCount) || bill.unpaidCount < 0 || bill.unpaidCount > bill.total ||
       !Number.isSafeInteger(bill.unpaidAmount) || (bill.unpaidCount > 0) !== !!bill.oldestUnpaid?.id) {
@@ -31,9 +31,9 @@ export async function readSubscriberBilling(userId: string, signal?: AbortSignal
   return bill;
 }
 
-export function useSubscriberBilling(userId: string, enabled: boolean) {
+export function useSubscriberBilling(userId: string, enabled: boolean, cacheScope?: string) {
   return useQuery({
-    queryKey: ['/api/pppoe/users', userId, 'billing'],
+    queryKey: ['/api/pppoe/users', userId, 'billing', cacheScope],
     queryFn: ({ signal }) => readSubscriberBilling(userId, signal),
     enabled: enabled && !!userId, retry: false, gcTime: 0, staleTime: 0,
   });

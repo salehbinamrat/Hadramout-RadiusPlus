@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useSession } from 'next-auth/react';
 
 interface PlaneStatus {
-  status: 'online' | 'degraded' | 'offline' | 'unconfigured';
+  status: 'online' | 'degraded' | 'offline' | 'unconfigured' | 'unverified';
   labelAr: string;
   detail?: string;
   lastActivityAt?: string | null;
@@ -28,6 +29,7 @@ const BADGE_STYLE: Record<PlaneStatus['status'], string> = {
   degraded: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
   offline: 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30',
   unconfigured: 'bg-muted text-muted-foreground border-border',
+  unverified: 'bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/30',
 };
 
 const PLANE_LABELS: Array<{ key: keyof RouterPlanes['planes']; title: string }> = [
@@ -38,6 +40,12 @@ const PLANE_LABELS: Array<{ key: keyof RouterPlanes['planes']; title: string }> 
 ];
 
 export default function RadiusConnectionStatusPanel() {
+  const { data, status } = useSession();
+  if (status !== 'authenticated' || !data?.user?.id) return null;
+  return <ConnectionStatus key={JSON.stringify([data.user.id, data.user.role, data.expires])} />;
+}
+
+function ConnectionStatus() {
   const [routers, setRouters] = useState<RouterPlanes[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -46,6 +54,8 @@ export default function RadiusConnectionStatusPanel() {
   async function loadStatus() {
     setLoading(true);
     setError('');
+    setRouters([]);
+    setCheckedAt(null);
     try {
       const res = await fetch('/api/radius/connection-status', { cache: 'no-store' });
       const data = await res.json();
@@ -111,7 +121,7 @@ export default function RadiusConnectionStatusPanel() {
                         <span>{plane.labelAr}</span>
                       </div>
                       {plane.detail && (
-                        <div className="mt-0.5 truncate text-[11px] opacity-80" title={plane.detail}>
+                        <div className="mt-0.5 break-words text-[11px] opacity-80">
                           {plane.detail}
                         </div>
                       )}

@@ -1,9 +1,11 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
-import { subscriberNasAddresses } from '@/server/services/radius/access-policy';
+import { onlineRouterSelect, subscriberNasAddresses } from '@/server/services/radius/access-policy';
 import { prisma } from '@/server/db/client';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { checkPermission, requirePermission } from '@/server/middleware/api-auth';
+
+const privateActivity = { headers: { 'Cache-Control': 'private, no-store' } };
 
 export async function GET(
   request: NextRequest,
@@ -19,27 +21,25 @@ export async function GET(
     const limit = Math.max(1, Math.min(500, parseInt(searchParams.get('limit') || '20') || 20));
     const operator = await resolveSessionOperatorScope(authCheck.session);
     const scope = buildPppoeScopeWhere(operator);
-    if (!scope.allowed) return NextResponse.json({ error: 'لا يمكن عرض هذا المشترك.' }, { status: 403 });
+    if (!scope.allowed) return NextResponse.json({ error: 'لا يمكن عرض هذا المشترك.' }, { ...privateActivity, status: 403 });
     const user = await prisma.pppoeUser.findFirst({
       where: { id, AND: [scope.where] },
       select: {
         username: true,
-        router: type === 'sessions' && !operator.isGlobal && {
-          select: { id: true, nasname: true, ipAddress: true, authMode: true, isActive: true },
-        },
+        router: type === 'sessions' && !operator.isGlobal && { select: onlineRouterSelect },
       },
     });
 
     if (!user) {
       return NextResponse.json(
         { success: false, error: 'User not found' },
-        { status: 404 }
+        { ...privateActivity, status: 404 }
       );
     }
 
     if (type === 'sessions') {
       const addresses = operator.isGlobal ? null : await subscriberNasAddresses(prisma, user.router);
-      if (addresses?.length === 0) return NextResponse.json({ success: true, data: [] });
+      if (addresses?.length === 0) return NextResponse.json({ success: true, data: [] }, privateActivity);
       const sessions = await prisma.radacct.findMany({
         where: {
           username: user.username,
@@ -104,8 +104,15 @@ export async function GET(
       return NextResponse.json({
         success: true,
         data: formattedSessions,
-      });
+      }, privateActivity);
     } else if (type === 'auth') {
+      // radpostauth has no NAS identifier. A matching username or an adjacent
+      // accounting session cannot establish where an authentication occurred.
+      if (!operator.isGlobal) {
+        return NextResponse.json({
+          success: true, data: [], unavailableReason: 'AUTH_NAS_UNVERIFIABLE',
+        }, privateActivity);
+      }
       const authLogs = await prisma.radpostauth.findMany({
         where: {
           username: user.username,
@@ -131,7 +138,7 @@ export async function GET(
           authdate: log.authdate,
           success: log.reply === 'Access-Accept',
         })),
-      });
+      }, privateActivity);
     } else if (type === 'invoices') {
       const permission = await checkPermission(authCheck.userId, 'invoices.view');
       if (!permission.authorized) return permission.response;
@@ -157,18 +164,18 @@ export async function GET(
       return NextResponse.json({
         success: true,
         data: invoices,
-      });
+      }, privateActivity);
     } else {
       return NextResponse.json(
         { success: false, error: 'Invalid type parameter' },
-        { status: 400 }
+        { ...privateActivity, status: 400 }
       );
     }
-  } catch (error: any) {
-    console.error('User activity fetch error:', error);
+  } catch {
+    console.error('User activity fetch failed.');
     return NextResponse.json(
-      { success: false, error: error.message },
-      { status: 500 }
+      { success: false, error: 'تعذّر تحميل سجل المشترك.' },
+      { ...privateActivity, status: 500 }
     );
   }
 }

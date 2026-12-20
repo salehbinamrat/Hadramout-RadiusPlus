@@ -15,6 +15,10 @@ export interface SubscriberFilters {
   paymentStatus?: string | null;
 }
 
+export function allowFleetStatus(isGlobal: boolean, routerId?: string | null) {
+  return isGlobal && (!routerId || routerId === 'all' || routerId === 'global');
+}
+
 export const unpaid: Prisma.invoiceWhereInput = { status: { in: ['PENDING', 'OVERDUE'] } };
 
 export function validSubscriberFilters(session: string | null, payment: string | null) {
@@ -45,11 +49,11 @@ export function subscriberWhere(params: SubscriberFilters): Prisma.pppoeUserWher
 
 // Session state combines accounting and live local-auth routers. Resolve it
 // against the matching identities before slicing, without fetching full records.
-export async function filterBySession<T extends OnlineCheckUser & { status: string }>(users: T[], filter: string) {
+export async function filterBySession<T extends OnlineCheckUser & { status: string }>(users: T[], filter: string, isGlobal: boolean) {
   const matches: T[] = [];
   for (let i = 0; i < users.length; i += 10000) {
     const batch = users.slice(i, i + 10000);
-    const online = await resolveOnlineUsernames(batch.filter(u => u.status !== 'stop'));
+    const online = await resolveOnlineUsernames(batch.filter(u => u.status !== 'stop'), isGlobal);
     matches.push(...batch.filter(u => online.has(u.username) === (filter === 'online')));
   }
   return matches;

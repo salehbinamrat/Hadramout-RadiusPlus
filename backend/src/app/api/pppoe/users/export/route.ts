@@ -5,7 +5,8 @@ import { requirePermission, checkPermission } from '@/server/middleware/api-auth
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { formatWIB } from '@/lib/timezone';
-import { filterBySession, subscriberWhere, validSubscriberFilters } from '@/server/services/subscriber-register';
+import { onlineRouterSelect } from '@/server/services/radius/access-policy';
+import { allowFleetStatus, filterBySession, subscriberWhere, validSubscriberFilters } from '@/server/services/subscriber-register';
 import { installerLabel } from '@/server/services/installer.service';
 
 export async function GET(req: NextRequest) {
@@ -83,14 +84,14 @@ export async function GET(req: NextRequest) {
         status: true,
         customerId: true,
         profile: { select: { name: true } },
-        router: { select: { id: true, name: true, nasname: true } },
+        router: { select: { ...onlineRouterSelect, name: true } },
         area: { select: { name: true } },
         installer: { select: { name: true } }
       },
       orderBy: { createdAt: 'desc' }
     });
 
-    const users = session ? await filterBySession(candidates, session) : candidates;
+    const users = session ? await filterBySession(candidates, session, allowFleetStatus(operatorScope.isGlobal, routerId)) : candidates;
 
     if (format === 'pdf') {
       // Generate PDF data for client-side rendering
@@ -124,7 +125,7 @@ export async function GET(req: NextRequest) {
           summary,
           generatedAt: formatWIB(new Date())
         }
-      });
+      }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
     // Excel export
@@ -184,6 +185,7 @@ export async function GET(req: NextRequest) {
     
     return new NextResponse(Buffer.from(excelBuffer), {
       headers: {
+        'Cache-Control': 'private, no-store',
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${filename}"`
       }

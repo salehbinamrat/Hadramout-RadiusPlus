@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useSession } from 'next-auth/react';
 import { useQuery } from '@tanstack/react-query';
 import { useSubscriberBilling } from '@/hooks/useSubscriberBilling';
 import { createPortal } from 'react-dom';
@@ -75,6 +76,7 @@ interface AuthLog {
 }
 
 interface UserDetailModalProps {
+  cacheScope?: string;
   isOpen: boolean;
   onClose: () => void;
   user: User | null;
@@ -87,6 +89,7 @@ interface UserDetailModalProps {
 }
 
 export default function UserDetailModal({
+  cacheScope,
   isOpen,
   onClose,
   user,
@@ -99,19 +102,24 @@ export default function UserDetailModal({
 }: UserDetailModalProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('info');
-  const billing = useSubscriberBilling(user?.id ?? '', isOpen && activeTab === 'invoices');
+  const { data: session, status } = useSession();
+  const operatorId = status === 'authenticated' ? session?.user?.id : undefined;
+  const role = session?.user?.role;
+  const subject = cacheScope ?? JSON.stringify([operatorId, role, session?.expires]);
+  const globalHistory = !!operatorId && role === 'SUPER_ADMIN';
+  const billing = useSubscriberBilling(user?.id ?? '', isOpen && !!operatorId && activeTab === 'invoices', subject);
   const invoices = billing.data?.invoices ?? [];
   const activity = useQuery({
-    queryKey: ['/api/pppoe/users', user?.id, 'activity', activeTab],
-    enabled: isOpen && !!user && (activeTab === 'sessions' || activeTab === 'auth'),
-    queryFn: ({ signal }) => apiAdmin<{ data: Session[] | AuthLog[] }>(
-      `/api/pppoe/users/${encodeURIComponent(user!.id)}/activity?type=${activeTab}`, { signal }),
+    queryKey: ['/api/pppoe/users', user?.id, 'activity', activeTab, subject],
+    enabled: isOpen && !!user && !!operatorId && (activeTab === 'sessions' || (activeTab === 'auth' && globalHistory)),
+    queryFn: ({ signal }) => apiAdmin<{ data: Session[] | AuthLog[]; unavailableReason?: 'AUTH_NAS_UNVERIFIABLE' }>(
+      `/api/pppoe/users/${encodeURIComponent(user!.id)}/activity?type=${activeTab}`, { signal, cache: 'no-store' }),
     retry: false, gcTime: 0, staleTime: 0,
   });
   const sessions = (activity.data?.data ?? []) as Session[];
   const authLogs = (activity.data?.data ?? []) as AuthLog[];
   const current = activeTab === 'invoices' ? billing : activity;
-  const loading = current.isPending;
+  const loading = !operatorId || current.isPending || (activeTab !== 'invoices' && activity.isFetching);
   const failed = current.isError ? (
     <p role="alert" className="p-4 text-sm text-destructive">تعذّر تحميل هذا القسم.
       <button type="button" className="mx-2 text-primary" onClick={() => current.refetch()}>إعادة المحاولة</button>
@@ -857,7 +865,11 @@ export default function UserDetailModal({
 
           {activeTab === 'auth' && (
             <div>
-              {failed || (loading ? (
+              {!globalHistory || activity.data?.unavailableReason === 'AUTH_NAS_UNVERIFIABLE' ? (
+                <p role="status" className="p-4 text-center text-sm text-muted-foreground">
+                  لا يتاح سجل المصادقة ضمن نطاقك لأن بيانات المحاولات لا تحدّد الراوتر.
+                </p>
+              ) : failed || (loading ? (
                 <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin text-brand-500" /></div>
               ) : authLogs.length === 0 ? (
                 <div className="text-center py-12 text-muted-foreground">

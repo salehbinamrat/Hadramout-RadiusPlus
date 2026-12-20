@@ -341,11 +341,14 @@ export async function listPppSecrets(routerId: string): Promise<Array<{ name: st
  * @param routerId - Router UUID
  * @returns Set of usernames currently active on the router
  */
-export async function listPppActive(routerId: string): Promise<Set<string>> {
+export async function listPppActive(routerId: string, expected?: { host: string; authMode: string }): Promise<Set<string>> {
   const router = await getRouterConfig(routerId)
   if (!router) throw new Error(`Router ${routerId} not found`)
 
   const host = router.ipAddress || router.nasname
+  if (expected && (!router.isActive || router.authMode !== expected.authMode || host !== expected.host)) {
+    throw new Error('The assigned router changed before polling')
+  }
   const apiPort = router.port || 8728
   let api: any
   try {

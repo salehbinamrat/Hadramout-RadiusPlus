@@ -2,7 +2,7 @@ import { yemenMobile } from '@/lib/yemen-phone';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere, canAccessRouter } from '@/server/auth/tenant-scope';
-import { validSubscriberFilters } from '@/server/services/subscriber-register';
+import { allowFleetStatus, validSubscriberFilters } from '@/server/services/subscriber-register';
 import { checkPermission, requirePermission } from '@/server/middleware/api-auth';
 import { ok, created, badRequest, unauthorized, notFound, conflict, serverError } from '@/lib/api-response';
 import bcrypt from 'bcryptjs';
@@ -34,6 +34,7 @@ export async function GET(request: NextRequest) {
     }
     const users = await listPppoeUsers({
       session, paymentStatus, includeDebt,
+      allowFleet: allowFleetStatus(operatorScope.isGlobal, requestedRouterId),
       status: searchParams.get('status'),
       search: searchParams.get('search'),
       profileId: searchParams.get('profileId'),
@@ -45,7 +46,7 @@ export async function GET(request: NextRequest) {
       sortBy: searchParams.get('sortBy'),
       sortOrder: searchParams.get('sortOrder') as 'asc' | 'desc' | null,
     });
-    return ok(users);
+    return NextResponse.json(users, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Get PPPoE users error:', error);
     return serverError();

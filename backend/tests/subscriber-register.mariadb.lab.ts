@@ -29,8 +29,15 @@ vi.mock('@/server/middleware/api-auth', () => ({
   checkPermission: () => counters.invoices
     ? { authorized: true } : { authorized: false, response: new Response(null, { status: 403 }) },
 }));
+const polls: string[] = [];
+const live = new Map<string, string[]>();
+async function readRouter(routerId: string) {
+  polls.push(routerId);
+  return new Set(live.get(routerId) ?? (routerId === id(1) ? [id(51)] : []));
+}
 vi.mock('@/server/services/mikrotik/ppp-secret.service', () => ({
-  batchListPppActive: async () => new Set([id(51)]),
+  listPppActive: readRouter,
+  batchListPppActive: async (ids: string[]) => new Set((await Promise.all(ids.map(readRouter))).flatMap(names => [...names])),
 }));
 vi.mock('@/server/services/activity-log.service', () => ({ logActivity: vi.fn() }));
 vi.mock('@/server/cache/redis', () => ({}));
@@ -211,4 +218,152 @@ test('a moved login exposes only the assigned NAS to the current branch, before 
     await db.router.update({ where: { id: id(2) }, data: { ipAddress: previous } });
     await db.adminUser.update({ where: { id: admin }, data: { role: 'SUPER_ADMIN', collectorRouterIds: [] } });
   }
+});
+
+const asCollector = async (...routers: number[]) => {
+  await db.adminUser.update({ where: { id: admin }, data: { role: 'COLLECTOR', collectorRouterIds: routers.map(id) } });
+};
+const restoreGlobal = async () => {
+  await db.adminUser.update({ where: { id: admin }, data: { role: 'SUPER_ADMIN', collectorRouterIds: [], areaId: null } });
+  live.clear();
+  polls.length = 0;
+};
+async function poll(...numbers: number[]) {
+  const reply = await online(request('/online-status?usernames=' + numbers.map(id).join(',')));
+  expect(reply.status).toBe(200);
+  return (await reply.json()).online.sort();
+}
+const accounting = (n: number, address: string) => ({
+  username: id(n), nasipaddress: address, acctsessionid: id(900 + n), acctuniqueid: crypto.randomUUID().replaceAll('-', ''),
+  acctstarttime: new Date(), acctterminatecause: '', calledstationid: '', callingstationid: '', framedipaddress: '198.51.100.5',
+});
+
+test('a session on the previous router cannot mark the subscriber online in a branch list, poll, filter or export', async () => {
+  const username = id(61);
+  try {
+    await db.radacct.create({ data: accounting(61, '192.0.2.2') });
+    expect(await poll(61)).toEqual([username]);
+    await db.pppoeUser.update({ where: { id: username }, data: { routerId: id(1) } });
+    expect(await poll(61)).toEqual([username]); // Unfiltered administrator still sees accounting across routers.
+    const match = '&search=' + username;
+    const filtered = await online(request('/online-status?usernames=' + username + '&routerId=' + id(1)));
+    expect(filtered.headers.get('cache-control')).toContain('no-store');
+    expect((await filtered.json()).online).toEqual([]);
+    expect((await rows(match + '&routerId=' + id(1))).users[0].isOnline).toBe(false);
+    await asCollector(1);
+    polls.length = 0;
+    expect((await (await detail(request('/' + username), reqId(61))).json()).user.isOnline).toBe(false);
+    expect((await rows(match)).users[0].isOnline).toBe(false);
+    expect(await poll(61)).toEqual([]);
+    expect((await rows(match + '&session=online')).total).toBe(0);
+    expect((await rows(match + '&session=offline')).total).toBe(1);
+    for (const [state, size] of [['online', 0], ['offline', 1]] as const) {
+      const response = await exportUsers(request('/export?format=pdf&session=' + state + match));
+      expect(response.status).toBe(200);
+      expect((await response.json()).pdfData.rows).toHaveLength(size);
+    }
+    expect(polls.length).toBeGreaterThan(0);
+    expect(polls.every(router => router === id(1))).toBe(true);
+  } finally {
+    await db.radacct.deleteMany({ where: { username } });
+    await db.pppoeUser.update({ where: { id: username }, data: { routerId: id(2) } });
+    await restoreGlobal();
+  }
+});
+
+test('each subscriber must match its own NAS or live router even when both routers are visible', async () => {
+  const names = [49, 50, 61, 62].map(id);
+  try {
+    await asCollector(1, 2);
+    await db.router.update({ where: { id: id(1) }, data: { ipAddress: '192.0.2.11' } });
+    await db.radacct.createMany({ data: [accounting(49, '192.0.2.2'), accounting(50, '192.0.2.11'),
+      accounting(61, '192.0.2.1'), accounting(62, '192.0.2.2')] });
+    polls.length = 0;
+    expect(await poll(49, 50, 61, 62)).toEqual([id(50), id(62)]);
+    expect(polls.sort()).toEqual([id(1),id(2)]);
+    polls.length = 0;
+    expect(await poll(50, 62)).toEqual([id(50),id(62)]);
+    expect(polls).toEqual([]);
+    await db.router.update({ where: { id: id(2) }, data: { ipAddress: '192.0.2.11' } });
+    await asCollector(1);
+    expect(await poll(50)).toEqual([]);
+    expect(polls).toEqual([]);
+  } finally {
+    await db.radacct.deleteMany({ where: { username: { in: names } } });
+    for (const n of [1,2]) await db.router.update({ where: { id: id(n) }, data: { ipAddress: '192.0.2.' + n } });
+    await restoreGlobal();
+  }
+});
+
+test('live replies are joined by router, with local authentication, stopped users and ambiguous endpoints', async () => {
+  try {
+    await asCollector(1, 2);
+    await db.router.update({ where: { id: id(1) }, data: { authMode: 'local' } });
+    live.set(id(1), [id(61), id(49), id(50)]);
+    live.set(id(2), [id(48), id(62)]);
+    await db.pppoeUser.update({ where: { id: id(49) }, data: { status: 'stop' } });
+    expect(await poll(48, 49, 50, 61, 62)).toEqual([id(50), id(62)]);
+    expect((await rows('&session=online')).users.map((u: {id: string}) => u.id)).toEqual([id(50),id(62)]);
+    await db.router.update({ where: { id: id(2) }, data: { ipAddress: '192.0.2.1', isActive: false } });
+    polls.length = 0;
+    expect(await poll(50, 62)).toEqual([]);
+    expect((await (await detail(request('/' + id(50)), reqId(50))).json()).user.isOnline).toBe(false);
+    expect(polls).toEqual([]);
+  } finally {
+    await db.router.update({ where: { id: id(1) }, data: { authMode: 'radius' } });
+    await db.router.update({ where: { id: id(2) }, data: { ipAddress: '192.0.2.2', isActive: true } });
+    await db.pppoeUser.update({ where: { id: id(49) }, data: { status: 'active' } });
+    await restoreGlobal();
+  }
+});
+
+test('unassigned area subscriber cannot trigger fleet polling, and unscoped authentication stays unavailable', async () => {
+  const username = id(55);
+  const auth = () => activity(request('/activity?type=auth'), reqId(55));
+  try {
+    await db.pppoeArea.create({ data: { id: tag, name: tag } });
+    await db.pppoeUser.update({ where: { id: username }, data: { areaId: tag } });
+    await db.radpostauth.create({ data: { username, reply: 'Access-Accept', pass: 'fixture' } });
+    const global = (await (await auth()).json()).data;
+    expect(global).toHaveLength(1);
+    expect(global[0].pass).toBeUndefined();
+    live.set(id(2), [username]);
+    expect(await poll(55)).toEqual([username]);
+    await db.adminUser.update({ where: { id: admin }, data: { role: 'VIEWER', areaId: tag, collectorRouterIds: [] } });
+    polls.length = 0;
+    expect(await poll(55)).toEqual([]);
+    expect(polls).toEqual([]);
+    expect(await (await auth()).json()).toEqual({ success: true, data: [], unavailableReason: 'AUTH_NAS_UNVERIFIABLE' });
+  } finally {
+    await restoreGlobal();
+    await db.radpostauth.deleteMany({ where: { username } });
+    await db.pppoeUser.update({ where: { id: username }, data: { areaId: null } });
+    await db.pppoeArea.deleteMany({ where: { id: tag } });
+  }
+});
+
+test('restricted paging uses bounded queries for 99 assigned subscribers across two routers', async () => {
+  const times: number[] = [], sql: number[] = [], heap: number[] = [];
+  try {
+    await asCollector(1, 2);
+    for (let i = 0; i < 22; i++) {
+      counters.sql = polls.length = 0;
+      const start = performance.now();
+      const page = await rows('&page=' + (1 + i % 2));
+      const elapsed = performance.now() - start;
+      expect(page.users.length).toBe(i % 2 ? 49 : 50);
+      expect(page.total).toBe(99);
+      expect(page.users.filter((u: {isOnline:boolean}) => u.isOnline).map((u: {id:string}) => u.id)).toEqual(i % 2 ? [id(51)] : []);
+      expect(polls.length).toBe(i % 2 ? 2 : 1);
+      if (i >= 2) {
+        times.push(elapsed);
+        sql.push(counters.sql);
+        heap.push(process.memoryUsage().heapUsed / 1048576);
+      }
+    }
+    const p95 = (values: number[]) => values.sort((a,b) => a-b)[Math.ceil(values.length * .95) - 1];
+    console.info(JSON.stringify({ restrictedPages: times.length, p95ms: +p95(times).toFixed(2), p95SQL: p95(sql),
+      peakSampleMiB: +Math.max(...heap).toFixed(2) }));
+    expect(Math.max(...sql)).toBeLessThanOrEqual(14);
+  } finally { await restoreGlobal(); }
 });
