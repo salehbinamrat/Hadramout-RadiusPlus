@@ -20,6 +20,7 @@ const bundle = await build({
         <AdminPermissionsContext.Provider value={perms}><Page/></AdminPermissionsContext.Provider>
       </QueryClientProvider>);`, resolveDir: frontend, loader: 'tsx' },
   bundle: true, write: false, jsx: 'automatic', platform: 'browser', format: 'iife',
+  nodePaths: [fileURLToPath(new URL('./node_modules', import.meta.url))],
   define: { 'process.env.NEXT_PUBLIC_API_URL': '""', 'process.env.NODE_ENV': '"production"' },
   plugins: [{ name: 'source', setup(b) {
     b.onResolve({ filter: /^@\/lib\/api(\/client|\/hooks)?$/ }, args => ({

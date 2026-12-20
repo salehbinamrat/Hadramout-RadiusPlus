@@ -163,8 +163,13 @@ void main() {
     await _tap(tester, 'صحن الميناء');
     api.hold = Completer<void>();
     await tester.tap(find.text('فحص الوصول'));
-    await tester.pump();
+    // Dio schedules the request through asynchronous interceptors. Advance
+    // fake time until the adapter is holding the PATCH, without settling the spinner.
+    for (var frame = 0; frame < 30 && api.calls.last.method != 'PATCH'; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
     expect(api.calls.last.method, 'PATCH');
+    expect(api.calls.last.data, {'id':'dish-1', 'updatedAt':_version, 'action':'reachability'});
     api.moved = true;
     api.hold!.complete();
     await tester.pumpAndSettle();
@@ -172,8 +177,9 @@ void main() {
     expect(find.text(rejectedReading.message), findsOneWidget);
     expect(find.textContaining('41 مللي ثانية'), findsNothing);
     api.status = 409;
+    final prior = api.calls.length;
     await _tap(tester, 'فحص الوصول');
-    expect(api.calls.last.method, 'GET');
+    expect(api.calls.skip(prior).map((call) => call.method), ['PATCH', 'GET']);
     expect(find.text(rejectedReading.message), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
