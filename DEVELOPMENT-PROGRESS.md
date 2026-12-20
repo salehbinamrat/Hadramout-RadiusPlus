@@ -2,6 +2,17 @@
 
 [الخطة](MASTER-DEVELOPMENT-PLAN.md) · [المشكلات](ISSUES-REGISTER.md) · [الاختبارات](TEST-RESULTS.md) · [القياسات](PERFORMANCE-REPORT.md) · [الاستئناف](NEXT-TASK.md)
 
+## 20 ديسمبر 2026 · الدفعة الثالثة · حالة الاتصال وسجل المصادقة
+
+[طلب المرحلة 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22) · [الشيفرة والاختبارات d95d67ac](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/d95d67ac2c9d03457f6c2c40e0e10ed8245001bd) · [فحوص آخر تعديل](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22/checks)
+
+طابقت شجرة البداية رأس الطلب الوحيد `7af37ac42dec972eb66fa8a0628c9a02380fdf9f` وبقي `main` على `33880839bdaaa3144c09924cfe820e3e25c78df1`. نجحت فحوص الأساس والمسارات الثمانية للدفعة السابقة ونتائج الطلبات المدمجة 12–14 و18–21 وعددها 28.
+
+- أُعيد إنتاج اختلاط الاتصال عند نقل المشترك وتقاطع الأسماء والعناوين في حساب يملك راوترين. طابقنا المحاسبة والاستطلاع بالراوتر المعيّن في القائمة والمرشّحات والتصدير والتفاصيل. الاحتفاظ برؤية المدير العام الشاملة لا ينطبق عند تحديد جهاز بعينه.
+- مُنع الوصول إلى سجل المصادقة العام دون الدور والصلاحية، وظهر سبب تعذّر إسناد سجل المشترك لفرع. اختُبر تغيير الحساب والرد المتأخر في الواجهة. توضّح [مصفوفة الطلبات](docs/API-MATRIX-AR.md) اختلاف قراءة السجل الخاص والعام.
+- اكتملت [مطابقة 57 موضعًا على الويب](docs/PHASE-04-INDIRECT-AR.md) بالعناوين والأفعال. سجّلت [نتائج الاختبارات](TEST-RESULTS.md) التجارب الناجحة وحدودها، و[تقرير الأداء](PERFORMANCE-REPORT.md) كلفة الاستعلام الإضافي وتكرار تحويل الصور ونداءات فحص الكروت.
+- لا تزال مراجعة الحقول الحساسة وحمولات الجوال والتكلفة في [سجل المشكلات](ISSUES-REGISTER.md) مفتوحة. لا يُحتسب نجاح الفحص الثابت قبولًا وظيفيًا شاملًا. استمر في المرحلة 01 وفق [نقطة الاستئناف](NEXT-TASK.md).
+
 ## 20 ديسمبر 2026 · الطلب اليدوي الثاني · تفاصيل المشترك
 
 [طلب المرحلة 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22) · [التعديل البرمجي f3f0f0c9](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/f3f0f0c941b6427db6c03a76fa365a48d7b3ceaa) · [فحوص آخر تعديل](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22/checks)
