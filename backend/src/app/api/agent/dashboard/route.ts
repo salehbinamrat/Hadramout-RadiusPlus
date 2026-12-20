@@ -1,3 +1,4 @@
+import { agentInventory } from '@/server/auth/agent-inventory';
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { nowWIB } from '@/lib/timezone';
@@ -44,11 +45,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 });
     }
 
-    const scope = {
-      agentId,
-      ...(agent.routerId ? { routerId: agent.routerId } : {}),
-    };
-    
+    const scope = agentInventory(agentId, agent.routerId);
     const voucherWhere: Prisma.hotspotVoucherWhereInput = { ...scope };
     if (status && status !== 'ALL') {
       if (status !== 'WAITING' && status !== 'ACTIVE' && status !== 'EXPIRED' && status !== 'SOLD') {
@@ -75,9 +72,7 @@ export async function GET(request: NextRequest) {
         profile: true,
         router: { select: { name: true } },
       },
-      orderBy: {
-        createdAt: 'desc',
-      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * limit,
       take: limit,
     });
@@ -243,9 +238,9 @@ export async function GET(request: NextRequest) {
         total: totalVouchers,
         totalPages: Math.ceil(totalVouchers / limit),
       },
-    });
-  } catch (error) {
-    console.error('Get agent dashboard error:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('تعذّر تحميل لوحة الوكيل');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

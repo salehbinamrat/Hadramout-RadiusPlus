@@ -48,8 +48,17 @@ export const agentRepository = {
     })
   },
 
-  delete(id: string) {
-    return prisma.agent.delete({ where: { id } })
+  deleteUnused(id: string, routerId: string | null) {
+    return prisma.$transaction(async tx => {
+      // Serialize with issuance and FK inserts before checking cascade targets.
+      await tx.$queryRaw`SELECT id FROM agents WHERE id = ${id} FOR UPDATE`
+      return tx.agent.deleteMany({
+        where: {
+          id, routerId, balance: 0,
+          vouchers: { none: {} }, sales: { none: {} }, deposits: { none: {} },
+        },
+      })
+    })
   },
 
   // ----- Deposits -----
