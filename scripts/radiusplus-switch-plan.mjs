@@ -74,9 +74,26 @@ const loginInputs = [
   ...expected.slice(-3),
 ];
 
+const wirelessRevision = 'c60217cb4ab1e3c437b05f38158b51ee8b970810';
+const wirelessInputs = [
+  'backend/prisma/migrations/20261220013000_airmax_monitoring/migration.sql',
+  'backend/prisma/schema.prisma',
+  'backend/prisma/seeds/permissions.ts',
+  'deploy/check-migration-history.mjs',
+  'deploy/migrations-v24.json',
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
+  if (changed === [...expected.slice(0,-3), distributionInputs[0], cashInputs[0], creditInputs[0], profileInputs[0], settlementInputs[0], loginInputs[0], ...wirelessInputs, ...uploadChanges].join('\0') + '\0' &&
+      git(['merge-base',loginRevision,wirelessRevision]).trim() === loginRevision &&
+      git(['merge-base',wirelessRevision,target]).trim() === wirelessRevision &&
+      git(['diff','--name-only','--no-renames','-z',loginRevision,wirelessRevision,'--',...protectedPaths,...gatewayInputs]) === wirelessInputs.join('\0') + '\0' &&
+      git(['diff','--name-only','--no-renames','-z',wirelessRevision,target,'--',...protectedPaths,...gatewayInputs]) === '' &&
+      switchPlan(git,baseline,loginRevision) === 'maintenance-9-to-24-uploads') {
+    return 'maintenance-9-to-25-uploads';
+  }
   if (changed === [...expected.slice(0,-3), distributionInputs[0], cashInputs[0], creditInputs[0], profileInputs[0], settlementInputs[0], ...loginInputs, ...uploadChanges].join('\0') + '\0' &&
       git(['merge-base', settlementRevision, loginRevision]).trim() === settlementRevision &&
       git(['merge-base', loginRevision, target]).trim() === loginRevision &&

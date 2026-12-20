@@ -131,8 +131,12 @@ git archive "$settlement_schema" -- backend/prisma/schema.prisma backend/prisma/
 prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
 check_history settlement
 prior_version=$(sql "SELECT sessionVersion FROM agents WHERE id='distribution-fixture'")
+git archive 11e4043c9e985b92dc12839aa7002684101f3fa2 -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history login
 prisma migrate deploy
 check_history complete
+[[ $(sql "SELECT COUNT(*) FROM antenna_nodes") = 0 ]]
 [[ $(sql "SELECT sessionVersion FROM agents WHERE id='distribution-fixture'") = "$((prior_version + 1))" ]]
 [[ $(sql 'SELECT COUNT(*) FROM agent_login_credentials') = 0 ]]
 [[ $(sql "SELECT COUNT(*) FROM hotspot_profiles WHERE id='lab-profile' AND commissionBps IS NULL") = 1 ]]
@@ -165,4 +169,4 @@ sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,ac
 [[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
           AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
           AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
-echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 24 migrations, schema parity, retained data and both accounting triggers.'
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 25 migrations, schema parity, retained data and both accounting triggers.'
