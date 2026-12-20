@@ -15,6 +15,7 @@ import '../../core/formatters.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
 import 'thermal_delivery.dart';
+import 'local_printer.dart';
 
 /// Buka sheet cetak untuk daftar voucher (A4 biasa atau thermal Bluetooth).
 Future<void> showVoucherPrintSheet(BuildContext context, List<Map<String, dynamic>> vouchers) {
@@ -70,6 +71,71 @@ class _PrintSheetState extends State<_PrintSheet> {
   int _contrast = 0;
   List<BluetoothInfo> _devices = [];
   String? _mac;
+  String _port = 'bluetooth';
+  String? _local;
+  bool _tested = false;
+  bool get _bluetooth => _port == 'bluetooth';
+  String? get _target => _bluetooth ? _mac : _local;
+
+  Future<bool> _open() => _bluetooth
+      ? PrintBluetoothThermal.connect(macPrinterAddress: _mac!)
+      : LocalPrinter.open(_port, _local!);
+
+  Future<bool> _write(List<int> bytes) => _bluetooth
+      ? PrintBluetoothThermal.writeBytes(bytes) : LocalPrinter.write(bytes);
+
+  Future<void> _close() async {
+    if (_bluetooth) {
+      await PrintBluetoothThermal.disconnect;
+    } else {
+      await LocalPrinter.close();
+    }
+  }
+
+  Future<void> _chooseLocal() async {
+    if (_loadingDev || _busy) return;
+    setState(() { _loadingDev = true; _error = null; });
+    try {
+      String? picked;
+      if (_port == 'wifi') {
+        var host = _local ?? '';
+        picked = await showDialog<String>(context: context, builder: (ctx) =>
+          StatefulBuilder(builder: (ctx, update) => AlertDialog(
+            title: const Text('طابعة Wi-Fi محلية'),
+            content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('يستخدم ESC/POS المنفذ 9100 دون تشفير. استخدم شبكة خاصة موثوقة وتحقق من عنوان الطابعة قبل تسليم أي كرت.'),
+              TextFormField(initialValue: host, textDirection: TextDirection.ltr, maxLength: 15,
+                decoration: const InputDecoration(hintText:'192.168.1.20'),
+                onChanged: (value)=>update(()=>host=value.trim())),
+            ])),
+            actions: [
+              TextButton(onPressed: ()=>Navigator.pop(ctx),child: const Text('إلغاء')),
+              FilledButton(onPressed: isPrinterAddress(host) ? ()=>Navigator.pop(ctx,host) : null,
+                child: const Text('اختيار')),
+            ],
+          )));
+      } else {
+        final devices = await LocalPrinter.devices();
+        _checkSession();
+        if (devices.isEmpty) throw ApiException('وصّل طابعة USB من فئة الطابعات عبر OTG ثم أعد البحث.');
+        if (!mounted) return;
+        picked = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(
+          title: const Text('طابعات USB المتصلة'),
+          children: [for (final id in devices) SimpleDialogOption(
+            onPressed: ()=>Navigator.pop(ctx,id), child: Text('USB · $id',textDirection:TextDirection.ltr))],
+        ));
+      }
+      if (mounted && picked != null && widget.canPrint()) {
+        setState(() { _local = picked; _tested = false; });
+      }
+    } on ApiException catch(e) {
+      if (mounted) setState(()=>_error=e.message);
+    } catch (_) {
+      if (mounted) setState(()=>_error='تعذر اختيار الطابعة.');
+    } finally {
+      if (mounted) setState(()=>_loadingDev=false);
+    }
+  }
   bool _loadingTpl = true;
   bool _loadingDev = false;
   bool _busy = false;
@@ -88,9 +154,16 @@ class _PrintSheetState extends State<_PrintSheet> {
       final raw = await AppStorage.instance.readPrinter(widget.printerScope);
       if (!mounted || !widget.canPrint() || raw == null || _mode != _Mode.a4 || _busy) return;
       final saved = jsonDecode(raw);
-      if (saved is Map && saved['mac'] is String && ['58', '80'].contains(saved['paper'])) {
+      if (saved is Map && ['58', '80'].contains(saved['paper'])) {
         setState(() {
-          _mac ??= saved['mac'];
+          if (saved['mac'] is String) _mac ??= saved['mac'];
+          if (saved['port'] == 'wifi' && saved['address'] is String && isPrinterAddress(saved['address'])) {
+            _port = 'wifi';
+            _local = saved['address'];
+          } else if (saved['port'] == 'usb') {
+            _port = 'usb';
+            // USB device numbers can be reused after unplugging.
+          }
           _paper = saved['paper'];
           if (saved['spacing'] is int && [1, 2, 3].contains(saved['spacing'])) _spacing = saved['spacing'];
           if (saved['contrast'] is int && [-1, 0, 1].contains(saved['contrast'])) _contrast = saved['contrast'];
@@ -102,15 +175,21 @@ class _PrintSheetState extends State<_PrintSheet> {
   }
 
   Future<void> _testPrinter() async {
-    if (_busy || _mac == null || !widget.canPrint()) return;
-    setState(() { _busy = true; _error = null; });
+    if (_busy || _target == null || !widget.canPrint()) return;
+    setState(() { _busy = true; _error = null; _tested = false; });
     try {
       final profile = await CapabilityProfile.load();
       final gen = Generator(_paper == '58' ? PaperSize.mm58 : PaperSize.mm80, profile);
       final bytes = [...gen.reset(), ...gen.text('Hadramout RadiusPlus - $_paper mm'),
         ...gen.qrcode('Hadramout-RadiusPlus-test'), ...gen.feed(3)];
       await _send(null, bytes);
-      if (mounted && widget.canPrint()) showToast(context, 'أُرسل الاختبار. امسح رمز QR للتحقق من وضوحه.');
+      if (!mounted || !widget.canPrint()) return;
+      final read = await confirmAction(context, title: 'نتيجة الاختبار',
+        message: 'هل خرجت ورقة الاختبار من الطابعة الصحيحة وقرأت رمز Hadramout-RadiusPlus-test؟',
+        confirmLabel: 'تحققت من الطابعة');
+      if (!read || !mounted || !widget.canPrint()) return;
+      setState(()=>_tested=true);
+      await _savePrinter();
     } catch (_) {
       if (mounted) setState(() => _error = 'تعذر إرسال اختبار الطابعة.');
     } finally {
@@ -224,7 +303,8 @@ class _PrintSheetState extends State<_PrintSheet> {
     try {
       _checkSession();
       final paper = _mode == _Mode.a4 ? 'a4' : _paper;
-      if (_mode != _Mode.a4 && _mac == null) throw ApiException('اختر طابعة بلوتوث أولًا.');
+      if (_mode != _Mode.a4 && _target == null) throw ApiException('اختر الطابعة أولًا.');
+      if (_mode != _Mode.a4 && !_bluetooth && !_tested) throw ApiException('تحقق من ورقة الاختبار أولًا.');
       final selection = {
         'codes': _codes,
         'voucherIds': [for (final v in widget.vouchers) v['id']],
@@ -293,23 +373,23 @@ class _PrintSheetState extends State<_PrintSheet> {
 
   Future<void> _send(VoucherPrintJob? job, List<int> bytes) async {
     _checkSession();
-    final ok = await PrintBluetoothThermal.connect(macPrinterAddress: _mac!);
+    final ok = await _open();
     if (!ok) throw ApiException('تعذر الاتصال بالطابعة. تأكد من تشغيلها وقربها من الجهاز.');
     try {
       if (job != null) await job.confirm();
       _checkSession();
-      final sent = await PrintBluetoothThermal.writeBytes(bytes);
+      final sent = await _write(bytes);
       if (!sent) throw ApiException('تعذر إرسال البيانات إلى الطابعة.');
-      await _savePrinter();
+      if (job != null) await _savePrinter();
     } finally {
-      await PrintBluetoothThermal.disconnect;
+      await _close();
     }
   }
 
   Future<void> _savePrinter() async {
     _lastMac[widget.owner] = _mac;
     try {
-      await AppStorage.instance.savePrinter(widget.printerScope, jsonEncode({'mac': _mac, 'paper': _paper, 'spacing': _spacing, 'contrast': _contrast}));
+      await AppStorage.instance.savePrinter(widget.printerScope, jsonEncode({'mac': _mac, 'port':_port, if (_port == 'wifi') 'address':_local, 'paper': _paper, 'spacing': _spacing, 'contrast': _contrast}));
     } catch (_) {
       // A settings write failure must not trigger another print.
     }
@@ -353,7 +433,7 @@ class _PrintSheetState extends State<_PrintSheet> {
           await preview.evict();
           if (accepted != true) throw ApiException('أُغلقت المعاينة دون إرسال الكروت.');
           _checkSession();
-          connected = await PrintBluetoothThermal.connect(macPrinterAddress: _mac!);
+          connected = await _open();
           if (!connected) throw ApiException('تعذر الاتصال بالطابعة.');
         }
         index++;
@@ -372,7 +452,7 @@ class _PrintSheetState extends State<_PrintSheet> {
         confirm: job.confirm,
         send: (bytes) async {
           _checkSession();
-          if (!await PrintBluetoothThermal.writeBytes(bytes)) {
+          if (!await _write(bytes)) {
             throw ApiException('توقف الإرسال. افحص آخر كرت مطبوع قبل الاستكمال.');
           }
         },
@@ -382,7 +462,7 @@ class _PrintSheetState extends State<_PrintSheet> {
       );
       await _savePrinter();
     } finally {
-      if (connected) await PrintBluetoothThermal.disconnect;
+      if (connected) await _close();
     }
   }
 
@@ -484,14 +564,13 @@ class _PrintSheetState extends State<_PrintSheet> {
             selected: {_mode},
             onSelectionChanged: _busy || _loadingDev ? null : (s) {
               setState(() => _mode = s.first);
-              if (s.first != _Mode.a4 && _mac == null) _loadDevices();
             },
           ),
           const SizedBox(height: 6),
           Text(
             switch (_mode) {
               _Mode.a4 => 'الطباعة على طابعة عادية أو الحفظ كملف PDF حسب تصميم الكرت المعتمد.',
-              _Mode.thermalTheme => 'طابعة بلوتوث حرارية بتصميم الكرت المعتمد (تُطبع كصورة).',
+              _Mode.thermalTheme => 'طابعة حرارية بتصميم الكرت المعتمد (تُطبع كصورة).',
               _Mode.thermalText => 'يتطلب النمط النصي دعم العربية في الطابعة. اختر النمط الحراري لطباعة التصميم ورمز QR.',
             },
             style: TextStyle(fontSize: 12, color: c.onSurfaceVariant),
@@ -505,6 +584,18 @@ class _PrintSheetState extends State<_PrintSheet> {
               onSelectionChanged: _busy ? null : (s) => setState(() => _paper = s.first),
             ),
             const SizedBox(height: Gap.md),
+            SegmentedButton<String>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value:'bluetooth',label:Text('بلوتوث')),
+                ButtonSegment(value:'wifi',label:Text('Wi-Fi')),
+                ButtonSegment(value:'usb',label:Text('USB')),
+              ],
+              selected:{_port},
+              onSelectionChanged:_busy || _loadingDev ? null : (s)=>setState((){
+                _port=s.first; _local=null; _tested=false; _error=null;
+              }),
+            ),
             if (_mode == _Mode.thermalTheme) ...[
               const Text('تباعد الكروت بالأسطر'),
               SegmentedButton<int>(
@@ -520,6 +611,12 @@ class _PrintSheetState extends State<_PrintSheet> {
               ),
               if (_sent > 0) Text('أُرسل $_sent من ${widget.vouchers.length} · تحقّق من الورق قبل الإعادة'),
             ],
+            if (_bluetooth) ...[
+            TextButton(onPressed: _busy || _loadingDev ? null : () async {
+              try { await LocalPrinter.pair(); } catch (_) {
+                if (mounted) setState(()=>_error='افتح إعدادات البلوتوث من الهاتف للاقتران.');
+              }
+            },child: const Text('اقتران من إعدادات الهاتف')),
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48), alignment: Alignment.centerLeft),
               onPressed: _loadingDev || _busy ? null : _loadDevices,
@@ -529,10 +626,19 @@ class _PrintSheetState extends State<_PrintSheet> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            ] else ...[
+              OutlinedButton.icon(
+                onPressed: _busy || _loadingDev ? null : _chooseLocal,
+                icon: Icon(_port=='wifi' ? Icons.wifi : Icons.usb),
+                label: Text(_local ?? (_port=='wifi' ? 'تحديد عنوان الطابعة' : 'بحث عبر USB OTG')),
+              ),
+              if (_port=='wifi') const Text('تنقل الشبكة المحلية بيانات الكروت دون تشفير. استخدم شبكة موثوقة فقط.'),
+              if (!_tested) const Text('اطبع ورقة الاختبار وتحقق من الطابعة المختارة أولًا.'),
+            ],
             TextButton.icon(
               icon: const Icon(Icons.print_outlined),
               label: const Text('اختبار الطابعة دون كروت'),
-              onPressed: _mac == null || _busy || _loadingDev ? null : _testPrinter,
+              onPressed: _target == null || _busy || _loadingDev ? null : _testPrinter,
             ),
           ],
           if (_error != null) ...[
