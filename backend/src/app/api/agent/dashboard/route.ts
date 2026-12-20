@@ -59,7 +59,10 @@ export async function GET(request: NextRequest) {
     }
     const scope = agentInventory(agentId, agent.routerId);
     const voucherWhere: Prisma.hotspotVoucherWhereInput = { ...scope };
-    if (status && status !== 'ALL') {
+    if (status === 'PAUSED') {
+      voucherWhere.pausedAt = {not:null};
+    } else if (status && status !== 'ALL') {
+      voucherWhere.pausedAt = null;
       if (status !== 'WAITING' && status !== 'ACTIVE' && status !== 'EXPIRED' && status !== 'SOLD') {
         return NextResponse.json({ error: 'حالة الكرت غير صالحة' }, { status: 400 });
       }
@@ -82,7 +85,7 @@ export async function GET(request: NextRequest) {
       where: voucherWhere,
       include: {
         profile: true,
-        router: { select: { name: true } },
+        router: { select: { name: true, nasname:true, ipAddress:true } },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * limit,
@@ -169,6 +172,12 @@ export async function GET(request: NextRequest) {
       take: 10,
     });
 
+    const router = allVouchers[0]?.router;
+    const ips = [router?.nasname,router?.ipAddress].filter((ip):ip is string=>!!ip);
+    const sessions = ips.length ? await prisma.radacct.groupBy({by:['username'],
+      where:{username:{in:allVouchers.map(v=>v.code)},nasipaddress:{in:ips},acctstoptime:null},
+      _max:{acctstarttime:true}}) : [];
+    const online = new Map(sessions.map(s=>[s.username,s._max.acctstarttime?.getTime() ?? 0]));
     const qris = await qrisOwnOption();
     const paymentGateways = await prisma.paymentGateway.findMany({
       where: { isActive: true },
@@ -237,6 +246,11 @@ export async function GET(request: NextRequest) {
         code: v.code,
         batchCode: v.batchCode, soldAt:v.soldAt,
         status: v.status,
+        online:(online.get(v.code) ?? 0) >= v.createdAt.getTime(), pausedAt:v.pausedAt, pauseRevision:v.pauseRevision,
+        pauseFreeze:v.pauseFreeze, disconnectState:v.disconnectState,
+        remainingSeconds:v.pauseFreeze && v.pausedAt && v.pauseDeadline
+          ? Math.max(0,Math.floor((v.pauseDeadline.getTime()-v.pausedAt.getTime())/1000))
+          : v.expiresAt ? Math.max(0,Math.floor((v.expiresAt.getTime()-now.getTime())/1000)) : null,
         profileName: v.profile?.name || 'Unknown',
         sellingPrice: v.snapshotSellingPrice,
         resellerFee: v.snapshotResellerFee,

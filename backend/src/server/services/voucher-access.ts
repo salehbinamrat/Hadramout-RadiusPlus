@@ -6,6 +6,7 @@ import { voucherCalendarDeadlineMs } from '@/lib/voucher-calendar-validity';
 import { normalizeVoucherCreationMode } from '@/lib/voucher-creation-mode';
 import { sendDisconnectRequest } from './radius/coa.service';
 import { acquireCronLock, releaseCronLock, renewCronLock } from './cron-lock.service';
+import { decideAccessRequest } from './agent-access-request';
 import { voucherInputError } from './voucher-deletion';
 
 const conflict = (message = 'تغيّرت حالة الكرت. حدّث القائمة ثم راجع العملية.') => voucherInputError(message, 'CONFLICT');
@@ -130,7 +131,7 @@ async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
 }
 
 export async function changeVoucherAccess(scope: OperatorScope, input: unknown, send: Send = sendDisconnectRequest) {
-  const { id, action, revision, reason } = (input ?? {}) as Record<string, unknown>;
+  const { id, action, revision, reason, requestId, reject } = (input ?? {}) as Record<string, unknown>;
   if (typeof id !== 'string' || !id.trim() || id.length > 191 ||
       (action !== 'pause' && action !== 'stop' && action !== 'resume' && action !== 'retry') ||
       typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 ||
@@ -143,6 +144,12 @@ export async function changeVoucherAccess(scope: OperatorScope, input: unknown, 
     const found = await tx.hotspotVoucher.findFirst({ where: { id, ...access.where }, select: { id: true } });
     if (!found) throw voucherInputError('الكرت غير متاح ضمن نطاقك.', 'FORBIDDEN');
     const v = await tx.hotspotVoucher.findUniqueOrThrow({ where: { id }, include: { profile: true } });
+    if (reject !== undefined && (typeof reject !== 'boolean' || requestId === undefined)) throw conflict();
+    if (requestId !== undefined) {
+      await decideAccessRequest(tx,requestId,v,action,revision,reject === true);
+      await audit(tx,scope,id,reject ? 'ACCESS_REJECTED' : 'ACCESS_APPROVED',reason.trim(),{requestId,revision,action});
+      if (reject) return {rejected:true as const};
+    }
     if (v.pauseRevision !== revision) throw conflict();
     if (await tx.pppoeUser.findUnique({ where: { username: v.code }, select: { id: true } }))
       throw conflict('تعارض مع اسم اشتراك. لم يُغيّر الكرت.');
@@ -188,6 +195,7 @@ export async function changeVoucherAccess(scope: OperatorScope, input: unknown, 
     }
     return { resumed: false as const, voucher: await tx.hotspotVoucher.findUniqueOrThrow({ where: { id } }) };
   }, { isolationLevel: 'Serializable', timeout: 10000 });
+  if (result.rejected) return {rejected:true};
   if (result.resumed) return { paused: false, revision: revision + 1, expiresAt: result.expiresAt, remaining: 0, disconnectState: null };
   return disconnect(result.voucher, scope, send);
 }
