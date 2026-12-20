@@ -1,0 +1,138 @@
+{
+  "runs": [
+    [
+      {
+        "count": 10,
+        "elapsedMs": 1819,
+        "cpuMs": 1248,
+        "rssMiB": 186,
+        "sessions": 10,
+        "peak": 8,
+        "p95Ms": 810,
+        "alertCommitUpperP95Ms": 222,
+        "lost": 0,
+        "alerts": 10,
+        "allocatedBytes": 311296
+      },
+      {
+        "count": 50,
+        "elapsedMs": 7340,
+        "cpuMs": 4875,
+        "rssMiB": 217,
+        "sessions": 50,
+        "peak": 8,
+        "p95Ms": 835,
+        "alertCommitUpperP95Ms": 191,
+        "lost": 0,
+        "alerts": 50,
+        "allocatedBytes": 311296
+      },
+      {
+        "count": 100,
+        "elapsedMs": 13297,
+        "cpuMs": 7925,
+        "rssMiB": 276,
+        "sessions": 100,
+        "peak": 8,
+        "p95Ms": 824,
+        "alertCommitUpperP95Ms": 201,
+        "lost": 0,
+        "alerts": 100,
+        "allocatedBytes": 835584
+      },
+      {
+        "count": 500,
+        "elapsedMs": 63848,
+        "cpuMs": 36718,
+        "rssMiB": 345,
+        "sessions": 500,
+        "peak": 8,
+        "p95Ms": 797,
+        "alertCommitUpperP95Ms": 168,
+        "lost": 0,
+        "alerts": 500,
+        "allocatedBytes": 4407296
+      },
+      {
+        "count": 1000,
+        "elapsedMs": 127403,
+        "cpuMs": 70542,
+        "rssMiB": 415,
+        "sessions": 1000,
+        "peak": 8,
+        "p95Ms": 815,
+        "alertCommitUpperP95Ms": 178,
+        "lost": 0,
+        "alerts": 1000,
+        "allocatedBytes": 8880128
+      }
+    ],
+    [
+      {
+        "count": 10,
+        "elapsedMs": 1847,
+        "cpuMs": 1492,
+        "rssMiB": 155,
+        "sessions": 10,
+        "peak": 8,
+        "p95Ms": 795,
+        "alertCommitUpperP95Ms": 355,
+        "lost": 0,
+        "alerts": 10,
+        "allocatedBytes": 311296
+      },
+      {
+        "count": 50,
+        "elapsedMs": 6380,
+        "cpuMs": 4373,
+        "rssMiB": 193,
+        "sessions": 50,
+        "peak": 8,
+        "p95Ms": 709,
+        "alertCommitUpperP95Ms": 236,
+        "lost": 0,
+        "alerts": 50,
+        "allocatedBytes": 311296
+      },
+      {
+        "count": 100,
+        "elapsedMs": 12610,
+        "cpuMs": 8502,
+        "rssMiB": 250,
+        "sessions": 100,
+        "peak": 8,
+        "p95Ms": 729,
+        "alertCommitUpperP95Ms": 231,
+        "lost": 0,
+        "alerts": 100,
+        "allocatedBytes": 819200
+      },
+      {
+        "count": 500,
+        "elapsedMs": 61548,
+        "cpuMs": 39848,
+        "rssMiB": 334,
+        "sessions": 500,
+        "peak": 8,
+        "p95Ms": 759,
+        "alertCommitUpperP95Ms": 179,
+        "lost": 0,
+        "alerts": 500,
+        "allocatedBytes": 4440064
+      },
+      {
+        "count": 1000,
+        "elapsedMs": 125504,
+        "cpuMs": 79324,
+        "rssMiB": 468,
+        "sessions": 1000,
+        "peak": 8,
+        "p95Ms": 797,
+        "alertCommitUpperP95Ms": 213,
+        "lost": 0,
+        "alerts": 1000,
+        "allocatedBytes": 8847360
+      }
+    ]
+  ]
+}
