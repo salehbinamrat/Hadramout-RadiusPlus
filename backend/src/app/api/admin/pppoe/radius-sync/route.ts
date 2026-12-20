@@ -34,11 +34,16 @@ export async function POST(request: NextRequest) {
   if (!scope.isGlobal || scope.isDenied) return forbidden();
 
   try {
-    const queueId = (await request.json().catch(() => null))?.queueId;
+    const { queueId, updatedAt } = (await request.json().catch(() => null)) ?? {};
+    if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)))) {
+      return badRequest('Invalid updatedAt');
+    }
     if (typeof queueId !== 'string' || !queueId || queueId.trim() !== queueId || queueId.length > 191) {
       return badRequest('Invalid queueId');
     }
-    if (!await manualRetry(queueId)) {
+    const live = await resolveSessionOperatorScope(auth.session);
+    if (!live.isGlobal || live.isDenied || live.userId !== scope.userId) return forbidden();
+    if (!await manualRetry(queueId, updatedAt)) {
       return conflict('الطلب غير متاح للمحاولة. راجع الحالة والتعيين وأعد المزامنة من سجل المشترك الحالي.');
     }
     return privateJson({ success: true, queued: true, message: 'أُدرج الطلب للمحاولة ولم يتأكد التنفيذ بعد.' });

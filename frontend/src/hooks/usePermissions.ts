@@ -18,7 +18,7 @@ export function usePermissions() {
   const { data: session, status } = useSession();
   const userId = session?.user?.id;
   const subject = userId && JSON.stringify([userId, session?.user?.role, session?.expires]);
-  const [grants, setGrants] = useState<{ subject: string; keys: string[] } | null>(null);
+  const [grants, setGrants] = useState<{ subject: string; keys: string[]; global: boolean } | null>(null);
 
   useEffect(() => {
     setGrants(null);
@@ -26,16 +26,20 @@ export function usePermissions() {
     const controller = new AbortController();
     const read = async () => {
       let keys: string[] = [];
+      let global = false;
       try {
-        const data = await apiAdmin<{ success?: boolean; permissions?: string[] }>(
-          `/api/admin/users/${encodeURIComponent(userId)}/permissions`, { signal: controller.signal },
+        const data = await apiAdmin<{ success?: boolean; permissions?: string[]; userId?: string; global?: boolean }>(
+          `/api/admin/users/${encodeURIComponent(userId)}/permissions`, { signal: controller.signal, cache: 'no-store' },
         );
-        if (data.success === true && Array.isArray(data.permissions) &&
-            data.permissions.every(key => typeof key === 'string')) keys = data.permissions;
+        if (data.success === true && data.userId === userId && Array.isArray(data.permissions) &&
+            data.permissions.every(key => typeof key === 'string')) {
+          keys = data.permissions;
+          global = data.global === true;
+        }
       } catch {
         // A failed or cancelled request cannot preserve a previous account's grants.
       }
-      if (!controller.signal.aborted) setGrants({ subject, keys });
+      if (!controller.signal.aborted) setGrants({ subject, keys, global });
     };
     void read();
     return () => controller.abort();
@@ -62,7 +66,7 @@ export function usePermissions() {
     // Remount local choices on a different account or role. Cache reads also
     // follow session renewals without resetting an editor just on refocus.
     operatorKey: userId && JSON.stringify([userId, session?.user?.role]),
-    isSuperAdmin: status === 'authenticated' && !!userId && session?.user?.role === 'SUPER_ADMIN',
+    isSuperAdmin: status === 'authenticated' && current?.global === true && session?.user?.role === 'SUPER_ADMIN',
     cacheScope: subject,
     permissions,
     hasPermission,

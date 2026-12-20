@@ -152,23 +152,37 @@ class _PppoeDetailScreenState extends State<_Detail> {
   }
 
   Future<void> _changeStatus(String status) async {
+    final account = context.read<AuthProvider>().user;
+    if (account == null || !account.can('customers.edit')) return;
     final u = _user!;
     final copy = {
       'active': ('تفعيل المشترك', 'ستتم استعادة اتصال ${u.name} إلى الباقة الاعتيادية.', false),
       'isolated': ('عزل المشترك', 'سيتم تقييد اتصال ${u.name} إلى باقة العزل حتى سداد الفاتورة.', true),
-      'blocked': ('حظر المشترك', 'سيتم حظر حساب ${u.name} وفصل جلسته النشطة.', true),
+      'blocked': ('حظر المشترك', 'سيُحظر حساب ${u.name} ويُطلب فصل جلسته النشطة.', true),
       'stop': ('إيقاف الخدمة', 'سيتم إيقاف خدمة ${u.name} بالكامل وتعطيل حساب PPPoE.', true),
     }[status]!;
     final ok = await confirmAction(context, title: copy.$1, message: copy.$2, confirmLabel: 'نعم، متابعة', destructive: copy.$3);
-    if (!ok || !mounted) return;
+    if (!ok || !mounted || !identical(account, context.read<AuthProvider>().user) ||
+        !account.can('customers.edit') || !identical(u, _user)) return;
     setState(() => _acting = true);
-    final done = await runAction(
-      context,
-      () => ApiClient.instance.put('/api/pppoe/users/status', data: {'userId': widget.userId, 'status': status}),
-      success: 'تم تغيير الحالة إلى ${statusLabel(status)}.',
-    );
-    if (mounted) setState(() => _acting = false);
-    if (done) _load();
+    try {
+      final res = await ApiClient.instance.put('/api/pppoe/users/status', data: {'userId': widget.userId, 'status': status});
+      if (!mounted) return;
+      final saved = res is Map ? res['user'] : null;
+      if (res is! Map || res['success'] != true || saved is! Map || saved['id'] != widget.userId || saved['status'] != status) {
+        throw ApiException('لم يؤكّد الخادم التغيير.');
+      }
+      final coa = res['coa'];
+      final detail = coa is Map && coa['success'] == true ? 'وصل تأكيد فصل جلسة.' : 'لم يصل تأكيد فصل. راجع الجلسات.';
+      showToast(context, 'حُفظت الحالة ${statusLabel(status)}. $detail');
+    } on ApiException catch (e) {
+      if (mounted) showToast(context, e.message);
+    } finally {
+      if (mounted) {
+        setState(() => _acting = false);
+        await _load();
+      }
+    }
   }
 
   Future<void> _markPaid() async {

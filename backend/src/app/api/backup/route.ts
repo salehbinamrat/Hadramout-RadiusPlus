@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getBackupHistory, createBackup } from '@/server/services/backup.service';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { workloadGuard } from '@/server/runtime/workload-guard';
 
 /**
@@ -9,7 +10,7 @@ import { workloadGuard } from '@/server/runtime/workload-guard';
  */
 export async function GET(_request: NextRequest) {
   try {
-    const authCheck = await requirePermission('settings.view');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
     if (!authCheck.authorized) return authCheck.response;
 
     const backups = await getBackupHistory(50);
@@ -39,7 +40,7 @@ export async function GET(_request: NextRequest) {
 export async function POST(_request: NextRequest) {
   let lease: ReturnType<typeof workloadGuard.acquire> | null = null;
   try {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
 
     const operatorKey = String((authCheck.session?.user as any)?.id || 'admin');

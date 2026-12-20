@@ -311,12 +311,51 @@ void main() {
     expect(find.text('الجلسات النشطة'), findsNothing);
   });
 
+  testWidgets('a branch account cannot read the global inbox', (tester) async {
+    final api = _Fixtures();
+    ApiClient.instance.initForTest(api);
+    await pump(tester, const NotificationsScreen(), false, 360, user: staff('VIEWER', {'notifications.view', 'invoices.view'}));
+    expect(find.text('الإشعارات غير متاحة لصلاحيات هذا الحساب.'), findsOneWidget);
+    expect(api.requests, isEmpty);
+  });
+
+  testWidgets('global inbox routes the paid invoice link after reading the notice', (tester) async {
+    final api = _Fixtures();
+    ApiClient.instance.initForTest(api);
+    await pump(tester, const NotificationsScreen(), false, 360);
+    await tester.tap(find.text('دفعة واردة'));
+    await tester.pumpAndSettle();
+    final query = api.requests.singleWhere((r) => r.path == '/api/invoices').queryParameters;
+    expect(query['status'], 'PAID');
+    expect(query['search'], 'INV-20261005-0002');
+  });
+
+  test('the server identity and current role control grants and transfer decisions', () {
+    const cached = {'id': 'u', 'role': 'SUPER_ADMIN'};
+    final grants = <String, dynamic>{
+      'success': true, 'userId': 'u', 'global': false, 'role': 'FINANCE',
+      'permissions': ['invoices.edit', 'invoices.view', 'global'],
+    };
+    final staff = AdminUser.verified(cached, grants)!;
+    expect(staff.isSuperAdmin, isFalse);
+    expect(staff.can('global'), isFalse);
+    expect(staff.canReviewTransfers, isFalse);
+    expect(AdminUser.verified(cached, {...grants, 'userId': 'other'}), isNull);
+    expect(AdminUser.verified(cached, {...grants, 'global': true}), isNull);
+    expect(AdminUser.verified(cached, {...grants, 'warning': 'denied'}), isNull);
+    expect(AdminUser.verified(cached, {...grants, 'permissions': ['invoices.view', 'invoices.approve']})!.canReviewTransfers, isTrue);
+    expect(AdminUser.verified(cached, {...grants, 'permissions': ['invoices.approve']})!.canReviewTransfers, isFalse);
+  });
+
   for (final allowed in [false, true]) {
     testWidgets('invoice notifications honor view access and keep the paid filter (allowed=$allowed)', (tester) async {
       final api = _Fixtures();
       ApiClient.instance.initForTest(api);
       final user = staff('VIEWER', {'notifications.view', if (allowed) 'invoices.view'});
-      await pump(tester, const NotificationsScreen(), false, 360, user: user);
+      await pump(tester, Scaffold(body: Builder(builder: (context) => TextButton(
+        onPressed: () => openAdminNotificationLink(context, '/admin/invoices?status=paid&invoiceNumber=INV-20261005-0002'),
+        child: const Text('دفعة واردة'),
+      ))), false, 360, user: user);
       await tester.tap(find.text('دفعة واردة'));
       await tester.pumpAndSettle();
       final invoices = api.requests.where((r) => r.path == '/api/invoices');

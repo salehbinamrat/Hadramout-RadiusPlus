@@ -1,6 +1,7 @@
 ﻿import { NextResponse } from 'next/server'
 import { vpnDirectory, vpnClientDetail } from '@/server/network/vpn-directory'
 import { checkPermission, requirePermission } from '@/server/middleware/api-auth'
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client'
 import { MikroTikConnection } from '@/server/services/mikrotik/client'
 import { generateKeyPairSync, randomUUID } from 'crypto'
@@ -109,7 +110,7 @@ async function getNextWinboxPort(vpnServerId: string): Promise<number> {
 
 // GET - Load all VPN clients
 export async function GET(request: Request) {
-  const authCheck = await requirePermission('vpn.view')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.view'))
   if (!authCheck.authorized) return authCheck.response
   const params = new URL(request.url).searchParams
   const view = params.get('view')
@@ -137,7 +138,7 @@ export async function GET(request: Request) {
 
 // POST - Create new VPN client
 export async function POST(request: Request) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   try {
@@ -468,7 +469,7 @@ ${radiusSection}
 
 // PATCH - Update VPN client IP address
 export async function PATCH(request: Request) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   try {
@@ -527,7 +528,7 @@ export async function PATCH(request: Request) {
 
 // PUT - Update VPN client (toggle RADIUS server)
 export async function PUT(request: Request) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   try {
@@ -562,7 +563,7 @@ export async function PUT(request: Request) {
 
 // DELETE - Remove VPN client
 export async function DELETE(request: Request) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   try {

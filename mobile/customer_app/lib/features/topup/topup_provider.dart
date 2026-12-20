@@ -1,3 +1,4 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'dart:io';
 import 'package:dio/dio.dart' as dio;
 import 'package:flutter/foundation.dart';
@@ -5,7 +6,7 @@ import '../../core/api/api_client.dart';
 import '../../models/package_option.dart';
 import 'manual_topup.dart';
 
-class TopupProvider extends ChangeNotifier {
+class TopupProvider extends ChangeNotifier with SessionNotifications {
   List<PaymentGatewayOption> gateways = [];
   List<PaymentChannel> channels = [];
   bool loadingGateways = false;

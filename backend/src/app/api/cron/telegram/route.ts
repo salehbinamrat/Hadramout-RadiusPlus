@@ -11,7 +11,7 @@ import { badRequest, serverError } from '@/lib/api-response';
  */
 
 export async function GET(_request: NextRequest) {
-  const authCheck = await requirePermission('settings.cron');
+  const authCheck = await requirePermission('settings.cron', 'global');
   if (!authCheck.authorized) return authCheck.response;
   try {
     const config = await prisma.telegramBackupSettings.findFirst();
@@ -26,13 +26,13 @@ export async function GET(_request: NextRequest) {
         lastSyncAt: null,
       },
     });
-  } catch (error: any) {
-    return serverError(error.message);
+  } catch {
+    return serverError();
   }
 }
 
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('settings.cron');
+  const authCheck = await requirePermission('settings.cron', 'global');
   if (!authCheck.authorized) return authCheck.response;
   try {
     const body = await request.json();
@@ -48,13 +48,14 @@ export async function POST(request: NextRequest) {
         return badRequest('Telegram bot not configured');
       }
       try {
-        await sendTelegramMessage(
+        const sent = await sendTelegramMessage(
           { botToken: config.botToken, chatId: config.chatId },
           '🤖 Test message from Salfanet Cron'
         );
+        if (!sent.success) return serverError()
         return NextResponse.json({ success: true, message: 'Test message sent' });
-      } catch (e: any) {
-        return serverError(`Failed to send: ${e.message}`);
+      } catch {
+        return serverError();
       }
     }
 
@@ -65,13 +66,14 @@ export async function POST(request: NextRequest) {
 
     // start/stop — just toggle enabled flag
     const enabled = action === 'start';
-    await prisma.telegramBackupSettings.updateMany({ data: { enabled } });
+    const { count } = await prisma.telegramBackupSettings.updateMany({ data: { enabled } });
+    if (!count) return badRequest('لم تُضبط خدمة النسخ الاحتياطي بعد.');
 
     return NextResponse.json({
       success: true,
-      message: `Telegram bot ${enabled ? 'started' : 'stopped'}`,
+      message: enabled ? 'تم تفعيل الجدول' : 'تم تعطيل الجدول',
     });
-  } catch (error: any) {
-    return serverError(error.message);
+  } catch {
+    return serverError();
   }
 }

@@ -1,13 +1,14 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 // GET /api/network/nodes/:id - Get single node with details
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('network.view');
+  const authCheck = await requireGlobalOperation(requirePermission('network.view'));
   if (!authCheck.authorized) return authCheck.response;
   try {
 
@@ -53,7 +54,7 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('network.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('network.edit'));
   if (!authCheck.authorized) return authCheck.response;
   const session = authCheck.session;
   try {
@@ -132,7 +133,7 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('network.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('network.edit'));
   if (!authCheck.authorized) return authCheck.response;
   const session = authCheck.session;
   try {

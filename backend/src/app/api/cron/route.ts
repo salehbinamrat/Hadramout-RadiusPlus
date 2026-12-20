@@ -1,6 +1,5 @@
 ﻿import { NextRequest, NextResponse } from 'next/server'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/server/auth/config'
+import { requirePermission } from '@/server/middleware/api-auth'
 import { unauthorized, safeErrorResponse } from '@/lib/api-response'
 import { prisma } from '@/server/db/client'
 import { nowWIB } from '@/lib/timezone'
@@ -56,8 +55,8 @@ function safeCompare(a: string, b: string): boolean {
 
 export async function GET(_request: NextRequest) {
   try {
-    const session = await getServerSession(authOptions)
-    if (!session) return unauthorized()
+    const auth = await requirePermission('settings.cron', 'global')
+    if (!auth.authorized) return auth.response
 
     const history = await prisma.cronHistory.findMany({
       orderBy: { startedAt: 'desc' },
@@ -71,6 +70,7 @@ export async function GET(_request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  let held: { type: string; token: string } | undefined
   try {
     // ─── Authentication: CRON_SECRET or SUPERADMIN session ──────────────────
     const cronSecret = process.env.CRON_SECRET || ''
@@ -88,17 +88,18 @@ export async function POST(request: NextRequest) {
     // Timing-safe comparison to prevent timing attacks.
     const hasCronSecret = cronSecret && headerSecret && safeCompare(headerSecret, cronSecret)
 
-    let _user = 'system'
     if (!hasCronSecret) {
-      const session = await getServerSession(authOptions)
-      if (!session || (session as any).user?.role !== 'SUPER_ADMIN') {
-        return unauthorized()
-      }
-      _user = (session as any).user?.email || 'admin'
+      // Never treat a bad runner credential as a manual action from its cookies.
+      if (headerSecret) return unauthorized()
+      const auth = await requirePermission('settings.cron', 'global')
+      if (!auth.authorized) return auth.response
     }
 
-    const body = await request.json().catch(() => ({}))
-    const jobType = body.type || 'pppoe_auto_isolir'
+    const body = await request.json().catch(() => null)
+    const jobType = body?.type
+    if (typeof jobType !== 'string' || !jobType.trim()) {
+      return NextResponse.json({ success: false, error: 'حدّد المهمة المراد تشغيلها.' }, { status: 400 })
+    }
 
     const def = CRON_JOB_MAP.get(jobType)
     if (!def) {
@@ -115,23 +116,22 @@ export async function POST(request: NextRequest) {
     //
     // When called via admin session (manual trigger from UI), acquire the lock
     // to prevent concurrent execution with the cron-runner.
-    let ownerToken: string | null = null
     if (!hasCronSecret) {
       // Manual trigger from admin UI — acquire lock
-      ownerToken = await acquireCronLock(jobType)
+      const ownerToken = await acquireCronLock(jobType)
       if (!ownerToken) {
         return NextResponse.json(
           { success: false, error: `Job ${jobType} is already running (lock held)` },
           { status: 409 }
         )
       }
+      held = { type: jobType, token: ownerToken }
     }
 
     // History: the cron-runner writes its own row for scheduled runs, so this
     // route records only manual runs. Writing both gave two rows per run, and
     // the two writers deadlocked on cron_history (P2034) every few minutes.
     const recordHistory = !hasCronSecret
-
     // Reconcile orphaned history rows for this same job type before starting a
     // new run. A row can be left stuck at status='running' forever if the
     // backend process gets killed/restarted mid-execution — e.g. by a deploy —
@@ -254,18 +254,12 @@ export async function POST(request: NextRequest) {
           result = await WhatsAppService.drainDeliveryQueue();
           break;
         case 'network_health_monitor': {
-          const routers = await prisma.router.findMany({ where: { isActive: true }, select: { id: true, name: true, nasname: true, isActive: true } });
-          const reports = routers.map((r) => {
-            const report = evaluateNodeHealth({
-              id: r.id,
-              name: r.name,
-              reachable: r.isActive,
-              latencyMs: r.isActive ? 10 : null,
-              packetLossPct: r.isActive ? 0 : 100,
-            });
-            const decision = networkAlertCooldown.shouldNotify(r.id, report.severity);
-            return { id: r.id, name: r.name, severity: report.severity, decision };
+          const { observedRouterHealth } = await import('@/server/network/router-observations');
+          const routers = await prisma.router.findMany({
+            where: { isActive: true },
+            select: { id: true, name: true, type: true, updatedAt: true },
           });
+          const reports = await observedRouterHealth(prisma, routers, evaluateNodeHealth, networkAlertCooldown);
           // Proactive system health checks (disk > 85%, RADIUS accounting silence > 15m, failed backup)
           const systemAlerts: string[] = [];
           try {
@@ -314,7 +308,8 @@ export async function POST(request: NextRequest) {
           }
 
           result = {
-            checked: reports.length,
+            checked: reports.filter(r => r.freshness === 'fresh').length,
+            unknown: reports.filter(r => r.severity === 'unknown').length,
             alerts: reports.filter((r) => r.decision === 'alert').length + systemAlerts.length,
             recoveries: reports.filter((r) => r.decision === 'recovery').length,
             systemAlerts,
@@ -329,7 +324,7 @@ export async function POST(request: NextRequest) {
           result = await runTelegramBackup()
           break
         default:
-          result = { success: true, message: `Job ${jobType} not yet implemented` }
+          throw new Error('Missing scheduled job implementation')
       }
 
       const completedAt = nowWIB()
@@ -338,7 +333,11 @@ export async function POST(request: NextRequest) {
       const voucherErrors = isVoucherJob && (result.errors?.length || result.radius?.errors?.length)
       const voucherBusy = isVoucherJob && result.skipped
       let failure: string | null = null
-      if (voucherErrors) failure = 'تعذّر إكمال مزامنة الكروت'
+      const queueRun = jobType === 'radius_sync_retry' || jobType === 'external_task_processor'
+      if (queueRun && (result?.failed > 0 || result?.dead > 0 || result?.paused || result?.errors?.length)) {
+        failure = 'بقيت مهام متعثرة أو بحاجة للمراجعة. راجع نتيجة المعالجة قبل إعادة المحاولة.'
+      } else if (result?.success === false) failure = 'تعذّر إكمال المهمة.'
+      else if (voucherErrors) failure = 'تعذّر إكمال مزامنة الكروت'
       else if (voucherBusy && recordHistory) failure = result.note
       else if (jobType === 'pppoe_session_sync' && result.errors?.length) failure = 'تعذّر إكمال مزامنة جلسات PPPoE'
       if (recordHistory) await prisma.cronHistory.update({
@@ -348,7 +347,7 @@ export async function POST(request: NextRequest) {
           ...(failure ? { error: failure } : {}),
           completedAt,
           duration,
-          result: JSON.stringify(result).slice(0, 1000),
+          result: JSON.stringify(result ?? null).slice(0, 1000),
         },
       })
 
@@ -364,18 +363,16 @@ export async function POST(request: NextRequest) {
           status: 'error',
           completedAt,
           duration,
-          error: jobError?.message || 'Job failed',
+          error: 'تعذّر إكمال المهمة.',
         },
       })
       throw jobError
-    } finally {
-      // Always release the lock (we always acquire it now).
-      if (ownerToken) {
-        await releaseCronLock(jobType, ownerToken).catch(() => {})
-      }
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
     return safeErrorResponse(error)
+  } finally {
+    // Release even if the first history write failed. Scheduled runs own a separate lock.
+    if (held) await releaseCronLock(held.type, held.token).catch(() => {})
   }
 }
 

@@ -1,5 +1,6 @@
 import 'server-only'
 import { prisma } from '@/server/db/client';
+import { permissionRows } from './permission-write';
 import { AdminRole } from '@prisma/client';
 import { ensurePermissionsSynced } from '@/server/services/permission-sync.service';
 
@@ -8,10 +9,19 @@ import { ensurePermissionsSynced } from '@/server/services/permission-sync.servi
  * Logic: Check user's custom permissions first, fallback to role template
  */
 export async function getUserPermissions(userId: string): Promise<string[]> {
-  // 1. Get user with their role and custom permissions
+  return readPermissions(userId, false);
+}
+
+// Only the global directory editor can inspect an inactive account's assignment.
+export async function assignedPermissionsForEditor(userId: string) {
+  return readPermissions(userId, true);
+}
+
+async function readPermissions(userId: string, editing: boolean) {
   const user = await prisma.adminUser.findUnique({
     where: { id: userId },
-    include: {
+    select: {
+      isActive: true, role: true,
       userPermissions: {
         include: {
           permission: true,
@@ -20,7 +30,7 @@ export async function getUserPermissions(userId: string): Promise<string[]> {
     },
   });
 
-  if (!user) {
+  if (!user || (!editing && !user.isActive)) {
     return [];
   }
 
@@ -123,35 +133,15 @@ export async function getAllPermissionsGrouped() {
 export async function setUserPermissions(
   userId: string,
   permissionKeys: string[]
-): Promise<void> {
-  // Start transaction
-  await prisma.$transaction(async (tx) => {
-    // 1. Delete existing user permissions
-    await tx.userPermission.deleteMany({
-      where: { userId },
-    });
-
-    // 2. Get permission IDs
-    const permissions = await tx.permission.findMany({
-      where: {
-        key: { in: permissionKeys },
-        isActive: true,
-      },
-    });
-
-    // 3. Create new user permissions
-    const userPermissions = permissions.map((perm) => ({
-      id: crypto.randomUUID(),
-      userId,
-      permissionId: perm.id,
-    }));
-
-    if (userPermissions.length > 0) {
-      await tx.userPermission.createMany({
-        data: userPermissions,
-      });
-    }
+): Promise<boolean> {
+  const data = await permissionRows(permissionKeys);
+  if (!data) return false;
+  await prisma.adminUser.update({
+    where: { id: userId },
+    data: { userPermissions: { deleteMany: {}, createMany: { data } } },
+    select: { id: true },
   });
+  return true;
 }
 
 /**
@@ -170,8 +160,8 @@ export async function resetUserPermissionsToRole(userId: string): Promise<void> 
 export async function isSuperAdmin(userId: string): Promise<boolean> {
   const user = await prisma.adminUser.findUnique({
     where: { id: userId },
-    select: { role: true },
+    select: { role: true, isActive: true },
   });
 
-  return user?.role === 'SUPER_ADMIN';
+  return user?.isActive === true && user.role === 'SUPER_ADMIN';
 }

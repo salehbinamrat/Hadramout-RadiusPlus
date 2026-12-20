@@ -57,3 +57,32 @@ test('AlertCooldownTracker: suppresses duplicate alerts, escalates worse states,
   assert.equal(tracker.shouldNotify('nas-1', 'healthy'), 'recovery');
   assert.equal(tracker.shouldNotify('nas-1', 'healthy'), 'suppress');
 });
+
+test('scheduled router reports use stored evidence and cannot infer health or recovery from an enabled flag', async () => {
+  const { observedRouterHealth, freshnessMs } = await import('../src/server/network/router-observations.ts');
+  const tracker = new AlertCooldownTracker(60_000);
+  const now = Date.now();
+  const rows = ['offline', 'partial', 'missing', 'stale', 'replaced', 'future', 'failed', 'unsupported']
+    .map(id => ({ id, name: id, type: id === 'unsupported' ? 'other' : 'mikrotik',
+      updatedAt: new Date(id === 'replaced' ? now : 0) }));
+  const sample = (routerId, kind, offset = 1) => ({ routerId, kind, readAt: new Date(now - offset) });
+  const observations = [sample('offline', 'routeros', 20), sample('offline', 'ros_down'),
+    sample('partial', 'ros_partial'), sample('stale', 'routeros', freshnessMs + 30),
+    sample('replaced', 'routeros'), sample('future', 'routeros', -90000), sample('failed', 'ros_failed')];
+  const db = { sessionObservation: { findMany: async () => observations } };
+  const collect = () => observedRouterHealth(db, rows, evaluateNodeHealth, tracker);
+  const reports = await collect();
+  assert.deepEqual(reports.map(row => row.severity),
+    ['unreachable', 'degraded', 'unknown', 'unknown', 'unknown', 'unknown', 'degraded', 'unknown']);
+  assert.ok(reports.every(row => row.latencyMs === null && row.packetLossPct === null));
+  assert.equal(reports[0].decision, 'alert');
+  observations.length = 0;
+  assert.equal((await collect())[0].decision, 'suppress');
+  observations.push(sample('offline','routeros'));
+  assert.equal((await collect())[0].decision, 'recovery');
+  await assert.rejects(collectWithFailure(), /unavailable/);
+  async function collectWithFailure() {
+    await observedRouterHealth({ sessionObservation: { findMany() { throw Error('unavailable'); } } },
+      rows, evaluateNodeHealth, tracker);
+  }
+});

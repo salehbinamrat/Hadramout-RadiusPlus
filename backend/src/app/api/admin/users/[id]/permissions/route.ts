@@ -1,5 +1,5 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
-import { getUserPermissions, setUserPermissions, resetUserPermissionsToRole } from '@/server/auth/permissions';
+import { assignedPermissionsForEditor, getUserPermissions, setUserPermissions, resetUserPermissionsToRole } from '@/server/auth/permissions';
 import { checkAuth, requirePermission } from '@/server/middleware/api-auth';
 
 /**
@@ -19,7 +19,7 @@ export async function GET(
     const self = await checkAuth();
     if (!self.authorized) return self.response;
     if (self.userId !== id) {
-      const auth = await requirePermission('users.view');
+      const auth = await requirePermission('users.view', 'global');
       if (!auth.authorized) return auth.response;
     }
     
@@ -31,20 +31,18 @@ export async function GET(
       }, { status: 400 });
     }
 
-    const permissions = await getUserPermissions(id);
+    const permissions = self.userId === id ? await getUserPermissions(id) : await assignedPermissionsForEditor(id);
+    const identity = self.userId === id
+      ? { userId: id, global: self.session.user.role === 'SUPER_ADMIN', role: self.session.user.role }
+      : { userId: self.userId, subjectId: id };
 
     return NextResponse.json({
       success: true,
-      permissions,
-    });
+      permissions, ...identity,
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error: any) {
     console.error('Get user permissions error:', error);
-    // Return empty permissions instead of error for better UX
-    return NextResponse.json({
-      success: true,
-      permissions: [],
-      warning: 'Failed to load permissions'
-    });
+    return NextResponse.json({ success: false, permissions: [], error: 'تعذّر تحميل الصلاحيات.' }, { status: 503 });
   }
 }
 
@@ -56,7 +54,7 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await requirePermission('users.edit');
+    const auth = await requirePermission('users.permissions', 'global');
     if (!auth.authorized) return auth.response;
 
     const { id } = await params;
@@ -70,7 +68,9 @@ export async function PUT(
       );
     }
 
-    await setUserPermissions(id, permissions);
+    if (!await setUserPermissions(id, permissions)) {
+      return NextResponse.json({ success: false, error: 'قائمة الصلاحيات فارغة أو غير صالحة.' }, { status: 400 });
+    }
 
     return NextResponse.json({
       success: true,
@@ -93,7 +93,7 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await requirePermission('users.edit');
+    const auth = await requirePermission('users.permissions', 'global');
     if (!auth.authorized) return auth.response;
 
     const { id } = await params;

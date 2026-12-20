@@ -1029,7 +1029,7 @@ export async function updatePppoeUser(
       const oldNasIdentifier = currentUser.routerId || null;
       const effectiveStatus = data.status || currentUser.status;
 
-      const { enqueueTask, snapshotDisconnect } = await import('./external-task.service');
+      const { enqueueTask, snapshotDisconnect, recordLocalCleanup } = await import('./external-task.service');
       // Keep an explicitly local subscriber local. Never turn this edit into
       // an implicit RADIUS migration, or infer local ownership from a router alone.
       if (currentUser.syncedToRadius === false && finalRouterId && finalRouterId === currentUser.routerId &&
@@ -1047,6 +1047,22 @@ export async function updatePppoeUser(
             { routerId: finalRouterId, routerRevision: target.updatedAt.toISOString(),
               areaId: user.areaId, username: user.username });
           return user;
+        }
+      }
+
+      // The original device may retain a local entry after a transfer.
+      // Preserve an independent review instead of deleting by login or IP.
+      const previousArp = oldConnectionType === 'STATIC_IP';
+      if (oldNasIdentifier && (previousArp || !currentUser.syncedToRadius) &&
+          (oldNasIdentifier !== nasIdentifier || connectionTypeChanged ||
+            (previousArp && data.ipAddress !== undefined && !data.ipAddress))) {
+        const previous = await tx.router.findUnique({
+          where: { id: oldNasIdentifier }, select: { id: true, authMode: true },
+        });
+        if (previousArp || previous?.authMode !== 'radius') {
+          const cleanup = previousArp ? 'sync_mikrotik_arp_delete' :
+            oldConnectionType === 'HOTSPOT' ? 'sync_mikrotik_hotspot_delete' : 'sync_mikrotik_delete';
+          await recordLocalCleanup(tx, currentUser, cleanup);
         }
       }
 
@@ -1193,7 +1209,7 @@ export async function deletePppoeUser(
       where: { id },
       select: {
         id: true, status: true, username: true, routerId: true, connectionType: true,
-        createdAt: true, syncedToRadius: true, ipAddress: true, macAddress: true, balance: true, lastPaymentDate: true,
+        createdAt: true, updatedAt: true, syncedToRadius: true, ipAddress: true, macAddress: true, balance: true, lastPaymentDate: true,
         registration: { select: { invoiceId: true, installationFee: true } },
         _count: { select: {
           invoices: true, manualPayments: true, transactions: true, paymentPromises: true,
@@ -1213,7 +1229,7 @@ export async function deletePppoeUser(
       throw new SubscriberDeletionConflict('تعذّر الحذف لوجود رصيد أو سجل مالي مرتبط بالمشترك.');
     }
 
-    const { enqueueTask, snapshotDisconnect } = await import('./external-task.service');
+    const { enqueueTask, snapshotDisconnect, recordLocalCleanup } = await import('./external-task.service');
     const disconnect = await snapshotDisconnect(tx, user, null);
     const identity = { username: user.username, nas_identifier: user.routerId };
     await tx.radcheck.deleteMany({ where: identity });
@@ -1228,9 +1244,7 @@ export async function deletePppoeUser(
       // explicit work item rather than claiming a device confirmed deletion.
       const op = user.connectionType === 'STATIC_IP' ? 'sync_mikrotik_arp_delete' :
         user.connectionType === 'HOTSPOT' ? 'sync_mikrotik_hotspot_delete' : 'sync_mikrotik_delete';
-      await enqueueTask(tx, 'pppoe_user', id, op, {
-        routerId: user.routerId, username: user.username, ipAddress: user.ipAddress, deleted: true,
-      });
+      await recordLocalCleanup(tx, user, op);
     }
     return user;
   }, { isolationLevel: 'Serializable', timeout: 15000 });

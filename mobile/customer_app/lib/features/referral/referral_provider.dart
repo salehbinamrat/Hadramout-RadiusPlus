@@ -1,8 +1,9 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'package:flutter/foundation.dart';
 import '../../core/api/api_client.dart';
 import '../../models/referral.dart';
 
-class ReferralProvider extends ChangeNotifier {
+class ReferralProvider extends ChangeNotifier with SessionNotifications {
   ReferralInfo? info;
   bool loading = false;
   bool generating = false;

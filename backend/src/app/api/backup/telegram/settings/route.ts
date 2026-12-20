@@ -1,11 +1,12 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
 
 // GET - Get Telegram backup settings from database
 export async function GET(_request: NextRequest) {
   try {
-    const authCheck = await requirePermission('settings.view');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
     if (!authCheck.authorized) return authCheck.response;
 
     const settings = await prisma.telegramBackupSettings.findFirst({
@@ -39,7 +40,7 @@ export async function GET(_request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
 
     const body = await request.json();

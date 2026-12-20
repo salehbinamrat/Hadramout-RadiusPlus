@@ -1,10 +1,11 @@
 ﻿import { NextResponse } from 'next/server'
 import { requirePermission } from '@/server/middleware/api-auth'
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { MikroTikConnection } from '@/server/services/mikrotik/client'
 
 // POST - Test router connection
 export async function POST(request: Request) {
-  const authCheck = await requirePermission('routers.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('routers.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   try {

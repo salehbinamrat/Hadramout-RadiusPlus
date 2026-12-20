@@ -1,3 +1,4 @@
+import { getCustomerUserFromRequest, lockCustomerSession } from '@/server/auth/customer-session';
 import { readReceiptUpload } from '@/server/services/receipt-upload';
 import { SettlementConflict } from '@/server/finance/settle-invoice';
 import { submitManualReceipt } from '@/server/finance/manual-receipt';
@@ -6,16 +7,6 @@ import { prisma } from '@/server/db/client';
 import { writeFile, unlink } from 'fs/promises';
 import path from 'path';
 import { getUploadDir } from '@/lib/upload-dir';
-
-async function verifyCustomerToken(request: NextRequest) {
-  const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
-  if (!token) return null;
-  const session = await prisma.customerSession.findFirst({
-    where: { token, verified: true, expiresAt: { gt: new Date() } },
-  });
-  if (!session || session.token !== token) return null;
-  return prisma.pppoeUser.findUnique({ where: { id: session.userId } });
-}
 
 /**
  * POST /api/customer/invoices/[id]/manual-payment
@@ -32,7 +23,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const user = await verifyCustomerToken(request);
+    const user = await getCustomerUserFromRequest(request);
     if (!user) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
@@ -98,10 +89,13 @@ export async function POST(
       receiptImage = `/uploads/payment-proofs/${filename}`;
     }
 
-    const manualPayment = await prisma.$transaction(tx => submitManualReceipt(tx, {
-      userId: user.id, invoiceId, amount: invoice.amount, paymentDate: new Date(),
-      bankName, accountName, notes, receiptImage,
-    }, { id: user.id })).catch(async error => {
+    const manualPayment = await prisma.$transaction(async tx => {
+      if (!await lockCustomerSession(tx, request, user.id)) throw new SettlementConflict('أعد تسجيل الدخول.', 401);
+      return submitManualReceipt(tx, {
+        userId: user.id, invoiceId, amount: invoice.amount, paymentDate: new Date(),
+        bankName, accountName, notes, receiptImage,
+      }, { id: user.id });
+    }).catch(async error => {
       if (written && error instanceof SettlementConflict) await unlink(written).catch(() => {});
       throw error;
     });

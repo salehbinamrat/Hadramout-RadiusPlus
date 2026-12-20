@@ -22,14 +22,12 @@ import 'features/renewal/renewal_provider.dart';
 import 'features/shell/main_shell.dart';
 import 'features/splash/splash_screen.dart';
 import 'features/suspend/suspend_provider.dart';
-import 'features/tickets/ticket_provider.dart';
 import 'features/topup/topup_provider.dart';
 import 'features/upgrade/upgrade_provider.dart';
 import 'features/wifi/wifi_provider.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await initializeDateFormatting('ar', null);
   await initializeDateFormatting('ar', null);
   await ApiClient.instance.restoreSavedBaseUrl();
   await PushService.instance.initialize();
@@ -44,42 +42,53 @@ class CustomerApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => AuthProvider()..bootstrap()),
-        ChangeNotifierProvider(create: (_) => InvoiceProvider()),
-        ChangeNotifierProvider(create: (_) => WifiProvider()),
-        ChangeNotifierProvider(create: (_) => TicketProvider()),
-        ChangeNotifierProvider(create: (_) => DashboardProvider()),
-        ChangeNotifierProvider(create: (_) => NotificationsProvider()),
-        ChangeNotifierProvider(create: (_) => ReferralProvider()),
-        ChangeNotifierProvider(create: (_) => RenewalProvider()),
-        ChangeNotifierProvider(create: (_) => TopupProvider()),
-        ChangeNotifierProvider(create: (_) => UpgradeProvider()),
-        ChangeNotifierProvider(create: (_) => SuspendProvider()),
         ChangeNotifierProvider(create: (_) => ThemeController()..restore()),
-        ChangeNotifierProvider(create: (_) => CompanyProvider()..load()),
-        ChangeNotifierProvider(create: (_) => PromoProvider()),
       ],
-      child: Consumer<ThemeController>(
-        builder: (context, themeCtl, _) => MaterialApp(
-          title: 'حضرموت راديوس — المشترك',
-          locale: hadramoutLocale,
-          supportedLocales: hadramoutSupportedLocales,
-          localizationsDelegates: hadramoutLocalizationDelegates,
-          debugShowCheckedModeBanner: false,
-          navigatorKey: PushService.instance.navigatorKey,
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
-          themeMode: themeCtl.mode,
-          builder: (context, child) {
-            final mq = MediaQuery.of(context);
-            final s = mq.textScaler.scale(14) / 14;
-            return MediaQuery(
-              data: mq.copyWith(
-                textScaler: TextScaler.linear(s.clamp(0.85, 1.0)),
-              ),
-              child: child!,
-            );
-          },
-          home: const _AuthGate(),
+      // Drop cached account data and every stacked route together, including
+      // detail sheets left open when a session expires.
+      child: Selector<AuthProvider, int?>(
+        selector: (_, auth) => auth.status == AuthStatus.authenticated
+            ? ApiClient.instance.uploads.generation
+            : null,
+        builder: (_, session, _) => MultiProvider(
+          key: ValueKey(session),
+          providers: [
+            ChangeNotifierProvider(create: (_) => InvoiceProvider()),
+            ChangeNotifierProvider(create: (_) => WifiProvider()),
+            ChangeNotifierProvider(create: (_) => DashboardProvider()),
+            ChangeNotifierProvider(create: (_) => NotificationsProvider()),
+            ChangeNotifierProvider(create: (_) => ReferralProvider()),
+            ChangeNotifierProvider(create: (_) => RenewalProvider()),
+            ChangeNotifierProvider(create: (_) => TopupProvider()),
+            ChangeNotifierProvider(create: (_) => UpgradeProvider()),
+            ChangeNotifierProvider(create: (_) => SuspendProvider()),
+            ChangeNotifierProvider(create: (_) => CompanyProvider()..load()),
+            ChangeNotifierProvider(create: (_) => PromoProvider()),
+          ],
+          child: Consumer<ThemeController>(
+            builder: (context, themeCtl, _) => MaterialApp(
+              title: 'حضرموت راديوس — المشترك',
+              locale: hadramoutLocale,
+              supportedLocales: hadramoutSupportedLocales,
+              localizationsDelegates: hadramoutLocalizationDelegates,
+              debugShowCheckedModeBanner: false,
+              navigatorKey: PushService.instance.keyForSession(session),
+              theme: AppTheme.light(),
+              darkTheme: AppTheme.dark(),
+              themeMode: themeCtl.mode,
+              builder: (context, child) {
+                final mq = MediaQuery.of(context);
+                final s = mq.textScaler.scale(14) / 14;
+                return MediaQuery(
+                  data: mq.copyWith(
+                    textScaler: TextScaler.linear(s.clamp(0.85, 1.0)),
+                  ),
+                  child: child!,
+                );
+              },
+              home: const _AuthGate(),
+            ),
+          ),
         ),
       ),
     );
@@ -104,6 +113,8 @@ class _AuthGateState extends State<_AuthGate> {
     ApiClient.instance.onUnauthorized = () {
       context.read<AuthProvider>().forceLogout();
     };
+    _splashHeld = context.read<AuthProvider>().status != AuthStatus.unknown;
+    if (_splashHeld) return;
     Timer(const Duration(milliseconds: 1700), () {
       if (mounted) setState(() => _splashHeld = true);
     });

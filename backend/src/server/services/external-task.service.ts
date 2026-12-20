@@ -217,7 +217,7 @@ export async function markTaskSuccess(taskId: string, claimAt: Date, result?: st
 }
 
 /** A stale identity cannot be repaired by repeatedly issuing a command. */
-export async function markTaskForReview(id: string, claimAt: Date, reason: string): Promise<boolean> {
+export async function markTaskForReview(id: string, claimAt: Date | null, reason: string): Promise<boolean> {
   const updated = await prisma.externalTask.updateMany({
     where: { id, entityType: 'pppoe_user', status: 'PROCESSING', lastAttemptAt: claimAt },
     data: { status: 'FAILED', lastError: reason, failedAt: new Date(), nextRetryAt: null },
@@ -271,6 +271,7 @@ export async function markTaskFailed(taskId: string, claimAt: Date, error: strin
 function dueWhere(now: Date): Prisma.externalTaskWhereInput {
   return {
     status: 'PENDING',
+    NOT: { entityType: 'local_cleanup' },
     OR: [{ entityType: 'invoice', operation: { startsWith: 'payment_' }, nextRetryAt: null }, { nextRetryAt: { lte: now } }],
   };
 }
@@ -310,15 +311,19 @@ export async function recoverStalePaymentClaims(): Promise<number> {
 export async function recoverStaleDeviceClaims(): Promise<number> {
   const expired = await prisma.externalTask.findMany({
     where: {
-      entityType: 'pppoe_user', status: 'PROCESSING', lastAttemptAt: { lt: new Date(Date.now() - 10 * 60_000) },
-      OR: [{ operation: { startsWith: 'sync_mikrotik_' } }, { operation: { in: ['sync_radius', 'coa_disconnect'] } }],
+      entityType: 'pppoe_user', status: 'PROCESSING',
+      OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lt: new Date(Date.now() - 10 * 60_000) } }],
     },
     orderBy: { lastAttemptAt: 'asc' }, take: 20,
-    select: { id: true, lastAttemptAt: true },
+    select: { id: true, operation: true, lastAttemptAt: true, maxRetries: true },
   });
   let recovered = 0;
   for (const row of expired) {
-    if (row.lastAttemptAt && await markTaskFailed(row.id, row.lastAttemptAt, 'DEVICE_WORKER_INTERRUPTED')) recovered++;
+    if (row.lastAttemptAt && row.maxRetries > 0 && guardedDeviceOperation(row.operation)) {
+      if (await markTaskFailed(row.id, row.lastAttemptAt, 'DEVICE_WORKER_INTERRUPTED')) recovered++;
+    } else if (await markTaskForReview(row.id, row.lastAttemptAt, 'UNCONFIRMED_WORKER_INTERRUPTED')) {
+      recovered++;
+    }
   }
   return recovered;
 }
@@ -336,38 +341,104 @@ export async function getDueTasks(limit = 10, activationOnly = false): Promise<A
   });
 }
 
-/**
- * Get failed/dead tasks for admin dashboard.
- */
-export async function getFailedTasks(limit = 100) {
-  return prisma.externalTask.findMany({
-    where: { status: { in: ['FAILED', 'DEAD'] } },
-    orderBy: { updatedAt: 'desc' },
-    take: limit,
-    select: {
-      id: true,
-      entityType: true,
-      entityId: true,
-      operation: true,
-      status: true,
-      retryCount: true,
-      maxRetries: true,
-      lastError: true,
-      lastAttemptAt: true,
-      nextRetryAt: true,
-      failedAt: true,
-      createdAt: true,
+/** Local device cleanup requires independent verification after a transfer.
+ * A new review ID preserves earlier moves and never displaces a claimed job. */
+export async function recordLocalCleanup(
+  tx: Prisma.TransactionClient,
+  previous: { id: string; routerId: string | null; connectionType: string; updatedAt: Date },
+  operation: 'sync_mikrotik_delete' | 'sync_mikrotik_hotspot_delete' | 'sync_mikrotik_arp_delete',
+) {
+  if (!previous.routerId) return;
+  await tx.externalTask.create({
+    data: {
+      entityType: 'local_cleanup', entityId: crypto.randomUUID(), operation,
+      status: 'FAILED', maxRetries: 0, retryCount: 0, failedAt: new Date(), nextRetryAt: null,
+      lastError: 'LOCAL_CLEANUP_REVIEW',
+      payload: { ownerId: previous.id, routerId: previous.routerId,
+        revision: previous.updatedAt.toISOString(), connectionType: previous.connectionType },
     },
   });
 }
 
-/**
- * Manually retry a dead/failed task (admin action).
- * Resets retry count and schedules immediate retry.
- */
-export async function manualRetryTask(taskId: string): Promise<boolean> {
+// FAILED denotes a review hold. Never replay deletions or messages that may
+// already have been delivered. Only guarded, idempotent commands are eligible.
+function canRetryTask(row: { status: string; entityType: string; operation: string; maxRetries: number }) {
+  if (row.status !== 'DEAD' || row.maxRetries < 1) return false;
+  if (row.entityType === 'invoice') return row.operation === 'payment_activate';
+  return row.entityType === 'pppoe_user' && guardedDeviceOperation(row.operation);
+}
+
+function guardedDeviceOperation(operation: string) {
+  return [
+    'sync_radius', 'sync_mikrotik_create', 'sync_mikrotik_update',
+    'sync_mikrotik_arp_create', 'sync_mikrotik_arp_update',
+    'sync_mikrotik_hotspot_create', 'sync_mikrotik_hotspot_update', 'coa_disconnect',
+  ].includes(operation);
+}
+
+// A v1 snapshot is a prerequisite for resubmission. The consumer still
+// checks current ownership, scope, provider and session before any write.
+function hasRetryEvidence(row: { operation: string; entityId: string }, payload: Prisma.JsonValue | undefined) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  if (row.operation === 'payment_activate') return true; // payment worker verifies the full settlement snapshot
+  if (typeof payload.routerId !== 'string' || !payload.routerId ||
+      typeof payload.routerRevision !== 'string' || !Number.isFinite(Date.parse(payload.routerRevision))) return false;
+  if (row.operation === 'coa_disconnect') {
+    return payload.expected !== undefined && Array.isArray(payload.sessions) && payload.sessions.length > 0 &&
+      payload.sessions.length <= 32 && typeof payload.username === 'string' && !!payload.username;
+  }
+  if (row.operation.startsWith('sync_mikrotik_arp_')) return typeof payload.ipAddress === 'string' && !!payload.ipAddress;
+  if (row.operation === 'sync_radius' && payload.pppoeUserId !== row.entityId) return false;
+  return typeof payload.username === 'string' && !!payload.username;
+}
+
+export async function getFailedTasks(limit = 100) {
+  const rows = await prisma.externalTask.findMany({
+    where: { status: { in: ['FAILED', 'DEAD'] } },
+    orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: limit,
+    select: {
+      id: true, entityType: true, entityId: true, operation: true, status: true,
+      retryCount: true, maxRetries: true, lastAttemptAt: true, nextRetryAt: true,
+      failedAt: true, createdAt: true, updatedAt: true,
+    },
+  });
+  // Inspect only the bounded set of candidates. Do not return payloads,
+  // usernames, provider errors or unverified historical task details.
+  const ids = rows.filter(row => row.entityType === 'local_cleanup' || canRetryTask(row)).map(row => row.id);
+  const records = ids.length ? await prisma.externalTask.findMany({
+    where: { id: { in: ids }, status: { in: ['FAILED', 'DEAD'] } },
+    select: { id: true, updatedAt: true, payload: true },
+  }) : [];
+  const reviews = new Map(records.map(row => [row.id, row]));
+  return rows.map(row => {
+    const detail = reviews.get(row.id);
+    const data = detail && +detail.updatedAt === +row.updatedAt ? detail.payload : null;
+    const canRetry = canRetryTask(row) && hasRetryEvidence(row, data);
+    if (row.entityType === 'local_cleanup') {
+      const details: Prisma.JsonObject = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+      return { ...row, canRetry: false,
+        entityId: typeof details.ownerId === 'string' ? details.ownerId : null,
+        routerId: typeof details.routerId === 'string' ? details.routerId : null,
+        lastError: 'لم يتأكد الحذف المحلي. تحقّق من معرّف المالك على الراوتر السابق قبل أي تنظيف يدوي.' };
+    }
+    return { ...row, canRetry, lastError: canRetry
+      ? 'تعذر تأكيد التنفيذ. يمكن طلب إعادة المحاولة مع التحقق من الهدف.'
+      : 'تحتاج المهمة إلى مراجعة. لا يُسمح بإعادة إرسالها من السجل القديم.' };
+  });
+}
+
+/** The worker verifies the current assignment again before any side effect. */
+export async function manualRetryTask(taskId: string, expectedRevision?: string): Promise<boolean> {
+  const row = await prisma.externalTask.findFirst({
+    where: { id: taskId, status: 'DEAD' },
+    select: { id: true, entityType: true, entityId: true, operation: true, status: true,
+      maxRetries: true, updatedAt: true, payload: true },
+  });
+  if (!row || row.id !== taskId || !canRetryTask(row) || !hasRetryEvidence(row, row.payload) ||
+      (expectedRevision !== undefined && row.updatedAt.toISOString() !== expectedRevision)) return false;
   const updated = await prisma.externalTask.updateMany({
-    where: { id: taskId, status: { in: ['FAILED', 'DEAD'] } },
+    where: { id: row.id, status: 'DEAD', updatedAt: row.updatedAt, entityType: row.entityType,
+      entityId: row.entityId, operation: row.operation },
     data: {
       status: 'PENDING',
       retryCount: 0,

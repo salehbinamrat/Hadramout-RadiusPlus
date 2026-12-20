@@ -1,5 +1,6 @@
 'use client';
 
+import { sharedTicketCategories } from '@/lib/ticket-policy';
 import { UploadImage } from '@/components/UploadImage';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
@@ -43,7 +44,7 @@ export default function CreateTicketPage() {
   const [customerCoords, setCustomerCoords] = useState<{ lat: number | null; lng: number | null; address: string | null }>({ lat: null, lng: null, address: null });
 
   useEffect(() => {
-    fetchCategories();
+    if (sharedTicketCategories) void fetchCategories();
     loadCustomerData();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
@@ -362,7 +363,7 @@ export default function CreateTicketPage() {
           </div>
 
           {/* Category */}
-          <div>
+          {categories.length > 0 && <div>
             <label className="block text-sm font-medium text-cyan-600 dark:text-cyan-400 mb-2">
               {t('ticket.category')}
             </label>
@@ -378,7 +379,7 @@ export default function CreateTicketPage() {
                 </option>
               ))}
             </select>
-          </div>
+          </div>}
 
           {/* Description */}
           <div>

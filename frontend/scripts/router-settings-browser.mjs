@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixtures = {
-  '@/hooks/usePermissions': 'export const usePermissions=()=>({hasPermission:()=>true,loading:false})',
+  '@/hooks/usePermissions': 'export const usePermissions=()=>({hasPermission:()=>true,loading:false,isSuperAdmin:true})',
   '@/components/cyberpunk/CyberToast': 'export const useToast=()=>({addToast:()=>{}})',
   '@/components/MapPicker': 'export default ()=>null',
   '@/components/network/RadiusConnectionStatusPanel': 'export default ()=>null',

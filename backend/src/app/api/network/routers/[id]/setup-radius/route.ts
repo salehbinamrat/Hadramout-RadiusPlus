@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireRouterOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
 import * as os from 'os';
 import { decryptSecret } from '@/server/crypto/secret-vault';
@@ -52,7 +53,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('routers.manage');
+  const authCheck = await requireRouterOperation(requirePermission('routers.manage'), params);
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { id: routerId } = await params;
@@ -68,7 +69,7 @@ export async function POST(
       },
     });
 
-    if (!router) {
+    if (!router || router.id !== routerId) {
       return NextResponse.json({ error: 'Router not found' }, { status: 404 });
     }
 
@@ -262,27 +263,29 @@ ${authMode !== 'local' ? '# /ip firewall filter print where comment~"SALFANET-RA
     // Keep backward-compat: default script = ROS 7
     const script = scriptRos7;
 
-    // Sync radius-default group to RADIUS database
-    try {
-      const existingRadiusGroup = await prisma.radgroupreply.findFirst({
-        where: {
-          groupname: 'radius-default',
-          attribute: 'Mikrotik-Group',
-        },
-      });
-      
-      if (!existingRadiusGroup) {
-        await prisma.radgroupreply.create({
-          data: {
+    // Generating a script for an assigned router cannot change machine-wide defaults.
+    if (authCheck.isGlobal) {
+      try {
+        const existingRadiusGroup = await prisma.radgroupreply.findFirst({
+          where: {
             groupname: 'radius-default',
             attribute: 'Mikrotik-Group',
-            op: ':=',
-            value: 'radius-default',
           },
         });
+
+        if (!existingRadiusGroup) {
+          await prisma.radgroupreply.create({
+            data: {
+              groupname: 'radius-default',
+              attribute: 'Mikrotik-Group',
+              op: ':=',
+              value: 'radius-default',
+            },
+          });
+        }
+      } catch (_dbError) {
+        console.log('RADIUS DB sync skipped');
       }
-    } catch (_dbError) {
-      console.log('RADIUS DB sync skipped');
     }
 
     return NextResponse.json({
@@ -300,13 +303,11 @@ ${authMode !== 'local' ? '# /ip firewall filter print where comment~"SALFANET-RA
         radiusSecret: radiusSecret,
         connectionType: router.vpnClientId ? 'VPN' : 'Public IP',
       },
-    });
-  } catch (error: any) {
-    console.error('Generate RADIUS script error:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     return NextResponse.json(
       {
         error: 'Failed to generate RADIUS script',
-        details: error.message || 'Unknown error',
       },
       { status: 500 }
     );

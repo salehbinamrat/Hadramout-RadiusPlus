@@ -7,10 +7,8 @@ import { PERMISSIONS, ROLE_TEMPLATES } from '../../../prisma/seeds/permissions';
  * Brings the permission tables in line with prisma/seeds/permissions.ts:
  *  1. adds permissions that are in the code but not in the database;
  *  2. links KEPEGAWAIAN permissions to the roles whose template lists them;
- *  3. gives KEPEGAWAIAN permissions to users with custom permissions, following
- *     their role template (a custom list replaces the role template, so new
- *     permissions would never reach them otherwise).
- * Never deletes anything; permissions outside KEPEGAWAIAN are not touched.
+ * Custom grants are an explicit replacement, not a subset to refill on login.
+ * They can only be changed through an authorized management request.
  */
 export async function syncPermissions(): Promise<{ created: number; userLinks: number }> {
   const existing = await prisma.permission.findMany({ select: { id: true, key: true } });
@@ -40,23 +38,7 @@ export async function syncPermissions(): Promise<{ created: number; userLinks: n
     }
   }
 
-  const customUsers = await prisma.adminUser.findMany({
-    where: { userPermissions: { some: {} } },
-    select: { id: true, role: true, userPermissions: { select: { permissionId: true } } },
-  });
-  let userLinks = 0;
-  for (const u of customUsers) {
-    const have = new Set(u.userPermissions.map((x) => x.permissionId));
-    const template = ROLE_TEMPLATES[u.role as keyof typeof ROLE_TEMPLATES] ?? [];
-    for (const key of template.filter((k) => kepKeys.includes(k))) {
-      const permissionId = idByKey.get(key);
-      if (!permissionId || have.has(permissionId)) continue;
-      await prisma.userPermission.create({ data: { id: crypto.randomUUID(), userId: u.id, permissionId } });
-      userLinks++;
-    }
-  }
-
-  return { created, userLinks };
+  return { created, userLinks: 0 };
 }
 
 // Runs once per server process, the first time any user's permissions are read,

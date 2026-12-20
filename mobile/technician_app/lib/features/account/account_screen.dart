@@ -1,50 +1,29 @@
 import 'package:flutter/material.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
-import '../../core/widgets/azure.dart';
 import '../../core/api/api_client.dart';
+import '../../core/widgets/azure.dart';
 import '../notifications/notifications_screen.dart';
-import '../../core/location/tracking_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/theme_controller.dart';
 import '../../core/update/app_updater.dart';
 import '../../core/widgets/dialogs.dart';
 import '../auth/auth_provider.dart';
 
-/// Profile, theme, tracking consent, background permission, update check, sign out.
+/// Profile, theme, update check and sign out.
 class AccountScreen extends StatelessWidget {
   const AccountScreen({super.key});
-
-  Future<void> _revokeConsent(BuildContext context) async {
-    final ok = await confirmAction(
-      context,
-      title: 'إلغاء الموافقة؟',
-      message: 'توقف تتبع الموقع. لن يرى المسؤول موقعك خلال الوردية.',
-      confirmLabel: 'إلغاء الموافقة',
-      destructive: true,
-    );
-    if (!ok || !context.mounted) return;
-    final tracking = context.read<TrackingController>();
-    final done = await runAction(context, () async {
-      await ApiClient.instance.delete('/api/tracking/consent');
-      await tracking.sync();
-    }, success: 'تم إلغاء الموافقة');
-    if (done) await tracking.sync();
-  }
 
   Future<void> _logout(BuildContext context) async {
     final ok = await confirmAction(
       context,
       title: 'خروج?',
-      message: 'توقف تتبع الموقع وتم مسح النقاط غير المرسلة من الجهاز.',
+      message: 'ستُنهى الجلسة على هذا الجهاز.',
       confirmLabel: 'خروج',
       destructive: true,
     );
     if (!ok || !context.mounted) return;
-    final tracking = context.read<TrackingController>();
     final auth = context.read<AuthProvider>();
-    await tracking.reset();
     await auth.logout();
   }
 
@@ -89,17 +68,6 @@ class AccountScreen extends StatelessWidget {
             selected: {theme.mode},
             onSelectionChanged: (s) => theme.set(s.first),
           ),
-        ),
-        CardTile(spaced: true,
-          leading: const Icon(Icons.battery_saver_outlined),
-          title: const Text('السماح بالعمل في الخلفية'),
-          subtitle: const Text('حتى لا يوقف النظام التتبع عند إطفاء الشاشة.'),
-          onTap: () => Permission.ignoreBatteryOptimizations.request(),
-        ),
-        CardTile(spaced: true,
-          leading: const Icon(Icons.location_off_outlined),
-          title: const Text('إلغاء موافقة التتبع'),
-          onTap: () => _revokeConsent(context),
         ),
         CardTile(spaced: true,
           leading: const Icon(Icons.system_update_outlined),

@@ -105,8 +105,10 @@ test('offline publisher signs only the accepted upgrade and exports a single ver
   writeFileSync(notes,'تحسين وظائف التحديث');
   // Detached OpenSSL reads a disposable fixture passphrase on stdin, never from the developer's terminal.
   function run(sha,flag='--lab-accepted',from=base,dest=out){
+    // Invalid CLI flags exit before reading stdin. A racing pipe write can mask the rejection with EPIPE.
+    const input=flag==='--lab-accepted'?passphrase+'\n':undefined;
     const r=spawnSync('bash',['scripts/radiusplus-publisher.sh','release',keys,from,flag,sha,notes,dest],
-      {cwd,env,encoding:'utf8',input:passphrase+'\n',timeout:15000,detached:true});
+      {cwd,env,encoding:'utf8',input,timeout:15000,detached:true});
     assert.equal(r.signal,null);
     assert.equal(r.error,undefined);
     assert.ok(!(r.stdout+r.stderr).includes(passphrase));

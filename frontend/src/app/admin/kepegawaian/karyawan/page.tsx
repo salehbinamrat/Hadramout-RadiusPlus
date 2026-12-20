@@ -13,7 +13,6 @@ import {
   type Employee,
   type EmployeeListResponse,
   type EmployeeType,
-  type WorkShift,
 } from '@/types/api/kepegawaian';
 
 const EMPLOYEE_TYPE_LABEL: Record<EmployeeType,string> = { TECHNICIAN: 'فني', COLLECTOR: 'محصل', OFFICE: 'موظف مكتب' };
@@ -37,10 +36,8 @@ export default function KaryawanPage() {
   const canManage = hasPermission(PERMISSIONS.ATTENDANCE_MANAGE);
 
   const { data, isLoading: loading, error: loadError, refetch } = useApiQuery<EmployeeListResponse>('/api/admin/employees', { staleTime: 30000 });
-  const { data: shiftData } = useApiQuery<{ shifts?: WorkShift[] }>('/api/admin/shifts', { staleTime: 30000 });
-  const employees = data?.employees || [];
+  const employees = useMemo(() => data?.employees || [], [data?.employees]);
   const candidates = data?.candidates;
-  const shifts = (shiftData?.shifts || []).filter((s) => s.isActive);
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | EmployeeType>('ALL');
@@ -422,10 +419,7 @@ export default function KaryawanPage() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className={labelCls}>الوردية الافتراضية</label>
-            <select value={form.defaultShiftId} onChange={(e) => setForm((f) => ({ ...f, defaultShiftId: e.target.value }))} className={inputCls}>
-              <option value="">بدون وردية افتراضية</option>
-              {shifts.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.startTime}-{s.endTime})</option>)}
-            </select>
+            <p className="text-sm text-muted-foreground">{editing?.defaultShiftName || 'وحدة الورديات متوقفة'}</p>
           </div>
           <div>
             <label className={labelCls}>المشرف</label>

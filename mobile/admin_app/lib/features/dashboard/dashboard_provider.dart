@@ -1,3 +1,4 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -6,7 +7,7 @@ import '../../core/api/api_client.dart';
 import '../../models/dashboard_stats.dart';
 import '../../models/admin_user.dart';
 
-class DashboardProvider extends ChangeNotifier {
+class DashboardProvider extends ChangeNotifier with SessionNotifications {
   DashboardStats? stats;
   int _generation = 0;
   Timer? _nextRead;
@@ -76,11 +77,11 @@ class DashboardProvider extends ChangeNotifier {
     try {
       final results = await Future.wait([
         ApiClient.instance.get('/api/dashboard/stats', query: q),
-        can('settings.view') ? _radiusRunning() : Future<bool?>.value(null),
+        user?.isSuperAdmin == true ? _radiusRunning() : Future<bool?>.value(null),
         can('invoices.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/payment-activity', query: {...q, 'limit': 5})) : Future<dynamic>.value(null),
         can('customers.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/new-customers', query: q)) : Future<dynamic>.value(null),
         can('keuangan.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/analytics', query: {...q, 'type': 'financial'})) : Future<dynamic>.value(null),
-        can('invoices.edit') ? _optional(() => ApiClient.instance.get('/api/manual-payments', query: {'status': 'PENDING'})) : Future<dynamic>.value(null),
+        user?.canReviewTransfers == true ? _optional(() => ApiClient.instance.get('/api/manual-payments', query: {'status': 'PENDING'})) : Future<dynamic>.value(null),
       ]);
       if (generation != _generation) return;
       final res = results[0];

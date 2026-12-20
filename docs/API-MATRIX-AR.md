@@ -774,3 +774,20 @@
 | [`/api/whatsapp/templates`](../backend/src/app/api/whatsapp/templates/route.ts) | `GET` ويب، إ<br>`POST` — |
 | [`/api/whatsapp/templates/[id]`](../backend/src/app/api/whatsapp/templates/%5Bid%5D/route.ts) | `DELETE` —<br>`PUT` ويب، إ |
 | [`/api/whatsapp/webhook`](../backend/src/app/api/whatsapp/webhook/route.ts) | `GET` —<br>`POST` — |
+
+## ملحق إغلاق التدقيق 01 · استكمال صفوف الفهرس
+
+تضمّ الجداول التاريخية 467 مسارًا و692 زوجًا من الفعل والمسار. تُكمل الصفوف التالية ما ورد بعضه في ملاحظات التحديث دون صف مستقل. لا يلزم حذف أي صف سابق أو تغيير أفعال مسار سابق. يشمل [فحص التطابق](../frontend/scripts/phase01-census.test.mjs) مسارات `/api/` في التطبيقين، ومنها التصدير باسم مستعار أو من ملف آخر. لا يحتسب الأفعال التي قد يولّدها إطار التشغيل ضمنيًا ولا طلبات ملفات تعريف تطبيق الويب.
+
+| المسار | الأفعال المصدّرة ونطاقها |
+|---|---|
+| [`/api/hotspot/profiles/impact`](../backend/src/app/api/hotspot/profiles/impact/route.ts) | `GET` معاينة أثر تعديل الباقة |
+| [`/api/hotspot/voucher/access`](../backend/src/app/api/hotspot/voucher/access/route.ts) | `POST` تعليق الكرت أو استئناف الوصول |
+| [`/api/hotspot/voucher/issue/pdf`](../backend/src/app/api/hotspot/voucher/issue/pdf/route.ts) | `POST` إخراج ملف دفعة الكروت |
+| [`/api/keuangan/expenses/repeat`](../backend/src/app/api/keuangan/expenses/repeat/route.ts) | `POST` نسخ المصروفات |
+| [`/api/network/inventory`](../backend/src/app/api/network/inventory/route.ts) | `GET` و`POST` و`PUT` و`PATCH` لجرد الشبكة |
+| [`/api/pppoe/users/[id]/billing`](../backend/src/app/api/pppoe/users/%5Bid%5D/billing/route.ts) | `GET` كشف المشترك |
+| [`/api/pppoe/users/[id]/password`](../backend/src/app/api/pppoe/users/%5Bid%5D/password/route.ts) | `GET` كشف فردي خاضع للتدقيق |
+| [`/api/uploads/[...path]`](../backend/src/app/api/uploads/%5B...path%5D/route.ts) | `GET` قراءة المرفقات بعد التحقق من حق الوصول |
+
+بلغ الإجمالي 475 مسارًا و703 أزواج. يتتبّع [اختبار الويب](../frontend/scripts/web-api-surface.test.mjs) مواضع استدعاء المعالجات على نحو مستقل. لا يُستدل من وجود فعل مصدّر على السماح به لكل دور أو نجاحه ميدانيًا.

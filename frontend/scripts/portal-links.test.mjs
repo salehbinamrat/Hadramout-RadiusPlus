@@ -23,12 +23,12 @@ test('all links shared by the collector sidebar and drawer have a page in this b
 
 // Render the real pages without mounting network effects. A cached status is supplied
 // even to a denied user so hiding the link alone cannot pass the direct-access test.
-function render(path, grants, { loading = false, running = true, fixtures = {} } = {}) {
+function render(path, grants, { loading = false, running = true, fixtures = {}, global = true } = {}) {
   const load = createRequire(import.meta.url);
   const reads = [];
   const blank = () => null;
   const deps = {
-    '@/hooks/usePermissions': { usePermissions: () => ({ loading, permissions: grants, hasPermission: key => grants.includes(key) }) },
+    '@/hooks/usePermissions': { usePermissions: () => ({ loading, isSuperAdmin: global, permissions: grants, hasPermission: key => grants.includes(key) }) },
     '@/hooks/useTranslation': { useTranslation: () => ({ t: key => key }) },
     '@/components/cyberpunk/CyberToast': { useToast: () => ({}) },
     '@/components/ao': { PageHeader: blank, StatCard: blank, ActionButton: blank },
@@ -117,4 +117,13 @@ test('an old FreeRADIUS confirmation cannot act after editor access changes or t
     await pending;
     assert.deepEqual(calls, stale ? [] : ['/api/freeradius/stop']);
   }
+});
+
+test('non-global operators cannot use fleet links or a cached FreeRADIUS status even with settings and VPN grants', () => {
+  const grants = ['settings.view', 'settings.edit', 'vpn.view', 'routers.view'];
+  const router = render('admin/network/routers', grants, { global: false });
+  assert.doesNotMatch(router.html, /href="\/admin\/(freeradius|network\/vpn-)/);
+  const denied = render('admin/freeradius/status', grants, { global: false });
+  assert.deepEqual(denied.reads, []);
+  assert.doesNotMatch(denied.html, /cached-version|radius.stopService/);
 });

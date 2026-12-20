@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requireAnyPermission, requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { reloadFreeRadius } from '@/server/services/radius/freeradius.service';
 
 // GET /api/admin/ippool — list pools
@@ -38,7 +39,7 @@ export async function GET(_request: NextRequest) {
 
 // POST /api/admin/ippool — create pool
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
 
   try {
@@ -69,7 +70,7 @@ export async function POST(request: NextRequest) {
 
 // DELETE /api/admin/ippool?poolName=...
 export async function DELETE(request: NextRequest) {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
 
   try {

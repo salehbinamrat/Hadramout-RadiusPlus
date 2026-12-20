@@ -3,7 +3,8 @@ import { decideManualReceipt } from '@/server/finance/manual-receipt';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { NextRequest, NextResponse } from 'next/server';
-import { requirePermission } from '@/server/middleware/api-auth';
+import { paymentWriteScope } from '@/server/finance/payment-review-scope';
+import { requirePermission, checkPermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
 import { WhatsAppService } from '@/server/services/notifications/whatsapp.service';
 import { EmailService } from '@/server/services/notifications/email.service';
@@ -67,8 +68,8 @@ export async function GET(
     return NextResponse.json({
       success: true,
       data: manualPayment,
-    });
-  } catch (error) {
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     console.error('Get manual payment error:');
     return NextResponse.json(
       { success: false, error: 'Failed to fetch manual payment' },
@@ -82,8 +83,10 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('invoices.edit');
+  const authCheck = await requirePermission('invoices.approve');
   if (!authCheck.authorized) return authCheck.response;
+  const view = await checkPermission(authCheck.userId, 'invoices.view');
+  if (!view.authorized) return view.response;
   try {
     const { id } = await params;
     const body = await request.json().catch(() => null) ?? {};
@@ -104,7 +107,8 @@ export async function PATCH(
       );
     }
     
-    const allowed = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
+    const operator = await resolveSessionOperatorScope(authCheck.session);
+    const allowed = buildPppoeScopeWhere(operator);
     if (!allowed.allowed) return NextResponse.json({ error: 'لا توجد صلاحية لهذه الدفعة' }, { status: 403 });
     const manualPayment = await prisma.manualPayment.findFirst({
       where: { id, user: allowed.where },
@@ -122,10 +126,16 @@ export async function PATCH(
       );
     }
     
-    const result = await prisma.$transaction(tx => decideManualReceipt(tx, {
-      id, invoiceId: manualPayment.invoiceId, userId: manualPayment.userId, actorId: authCheck.userId,
-      updatedAt: manualPayment.updatedAt, action, reason: rejectionReason ?? '',
-    }, allowed.where), { timeout: 15000 });
+    const result = await prisma.$transaction(async tx => {
+      const current = await paymentWriteScope(tx, operator, ['invoices.view', 'invoices.approve']);
+      if (!current || current.userId !== authCheck.userId) throw new SettlementConflict('تغيرت الصلاحيات.', 403);
+      const scope = buildPppoeScopeWhere(current);
+      if (!scope.allowed) throw new SettlementConflict('الدفعة خارج النطاق.', 403);
+      return decideManualReceipt(tx, {
+        id, invoiceId: manualPayment.invoiceId, userId: manualPayment.userId, actorId: authCheck.userId,
+        updatedAt: manualPayment.updatedAt, action, reason: rejectionReason ?? '',
+      }, scope.where);
+    }, { isolationLevel: 'ReadCommitted', timeout: 15000 });
     if (result.state === 'replay') return NextResponse.json({
       success: true, replay: true, message: 'سبق تسجيل هذا القرار.',
     });
@@ -135,7 +145,7 @@ export async function PATCH(
       const invoiceNumber = manualPayment.invoice.invoiceNumber;
       await createAdminNotification({ data: {
         type: 'manual_payment_approved', title: 'تم اعتماد الدفعة',
-        message: 'اعتُمد التحويل للفاتورة ' + invoiceNumber,
+        message: 'اعتُمد تحويل يدوي. راجع الدفعات المتاحة لحسابك.',
         link: '/admin/manual-payments', createdAt: nowWIB(),
       } }).catch(() => console.warn('[Manual Payment] تعذّر إشعار الإدارة'));
       try {
@@ -180,7 +190,7 @@ export async function PATCH(
         
         try {
           await WhatsAppService.sendMessage({ phone: manualPayment.user.phone, message });
-        } catch (error) {
+        } catch {
           console.error('Failed to send WhatsApp notification:');
         }
       }
@@ -221,7 +231,7 @@ export async function PATCH(
               subject: emailTemplate.subject,
               html: emailBody,
             });
-          } catch (error) {
+          } catch {
             console.error('Failed to send email notification:');
           }
         }
@@ -231,7 +241,7 @@ export async function PATCH(
         data: {
           type: 'manual_payment_rejected',
           title: 'تم رفض الدفعة',
-          message: `تم رفض الدفع اليدوي للمشترك ${customerName} (${invoiceNumber}): ${rejectionReason}`,
+          message: 'رُفض تحويل يدوي. راجع الدفعات المتاحة لحسابك.',
           link: `/admin/manual-payments`,
           createdAt: nowWIB(),
         },
@@ -249,7 +259,7 @@ export async function PATCH(
           companyName: company?.name || '',
           companyPhone: company?.phone || '',
         });
-      } catch (pushErr) {
+      } catch {
         console.error('[Manual Payment REJECT] FCM push error:');
       }
 

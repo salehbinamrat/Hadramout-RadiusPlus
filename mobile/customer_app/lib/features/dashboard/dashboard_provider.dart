@@ -1,8 +1,9 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'package:flutter/foundation.dart';
 import '../../core/api/api_client.dart';
 import '../../models/dashboard_data.dart';
 
-class DashboardProvider extends ChangeNotifier {
+class DashboardProvider extends ChangeNotifier with SessionNotifications {
   DashboardData? data;
   bool loading = false;
   String? error;

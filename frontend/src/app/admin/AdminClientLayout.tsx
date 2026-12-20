@@ -21,7 +21,9 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useIdleTimeout } from '@/hooks/useIdleTimeout';
 import { ThemeSwitcher } from '@/components/ao';
 import { GlobalSearch, type MenuEntry } from '@/components/ao/GlobalSearch';
-import { AdminPermissionsContext } from './admin-context';
+import { QueryProvider } from '@/components/providers/QueryProvider';
+import { allowAdminPage, visibleMenu, retired } from './navigation-access';
+import { AdminPermissionsContext, GlobalOperatorContext, DestinationContext } from './admin-context';
 import { CyberToastProvider, useToast } from '@/components/cyberpunk/CyberToast';
 import SidebarPushToggle from '@/components/push/SidebarPushToggle';
 import LiveOpsStatusBar from '@/components/admin/LiveOpsStatusBar';
@@ -75,7 +77,7 @@ const menuGroups: MenuGroup[] = [
           { titleKey: 'nav.manageAreas', href: '/admin/pppoe/areas', requiredPermission: 'customers.view' },
           { titleKey: 'nav.installers', href: '/admin/pppoe/installers', requiredPermission: 'customers.view' },
           { titleKey: 'nav.addons', href: '/admin/pppoe/addons', requiredPermission: 'customers.view' },
-          { titleKey: 'nav.approvals', href: '/admin/pppoe/approvals', badge: 'pending', requiredPermission: 'registrations.approve' },
+          { titleKey: 'nav.approvals', href: '/admin/pppoe/approvals', requiredPermission: 'customers.edit' },
           { titleKey: 'nav.registrations', href: '/admin/pppoe/registrations', badge: 'pending', requiredPermission: 'registrations.view' },
           { titleKey: 'nav.suspendRequests', href: '/admin/suspend-requests', requiredPermission: 'customers.view' },
           { titleKey: 'nav.stoppedUsers', href: '/admin/pppoe/stopped', requiredPermission: 'customers.view' },
@@ -128,7 +130,7 @@ const menuGroups: MenuGroup[] = [
         // gateway settings; each item carries its own.
         children: [
           { titleKey: 'nav.paymentGateway', href: '/admin/payment-gateway', requiredPermission: 'settings.payment' },
-          { titleKey: 'nav.manualPayments', href: '/admin/manual-payments', badge: 'manualPayments', requiredPermission: 'invoices.edit' },
+          { titleKey: 'nav.manualPayments', href: '/admin/manual-payments', badge: 'manualPayments', requiredPermission: 'invoices.view' },
           { titleKey: 'nav.bankAccounts', href: '/admin/payment/bank-accounts', requiredPermission: 'settings.payment' },
         ],
       },
@@ -218,7 +220,7 @@ const menuGroups: MenuGroup[] = [
         children: [
           { titleKey: 'nav.radiusStatus', href: '/admin/freeradius/status', requiredPermission: 'settings.view' },
           { titleKey: 'nav.radiusConfig', href: '/admin/freeradius/config', requiredPermission: 'settings.view' },
-          { titleKey: 'nav.radTest', href: '/admin/freeradius/radtest', requiredPermission: 'settings.view' },
+          { titleKey: 'nav.radTest', href: '/admin/freeradius/radtest', requiredPermission: 'settings.edit' },
           { titleKey: 'nav.radCheck', href: '/admin/freeradius/radcheck', requiredPermission: 'settings.view' },
           { titleKey: 'nav.radiusLogs', href: '/admin/freeradius/logs', requiredPermission: 'settings.view' },
           { titleKey: 'nav.radiusAuthLog', href: '/admin/freeradius/auth-log', requiredPermission: 'settings.view' },
@@ -305,7 +307,7 @@ const menuGroups: MenuGroup[] = [
         icon: <Bell className="w-4 h-4" />,
         href: '/admin/notifications',
         badge: 'notifications',
-        requiredPermission: 'dashboard.view',
+        requiredPermission: 'notifications.view',
       },
       {
         titleKey: 'nav.pushNotifications',
@@ -395,23 +397,15 @@ const NAV_TONE: Record<string, string> = {
   'nav.isolationTemplates': 'ao-tone-blue',
 };
 
-function filterByPermission(items: MenuItem[], userPermissions: string[]): MenuItem[] {
-  return items
-    .filter(item => !item.requiredPermission || userPermissions.includes(item.requiredPermission))
-    .map(item => ({
-      ...item,
-      children: item.children?.filter(child => !child.requiredPermission || userPermissions.includes(child.requiredPermission)),
-    }))
-    .filter(item => !item.children || item.children.length > 0);
-}
+const destinations = [dashboardMenuItem, guideMenuItem, ...menuGroups.flatMap(group =>
+  group.items.flatMap(item => [item, ...(item.children ?? [])]))];
 
-function CategoryItem({ titleKey, items, pendingCount, manualPaymentsCount, unreadNotifications, userPermissions, collapsed, query, t, onNavigate, onExpand }: {
+function CategoryItem({ titleKey, items, pendingCount, manualPaymentsCount, unreadNotifications, collapsed, query, t, onNavigate, onExpand }: {
   titleKey: string;
   items: MenuItem[];
   pendingCount: number;
   manualPaymentsCount: number;
   unreadNotifications: number;
-  userPermissions: string[];
   collapsed?: boolean;
   query?: string;
   t: TFn;
@@ -421,7 +415,7 @@ function CategoryItem({ titleKey, items, pendingCount, manualPaymentsCount, unre
   const [isOpen, setIsOpen] = useState(true);
   const q = (query || '').trim().toLowerCase();
 
-  let visibleItems = filterByPermission(items, userPermissions);
+  let visibleItems = items;
   if (q) {
     visibleItems = visibleItems
       .map(item => {
@@ -626,16 +620,16 @@ function AdminLayoutContent({
   // Persist lastChecked to sessionStorage so navigating between admin pages
   // doesn't re-show already-toasted notifications
   const adminNotifLastCheckedRef = useRef<string>(
-    (typeof window !== 'undefined' && sessionStorage.getItem('adminNotifLastChecked'))
-      ? sessionStorage.getItem('adminNotifLastChecked')!
+    (typeof window !== 'undefined' && sessionStorage.getItem('adminNotifLastChecked:' + session?.user?.id))
+      ? sessionStorage.getItem('adminNotifLastChecked:' + session?.user?.id)!
       : new Date().toISOString()
   );
   // Track which notification IDs have already been shown as toasts (per browser session)
   // This prevents the same notification from ever re-appearing as a toast
   const toastedNotifIdsRef = useRef<Set<string>>(
     new Set(
-      typeof window !== 'undefined' && sessionStorage.getItem('adminToastedNotifIds')
-        ? JSON.parse(sessionStorage.getItem('adminToastedNotifIds')!)
+      typeof window !== 'undefined' && sessionStorage.getItem('adminToastedNotifIds:' + session?.user?.id)
+        ? JSON.parse(sessionStorage.getItem('adminToastedNotifIds:' + session?.user?.id)!)
         : []
     )
   );
@@ -658,7 +652,7 @@ function AdminLayoutContent({
     registerGlobalConfirm(confirm);
   }, [addToast, confirm]);
 
-  const { permissions: userPermissions } = usePermissions();
+  const { permissions: userPermissions, loading: loadingGrants, isSuperAdmin: global } = usePermissions();
   const [showIdleWarning, setShowIdleWarning] = useState(false);
   const [idleCountdown, setIdleCountdown] = useState(60);
   const { company, setCompany } = useAppStore();
@@ -845,62 +839,68 @@ function AdminLayoutContent({
   // Badge counts load only for accounts allowed to read them; otherwise
   // every page polled an endpoint that answered 403.
   const canSeeRegistrations = userPermissions.includes('registrations.view');
-  const canCheckTransfers = userPermissions.includes('invoices.edit');
+  const canCheckTransfers = userPermissions.includes('invoices.view') && userPermissions.includes('invoices.approve');
+  const canReadNotifications = global && userPermissions.includes('notifications.view');
 
   useEffect(() => {
     if (status !== 'authenticated' || !canSeeRegistrations) return;
+    let active = true;
 
     const loadPending = () => {
       apiAdmin<{ stats?: { pending?: number } }>('/api/admin/registrations?status=PENDING')
         .then((data) => {
-          if (data.stats) setPendingRegistrations(data.stats.pending || 0);
+          if (active && data.stats) setPendingRegistrations(data.stats.pending || 0);
         })
         .catch(console.error);
     };
 
     loadPending();
     const interval = setInterval(loadPending, 30000);
-    return () => clearInterval(interval);
+    return () => { active = false; clearInterval(interval); setPendingRegistrations(0); };
   }, [status, canSeeRegistrations]);
 
   useEffect(() => {
     if (status !== 'authenticated' || !canCheckTransfers) return;
+    let active = true;
 
     const loadPendingPayments = () => {
       apiAdmin<{ success: boolean; data?: unknown[] }>('/api/manual-payments?status=PENDING')
         .then((data) => {
-          if (data.success) setPendingManualPayments(data.data?.length || 0);
+          if (active && data.success) setPendingManualPayments(data.data?.length || 0);
         })
         .catch(console.error);
     };
 
     loadPendingPayments();
     const interval = setInterval(loadPendingPayments, 30000);
-    return () => clearInterval(interval);
+    return () => { active = false; clearInterval(interval); setPendingManualPayments(0); };
   }, [status, canCheckTransfers]);
 
   useEffect(() => {
-    if (status !== 'authenticated') return;
+    if (status !== 'authenticated' || !canReadNotifications) return;
+    let active = true;
 
     const pollNotifications = async () => {
       try {
         // Get unread count (badge)
         const countData = await apiAdmin<{ success: boolean; unreadCount?: number }>('/api/notifications?limit=1');
+        if (!active) return;
         if (countData.success) setUnreadNotifications(countData.unreadCount || 0);
 
         // Get new notifications since last check (for toasts)
         const since = encodeURIComponent(adminNotifLastCheckedRef.current);
         const newData = await apiAdmin<{ success: boolean; notifications?: Array<{ id: string; title: string; message: string; type?: string }> }>(`/api/notifications?since=${since}&limit=20`);
+        if (!active) return;
         if (newData.success && Array.isArray(newData.notifications) && newData.notifications.length > 0) {
           adminNotifLastCheckedRef.current = new Date().toISOString();
-          sessionStorage.setItem('adminNotifLastChecked', adminNotifLastCheckedRef.current);
+          sessionStorage.setItem('adminNotifLastChecked:' + session?.user?.id, adminNotifLastCheckedRef.current);
           for (const notif of newData.notifications) {
             // Skip if this notification was already toasted in this session
             if (toastedNotifIdsRef.current.has(notif.id)) continue;
             toastedNotifIdsRef.current.add(notif.id);
             // Persist toasted IDs (keep last 200 to avoid unbounded growth)
             const idsArray = Array.from(toastedNotifIdsRef.current).slice(-200);
-            sessionStorage.setItem('adminToastedNotifIds', JSON.stringify(idsArray));
+            sessionStorage.setItem('adminToastedNotifIds:' + session?.user?.id, JSON.stringify(idsArray));
 
             const toastType =
               notif.type === 'new_ticket' ? 'info' :
@@ -922,9 +922,9 @@ function AdminLayoutContent({
 
     pollNotifications();
     const interval = setInterval(pollNotifications, 30000);
-    return () => clearInterval(interval);
+    return () => { active = false; clearInterval(interval); setUnreadNotifications(0); };
   // addToast intentionally excluded - we use addToastRef to prevent re-runs
-  }, [status]);
+  }, [status, canReadNotifications, session?.user?.id]);
 
 
 
@@ -969,13 +969,21 @@ function AdminLayoutContent({
     );
   }
 
-  const can = (p?: string) => !p || userPermissions.includes(p);
+  const allowed = allowAdminPage(pathname, destinations, userPermissions, global);
+  const canNavigate = (href: string) => {
+    const path = href.split(/[?#]/)[0];
+    return path.startsWith('/admin') && path !== '/admin/settings/isolation/templates' &&
+      !path.includes('..') && !path.includes('\\') && !path.includes('%') &&
+      allowAdminPage(path, destinations, userPermissions, global);
+  };
+  const dashboard = userPermissions.includes('dashboard.view');
+  const groups = menuGroups.map(g => ({ ...g, items: visibleMenu(g.items, userPermissions, global) }));
   const menuEntries: MenuEntry[] = [
-    { label: t(dashboardMenuItem.titleKey), trail: 'الإدارة', href: '/admin' },
+    ...(dashboard ? [{ label: t(dashboardMenuItem.titleKey), trail: 'الإدارة', href: '/admin' }] : []),
     { label: t(guideMenuItem.titleKey), trail: 'الإدارة', href: guideMenuItem.href! },
-    ...menuGroups.flatMap(g => g.items.filter(it => can(it.requiredPermission)).flatMap(it =>
+    ...groups.flatMap(g => g.items.flatMap(it =>
       it.children
-        ? it.children.filter(c => can(c.requiredPermission)).map(c => ({ label: t(c.titleKey), trail: `${t(g.titleKey)} › ${t(it.titleKey)}`, href: c.href }))
+        ? it.children.map(c => ({ label: t(c.titleKey), trail: `${t(g.titleKey)} › ${t(it.titleKey)}`, href: c.href }))
         : it.href ? [{ label: t(it.titleKey), trail: t(g.titleKey), href: it.href }] : [],
     )),
   ];
@@ -985,6 +993,8 @@ function AdminLayoutContent({
   const userInitial = userName.charAt(0).toUpperCase() || 'A';
 
   return (
+    <DestinationContext.Provider value={canNavigate}>
+    <GlobalOperatorContext.Provider value={global}>
     <AdminPermissionsContext.Provider value={userPermissions}>
     <div dir="rtl" className="hadramout-admin min-h-dvh relative overflow-x-hidden">
       {/* Mobile overlay - tap or swipe to close */}
@@ -1061,19 +1071,18 @@ function AdminLayoutContent({
           <nav aria-label="القائمة الرئيسية" className={cn('flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 pb-3 custom-scrollbar touch-pan-y', isCollapsed && 'lg:px-2')}>
             {!menuQuery && (
               <div className="space-y-0.5">
-                <NavItem item={dashboardMenuItem} pendingCount={pendingRegistrations} manualPaymentsCount={pendingManualPayments} unreadNotifications={unreadNotifications} collapsed={isCollapsed} t={t} onNavigate={closeDrawer} onExpand={() => setCollapsed(false)} />
+                {dashboard && <NavItem item={dashboardMenuItem} pendingCount={pendingRegistrations} manualPaymentsCount={pendingManualPayments} unreadNotifications={unreadNotifications} collapsed={isCollapsed} t={t} onNavigate={closeDrawer} onExpand={() => setCollapsed(false)} />}
                 <NavItem item={guideMenuItem} pendingCount={pendingRegistrations} manualPaymentsCount={pendingManualPayments} unreadNotifications={unreadNotifications} collapsed={isCollapsed} t={t} onNavigate={closeDrawer} onExpand={() => setCollapsed(false)} />
               </div>
             )}
-            {menuGroups.map(group => (
+            {groups.map(group => (
               <CategoryItem
                 key={group.titleKey}
                 titleKey={group.titleKey}
-                items={group.items.filter(item => !item.hiddenFromNavigation)}
+                items={group.items}
                 pendingCount={pendingRegistrations}
                 manualPaymentsCount={pendingManualPayments}
                 unreadNotifications={unreadNotifications}
-                userPermissions={userPermissions}
                 collapsed={isCollapsed}
                 query={menuQuery}
                 t={t}
@@ -1085,7 +1094,7 @@ function AdminLayoutContent({
 
           {/* Footer: version + support links */}
           <div className={cn('flex-shrink-0 border-t border-sidebar-border px-3 py-2', isCollapsed && 'lg:hidden')}>
-            <AppVersionBadge systemAccess={userPermissions.includes('settings.view')} />
+            <AppVersionBadge systemAccess={global && userPermissions.includes('settings.view')} />
             {userPermissions.includes('settings.view') && <SupportLinks />}
           </div>
           {/* Collapse control (desktop) */}
@@ -1152,7 +1161,7 @@ function AdminLayoutContent({
               </button>
               <PageGuideButton />
               <ThemeSwitcher />
-              <NotificationDropdown />
+              {canReadNotifications && <NotificationDropdown />}
             </div>
 
             {/* User menu */}
@@ -1212,12 +1221,15 @@ function AdminLayoutContent({
           </div>
         )}
 
-        <LiveOpsStatusBar enabled={status === 'authenticated' && (userPermissions.includes('network.view') || session?.user?.role === 'SUPER_ADMIN')} />
+        <LiveOpsStatusBar enabled={status === 'authenticated' && userPermissions.includes('network.view')} />
 
         {/* Content */}
-        <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-[calc(2rem+env(safe-area-inset-bottom))]">{children}</main>
+        <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-[calc(2rem+env(safe-area-inset-bottom))]">
+          {loadingGrants ? <p role="status">جارٍ التحقق من الصلاحيات…</p> : allowed ? children :
+            <p role="alert" className="ao-card p-4">{retired(pathname) ? 'هذه الوحدة متوقفة. اختر خدمة أخرى من القائمة.' : 'لا تتوفر صلاحية لفتح هذه الصفحة. اختر خدمة متاحة من القائمة.'}</p>}
+        </main>
         {/* Pop-up update dari GitHub, khusus Super Admin; tidak di halaman Sistem yang punya kontrolnya sendiri */}
-        <UpdateAvailableDialog enabled={status === 'authenticated' && session?.user?.role === 'SUPER_ADMIN' && !pathname?.startsWith('/admin/system')} />
+        <UpdateAvailableDialog enabled={global && !pathname?.startsWith('/admin/system')} />
       </div>
 
       {/* Idle Timeout Warning Modal — uses the shared Dialog instead of a
@@ -1279,6 +1291,8 @@ function AdminLayoutContent({
       </Dialog>
     </div>
     </AdminPermissionsContext.Provider>
+    </GlobalOperatorContext.Provider>
+    </DestinationContext.Provider>
   );
 }
 
@@ -1353,13 +1367,22 @@ function AppVersionBadge({ systemAccess }: { systemAccess: boolean }) {
   );
 }
 
+// A different operator must not inherit pending dialogs, toasts, form state or
+// React Query data (including in-flight results for paths shared by both users).
+function OperatorShell({ children }: { children: React.ReactNode }) {
+  const { data, status } = useSession();
+  const key = JSON.stringify([status, data?.user?.id, data?.user?.role]);
+  return <QueryProvider key={key}><CyberToastProvider>
+    <AdminLayoutContent>{children}</AdminLayoutContent>
+  </CyberToastProvider></QueryProvider>;
+}
+
 export default function AdminLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   return (
-    <CyberToastProvider>
     <SessionProvider refetchInterval={5 * 60} refetchOnWindowFocus={true}>
       <Suspense fallback={
         <div className="min-h-dvh flex items-center justify-center bg-background relative overflow-hidden">
@@ -1371,9 +1394,8 @@ export default function AdminLayout({
           </div>
         </div>
       }>
-        <AdminLayoutContent>{children}</AdminLayoutContent>
+        <OperatorShell>{children}</OperatorShell>
       </Suspense>
     </SessionProvider>
-    </CyberToastProvider>
   );
 }

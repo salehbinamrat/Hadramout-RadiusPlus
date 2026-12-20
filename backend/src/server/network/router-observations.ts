@@ -48,3 +48,29 @@ export function freshness(stamp: string | null, now: number) {
   if (!Number.isFinite(ageMs) || ageMs < 0) return { freshness: 'failed', ageMs: null } as const;
   return { freshness: ageMs <= freshnessMs ? 'fresh' : 'stale', ageMs } as const;
 }
+
+// A scheduled inventory read is not a new probe. Only the last fresh
+// observation for this device revision can change its alert state.
+export async function observedRouterHealth(
+  db: Pick<PrismaClient, 'sessionObservation'>,
+  routers: Array<{ id: string; name: string; type: string; updatedAt: Date }>,
+  evaluate: typeof import('./health-evaluator').evaluateNodeHealth,
+  tracker: Pick<import('./health-evaluator').AlertCooldownTracker, 'shouldNotify'>,
+) {
+  const history = await probeHistory(db, routers.filter(r => r.type === 'mikrotik'));
+  const now = Date.now();
+  return routers.map(({ id, name, type, updatedAt }) => {
+    const last = history.get(id);
+    const checkedAt = last?.checkedAt ?? null;
+    const age = freshness(checkedAt, now);
+    const fields = { id, name, checkedAt, ...age, latencyMs: null, packetLossPct: null,
+      state: type === 'mikrotik' ? last?.state ?? null : 'unsupported' };
+    if (!last || age.freshness !== 'fresh') {
+      return { ...fields, reachable: null, severity: 'unknown' as const, decision: 'suppress' as const };
+    }
+    const reachable = last.reachable;
+    const severity = reachable === null || last.state === 'partial' || last.state === 'failed'
+      ? 'degraded' : evaluate({ ...fields, reachable }).severity;
+    return { ...fields, reachable, severity, decision: tracker.shouldNotify('router:' + id + ':' + +updatedAt, severity) };
+  });
+}

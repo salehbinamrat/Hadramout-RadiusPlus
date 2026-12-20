@@ -1,5 +1,6 @@
 import { manualDepositScope } from '@/server/auth/agent-deposit-scope';
-import { buildOperatorScope, canAccessRouter } from '@/server/auth/tenant-scope';
+import { paymentWriteScope } from '@/server/finance/payment-review-scope';
+import { canAccessRouter } from '@/server/auth/tenant-scope';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
@@ -89,19 +90,13 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'تمت معالجة هذا الطلب مسبقًا' }, { status: 400 });
     }
 
-    const targetBankLabel = deposit.targetBankName || 'manual';
-
     // Serialize with actor/agent transfers, then compare the reviewed amount
     // and attachment again before either decision changes the deposit.
     const claim = async (tx: Prisma.TransactionClient, data: Prisma.agentDepositUpdateManyMutationInput) => {
-      await tx.$queryRaw`SELECT id FROM admin_users WHERE id = ${auth.userId} LOCK IN SHARE MODE`;
+      const actor = await paymentWriteScope(tx, scope, ['invoices.approve']);
+      if (!actor || actor.userId !== auth.userId) return { count: 0 };
       await tx.$queryRaw`SELECT id FROM agents WHERE id = ${deposit.agentId} FOR UPDATE`;
-      const actor = await tx.adminUser.findUnique({
-        where: { id: auth.userId },
-        select: { id: true, role: true, isActive: true, areaId: true, collectorRouterIds: true },
-      });
-      if (!actor || actor.role !== scope.role) return { count: 0 };
-      const live = manualDepositScope(buildOperatorScope(actor));
+      const live = manualDepositScope(actor);
       if (!live) return { count: 0 };
       return tx.agentDeposit.updateMany({
         where: { ...live, id: depositId, status: 'PENDING', agentId: deposit.agentId,
@@ -153,7 +148,7 @@ export async function PATCH(request: NextRequest) {
             type: 'INCOME',
             description: `Deposit agent ${deposit.agent.name} (admin approve)`,
             reference: `AGENT-DEPOSIT-ADMIN-${depositId}`,
-            notes: `Agent: ${deposit.agent.name}, Bank: ${targetBankLabel}`,
+            notes: `Agent: ${deposit.agent.name}, Bank: ${deposit.targetBankName || "manual"}`,
             createdAt: nowWIB(),
             createdBy: auth.userId,
           },
@@ -182,7 +177,7 @@ export async function PATCH(request: NextRequest) {
           id: Math.random().toString(36).substring(2, 15),
           type: 'agent_deposit_approved',
           title: 'تمت الموافقة على إيداع الوكيل',
-          message: `تمت الموافقة على طلب إيداع الوكيل ${deposit.agent.name} بمبلغ ${deposit.amount.toLocaleString('en-US')} ر.ي (${targetBankLabel})`,
+          message: 'اعتُمد إيداع وكيل. راجع الإيداعات المتاحة لحسابك.',
           link: '/admin/hotspot/agent/deposits',
           createdAt: nowWIB(),
         },
@@ -216,7 +211,7 @@ export async function PATCH(request: NextRequest) {
         id: Math.random().toString(36).substring(2, 15),
         type: 'agent_deposit_rejected',
         title: 'تم رفض إيداع الوكيل',
-        message: `تم رفض طلب إيداع الوكيل ${deposit.agent.name} بمبلغ ${deposit.amount.toLocaleString('en-US')} ر.ي (${targetBankLabel})`,
+        message: 'رُفض إيداع وكيل. راجع الإيداعات المتاحة لحسابك.',
         link: '/admin/hotspot/agent/deposits',
         createdAt: nowWIB(),
       },

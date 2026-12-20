@@ -27,36 +27,28 @@ class AuthProvider extends ChangeNotifier {
     final ok = await _fetchSession();
     status = ok ? AuthStatus.authenticated : AuthStatus.unauthenticated;
     notifyListeners();
-    if (ok) PushService.instance.onSignedIn();
+    if (ok && user?.isSuperAdmin == true) PushService.instance.onSignedIn();
   }
 
   Future<bool> _fetchSession() async {
+    final api = ApiClient.instance;
+    final generation = api.uploads.generation;
     try {
-      final session = await ApiClient.instance.fetchSession();
-      if (session == null) return false;
-      final candidate = AdminUser.fromJson(session);
-      if (candidate.id.isEmpty || !const {'SUPER_ADMIN', 'FINANCE', 'CUSTOMER_SERVICE', 'MARKETING', 'VIEWER'}.contains(candidate.role)) {
-        await ApiClient.instance.clearSession(); user = null; return false;
+      final session = await api.fetchSession();
+      if (session == null || generation != api.uploads.generation) return false;
+      final id = session['id'];
+      if (id is! String || id.isEmpty) return false;
+      final access = await api.get('/api/admin/users/${Uri.encodeComponent(id)}/permissions');
+      if (generation != api.uploads.generation) return false;
+      final candidate = AdminUser.verified(session, access);
+      if (candidate == null) {
+        await api.clearSession();
+        return false;
       }
       user = candidate;
-      user!.permissions = await _loadPermissions(user!.id);
       return true;
     } catch (_) {
       return false;
-    }
-  }
-
-  /// The account's own permissions; null when they cannot be read, so the
-  /// app hides permission-gated menus until permissions can be read.
-  static Future<Set<String>?> _loadPermissions(String userId) async {
-    if (userId.isEmpty) return null;
-    try {
-      final res = await ApiClient.instance.get('/api/admin/users/$userId/permissions');
-      final list = res is Map ? res['permissions'] : null;
-      if (res is! Map || res['success'] != true || res['warning'] != null || list is! List || list.isEmpty) return null;
-      return {for (final p in list) p.toString()};
-    } catch (_) {
-      return null;
     }
   }
 
@@ -77,7 +69,7 @@ class AuthProvider extends ChangeNotifier {
       final ok = await _fetchSession();
       if (!ok) throw ApiException('فشل تسجيل الدخول؛ لم تُعثر على جلسة صالحة.');
       status = AuthStatus.authenticated;
-      PushService.instance.onSignedIn();
+      if (user?.isSuperAdmin == true) PushService.instance.onSignedIn();
       return true;
     } on ApiException catch (e) {
       error = e.message;
@@ -104,7 +96,7 @@ class AuthProvider extends ChangeNotifier {
       if (!ok) throw ApiException('فشل التحقق؛ لم تُعثر على جلسة صالحة.');
       pendingTfaToken = null;
       status = AuthStatus.authenticated;
-      PushService.instance.onSignedIn();
+      if (user?.isSuperAdmin == true) PushService.instance.onSignedIn();
     } on ApiException catch (e) {
       error = e.message;
       rethrow;

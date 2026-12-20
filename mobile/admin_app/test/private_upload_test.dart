@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:admin_app/core/api/api_client.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession;
@@ -41,6 +42,28 @@ void main() {
     }));
     session = PrivateUploadSession(() => dio);
   });
+
+  for (final status in [200, 401]) {
+    test('late HTTP $status cannot update the next account or sign it out', () async {
+      final api = ApiClient.instance;
+      api.initForTest(adapter);
+      var signOuts = 0;
+      api.onUnauthorized = () => signOuts++;
+      addTearDown(() { api.onUnauthorized = null; });
+      final delay = Completer<void>();
+      adapter.pending = delay;
+      adapter.status = status;
+      final rejected = expectLater(api.get('/api/invoices'), throwsA(isA<ApiException>()));
+      await adapter.started.future;
+      api.uploads.invalidate();
+      delay.complete();
+      await rejected;
+      expect(signOuts, 0);
+      adapter.status = 401;
+      await expectLater(api.get('/api/invoices'), throwsA(isA<ApiException>()));
+      expect(signOuts, 1);
+    });
+  }
 
   test('private uploads use the same API session with no redirects or URL credentials', () async {
     expect(await session.read(path), orderedEquals([1, 2, 3]));

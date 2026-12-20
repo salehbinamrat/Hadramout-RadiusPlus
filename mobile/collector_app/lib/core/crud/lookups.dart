@@ -29,9 +29,6 @@ class Lookups {
   static Future<FieldOptions> agents() => _get('/api/hotspot/agents', listKey: 'agents');
   static Future<FieldOptions> technicians() =>
       _get('/api/admin/technicians', listKey: 'technicians', label: (t) => '${t['name']}${t['phoneNumber'] != null ? ' · ${t['phoneNumber']}' : ''}');
-  static Future<FieldOptions> cables() =>
-      _get('/api/network/cables', listKey: 'cables', query: {'limit': 500}, label: (c) => '${c['code'] ?? ''} ${c['name'] ?? ''}'.trim());
-  static Future<FieldOptions> ticketCategories() => _get('/api/tickets/categories');
   static Future<FieldOptions> addonTypes() => _get('/api/addon-types', listKey: 'addons', label: (a) => '${a['name']} · ${_rp(a['price'])}');
   static Future<FieldOptions> ipPools() => _get('/api/admin/ippool', listKey: 'data', valueKey: 'pool_name', labelKey: 'pool_name');
   static Future<FieldOptions> keuanganCategories({String? type}) => _get(

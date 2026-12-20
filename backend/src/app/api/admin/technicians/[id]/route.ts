@@ -13,7 +13,7 @@ export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('users.edit');
+  const authCheck = await requirePermission('users.edit', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {
@@ -79,7 +79,7 @@ export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('users.delete');
+  const authCheck = await requirePermission('users.delete', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {

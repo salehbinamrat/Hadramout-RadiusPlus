@@ -81,7 +81,7 @@
 
 [طلب المرحلة 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22) · [الشيفرة والاختبارات ec9c1a74](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/ec9c1a74bfb5a3c9e72560ab4b80047035ba3cb9) · [نتائج آخر نسخة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22/checks)
 
-قورنت مراجع [السجل](docs/reference-v24.0.2/reference-register.csv) و[بصماته](docs/reference-v24.0.2/source-lock.json) مع مسارات النسخة 24.0.3. أعيد استخدام مراجعة R002 وR003 وR005 وR143 أعلاه وقرار [المكتبة الهندسية](https://app.notion.com/p/4237d0c3ee9881749acae6b0020daf3e) بشأن المقارنة الانتقائية. لم يُنسخ كود خارجي. بقيت رخص المشروع والتبعيات كما هي، وأُعلنت Dio الموجودة في التطبيقات تبعية مباشرة للمكتبة المشتركة.
+قورنت مراجع [السجل](docs/reference-v24.0.2/reference-register.csv) و[بصماته](docs/reference-v24.0.2/source-lock.json) مع مسارات النسخة 24.0.3. أعيد استخدام مراجعة R002 وR003 وR005 وR143 أعلاه وقرار المكتبة الهندسية الخاصة بالمشروع بشأن المقارنة الانتقائية. لم يُنسخ كود خارجي. بقيت رخص المشروع والتبعيات كما هي، وأُعلنت Dio الموجودة في التطبيقات تبعية مباشرة للمكتبة المشتركة.
 
 | المرجع والمقطع | القرار ودليل التنفيذ |
 |---|---|
@@ -89,3 +89,14 @@
 | R045 · [Nginx، توجيهات التخزين والتمرير](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) · الوثيقة الجارية في تاريخ المراجعة، قراءة إعدادات | استُبعد التقديم المباشر للمجلد الخاص. تمنع [قواعد الموقع](deploy/nginx/uploads.inc) تسجيل اسم الملف وتخزين الرد المشترك. [اختبار الترحيل](scripts/upload-proxy.test.mjs) ومختبر Debian يحددان المسارات المدعومة. |
 | R050 وR051 وR117 · [OWASP، فصل التخزين وإذن الوصول](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html) · سلسلة إرشادات CC BY-SA 4.0، قراءة مفاهيم | ربط [الإرفاق](backend/src/server/services/upload-claim.ts) بالرافع، وعزل [صلاحية التنزيل](backend/src/server/services/private-upload-access.ts) عنه. تبيّن [القياسات](PERFORMANCE-REPORT.md) أثر البكسلات في التحويل. |
 | R003 · مخطط FreeRADIUS 3.2.x المراجع سابقًا، [وثيقة CoA التطويرية](https://www.freeradius.org/documentation/freeradius-server/4.0.0/howto/protocols/radius/using_coa.html) للإحاطة فقط | لا يُنقل إعداد من إصدار 4 التطويري إلى 3. استُبقي تنفيذ التحقق من الإقرار واختُبر [الربط بالجلسة الأصلية](backend/tests/subscriber-device-queue.test.mjs). لم تُعدّل أجهزة أو إعدادات تشغيلية. |
+
+## قرارات إغلاق التدقيق 01 · 20 ديسمبر 2026
+
+تستكمل المقارنة [سجل المراجع](docs/reference-v24.0.2/reference-register.csv) والمكتبة الهندسية وقرارات الدفعات السابقة. اقتصر الاستخدام على مراجعة الوثائق والتصميم دون نقل شيفرة أو إضافة تبعية.
+
+| المصدر والنطاق والترخيص | القرار المحلي ودليل مراجعته |
+|---|---|
+| R002 · [Salfanet RADIUS](https://github.com/mikrotikscript/salfanet-radius) · README · MIT | استُخدم حصر وظائف الإدارة والفوترة للمقارنة. فُصلت صلاحيات المضيف عن إدارة راوتر معيّن في [اختبارات الشبكة](backend/tests/network-operation-scope.test.mjs) بدل توريث دور عام لكل موظف. |
+| R003 · [FreeRADIUS](https://github.com/FreeRADIUS/freeradius-server) · README ومخطط 3.2.x المثبّت أعلاه · GPL-2.0 | ميّزنا حفظ الحالة في قاعدة RADIUS عن إقرار فصل جلسة على الراوتر. اختبر [مختبر الطابور](backend/tests/phase01-closure-cost.lab.mjs) الفقد والتكرار على مستوى الصفوف وحدها. |
+| R005 · [OpenWISP RADIUS](https://github.com/openwisp/openwisp-radius) · وصف واجهة REST · GPL-3.0 | استُخدم لمقارنة حدود مسؤولية الواجهة. يُراجع النطاق في الخادم ولو أُخفي الزر في العميل. يختبر [عقد الموظف](backend/tests/active-operator.test.mjs) تغيّر الدور والمرشّحات. |
+| R143 · [OpenAPI 3.2.1](https://spec.openapis.org/oas/v3.2.1.html#parameter-object) · Apache-2.0 | طوبقت الطريقة والمسار والمعاملات الديناميكية في [الجرد](frontend/scripts/phase01-census.test.mjs) و[مصفوفة API](docs/API-MATRIX-AR.md). عُزلت الأصول الثابتة والاستدعاءات المغلّفة عن العد المباشر. لا يثبت الجرد وحده صحة كل حمولة. |

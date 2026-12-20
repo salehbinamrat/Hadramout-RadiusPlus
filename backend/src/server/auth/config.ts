@@ -69,7 +69,7 @@ export const authOptions: NextAuthOptions = {
             where: { id: pending.userId },
           });
 
-          if (!user || !user.twoFactorSecret) {
+          if (!user?.isActive || !user.twoFactorEnabled || !user.twoFactorSecret) {
             throw new Error('Invalid 2FA session.');
           }
 
@@ -220,7 +220,7 @@ export async function verifyAuth(request: NextRequest | Request) {
         },
       });
       
-      if (!user || !user.isActive) {
+      if (!user?.isActive || user.role !== token.role || user.id !== token.id) {
         return null;
       }
       

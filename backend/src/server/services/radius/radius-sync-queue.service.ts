@@ -63,33 +63,50 @@ export async function enqueueFailedSync(user: Target): Promise<boolean> {
 export async function getFailedSyncs(limit = 100) {
   const rows = await prisma.radiusSyncQueue.findMany({
     where: { status: { in: ['FAILED', 'DEAD'] } },
-    orderBy: { updatedAt: 'desc' },
+    orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
     take: limit,
     select: {
-      id: true, pppoeUserId: true, syncType: true, status: true, retryCount: true,
+      id: true, updatedAt: true, username: true, pppoeUserId: true, syncType: true, status: true, retryCount: true,
       maxRetries: true, lastError: true, lastAttemptAt: true, nextRetryAt: true,
       failedAt: true, createdAt: true,
     },
   });
-  // Old jobs may contain raw driver messages and synthetic IDs with voucher codes.
-  return rows.map(row => ({
-    ...row,
-    pppoeUserId: row.syncType === 'delete' ? null : row.pppoeUserId,
-    lastError: row.syncType === 'delete' ? UNSCOPED_DELETE :
-      row.lastError === STALE_TARGET || !row.id?.startsWith('radius-v1-') ? STALE_TARGET : FAILED_WRITE,
-  }));
+  const ids = [...new Set(rows.filter(row => row.syncType === 'full' && isBoundId(row.id)).map(row => row.pppoeUserId))];
+  const users = ids.length ? await prisma.pppoeUser.findMany({
+    where: { id: { in: ids } }, select: retryFields,
+  }) : [];
+  const byId = new Map(users.map(user => [user.id, user]));
+  // Do not expose old synthetic IDs, user logins, voucher codes or raw errors.
+  return rows.map(({ username, ...row }) => {
+    const canRetry = row.syncType === 'full' && row.lastError !== STALE_TARGET &&
+      matchesTarget(byId.get(row.pppoeUserId), row.id, username);
+    return {
+      ...row, canRetry, id: isBoundId(row.id) ? row.id : 'review-' + createHash('sha256').update(row.id ?? '').digest('hex'),
+      pppoeUserId: row.syncType === 'full' && isBoundId(row.id) ? row.pppoeUserId : null,
+      lastError: row.syncType === 'delete' ? UNSCOPED_DELETE : canRetry ? FAILED_WRITE : STALE_TARGET,
+    };
+  });
 }
 
-export async function manualRetry(queueId: string): Promise<boolean> {
-  if (!/^radius-v1-[a-f0-9]{64}$/.test(queueId)) return false;
+const isBoundId = (value: string) => /^radius-v1-[a-f0-9]{64}$/.test(value);
+const retryFields = {
+  id: true, username: true, routerId: true, areaId: true, updatedAt: true,
+  router: { select: { updatedAt: true, isActive: true, authMode: true } },
+} as const;
+
+function matchesTarget(user: (Target & { router: { isActive: boolean; authMode: string } | null }) | undefined | null,
+  id: string, username: string) {
+  return !!user && !!user.routerId && !!user.router?.isActive && user.router.authMode === 'radius' &&
+    retryId(user) === id && user.username === username;
+}
+
+export async function manualRetry(queueId: string, expectedRevision?: string): Promise<boolean> {
+  if (!isBoundId(queueId)) return false;
   const row = await prisma.radiusSyncQueue.findUnique({ where: { id: queueId } });
-  if (!row || row.syncType !== 'full' || !['DEAD', 'FAILED'].includes(row.status)) return false;
-  const user = await prisma.pppoeUser.findUnique({
-    where: { id: row.pppoeUserId },
-    select: { id: true, username: true, routerId: true, areaId: true, updatedAt: true,
-      router: { select: { updatedAt: true } } },
-  });
-  if (!user || retryId(user) !== row.id || row.username !== user.username) return false;
+  if (!row || row.id !== queueId || row.syncType !== 'full' || !['DEAD', 'FAILED'].includes(row.status) ||
+      row.lastError === STALE_TARGET || (expectedRevision !== undefined && row.updatedAt.toISOString() !== expectedRevision)) return false;
+  const user = await prisma.pppoeUser.findUnique({ where: { id: row.pppoeUserId }, select: retryFields });
+  if (!matchesTarget(user, row.id, row.username)) return false;
   const reset = await prisma.radiusSyncQueue.updateMany({
     where: { id: row.id, status: row.status, updatedAt: row.updatedAt },
     data: { status: 'PENDING', retryCount: 0, nextRetryAt: new Date(), failedAt: null, lastError: null },
@@ -173,6 +190,10 @@ export async function processRetryQueue(batchSize = 50) {
   const now = new Date();
   // An interrupted worker cannot have committed a RADIUS write separately from
   // its acknowledgement. A late worker must still pass the claim check above.
+  await prisma.radiusSyncQueue.updateMany({
+    where: { status: 'SYNCING', lastAttemptAt: null },
+    data: { status: 'DEAD', nextRetryAt: null, failedAt: now, lastError: STALE_TARGET },
+  });
   await prisma.radiusSyncQueue.updateMany({
     where: { status: 'SYNCING', lastAttemptAt: { lt: new Date(+now - 15 * 60_000) } },
     data: { status: 'FAILED', nextRetryAt: now, lastError: FAILED_WRITE },

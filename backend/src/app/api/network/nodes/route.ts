@@ -4,6 +4,7 @@ import { located, mapPagination, mapScopeToken } from '@/server/services/map-sco
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { intersectRouterScope } from '@/server/auth/tenant-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 interface AggregatedNode {
   id: string;
@@ -133,7 +134,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/network/nodes - Create new network node (legacy graph table)
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('network.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('network.edit'));
   if (!authCheck.authorized) return authCheck.response;
   const session = authCheck.session;
   try {

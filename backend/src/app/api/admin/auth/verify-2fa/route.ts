@@ -59,11 +59,12 @@ export async function POST(req: NextRequest) {
         name: true,
         role: true,
         isActive: true,
+        twoFactorEnabled: true,
         twoFactorSecret: true,
       },
     });
 
-    if (!user || !user.twoFactorSecret) {
+    if (!user?.twoFactorEnabled || !user.twoFactorSecret) {
       return NextResponse.json(
         { error: 'Invalid 2FA session.' },
         { status: 401 },

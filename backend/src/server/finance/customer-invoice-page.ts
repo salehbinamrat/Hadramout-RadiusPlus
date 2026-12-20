@@ -56,15 +56,18 @@ async function reservations(tx: Prisma.TransactionClient, ids: string[]) {
 export async function customerInvoicePage(tx: Prisma.TransactionClient, input: Page) {
   const { userId, page, limit, status, invoiceId } = input;
   const where = { userId, status, id: invoiceId };
+  // Keep a stale proof as a hold against duplicate settlement, but never
+  // reveal another subscriber’s transfer data after an invoice reassignment.
+  const fields = { ...select, manualPayments: { ...select.manualPayments, where: { userId } } };
   // History is newest first. Its filter, page offset and size cannot hide
   // an older debt, even when several bills have exactly the same due date.
   const [rows, total, first] = await Promise.all([
     tx.invoice.findMany({ where, orderBy: [{ dueDate: 'desc' }, { id: 'desc' }],
-      skip: (page - 1) * limit, take: limit, select }),
+      skip: (page - 1) * limit, take: limit, select: fields }),
     tx.invoice.count({ where }),
     tx.invoice.findFirst({
       where: { userId, status: { in: ['PENDING', 'OVERDUE'] }, amount: { gt: 0 } },
-      orderBy: [{ dueDate: 'asc' }, { id: 'asc' }], select,
+      orderBy: [{ dueDate: 'asc' }, { id: 'asc' }], select: fields,
     }),
   ]);
   const ids = new Set(rows.filter(open).map(row => row.id));

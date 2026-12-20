@@ -66,7 +66,7 @@ async function check(browser, width) {
         (!params.get('month') || row.id === 'pending'));
       return send({ invoices: rows, total: rows.length, totalPages: 1, stats });
     }
-    if (pathname.endsWith('/permissions')) return send({ success: true, permissions: ['invoices.view'] });
+    if (pathname.endsWith('/permissions')) return send({ success: true, userId: decodeURIComponent(pathname.split('/').at(-2)), permissions: ['invoices.view'] });
     if (pathname === '/api/pppoe/installers') return send({ installers: [] });
     if (pathname === '/api/company/info') return send({ name: 'شبكة الاختبار' });
     return send({ success: true, data: [], notifications: [], unreadCount: 0 });

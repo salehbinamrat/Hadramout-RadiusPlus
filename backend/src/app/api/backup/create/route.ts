@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createBackup } from '@/server/services/backup.service';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { workloadGuard } from '@/server/runtime/workload-guard';
 import { logActivity } from '@/server/services/activity-log.service';
 
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
   const session = authCheck.session;
   const user = session.user as any;

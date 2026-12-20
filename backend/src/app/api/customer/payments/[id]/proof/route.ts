@@ -1,3 +1,4 @@
+import { getCustomerUserFromRequest, lockCustomerSession } from '@/server/auth/customer-session';
 import { getUploadDir } from '@/lib/upload-dir';
 import { readReceiptUpload } from '@/server/services/receipt-upload';
 import { SettlementConflict } from '@/server/finance/settle-invoice';
@@ -12,37 +13,12 @@ import path from 'path';
  * POST /api/customer/payments/[id]/proof
  */
 
-// Helper to verify customer token
-async function verifyCustomerToken(request: NextRequest) {
-  try {
-    const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
-    if (!token) return null;
-
-    const session = await prisma.customerSession.findFirst({
-      where: {
-        token,
-        verified: true,
-        expiresAt: { gt: new Date() },
-      },
-    });
-
-    if (!session || session.token !== token) return null;
-
-    return await prisma.pppoeUser.findUnique({
-      where: { id: session.userId },
-    });
-  } catch (error) {
-    console.error('Token verification error:', error);
-    return null;
-  }
-}
-
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const user = await verifyCustomerToken(request);
+    const user = await getCustomerUserFromRequest(request);
     if (!user) {
       return NextResponse.json(
         { success: false, message: 'Unauthorized' },
@@ -86,9 +62,12 @@ export async function POST(
     await writeFile(filepath, proof.data, { mode: 0o600, flag: 'wx' });
 
     const proofUrl = `/uploads/payments/${filename}`;
-    await prisma.$transaction(tx => attachManualProof(tx, {
-      id: paymentId, userId: user.id, invoiceId: payment.invoiceId, receiptImage: proofUrl,
-    })).catch(async error => {
+    await prisma.$transaction(async tx => {
+      if (!await lockCustomerSession(tx, request, user.id)) throw new SettlementConflict('أعد تسجيل الدخول.', 401);
+      return attachManualProof(tx, {
+        id: paymentId, userId: user.id, invoiceId: payment.invoiceId, receiptImage: proofUrl,
+      });
+    }).catch(async error => {
       if (error instanceof SettlementConflict) await unlink(filepath).catch(() => {});
       throw error;
     });

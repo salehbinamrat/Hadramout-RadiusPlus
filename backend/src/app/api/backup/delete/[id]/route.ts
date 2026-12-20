@@ -1,13 +1,14 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { deleteBackup as deleteBackupHelper } from '@/server/services/backup.service';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
     const session = authCheck.session;
 

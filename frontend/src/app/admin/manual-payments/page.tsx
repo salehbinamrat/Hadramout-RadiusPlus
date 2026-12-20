@@ -1,5 +1,6 @@
 'use client';
 
+import { useAdminPermissions } from '../admin-context';
 import { useSession } from 'next-auth/react';
 import { UploadImage } from '@/components/UploadImage';
 import { useState, useMemo } from 'react';
@@ -73,12 +74,15 @@ interface ManualPayment {
 
 export default function ManualPaymentsPage() {
   const { data, status } = useSession();
+  const grants = useAdminPermissions();
+  if (!grants.includes('invoices.view')) return null;
   if (status !== 'authenticated' || !data?.user?.id) return null;
   const scope = JSON.stringify([data.user.id, data.user.role, data.expires]);
-  return <CurrentAccount key={scope} scope={scope} />;
+  const canApprove = grants.includes('invoices.approve');
+  return <CurrentAccount key={scope + canApprove} scope={scope} canApprove={canApprove} />;
 }
 
-function CurrentAccount({ scope }: { scope: string }) {
+function CurrentAccount({ scope, canApprove }: { scope: string; canApprove: boolean }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -138,7 +142,7 @@ function CurrentAccount({ scope }: { scope: string }) {
   }, [payments, statusFilter, searchQuery]);
 
   const handleApprove = async () => {
-    if (!selectedPayment) return;
+    if (!canApprove || processing || !selectedPayment) return;
 
     try {
       setProcessing(true);
@@ -162,7 +166,8 @@ function CurrentAccount({ scope }: { scope: string }) {
   };
 
   const handleReject = async () => {
-    if (!selectedPayment || !rejectionReason) {
+    if (!canApprove || processing) return;
+    if (!selectedPayment || !rejectionReason.trim()) {
       showError(t('manualPayment.rejectionReasonRequired'));
       return;
     }
@@ -328,7 +333,7 @@ function CurrentAccount({ scope }: { scope: string }) {
                     >
                       <Eye className="h-4 w-4" />
                     </Button>
-                    {payment.status === 'PENDING' && (
+                    {canApprove && payment.status === 'PENDING' && (
                       <>
                         <Button
                           size="sm"
@@ -414,7 +419,7 @@ function CurrentAccount({ scope }: { scope: string }) {
                           >
                             <Eye className="h-4 w-4" />
                           </Button>
-                          {payment.status === 'PENDING' && (
+                          {canApprove && payment.status === 'PENDING' && (
                             <>
                               <Button
                                 size="sm"

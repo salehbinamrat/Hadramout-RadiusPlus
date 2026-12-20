@@ -49,6 +49,47 @@ Tone _typeTone(String type) {
   return Tone.primary;
 }
 
+Widget? _screenFor(Uri uri) {
+  final p = uri.path;
+  final q = uri.queryParameters;
+  if (p == '/admin/manual-payments') return const ManualPaymentListScreen();
+  if (p == '/admin/network/routers') return CrudListScreen(config: routersConfig());
+  if (p == '/admin/hotspot/voucher') return CrudListScreen(config: vouchersConfig());
+  if (p == '/admin/session' || p == '/admin/sessions' || p == '/admin/sessions/pppoe') return const SessionListScreen();
+  if (p == '/admin/sessions/hotspot') return const SessionListScreen(hotspot: true);
+  if (p == '/admin/hotspot/agent/deposits') return const AgentDepositListScreen();
+  if (p == '/admin/hotspot/agent') return CrudListScreen(config: agentsConfig());
+  if (p == '/admin/pppoe/registrations') return const RegistrationListScreen();
+  if (p == '/admin/pppoe/approvals') return const ApprovalListScreen();
+  if (p == '/admin/logs/activity') return const ActivityLogScreen();
+  if (p == '/admin/pppoe/users' && q['id'] != null) return PppoeDetailScreen(userId: q['id']!);
+  if (p == '/admin/pppoe/users') {
+    return ChangeNotifierProvider(create: (_) => PppoeProvider()..search = q['search'] ?? '', child: const PppoeListScreen());
+  }
+  if (p == '/admin/invoices') {
+    final status = q['status']?.toUpperCase();
+    return ChangeNotifierProvider(
+      create: (_) => InvoiceProvider()
+        ..search = q['search'] ?? q['invoiceNumber'] ?? ''
+        ..status = switch (status) { 'PAID' => 'PAID', 'UNPAID' => 'UNPAID', _ => 'all' },
+      child: const InvoiceListScreen(),
+    );
+  }
+  return null;
+}
+
+void openAdminNotificationLink(BuildContext context, String link) {
+  final user = context.read<AuthProvider>().user;
+  final uri = Uri.tryParse(link);
+  final reason = adminLinkReason(user, uri != null && !uri.hasScheme && !uri.hasAuthority ? uri.path : '');
+  if (reason != null || uri == null) {
+    showToast(context, reason ?? 'رابط غير صالح.');
+    return;
+  }
+  final screen = _screenFor(uri);
+  if (screen != null) Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+}
+
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({super.key});
 
@@ -61,39 +102,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && context.read<AuthProvider>().user?.can('notifications.view') == true) {
+      if (mounted && context.read<AuthProvider>().user?.isSuperAdmin == true) {
         context.read<NotificationsProvider>().load();
       }
     });
-  }
-
-  Widget? _screenFor(Uri uri) {
-    final p = uri.path;
-    final q = uri.queryParameters;
-    if (p == '/admin/manual-payments') return const ManualPaymentListScreen();
-    if (p == '/admin/network/routers') return CrudListScreen(config: routersConfig());
-    if (p == '/admin/hotspot/voucher') return CrudListScreen(config: vouchersConfig());
-    if (p == '/admin/session' || p == '/admin/sessions' || p == '/admin/sessions/pppoe') return const SessionListScreen();
-    if (p == '/admin/sessions/hotspot') return const SessionListScreen(hotspot: true);
-    if (p == '/admin/hotspot/agent/deposits') return const AgentDepositListScreen();
-    if (p == '/admin/hotspot/agent') return CrudListScreen(config: agentsConfig());
-    if (p == '/admin/pppoe/registrations') return const RegistrationListScreen();
-    if (p == '/admin/pppoe/approvals') return const ApprovalListScreen();
-    if (p == '/admin/logs/activity') return const ActivityLogScreen();
-    if (p == '/admin/pppoe/users' && q['id'] != null) return PppoeDetailScreen(userId: q['id']!);
-    if (p == '/admin/pppoe/users') {
-      return ChangeNotifierProvider(create: (_) => PppoeProvider()..search = q['search'] ?? '', child: const PppoeListScreen());
-    }
-    if (p == '/admin/invoices') {
-      final status = q['status']?.toUpperCase();
-      return ChangeNotifierProvider(
-        create: (_) => InvoiceProvider()
-          ..search = q['search'] ?? q['invoiceNumber'] ?? ''
-          ..status = switch (status) { 'PAID' => 'PAID', 'UNPAID' => 'UNPAID', _ => 'all' },
-        child: const InvoiceListScreen(),
-      );
-    }
-    return null;
   }
 
   void _open(Map<String, dynamic> n) {
@@ -101,20 +113,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (user?.can('notifications.manage') == true) context.read<NotificationsProvider>().markRead(n['id'].toString());
     final link = str(n, 'link');
     if (link == null) return;
-    final uri = Uri.tryParse(link);
-    final reason = adminLinkReason(user, uri?.path ?? '');
-    if (reason != null || uri == null) {
-      showToast(context, reason ?? 'رابط غير صالح.');
-      return;
-    }
-    final screen = _screenFor(uri);
-    if (screen != null) Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+    openAdminNotificationLink(context, link);
   }
 
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().user;
-    if (user?.can('notifications.view') != true) {
+    if (user?.isSuperAdmin != true) {
       return Scaffold(appBar: AppBar(), body: const Center(child: Text('الإشعارات غير متاحة لصلاحيات هذا الحساب.')));
     }
     final canManage = user?.can('notifications.manage') == true;

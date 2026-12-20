@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { LoginLinks } from '@/components/admin/LoginLinks';
 import { useSession } from 'next-auth/react';
@@ -136,6 +136,8 @@ export default function ManagementPage() {
 
       const submitData = {
         ...formData,
+        // New accounts inherit their role unless a custom selection was supplied.
+        permissions: !editingUser && !formData.permissions.length ? undefined : formData.permissions,
         email: formData.email.trim() || (editingUser ? null : undefined),
         password: editingUser && !formData.password ? undefined : formData.password,
       };
@@ -154,12 +156,16 @@ export default function ManagementPage() {
     }
   };
 
+  const editRequest = useRef(0);
   const handleEdit = async (user: User) => {
-    setEditingUser(user);
+    const request = ++editRequest.current;
 
     try {
-      const data = await apiAdmin<{ permissions: string[] }>(`/api/admin/users/${user.id}/permissions`);
-      const userPermissionIds = data.permissions || [];
+      const data = await apiAdmin<{ userId: string; subjectId?: string; permissions: string[] }>(`/api/admin/users/${user.id}/permissions`);
+      if (request !== editRequest.current) return;
+      if (data.userId !== session?.user?.id || (data.subjectId ?? data.userId) !== user.id || !Array.isArray(data.permissions)) throw new Error();
+      setEditingUser(user);
+      const userPermissionIds = data.permissions;
 
       setFormData({
         username: user.username,
@@ -170,18 +176,11 @@ export default function ManagementPage() {
         areaId: user.areaId || '',
         permissions: userPermissionIds,
       });
-    } catch (error) {
-      console.error('Failed to load user permissions:', error);
-      // Fallback to cached data
-      setFormData({
-        username: user.username,
-        email: user.email ?? '',
-        phone: user.phone || '',
-        password: '',
-        role: user.role,
-        areaId: user.areaId || '',
-        permissions: user.permissions || [],
-      });
+    } catch {
+      if (request === editRequest.current) {
+        addToast({ type: 'error', title: t('common.error'), description: 'تعذّر تحميل صلاحيات الحساب. أعد فتحه للمحاولة مجددًا.' });
+      }
+      return;
     }
 
     setShowModal(true);
@@ -204,12 +203,12 @@ export default function ManagementPage() {
         invalidateUsers();
       } catch (e: unknown) {
         addToast({ type: 'error', title: t('common.error'), description: (e instanceof Error ? e.message : String(e)) || t('management.failedSaveUser') });
-        addToast({ type: 'error', title: t('common.error'), description: t('management.failedSaveUser') });
       }
     }
   };
 
   const resetForm = () => {
+    ++editRequest.current;
     setFormData({
       username: '',
       email: '',

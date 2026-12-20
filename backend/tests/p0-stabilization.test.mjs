@@ -280,6 +280,8 @@ test('external task ownership prevents reset during processing and stale complet
   assert.equal(await service.markTaskSuccess(row.id,new Date(100),'stale'),false);
   assert.equal(await service.manualRetryTask(row.id),false);
   row.status='DEAD';
+  assert.equal(await service.manualRetryTask(row.id),false, 'unbound dead task must not replay');
+  row.payload={ pppoeUserId:'u', username:'subscriber', routerId:'r', routerRevision:new Date(1).toISOString() };
   assert.equal(await service.manualRetryTask(row.id),true);
   assert.equal(row.status,'PENDING');
 });

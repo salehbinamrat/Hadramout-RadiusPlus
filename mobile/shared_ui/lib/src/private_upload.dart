@@ -12,8 +12,47 @@ class PrivateUploadSession extends ChangeNotifier {
   int _generation = 0;
   int get generation => _generation;
 
+  // Dio copies BaseOptions.extra when the request is constructed, before
+  // asynchronous interceptors can read a token or update a cookie jar.
+  static const _stamp = 'hadramoutSession';
+  Dio? _bound;
+
+  void bind() {
+    final client = _client();
+    if (identical(_bound, client)) return;
+    _bound = client;
+    client.options.extra[_stamp] = generation;
+    Interceptor guard() => InterceptorsWrapper(
+      onRequest: (options, handler) {
+        if (options.extra[_stamp] != generation) {
+          handler.reject(DioException(requestOptions: options, type: DioExceptionType.cancel));
+          return;
+        }
+        handler.next(options);
+      },
+      onResponse: (response, handler) {
+        final options = response.requestOptions;
+        if (options.extra[_stamp] != generation) {
+          handler.reject(DioException(requestOptions: options, type: DioExceptionType.cancel));
+          return;
+        }
+        handler.next(response);
+      },
+      onError: (error, handler) {
+        if (error.requestOptions.extra[_stamp] != generation) {
+          handler.reject(DioException(requestOptions: error.requestOptions, type: DioExceptionType.cancel));
+          return;
+        }
+        handler.next(error);
+      },
+    );
+    client.interceptors.insert(0, guard());
+    client.interceptors.add(guard());
+  }
+
   void invalidate() {
     _generation++;
+    _bound?.options.extra[_stamp] = generation;
     notifyListeners();
   }
 
@@ -186,4 +225,21 @@ class PrivateTicketFiles extends StatelessWidget {
       if (PrivateUploadSession.pathFor(path)?.startsWith('/api/uploads/tickets/') == true)
         _thumb(context, path)],
   );
+}
+
+/// A disposed account model can still enter a finally block when a stale
+/// response is discarded. Do not notify a detached Flutter widget tree.
+mixin SessionNotifications on ChangeNotifier {
+  bool _detached = false;
+
+  @override
+  void notifyListeners() {
+    if (!_detached) super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _detached = true;
+    super.dispose();
+  }
 }

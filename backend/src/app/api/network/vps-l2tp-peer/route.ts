@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requirePermission } from '@/server/middleware/api-auth'
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { exec as execCb, execFile as execFileCb } from 'child_process'
 import { promisify } from 'util'
 import { readFile, writeFile } from 'fs/promises'
@@ -79,7 +80,7 @@ async function getNextAvailableIp(subnet: string, poolStart: number | string = 1
 
 // ─── GET /api/network/vps-l2tp-peer ────────────────────────────────────────
 export async function GET() {
-  const authCheck = await requirePermission('vpn.view')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.view'))
   if (!authCheck.authorized) return authCheck.response
 
   const info = await readL2tpInfo()
@@ -110,7 +111,7 @@ export async function GET() {
 // ─── POST /api/network/vps-l2tp-peer ───────────────────────────────────────
 // Body: { action: "add"|"remove", label?, username? (for remove) }
 export async function POST(req: NextRequest) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   const info = await readL2tpInfo()
@@ -282,7 +283,7 @@ export async function POST(req: NextRequest) {
 // ─── PATCH /api/network/vps-l2tp-peer ─────────────────────────────
 // Update pool config (poolStart, poolEnd, gateway) in l2tp-server-info.json
 export async function PATCH(req: NextRequest) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   const info = await readL2tpInfo()

@@ -1,5 +1,6 @@
 'use client';
 
+import DeferredTasks from './DeferredTasks';
 import { useState, useMemo } from 'react';
 import { cronJobName, cronJobDescription, cronScheduleLabel } from '@/lib/cron-display-ar';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -208,7 +209,7 @@ export default function CronSettingsPage() {
   const { data: schedulesData } = useApiQuery<CronSchedulesResponse>('/api/cron/schedules', { staleTime: 30000, refetchInterval: 10000 });
   const [triggering, setTriggering] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState<string>('all');
-  const [activeTab, setActiveTab] = useState<'jobs' | 'schedules' | 'history'>('jobs');
+  const [activeTab, setActiveTab] = useState<'jobs' | 'schedules' | 'history' | 'deferred'>('jobs');
   const [editingSchedule, setEditingSchedule] = useState<ScheduleConfig | null>(null);
   const [restartingCron, setRestartingCron] = useState(false);
 
@@ -357,6 +358,7 @@ export default function CronSettingsPage() {
             { key: 'jobs', label: 'الحالة والتشغيل', icon: Activity },
             { key: 'schedules', label: 'جدولة المهام', icon: Settings2 },
             { key: 'history', label: 'سجل التنفيذ', icon: Clock },
+            { key: 'deferred', label: 'المهام المتعثرة', icon: RotateCcw },
           ] as const).map(({ key, label, icon: Icon }) => (
             <button
               key={key}
@@ -370,6 +372,7 @@ export default function CronSettingsPage() {
         </div>
 
         {/* ── TAB: STATUS & TRIGGER ── */}
+        {activeTab === 'deferred' && <DeferredTasks />}
         {activeTab === 'jobs' && (
           <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
             {jobs.map((job) => (

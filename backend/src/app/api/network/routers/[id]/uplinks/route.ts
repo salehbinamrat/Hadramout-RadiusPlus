@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation, requireRouterOperation } from '@/server/middleware/operation-access';
 import crypto from 'crypto';
 import { prisma } from '@/server/db/client';
 
@@ -8,7 +9,7 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('routers.view');
+  const authCheck = await requireRouterOperation(requirePermission('routers.view'), params);
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { id: routerId } = await params;
@@ -39,7 +40,7 @@ export async function GET(
   } catch (error: any) {
     console.error('Get uplinks error:', error);
     return NextResponse.json(
-      { error: 'Failed to get uplink connections', details: error.message },
+      { error: 'Failed to get uplink connections' },
       { status: 500 }
     );
   }
@@ -50,14 +51,14 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('routers.manage');
+  const authCheck = await requireGlobalOperation(requirePermission('routers.manage'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { id: routerId } = await params;
     const body = await request.json();
     const { oltId, uplinkPort, priority = 0 } = body;
 
-    if (!oltId) {
+    if (typeof oltId !== 'string' || !oltId.trim()) {
       return NextResponse.json({ error: 'OLT ID is required' }, { status: 400 });
     }
 
@@ -113,7 +114,7 @@ export async function POST(
   } catch (error: any) {
     console.error('Add uplink error:', error);
     return NextResponse.json(
-      { error: 'Failed to add uplink connection', details: error.message },
+      { error: 'Failed to add uplink connection' },
       { status: 500 }
     );
   }
@@ -124,19 +125,19 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('routers.manage');
+  const authCheck = await requireGlobalOperation(requirePermission('routers.manage'));
   if (!authCheck.authorized) return authCheck.response;
   try {
-    const { id: _routerId } = await params;
+    const { id: routerId } = await params;
     const body = await request.json();
     const { connectionId, oltId: _oltId, uplinkPort, priority, isActive } = body;
 
-    if (!connectionId) {
+    if (typeof connectionId !== 'string' || !connectionId.trim()) {
       return NextResponse.json({ error: 'Connection ID is required' }, { status: 400 });
     }
 
     const connection = await prisma.networkOLTRouter.update({
-      where: { id: connectionId },
+      where: { id: connectionId, routerId },
       data: {
         ...(uplinkPort !== undefined && { uplinkPort }),
         ...(priority !== undefined && { priority }),
@@ -159,9 +160,9 @@ export async function PUT(
       },
     });
   } catch (error: any) {
-    console.error('Update uplink error:', error);
+    if (error?.code === 'P2025') return NextResponse.json({ error: 'الربط غير موجود.' }, { status: 404 });
     return NextResponse.json(
-      { error: 'Failed to update uplink connection', details: error.message },
+      { error: 'Failed to update uplink connection' },
       { status: 500 }
     );
   }
@@ -170,20 +171,21 @@ export async function PUT(
 // DELETE - Remove uplink connection
 export async function DELETE(
   request: NextRequest,
-  { params: _params }: { params: Promise<{ id: string }> }
+  { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('routers.manage');
+  const authCheck = await requireGlobalOperation(requirePermission('routers.manage'));
   if (!authCheck.authorized) return authCheck.response;
   try {
+    const { id: routerId } = await params;
     const { searchParams } = new URL(request.url);
     const connectionId = searchParams.get('connectionId');
 
-    if (!connectionId) {
+    if (typeof connectionId !== 'string' || !connectionId.trim()) {
       return NextResponse.json({ error: 'Connection ID is required' }, { status: 400 });
     }
 
     await prisma.networkOLTRouter.delete({
-      where: { id: connectionId },
+      where: { id: connectionId, routerId },
     });
 
     return NextResponse.json({
@@ -191,9 +193,9 @@ export async function DELETE(
       message: 'Uplink connection removed',
     });
   } catch (error: any) {
-    console.error('Delete uplink error:', error);
+    if (error?.code === 'P2025') return NextResponse.json({ error: 'الربط غير موجود.' }, { status: 404 });
     return NextResponse.json(
-      { error: 'Failed to delete uplink connection', details: error.message },
+      { error: 'Failed to delete uplink connection' },
       { status: 500 }
     );
   }

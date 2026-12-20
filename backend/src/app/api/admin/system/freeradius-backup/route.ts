@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { listBackups, readBackupLog, runBackupWithLog } from '@/server/services/freeradius-backup.service';
 
 export const dynamic = 'force-dynamic';
@@ -10,13 +11,13 @@ export const dynamic = 'force-dynamic';
  *   POST → make a backup now (Super Admin)
  */
 export async function GET() {
-  const authCheck = await requirePermission('settings.view');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
   if (!authCheck.authorized) return authCheck.response;
   return NextResponse.json({ log: readBackupLog(), backups: listBackups() });
 }
 
 export async function POST() {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
   if (authCheck.session.user.role !== 'SUPER_ADMIN') {
     return NextResponse.json({ error: 'إنشاء نسخة احتياطية لـ FreeRADIUS متاح للمدير العام فقط.' }, { status: 403 });

@@ -7,6 +7,7 @@ import { apiAdmin } from '@/lib/api';
 import { showError, showSuccess } from '@/lib/sweetalert';
 import { formatWIB, todayWIBStr } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
+import { confirmationBody } from './confirmation';
 
 const fmtRp = (v: number) => `${Number(v || 0).toLocaleString('en-US')}`;
 const fmtDay = (d: string) => formatWIB(`${d}T12:00:00`, 'EEE, dd MMM yyyy');
@@ -203,8 +204,13 @@ export default function AdminCollectorSettlementsPage() {
     if (rows.length === 0) return;
     setBusy(rowKey || (confirm ? 'confirm' : 'undo'));
     try {
-      await apiAdmin('/api/collector/setoran/confirm', { method: 'POST', body: JSON.stringify({ invoiceIds: rows.map((r) => r.id), confirm }) });
-      showSuccess(confirm ? `${rows.length} دفعة تم تأكيدها` : `تأكيد ${rows.length} دفعة تم إلغاء تأكيدها`);
+      const result = await apiAdmin<{ success: boolean; updated: number }>('/api/collector/setoran/confirm', {
+        method: 'POST', body: JSON.stringify(confirmationBody(rows, confirm)),
+      });
+      if (result?.success !== true || !Number.isInteger(result.updated) || result.updated < 0 || result.updated > rows.length) {
+        throw new Error('تعذر التحقق من نتيجة التسوية. حدّث القائمة.');
+      }
+      showSuccess(confirm ? `تم تأكيد ${result.updated} دفعة` : `تم إلغاء تأكيد ${result.updated} دفعة`);
       if (!rowKey) setSelected(new Set());
       await load();
     } catch (e) {

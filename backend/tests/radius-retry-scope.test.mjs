@@ -272,3 +272,38 @@ test('daily local profile repair never mirrors to RADIUS or reports a refused wr
   assert.deepEqual(changes, []);
   assert.equal(hardware.at(-1), 'kick');
 });
+
+test('manual retry binds the displayed queue revision and turns transferred or legacy items into review-only rows', async () => {
+  await schedule();
+  const job = jobs[0];
+  job.status = 'DEAD';
+  jobs.push({id:'private-code', pppoeUserId:'private-owner', username:'private-username', syncType:'delete',
+    status:'DEAD', lastError:'private-provider', updatedAt:new Date()});
+  const read = async () => (await (await status.GET(request())).json()).failedSyncs;
+  const initial = await read();
+  assert.equal(initial[0].canRetry, true);
+  assert.equal(initial[1].canRetry, false);
+  assert.match(initial[1].id, /^review-/);
+  assert.doesNotMatch(JSON.stringify(initial), /private-/);
+  const retry = () => status.POST(request({ queueId: job.id, updatedAt: initial[0].updatedAt }));
+  const revision = job.updatedAt;
+  job.updatedAt = new Date(+revision + 1);
+  assert.equal((await retry()).status,409);
+  job.updatedAt = revision;
+  current.routerId = 'transferred';
+  assert.equal((await read())[0].canRetry,false);
+  assert.equal((await retry()).status,409);
+  current.routerId = 'west';
+  assert.equal((await (await retry()).json()).queued,true);
+  assert.equal((await retry()).status,409);
+  assert.deepEqual(changes,[]);
+});
+
+test('a RADIUS claim missing its timestamp is held for review without replaying data', async () => {
+  await schedule();
+  Object.assign(jobs[0], {status:'SYNCING', lastAttemptAt:null});
+  await queue.processRetryQueue();
+  assert.equal(jobs[0].status, 'DEAD');
+  assert.equal(await queue.manualRetry(jobs[0].id),false);
+  assert.deepEqual(changes,[]);
+});

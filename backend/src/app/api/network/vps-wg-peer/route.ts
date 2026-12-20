@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requirePermission } from '@/server/middleware/api-auth'
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { exec as execCb, execFile as execFileCb, execFileSync } from 'child_process'
 import { promisify } from 'util'
 import { readFile, writeFile } from 'fs/promises'
@@ -299,7 +300,7 @@ async function _syncPeersToDB(
 // ─── GET /api/network/vps-wg-peer ────────────────────────────────────────
 // Returns WG server info + list of active peers from `wg show`
 export async function GET(request: Request) {
-  const authCheck = await requirePermission('vpn.view')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.view'))
   if (!authCheck.authorized) return authCheck.response
 
   let info
@@ -353,7 +354,7 @@ export async function GET(request: Request) {
 // On "add": generates keypair, assigns vpnIp, appends to wg.conf
 // On "remove": removes peer by publicKey from wg.conf
 export async function POST(req: NextRequest) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   const body = await req.json()
@@ -506,7 +507,7 @@ export async function POST(req: NextRequest) {
 // ─── PATCH /api/network/vps-wg-peer ─────────────────────────────────────
 // Update pool config (poolStart, poolEnd, gatewayIp) in wg-server-info.json
 export async function PATCH(req: NextRequest) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   const info = await readWgInfo()

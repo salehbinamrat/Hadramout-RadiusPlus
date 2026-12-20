@@ -69,8 +69,9 @@ interface RadiusSetupResponse {
 export default function RouterPage() {
   const { hasPermission, isSuperAdmin, loading: permissionsLoading } = usePermissions()
   const canMaintainRadius = !permissionsLoading && isSuperAdmin
-  const canViewRadius = !permissionsLoading && hasPermission('settings.view')
-  const canViewVpn = !permissionsLoading && hasPermission('vpn.view')
+  const canManage = !permissionsLoading && hasPermission('routers.manage')
+  const canViewRadius = canMaintainRadius && hasPermission('settings.view')
+  const canViewVpn = canMaintainRadius && hasPermission('vpn.view')
   const { t } = useTranslation()
   const { addToast } = useToast();
   const queryClient = useQueryClient()
@@ -193,6 +194,7 @@ export default function RouterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!canManage || (!editingRouter && !isSuperAdmin)) return
 
     if (!editingRouter && formData.type === 'mikrotik' && !formData.vpnClientId && !testResult?.success) {
       showError(t('network.testConnectionFirst'))
@@ -395,7 +397,7 @@ export default function RouterPage() {
             icon={<Server />}
             title={t('network.routerManagement')}
             description={t('network.routerManagementDesc')}
-            actions={<ActionButton variant="primary" icon={<Plus />} onClick={() => { setEditingRouter(null); resetForm(); setShowModal(true) }}>{t('network.addRouter')}</ActionButton>}
+            actions={canManage && isSuperAdmin && <ActionButton variant="primary" icon={<Plus />} onClick={() => { setEditingRouter(null); resetForm(); setShowModal(true) }}>{t('network.addRouter')}</ActionButton>}
           />
 
           {/* ── Tutorial / Flow Banner ───────────────────────────────── */}
@@ -490,13 +492,13 @@ export default function RouterPage() {
               <p className="text-muted-foreground mb-8 max-w-md mx-auto">
                 {t('network.noRoutersDesc')}
               </p>
-              <button
+              {canManage && isSuperAdmin && <button
                 onClick={() => { setEditingRouter(null); resetForm(); setShowModal(true) }}
                 className="inline-flex items-center gap-2 px-8 py-4 bg-brand-500 text-black font-bold rounded-xl transition duration-300 transform hover:scale-105"
               >
                 <Plus className="w-5 h-5" />
                 {t('network.addFirstRouter')}
-              </button>
+              </button>}
             </div>
           ) : (
             <div className="grid gap-6">
@@ -530,14 +532,14 @@ export default function RouterPage() {
 
                         {/* Quick Actions */}
                         <div className="flex items-center gap-2">
-                          <button
+                          {canManage && <button
                             onClick={() => handleSetupRadius(routerData.id)}
                             disabled={settingUpRadius === routerData.id}
                             className="p-2.5 bg-brand-500/10 border border-brand-500/30 text-brand-500 rounded-xl hover:bg-brand-500/20 transition disabled:opacity-50"
                             title="Setup RADIUS Client"
                           >
                             <Radio className="w-5 h-5" />
-                          </button>
+                          </button>}
                           {canMaintainRadius && routerData.authMode === 'local' && (
                             <button
                               onClick={() => handleMigrateToRadius(routerData.id, routerData.name)}
@@ -566,20 +568,20 @@ export default function RouterPage() {
                           >
                             <ShieldCheck className="w-5 h-5" />
                           </button>
-                          <button
+                          {canManage && <button
                             onClick={() => handleEdit(routerData)}
                             className="p-2.5 bg-muted border border-border text-foreground rounded-xl hover:bg-accent transition"
                             title="تعديل الراوتر"
                           >
                             <Edit className="w-5 h-5" />
-                          </button>
-                          <button
+                          </button>}
+                          {canManage && isSuperAdmin && <button
                             onClick={() => handleDelete(routerData.id, routerData.name)}
                             className="p-2.5 bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 rounded-xl hover:bg-red-500/20 transition"
                             title="حذف Router"
                           >
                             <Trash2 className="w-5 h-5" />
-                          </button>
+                          </button>}
                         </div>
                       </div>
                     </div>
@@ -693,6 +695,7 @@ export default function RouterPage() {
                     name="description" value={formData.description} maxLength={191}
                     onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
                 </label>
+                {isSuperAdmin && <>
                 {/* Router Type */}
                 <div>
                   <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.routerType')} *</label>
@@ -925,6 +928,7 @@ export default function RouterPage() {
                   </div>
                 )}
 
+                </>}
                 {/* Actions */}
                 <div className="flex gap-3 pt-4">
                   <button

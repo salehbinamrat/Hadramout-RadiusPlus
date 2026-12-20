@@ -8,7 +8,6 @@ import '../../core/theme/theme_controller.dart';
 import '../../core/update/app_updater.dart';
 import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
-import '../../core/location/tracking_controller.dart';
 import '../auth/auth_provider.dart';
 import '../auth/server_settings_screen.dart';
 import '../collections/collections_screen.dart';
@@ -151,9 +150,7 @@ class _MoreScreenState extends State<MoreScreen> {
           onTap: () async {
             final ok = await confirmAction(context, title: 'تسجيل الخروج؟', message: 'يجب تسجيل الدخول مجددًا لمتابعة التحصيل.', confirmLabel: 'خروج', destructive: true);
             if (ok && context.mounted) {
-              final tracking = context.read<TrackingController>();
               final auth = context.read<AuthProvider>();
-              await tracking.reset();
               await auth.logout();
             }
           },

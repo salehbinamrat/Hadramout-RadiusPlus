@@ -1,9 +1,10 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'package:flutter/foundation.dart';
 
 import '../../core/api/api_client.dart';
 import '../../models/registration.dart';
 
-class RegistrationProvider extends ChangeNotifier {
+class RegistrationProvider extends ChangeNotifier with SessionNotifications {
   List<Registration> registrations = [];
   RegistrationStats? stats;
   bool loading = false;

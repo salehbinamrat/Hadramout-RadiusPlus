@@ -1,5 +1,6 @@
 'use client';
 
+import { sharedTicketMessages } from '@/lib/ticket-policy';
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -62,8 +63,9 @@ export default function TicketDetailPage() {
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [loading, setLoading] = useState(true);
-  const [messagesDisabled, setMessagesDisabled] = useState(false);
-  const [messagesLoading, setMessagesLoading] = useState(true);
+  // The shared thread service is retired. Keep the scoped ticket status readable.
+  const [messagesDisabled, setMessagesDisabled] = useState(!sharedTicketMessages);
+  const [messagesLoading, setMessagesLoading] = useState(sharedTicketMessages);
 
   const fail = useCallback(
     (msg: string) => addToast({ type: 'error', title: 'فشل', description: msg, duration: 8000 }),
@@ -111,6 +113,7 @@ export default function TicketDetailPage() {
   }, [messagesDisabled, ticket?.id, ticketId, fetchMessages]);
 
   const sendReply = async ({ text, files }: ReplyPayload) => {
+    if (messagesDisabled) return false;
     let senderName = ticket?.customerName || 'المشترك';
     try {
       const user = JSON.parse(localStorage.getItem('customer_user') || '{}');

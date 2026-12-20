@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { getRolePermissions } from '@/server/auth/permissions';
+import { requirePermission } from '@/server/middleware/api-auth';
 import { AdminRole } from '@prisma/client';
 
 /**
@@ -10,6 +11,8 @@ export async function GET(
   { params }: { params: Promise<{ role: string }> }
 ) {
   try {
+    const auth = await requirePermission('users.permissions', 'global');
+    if (!auth.authorized) return auth.response;
     const { role } = await params;
     const roleUpper = role.toUpperCase() as AdminRole;
 
@@ -31,7 +34,7 @@ export async function GET(
   } catch (error: any) {
     console.error('Get role permissions error:', error);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: 'تعذّر تحميل الصلاحيات.' },
       { status: 500 }
     );
   }

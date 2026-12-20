@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server'
 import { requirePermission } from '@/server/middleware/api-auth'
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { readFile } from 'fs/promises'
 
 const L2TP_INFO_FILE = '/etc/salfanet/l2tp/l2tp-server-info.json'
 
 export async function GET(request: Request) {
   const summary = new URL(request.url).searchParams.get('view') === 'summary'
-  const authCheck = await requirePermission(summary ? 'vpn.view' : 'network.view')
+  const authCheck = await requireGlobalOperation(requirePermission(summary ? 'vpn.view' : 'network.view'))
   if (!authCheck.authorized) return authCheck.response
 
   try {

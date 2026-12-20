@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 const unavailable = () => NextResponse.json({success:false,error:'تعذر الوصول إلى سجلات المصادقة.'},{status:503});
 const invalid = (error:string) => NextResponse.json({success:false,error},{status:400});
 
 export async function GET(req: Request) {
-    const authCheck = await requirePermission('settings.view');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
     if (!authCheck.authorized) return authCheck.response;
     try {
         const {searchParams} = new URL(req.url);
@@ -30,7 +31,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
     let body: unknown;
     try { body = await req.json(); } catch { return invalid('بيانات الطلب غير صالحة.'); }
@@ -50,7 +51,7 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
     const id = Number(new URL(req.url).searchParams.get('id'));
     if (!Number.isSafeInteger(id) || id<1 || id>2147483647) return invalid('معرّف السجل غير صالح.');

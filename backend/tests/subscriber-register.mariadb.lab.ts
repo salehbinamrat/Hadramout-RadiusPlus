@@ -740,3 +740,53 @@ test('registration inbox, totals, documents and cleanup follow the current subsc
     await restoreGlobal();
   }
 });
+
+
+test('a local transfer retains an independent, non-executable review of the original owner and router', async () => {
+  const subscriber = id(918);
+  const source = id(1), target = id(2);
+  const cleanupIds: string[] = [];
+  const { GET: failed } = await import('@/app/api/admin/external-tasks/failed/route');
+  const { GET: stats } = await import('@/app/api/admin/external-tasks/stats/route');
+  const { POST: retry } = await import('@/app/api/admin/external-tasks/retry/route');
+  const { getDueTasks, claimTask } = await import('@/server/services/external-task.service');
+  try {
+    await restoreGlobal();
+    await db.router.update({ where: { id: source }, data: { authMode: 'local' } });
+    await db.pppoeUser.create({ data: {
+      id: subscriber, username: subscriber, name: subscriber, phone: '', password: 'hidden-move',
+      routerId: source, syncedToRadius: false,
+    } });
+    await asCollector(1);
+    expect((await failed(request(''))).status).toBe(403);
+    expect((await stats()).status).toBe(403);
+    expect((await retry(mutate({ taskId: subscriber }, 'POST'))).status).toBe(403);
+    expect((await edit(mutate({ id: subscriber, routerId: target }))).status).toBe(403);
+    await restoreGlobal();
+    expect((await edit(mutate({ id: subscriber, routerId: target }))).status).toBe(200);
+    const response = await failed(request(''));
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const { data } = await response.json();
+    const review = data.filter((row: {entityId: string; entityType: string}) =>
+      row.entityId === subscriber && row.entityType === 'local_cleanup');
+    expect(review).toHaveLength(1);
+    const { id: taskId, updatedAt } = review[0];
+    cleanupIds.push(taskId);
+    expect(review[0]).toMatchObject({ routerId: source, operation: 'sync_mikrotik_delete',
+      status: 'FAILED', canRetry: false });
+    expect(JSON.stringify(data)).not.toMatch(/hidden-move|payload|password/);
+    expect((await retry(mutate({ taskId, updatedAt }, 'POST'))).status).toBe(409);
+    expect(await claimTask(db, taskId)).toBeNull();
+    expect((await getDueTasks()).some(row => row.id === taskId)).toBe(false);
+    expect(await db.externalTask.findUniqueOrThrow({ where: { id: taskId } })).toMatchObject({
+      nextRetryAt: null, status: 'FAILED', maxRetries: 0, payload: { ownerId: subscriber, routerId: source },
+    });
+  } finally {
+    await db.externalTask.deleteMany({ where: { OR: [{ id: { in: cleanupIds } }, { entityId: subscriber }] } });
+    await db.radcheck.deleteMany({ where: { username: subscriber } });
+    await db.radusergroup.deleteMany({ where: { username: subscriber } });
+    await db.pppoeUser.deleteMany({ where: { id: subscriber } });
+    await db.router.update({ where: { id: source }, data: { authMode: 'radius' } });
+    await restoreGlobal();
+  }
+});

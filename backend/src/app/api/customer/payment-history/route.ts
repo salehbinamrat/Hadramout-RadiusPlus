@@ -1,37 +1,12 @@
+import { getCustomerUserFromRequest } from '@/server/auth/customer-session';
 import { invoicePaymentSource } from '@/server/finance/payment-source';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 
-// Helper to verify customer token
-async function verifyCustomerToken(request: NextRequest) {
-  try {
-    const token = request.headers.get('authorization')?.replace('Bearer ', '');
-    if (!token) return null;
-
-    const session = await prisma.customerSession.findFirst({
-      where: {
-        token,
-        verified: true,
-        expiresAt: { gte: new Date() },
-      },
-    });
-
-    if (!session) return null;
-
-    return await prisma.pppoeUser.findUnique({
-      where: { id: session.userId },
-      include: { profile: true }
-    });
-  } catch (error) {
-    console.error('Token verification error:', error);
-    return null;
-  }
-}
-
 // GET - Get customer payment history (all invoices)
 export async function GET(request: NextRequest) {
   try {
-    const user = await verifyCustomerToken(request);
+    const user = await getCustomerUserFromRequest(request);
     if (!user) {
       return NextResponse.json(
         { success: false, error: 'Unauthorized' },
@@ -60,7 +35,8 @@ export async function GET(request: NextRequest) {
           select: { id: true, method: true, status: true },
         },
         manualPayments: {
-          orderBy: { createdAt: 'desc' },
+          where: { userId: user.id },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           take: 1,
           select: {
             id: true,
@@ -112,12 +88,11 @@ export async function GET(request: NextRequest) {
           paymentSource,
         };
       })
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
 
-  } catch (error: any) {
-    console.error('Payment history error:', error);
+  } catch {
     return NextResponse.json(
-      { success: false, error: error.message || 'Internal server error' },
+      { success: false, error: 'تعذّر تحميل سجل الدفعات.' },
       { status: 500 }
     );
   }

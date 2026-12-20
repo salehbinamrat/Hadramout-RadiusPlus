@@ -36,6 +36,10 @@ const getRadiusServerIp = () => process.env.RADIUS_SERVER_IP || process.env.VPS_
 export async function GET() {
   const authCheck = await requireAnyPermission(['routers.view', 'customers.view', 'vouchers.view', 'hotspot.view']);
   if (!authCheck.authorized) return authCheck.response;
+  const operatorScope = await resolveSessionOperatorScope(authCheck.session);
+  if (operatorScope.isDenied) {
+    return NextResponse.json({ error: 'ليس لديك صلاحية عرض الراوترات.' }, { status: 403 });
+  }
   const fullAccess = (await isSuperAdmin(authCheck.userId)) || (await hasPermission(authCheck.userId, 'routers.view'));
   try {
     const radiusServerIp = getRadiusServerIp();
@@ -99,7 +103,6 @@ export async function GET() {
       }
     );
 
-    const operatorScope = await resolveSessionOperatorScope(authCheck.session);
     const scopedRouters = cached.routers.filter((r) => canAccessRouter(operatorScope, r.id));
 
     // Redact router credentials (RADIUS secret & MikroTik API password) from list responses (Order 02 — P0)
@@ -120,7 +123,7 @@ export async function GET() {
         ipAddress: r.ipAddress,
         isActive: r.isActive,
       }));
-      return NextResponse.json({ routers: names, vpnClients: [] });
+      return NextResponse.json({ routers: names, vpnClients: [] }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
     // Scope VPN clients strictly to authorized routers (global SUPER_ADMIN sees all) and redact passwords/secrets
@@ -133,7 +136,8 @@ export async function GET() {
         hasNasSecret: Boolean(nasSecret),
       }));
 
-    return NextResponse.json({ routers: routersWithServerIp, vpnClients: scopedVpnClients, radiusServerIp });
+    return NextResponse.json({ routers: routersWithServerIp, vpnClients: scopedVpnClients, radiusServerIp },
+      { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     console.error('Load routers error');
     return NextResponse.json({ error: 'Failed to load routers' }, { status: 500 });
@@ -297,11 +301,16 @@ export async function PUT(request: NextRequest) {
     }
 
     const currentRouter = await prisma.router.findUnique({ where: { id } });
-    if (!currentRouter) return NextResponse.json({ error: 'لم يُعثر على الراوتر.' }, { status: 404 });
+    if (!currentRouter || currentRouter.id !== id) return NextResponse.json({ error: 'لم يُعثر على الراوتر.' }, { status: 404 });
     if (expectedUpdatedAt && Date.parse(expectedUpdatedAt) !== currentRouter.updatedAt.getTime()) {
       return NextResponse.json({ error: 'تغيّرت بيانات الراوتر. حدّث القائمة قبل الحفظ.' }, { status: 409 });
     }
     const data = changedRouterFields(currentRouter, parsed.data);
+    // Never redirect an assigned router's saved credentials or RADIUS ownership
+    // to another device via a partial edit, even when its old ID is in scope.
+    if (!operatorScope.isGlobal && ['type', 'ipAddress', 'nasname', 'port', 'vpnClientId'].some(key => key in data)) {
+      return NextResponse.json({ error: 'تغيير وجهة الراوتر أو ربط الشبكة متاح للمدير العام فقط.' }, { status: 403 });
+    }
     if (!Object.keys(data).length) {
       return NextResponse.json({ success: true, router: sanitizeRouterResponse(currentRouter), changed: false });
     }

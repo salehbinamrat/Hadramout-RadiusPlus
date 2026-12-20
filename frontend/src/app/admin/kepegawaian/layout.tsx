@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { retired } from '../navigation-access';
 import { usePermissions } from '@/hooks/usePermissions';
 import { PERMISSIONS } from '@/lib/permissions';
 
@@ -18,7 +19,7 @@ const ITEMS = [
 export default function KepegawaianLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { hasPermission, loading } = usePermissions();
-  const visible = loading ? ITEMS : ITEMS.filter((i) => hasPermission(i.perm));
+  const visible = loading ? [] : ITEMS.filter((i) => !retired(i.href) && hasPermission(i.perm));
 
   return (
     <div dir="rtl" className="mx-auto max-w-7xl space-y-6">

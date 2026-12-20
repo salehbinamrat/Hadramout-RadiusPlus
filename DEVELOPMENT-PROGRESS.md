@@ -2,6 +2,20 @@
 
 [الخطة](MASTER-DEVELOPMENT-PLAN.md) · [المشكلات](ISSUES-REGISTER.md) · [الاختبارات](TEST-RESULTS.md) · [القياسات](PERFORMANCE-REPORT.md) · [الاستئناف](NEXT-TASK.md)
 
+## 20 ديسمبر 2026 · الدفعة السادسة وإغلاق تدقيق 01
+
+بدأت المراجعة من [0b02618d](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/0b02618da7809fa7c40f0677acbb4aaae026761c) فوق [الأساس 33880839](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/33880839bdaaa3144c09924cfe820e3e25c78df1). يجمع [طلب 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22) دفعات المرحلة، ومعرّفات الاختبار والدمج ونتيجة التحقق على main. ينتهي نطاق التنفيذ الحالي عند التحقق من الدمج.
+
+| المجال | ما تغيّر وكيف يُراجع |
+|---|---|
+| حصر الويب | [مصفوفة الواجهات](docs/API-MATRIX-AR.md) مع ملحقها تضم 475 مسارًا و703 أزواج طريقة ومسار. [مصفوفة الخيارات](docs/OPTIONS-MATRIX-AR.md) تغطي 160 صفحة. شمل التحليل 815 ملف TypeScript للخادم و238 للواجهة خارج الصفحات و160 صفحة، و12,491 دالة بما فيها الاستدعاءات الراجعة. أحصى 1,240 زر HTML و265 عنصرًا ينتهي اسمه بـ Button و1,547 موضع نقر و887 تغييرًا و52 إرسالًا. |
+| حقوق الموظف | [المصادقة](backend/src/server/middleware/api-auth.ts) تقرأ المستخدم الفعلي. يقيّد [استهلاك الأذونات](frontend/src/hooks/usePermissions.ts) الرد بهوية الجلسة الحالية. لا تعيد مزامنة القوالب منح صلاحيات استُثنيت يدويًا. تميّز الواجهة صاحب الطلب عن صاحب الصلاحيات الجاري تحريرها. |
+| الشبكات والأوامر | [اختبار عمليات الشبكة](backend/tests/network-operation-scope.test.mjs) يفرّق بين المضيف المشترك وراوتر معيّن. يتتبع [اختبار الطابور](backend/tests/subscriber-device-queue.test.mjs) الأمر حتى تنفيذه أو حجزه. يشغّل [المشغّل](backend/cron-runner.ts) الأنواع المسجّلة ويحترم إعداد المشرف. يعرض الرصد حالة مجهولة عند غياب قياس حديث. |
+| المال والمرفقات | يختبر [نطاق التسوية](backend/tests/settlement-scope.test.mjs) عدد الفواتير ومجموعها قبل القرار. يبقى للمحصّل تاريخه المالي مع حجب الهوية المنقولة. يشمل [فحص الإثباتات](backend/tests/receipt-ownership.lab.mjs) الملفات القديمة وتغيّر المالك. |
+| التطبيقات الخمسة | يختبر [عقد الجلسات](mobile/scripts/session-roles.test.mjs) الحساب والدور والروابط والرد المتأخر. اقتصر الوصول إلى إدارة المحصّلين والفنيين على مشرف عام موثّق. روجعت مسارات طلبات الجوال بما فيها مسارات الإدارة المالية تحت بادئة المحصّل. |
+
+جُمعت [أدلة الفحص](TEST-RESULTS.md) و[القياسات](PERFORMANCE-REPORT.md) و[قرارات المراجع](REFERENCE-TRACEABILITY.md). لم تتغيّر بنية قاعدة البيانات في هذه الدفعة. تبيّن [نقطة الاستئناف](NEXT-TASK.md) شروط التحديث اللاحق ومهمة المرحلة التالية عند طلبها يدويًا.
+
 ## 20 ديسمبر 2026 · الدفعة الخامسة · التنزيل والمزامنة والطباعة
 
 [طلب المرحلة 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22) · [الشيفرة والاختبارات ec9c1a74](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/ec9c1a74bfb5a3c9e72560ab4b80047035ba3cb9) · [نتائج آخر نسخة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22/checks)

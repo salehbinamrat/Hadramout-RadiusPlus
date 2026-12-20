@@ -15,7 +15,7 @@ for (const key of ['basic', 'failed', 'partial', 'complete', 'no-history']) {
   fixtures[key] = JSON.parse(await readFile(path.join(directory, key + '.json'), 'utf8'));
 }
 const stubs = {
-  '@/hooks/usePermissions': 'export const usePermissions=()=>({hasPermission:()=>true,loading:false});',
+  '@/hooks/usePermissions': 'export const usePermissions=()=>({hasPermission:()=>true,loading:false,isSuperAdmin:true});',
   '@/components/cyberpunk/CyberToast': 'export const useToast=()=>({addToast:()=>{}});',
   '@/components/MapPicker': 'export default function MapPicker(){return null}',
   '@/lib/sweetalert': 'export const showSuccess=()=>{},showError=()=>{},showConfirm=async()=>false;',

@@ -9,10 +9,11 @@ import { requirePermission } from '@/server/middleware/api-auth';
  */
 export async function GET() {
   try {
-    const authCheck = await requirePermission('users.permissions');
+    const authCheck = await requirePermission('users.permissions', 'global');
     if (!authCheck.authorized) return authCheck.response;
 
     const rolePermissions = await prisma.rolePermission.findMany({
+      where: { permission: { isActive: true } },
       include: {
         permission: {
           select: {

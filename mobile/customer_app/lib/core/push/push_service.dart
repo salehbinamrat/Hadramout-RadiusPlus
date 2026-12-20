@@ -159,7 +159,17 @@ class PushService with WidgetsBindingObserver {
 
   /// Lets the notification-tap handlers push a screen without a BuildContext
   /// of their own — wired into MaterialApp in main.dart.
-  final navigatorKey = GlobalKey<NavigatorState>();
+  GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  int? _session;
+  GlobalKey<NavigatorState> get navigatorKey => _navigatorKey;
+
+  GlobalKey<NavigatorState> keyForSession(int? session) {
+    if (_session != session) {
+      _session = session;
+      _navigatorKey = GlobalKey<NavigatorState>();
+    }
+    return _navigatorKey;
+  }
 
   Future<void> initialize() async {
     if (_initialized) return;

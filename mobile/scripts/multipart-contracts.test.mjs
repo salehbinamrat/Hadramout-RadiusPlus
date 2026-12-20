@@ -23,7 +23,7 @@ const forms = [
   {clients: ['agent'], path: 'upload/payment-proof', guard: 'rateLimit(request, RateLimitPresets.strict)'},
   {clients: ['agent'], path: 'agent/tickets/upload', guard: 'requireAgentAuth(request)'},
   {clients: ['customer'], path: 'customer/tickets/upload', guard: 'getSession(request)'},
-  {clients: ['customer'], path: 'customer/invoices/[id]/manual-payment', guard: 'verifyCustomerToken(request)',
+  {clients: ['customer'], path: 'customer/invoices/[id]/manual-payment', guard: 'getCustomerUserFromRequest(request)',
     fields: ['bankName', 'accountName', 'expectedAmount', 'notes']},
   {clients: ['customer'], path: 'customer/topup-request', guard: 'session.token !== token',
     file: 'proof', fields: ['amount', 'paymentMethod', 'note', 'requestId']},
@@ -122,10 +122,13 @@ test('multipart session, role, and router scope checks', () => {
   assert.match(route('agent/deposit/manual-request'), /requireAgentAuth\(request\)/);
   assert.match(server('auth/agent-jwt'), /!agent\.isActive/);
   for (const path of ['customer/tickets/upload', 'customer/invoices/[id]/manual-payment', 'customer/topup-request']) {
-    const source = route(path);
+    const source = path === 'customer/invoices/[id]/manual-payment' ? server('auth/customer-session') : route(path);
     assert.match(source, /verified:\s*true/);
     assert.match(source, /expiresAt:\s*\{\s*gte?:\s*new Date\(/);
   }
+  assert.match(server('auth/customer-session'), /session\?\.token === token/);
+  assert.match(server('auth/customer-session'), /row\?\.token === token && row\.userId === userId/);
+  assert.match(route('customer/invoices/[id]/manual-payment'), /lockCustomerSession\(tx, request, user.id\)/);
   assert.match(route('customer/invoices/[id]/manual-payment'), /userId:\s*user\.id/);
   const tech = server('auth/technician-auth');
   assert.match(tech, /!admin\?\.isActive\s*\|\|\s*admin\.role !== 'TECHNICIAN'/);

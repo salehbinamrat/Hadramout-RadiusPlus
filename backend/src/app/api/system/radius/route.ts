@@ -3,11 +3,12 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 import { logActivity } from '@/server/services/activity-log.service';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 const execAsync = promisify(exec);
 
 export async function GET(_request: NextRequest) {
-  const authCheck = await requirePermission('settings.view');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { stdout } = await execAsync('systemctl status freeradius');
@@ -52,7 +53,7 @@ export async function GET(_request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { action } = await request.json();

@@ -70,6 +70,7 @@ class ApiClient {
     }));
     _dio.interceptors.add(CookieManager(_cookieJar));
 
+    uploads.bind();
     final saved = await AppStorage.instance.readServerUrl();
     if (saved != null && saved.isNotEmpty) {
       _dio.options.baseUrl = saved;
@@ -81,6 +82,7 @@ class ApiClient {
   @visibleForTesting
   void initForTest(HttpClientAdapter adapter, {String baseUrl = 'https://isp.test'}) {
     if (!_ready) _dio = Dio(BaseOptions(baseUrl: baseUrl, validateStatus: (_) => true));
+    uploads.bind();
     _dio.httpClientAdapter = adapter;
     _ready = true;
   }
@@ -118,7 +120,9 @@ class ApiClient {
   /// `signIn('credentials', {...})` calls.
   Future<void> _submitCredentials(Map<String, String> fields) async {
     uploads.invalidate();
+    final generation = uploads.generation;
     final csrfToken = await _fetchCsrfToken();
+    if (generation != uploads.generation) throw ApiException('تغيّرت جلسة الدخول.');
     final res = await _dio.post(
       '/api/auth/callback/credentials',
       data: {...fields, 'csrfToken': csrfToken, 'json': 'true'},
@@ -185,8 +189,10 @@ class ApiClient {
 
   Future<void> signOut() async {
     uploads.invalidate();
+    final generation = uploads.generation;
     try {
       final csrfToken = await _fetchCsrfToken();
+      if (generation != uploads.generation) return;
       await _dio.post(
         '/api/auth/signout',
         data: {'csrfToken': csrfToken, 'json': 'true'},
@@ -195,7 +201,7 @@ class ApiClient {
     } catch (_) {
       // Best-effort — the cookie is wiped locally regardless below.
     }
-    await clearSession();
+    if (generation == uploads.generation) await clearSession();
   }
 
   // ── Generic JSON calls against the shared admin API surface ─────────
@@ -222,7 +228,9 @@ class ApiClient {
 
   /// Multipart upload (logos, banners, KTP photos, backup files).
   Future<dynamic> upload(String path, String filePath, {String field = 'file', String? filename, Map<String, dynamic>? fields}) async {
+    final generation = uploads.generation;
     final form = FormData.fromMap({...?fields, field: await MultipartFile.fromFile(filePath, filename: filename ?? filePath.split(RegExp(r'[\\/]')).last)});
+    if (generation != uploads.generation) throw ApiException('تغيّرت الجلسة. أعد المحاولة.');
     return _run(
       () => _dio.post(
         path,
@@ -316,8 +324,10 @@ class ApiClient {
   }
 
   Future<dynamic> _run(Future<Response> Function() request) async {
+    final generation = uploads.generation;
     try {
       final res = await request();
+      if (generation != uploads.generation) throw ApiException('تغيّرت الجلسة. أعد المحاولة.');
       return _unwrap(res);
     } on ApiException {
       rethrow;

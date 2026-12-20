@@ -1,8 +1,9 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'package:flutter/foundation.dart';
 import '../../core/api/api_client.dart';
 import '../../models/promo_banner.dart';
 
-class PromoProvider extends ChangeNotifier {
+class PromoProvider extends ChangeNotifier with SessionNotifications {
   List<PromoBanner> banners = [];
   bool loading = false;
 

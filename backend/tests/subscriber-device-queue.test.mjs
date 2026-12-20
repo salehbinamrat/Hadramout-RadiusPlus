@@ -267,3 +267,33 @@ test('the queued router revision survives serialization and blocks later endpoin
   assert.equal(s.calls.length, 0);
   assert.equal(s.task.status, 'FAILED');
 });
+
+test('manual replay never resets review holds, unsafe deletes, uncertain deliveries or unbound legacy jobs', async () => {
+  for (const operation of ['sync_mikrotik_delete', 'sync_mikrotik_arp_delete', 'send_email', 'coa_disconnect',
+    'sync_radius', 'sync_mikrotik_create', 'reload_radius']) {
+    const s = lab(operation);
+    s.task.status = 'DEAD';
+    assert.equal(await s.service.manualRetryTask(s.task.id),false);
+    assert.equal(s.task.status,'DEAD');
+  }
+  const s = lab('sync_mikrotik_create',{routerRevision:new Date(100).toISOString()});
+  Object.assign(s.task,{updatedAt:new Date(333),status:'FAILED'});
+  assert.equal(await s.service.manualRetryTask(s.task.id),false);
+  s.task.status = 'DEAD';
+  assert.equal(await s.service.manualRetryTask(s.task.id,new Date(331).toISOString()),false);
+  assert.equal(await s.service.manualRetryTask(s.task.id,s.task.updatedAt.toISOString()),true);
+  assert.equal(s.task.status,'PENDING');
+  assert.equal(s.calls.length,0);
+});
+
+test('stale welcome and delete claims go to review instead of being replayed', async () => {
+  for (const operation of ['send_wa','send_email','sync_mikrotik_delete']) {
+    const s = lab(operation);
+    Object.assign(s.task,{status:'PROCESSING',lastAttemptAt:new Date(1)});
+    s.db.externalTask.findMany = () => [s.task];
+    assert.equal(await s.service.recoverStaleDeviceClaims(),1);
+    assert.equal(s.task.status,'FAILED');
+    assert.equal(s.task.nextRetryAt,null);
+    assert.equal(await s.service.manualRetryTask(s.task.id),false);
+  }
+});

@@ -31,8 +31,8 @@ interface RadiusStatus {
 
 export default function FreeRADIUSStatusPage() {
     const { t } = useTranslation();
-    const { hasPermission, permissions, loading: permissionsLoading } = usePermissions();
-    const canView = !permissionsLoading && hasPermission('settings.view');
+    const { hasPermission, permissions, isSuperAdmin, loading: permissionsLoading } = usePermissions();
+    const canView = isSuperAdmin && !permissionsLoading && hasPermission('settings.view');
     const canEdit = canView && hasPermission('settings.edit');
     const { addToast, confirm } = useToast();
     const queryClient = useQueryClient();

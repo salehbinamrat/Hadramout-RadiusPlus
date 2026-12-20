@@ -12,3 +12,9 @@ export const AdminPermissionsContext = createContext<string[]>([]);
 export function useAdminPermissions(): string[] {
   return useContext(AdminPermissionsContext);
 }
+
+export const DestinationContext = createContext<(href: string) => boolean>(() => false);
+export const useAdminDestination = () => useContext(DestinationContext);
+
+export const GlobalOperatorContext = createContext(false);
+export const useGlobalOperator = () => useContext(GlobalOperatorContext);

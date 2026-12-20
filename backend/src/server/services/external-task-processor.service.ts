@@ -276,28 +276,36 @@ async function executeWelcome(task: ClaimedTask): Promise<string> {
   const email = task.operation === 'send_email';
   const user = await prisma.pppoeUser.findUnique({
     where: { id: task.entityId },
-    select: { id: true, username: true, password: true, status: true, approvalStatus: true, email: true, phone: true,
+    select: { id: true, username: true, password: true, status: true, approvalStatus: true, email: true, phone: true, updatedAt: true,
       routerId: true, areaId: true, name: true, customerId: true, expiredAt: true, profile: { select: { name: true } } },
   });
   if (!user || user.id !== task.entityId || user.username !== data.username || user.status !== 'active' ||
       (user.approvalStatus !== null && user.approvalStatus !== 'approved') ||
-      (data.routerId !== undefined && data.routerId !== user.routerId) ||
-      (data.areaId !== undefined && data.areaId !== user.areaId) ||
+      data.routerId !== user.routerId || data.areaId !== user.areaId ||
       (email ? !user.email || user.email !== data.email : !user.phone || user.phone !== data.customerPhone)) {
     throw new ReviewRequired('NOTICE_TARGET_CHANGED');
   }
+  const current = async () => {
+    const fresh = await prisma.pppoeUser.findUnique({
+      where: { id: user.id },
+      select: { id: true, updatedAt: true, email: true, phone: true, routerId: true, areaId: true },
+    });
+    return fresh?.id === user.id && +fresh.updatedAt === +user.updatedAt &&
+      fresh.email === user.email && fresh.phone === user.phone && fresh.routerId === user.routerId &&
+      fresh.areaId === user.areaId && await ownsClaim(task);
+  };
   const common = { username: user.username, password: user.password, customerName: user.name,
     profileName: user.profile?.name || '', area: data.area };
   if (email) {
     const { EmailService } = await import('./notifications/email.service');
     const company = await prisma.company.findFirst({ select: { name: true, phone: true } });
-    if (!await ownsClaim(task)) throw new ReviewRequired('CLAIM_CHANGED');
+    if (!await current()) throw new ReviewRequired('NOTICE_TARGET_CHANGED');
     const result = await EmailService.sendAdminCreateUser({ ...common, email: user.email!,
       companyName: company?.name || '', companyPhone: company?.phone || '' });
     if (!result.success) throw Error('NOTICE_UNCONFIRMED');
   } else {
     const { sendAdminCreateUser } = await import('./notifications/whatsapp-templates.service');
-    if (!await ownsClaim(task)) throw new ReviewRequired('CLAIM_CHANGED');
+    if (!await current()) throw new ReviewRequired('NOTICE_TARGET_CHANGED');
     const result = await sendAdminCreateUser({ ...common, customerPhone: user.phone!,
       customerId: user.customerId || undefined, expiredAt: user.expiredAt || undefined });
     if (result === 'template inactive') return 'NOTICE_TEMPLATE_INACTIVE';

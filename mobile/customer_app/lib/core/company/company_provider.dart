@@ -1,3 +1,4 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'package:flutter/foundation.dart';
 import '../api/api_client.dart';
 import '../../models/company_info.dart';
@@ -6,7 +7,7 @@ import '../../models/company_info.dart';
 /// logo — loaded once from the public (no-auth) endpoint so branding (login
 /// screen, dashboard header, invoice PDF) reflects whichever operator this
 /// build is pointed at, never a fixed identity.
-class CompanyProvider extends ChangeNotifier {
+class CompanyProvider extends ChangeNotifier with SessionNotifications {
   CompanyInfo? info;
   bool loading = false;
 

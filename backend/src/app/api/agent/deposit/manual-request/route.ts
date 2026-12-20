@@ -88,14 +88,14 @@ export async function POST(request: NextRequest) {
       return { agent, deposit };
     });
     if (result instanceof Response) return result;
-    const { agent, deposit } = result;
+    const { deposit } = result;
 
     await createAdminNotification({
       data: {
         id: Math.random().toString(36).substring(2, 15),
         type: 'agent_deposit_request',
         title: 'طلب إيداع رصيد وكيل',
-        message: `طلب الوكيل ${agent.name} شحن رصيد يدوي بمبلغ ${parsedAmount.toLocaleString('en-US')} ريال يمني إلى ${targetBankName} (${normalizePaymentReference(String(targetBankAccountNumber))})`,
+        message: 'ورد طلب إيداع وكيل. راجع الإيداعات المتاحة لحسابك.',
         link: '/admin/hotspot/agent/deposits',
         createdAt: nowWIB(),
       },

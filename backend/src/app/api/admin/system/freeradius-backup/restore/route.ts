@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { restoreBackup, SAFE_BACKUP_FILENAME } from '@/server/services/freeradius-backup.service';
 
 export const dynamic = 'force-dynamic';
@@ -11,7 +12,7 @@ export const dynamic = 'force-dynamic';
  * server's database login and API address are kept).
  */
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
   if (authCheck.session.user.role !== 'SUPER_ADMIN') {
     return NextResponse.json({ success: false, error: 'استعادة إعدادات FreeRADIUS متاحة للمدير العام فقط.' }, { status: 403 });

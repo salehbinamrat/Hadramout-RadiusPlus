@@ -58,7 +58,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   /// Keeps the bell's unread count current when a push arrives or the app returns.
   void _refreshBell() {
-    if (mounted && context.read<AuthProvider>().user?.can('notifications.view') == true) {
+    if (mounted && context.read<AuthProvider>().user?.isSuperAdmin == true) {
       context.read<NotificationsProvider>().load();
     }
   }
@@ -73,7 +73,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final user = context.read<AuthProvider>().user;
     await Future.wait([
       context.read<DashboardProvider>().load(user),
-      if (user?.can('notifications.view') == true) context.read<NotificationsProvider>().load(),
+      if (user?.isSuperAdmin == true) context.read<NotificationsProvider>().load(),
     ]);
   }
 
@@ -127,7 +127,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         title: const Text('حضرموت راديوس — الإدارة'),
         actions: [
           const GuideAction(),
-          if (context.watch<AuthProvider>().user?.can('notifications.view') == true) IconButton(
+          if (context.watch<AuthProvider>().user?.isSuperAdmin == true) IconButton(
             tooltip: 'الإشعارات',
             onPressed: () => _open(const NotificationsScreen()),
             icon: Badge(
@@ -215,7 +215,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             actions: [
               if (can('customers.view')) _Quick(Icons.people_alt_rounded, Tone.primary, 'المشترك', _openCustomers),
               if (can('invoices.view')) _Quick(Icons.receipt_long_rounded, Tone.warning, 'الفاتورة', () => _openInvoices(status: 'all')),
-              if (can('invoices.edit'))
+              if (user?.canReviewTransfers == true)
                 _Quick(
                   Icons.fact_check_rounded,
                   Tone.success,
@@ -264,7 +264,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   count: s.unpaidInvoicesCount,
                   onTap: _openInvoices,
                 ),
-              if (dash.pendingManualPayments != null && can('invoices.edit'))
+              if (dash.pendingManualPayments != null && user?.canReviewTransfers == true)
                 _ActionRow(
                   icon: Icons.fact_check_rounded,
                   tone: Tone.success,
@@ -374,7 +374,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   value: '${s.radiusAcceptToday}',
                   label: 'مصادقات RADIUS',
                   detail: 'اليوم · ${s.radiusRejectToday} مرفوض',
-                  onTap: can('settings.view') ? () => _open(CrudListScreen(config: authLogConfig())) : null,
+                  onTap: user?.isSuperAdmin == true ? () => _open(CrudListScreen(config: authLogConfig())) : null,
                 ),
               ),
             ],

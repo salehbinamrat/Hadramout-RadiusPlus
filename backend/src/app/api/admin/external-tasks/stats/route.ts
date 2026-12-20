@@ -1,23 +1,19 @@
-import { NextResponse } from 'next/server';
+import { forbidden, serverError } from '@/lib/api-response';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { getTaskStats } from '@/server/services/external-task.service';
 
-/**
- * GET /api/admin/external-tasks/stats
- * Returns external task queue statistics by status.
- */
 export async function GET() {
   const authCheck = await requirePermission('dashboard.view');
   if (!authCheck.authorized) return authCheck.response;
 
+  const scope = await resolveSessionOperatorScope(authCheck.session);
+  if (!scope.isGlobal || scope.isDenied || scope.userId !== authCheck.userId) return forbidden();
+
   try {
-    const stats = await getTaskStats();
-    return NextResponse.json({ success: true, data: stats });
-  } catch (error: any) {
-    console.error('[External Tasks Stats Error]', error);
-    return NextResponse.json(
-      { success: false, error: 'Failed to fetch task statistics' },
-      { status: 500 }
-    );
+    const data = await getTaskStats();
+    return Response.json({ success: true, data }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    return serverError();
   }
 }

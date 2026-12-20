@@ -76,6 +76,7 @@ bool supportsRouterApi(Json row) =>
 CrudConfig routersConfig() => CrudConfig(
   title: 'الراوترات وأجهزة الوصول',
   writePermission: 'routers.manage',
+  createPermission: 'global',
   noun: 'الراوتر',
   icon: Icons.router_rounded,
   fetch: (_) async {
@@ -189,7 +190,7 @@ CrudConfig routersConfig() => CrudConfig(
       final res = _map(await _api.post('/api/network/routers/test-gateway', data: {'ipAddress': r['ipAddress']}));
       if (ctx.mounted) showToast(ctx, str(res, 'message') ?? (res['success'] == true ? 'تم الاتصال بنجاح.' : 'تعذر الوصول.'));
       return false;
-    }, visible: (r) => r['type'] == 'gateway' && r['isActive'] == true && str(r, 'ipAddress') != null),
+    }, anyPermission: const ['global'], visible: (r) => r['type'] == 'gateway' && r['isActive'] == true && str(r, 'ipAddress') != null),
     CommonActions.showResult(
       'سكربت RADIUS',
       Icons.code_rounded,

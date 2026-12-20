@@ -17,6 +17,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { nanoid } from 'nanoid';
 
 // Haversine distance in meters
@@ -46,7 +47,7 @@ const _DEVICE_TABLES: Record<string, string> = {
 };
 
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('network.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('network.edit'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const body = await request.json();

@@ -2,6 +2,7 @@ import 'server-only'
 import { getServerSession, Session } from 'next-auth';
 import { authOptions } from '@/server/auth/config';
 import { hasPermission, hasAnyPermission, isSuperAdmin } from '@/server/auth/permissions';
+import { prisma } from '@/server/db/client';
 import { NextResponse } from 'next/server';
 
 // Type definitions for auth check results
@@ -27,21 +28,34 @@ export type AuthCheckResult = AuthorizedResult | UnauthorizedResult;
 export async function checkAuth(): Promise<AuthCheckResult> {
   const session = await getServerSession(authOptions);
   
-  if (!session || !session.user) {
-    return {
-      authorized: false,
-      response: NextResponse.json(
-        { success: false, error: 'Unauthorized' },
-        { status: 401 }
-      ),
-    };
+  const id = session?.user?.id;
+  if (!session?.user || typeof id !== 'string' || !id.trim()) {
+    return { authorized: false, response: NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 }) };
   }
 
-  return {
-    authorized: true,
-    session,
-    userId: (session.user as any).id,
-  };
+  // An authenticated cookie identifies the caller, but staff access, including
+  // checkAuth-only endpoints, ends on deactivation or a change of role.
+  try {
+    const account = await prisma.adminUser.findUnique({
+      where: { id }, select: { id: true, username: true, name: true, email: true, isActive: true, role: true },
+    });
+    if (account?.id !== id || !account.isActive || account.role !== session.user.role) {
+      return denied();
+    }
+    const { username, role, name, email } = account;
+    return {
+      authorized: true, userId: id,
+      session: { ...session, user: { ...session.user, id, username, role, name, email } },
+    };
+  } catch {
+    return { authorized: false, response: NextResponse.json(
+      { success: false, error: 'تعذّر التحقق من الحساب.' }, { status: 503 },
+    ) };
+  }
+}
+
+function denied(): UnauthorizedResult {
+  return { authorized: false, response: NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 }) };
 }
 
 // Permission check result types
@@ -90,27 +104,17 @@ export async function checkPermission(userId: string, permissionKey: string): Pr
  * const authCheck = await requirePermission('users.create');
  * if (!authCheck.authorized) return authCheck.response;
  */
-export async function requirePermission(permissionKey: string): Promise<AuthCheckResult> {
+export async function requirePermission(permissionKey: string, scope?: 'global'): Promise<AuthCheckResult> {
   // First check authentication
   const authCheck = await checkAuth();
   if (!authCheck.authorized) {
     return authCheck;
   }
 
-  // Then check permission
-  const permCheck = await checkPermission(authCheck.userId, permissionKey);
-  if (!permCheck.authorized) {
-    return {
-      authorized: false,
-      response: permCheck.response,
-    };
-  }
-
-  return {
-    authorized: true,
-    session: authCheck.session,
-    userId: authCheck.userId,
-  };
+  if (authCheck.session.user.role === 'SUPER_ADMIN') return authCheck;
+  // A menu grant cannot give branch staff access to an unpartitioned resource.
+  if (scope === 'global' || !(await hasPermission(authCheck.userId, permissionKey))) return denied();
+  return authCheck;
 }
 
 /**
@@ -131,7 +135,7 @@ export async function requireAnyPermission(permissionKeys: string[]): Promise<Au
   }
 
   // Super Admin bypasses all permission checks
-  const isSuper = await isSuperAdmin(authCheck.userId);
+  const isSuper = authCheck.session.user.role === 'SUPER_ADMIN';
   if (!isSuper) {
     const hasAccess = await hasAnyPermission(authCheck.userId, permissionKeys);
     if (!hasAccess) {

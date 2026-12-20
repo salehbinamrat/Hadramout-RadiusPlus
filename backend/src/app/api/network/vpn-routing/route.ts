@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 
 const execPromise = promisify(exec);
 
 export async function POST(req: NextRequest) {
-  const authCheck = await requirePermission('vpn.manage');
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'));
   if (!authCheck.authorized) return authCheck.response;
   try {
 

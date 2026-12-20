@@ -1,10 +1,11 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { getBackupHistory } from '@/server/services/backup.service';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 export async function GET(_request: NextRequest) {
   try {
-    const authCheck = await requirePermission('settings.view');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
     if (!authCheck.authorized) return authCheck.response;
     const session = authCheck.session;
 

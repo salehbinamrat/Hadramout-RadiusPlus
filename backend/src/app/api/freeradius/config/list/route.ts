@@ -2,6 +2,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 // Base FreeRADIUS configuration directory
 const BASE_DIR = '/etc/freeradius/3.0';
@@ -29,7 +30,7 @@ interface ConfigGroup {
 }
 
 export async function GET() {
-    const authCheck = await requirePermission('settings.view');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
     if (!authCheck.authorized) return authCheck.response;
     try {
         const groups: ConfigGroup[] = [];

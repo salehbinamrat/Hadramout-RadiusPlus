@@ -43,7 +43,8 @@ function fixture() {
   const db = {
     $transaction: async fn => Array.isArray(fn) ? Promise.all(fn) : fn(db),
     $queryRaw: async () => [{ id: state.agent, name: 'Agent', isActive: true }],
-    adminUser: { findUnique: async () => state.atWrite ?? state.actor },
+    adminUser: { findUnique: async () => ({ userPermissions: [], ...(state.atWrite ?? state.actor) }) },
+    rolePermission: { findMany: async () => [...state.grants].map(key => ({ permission: { key, isActive: true } })) },
     customerSession: { findFirst: async ({ where }) => state.verified && where.verified && where.expiresAt.gt &&
       where.token.toLowerCase() === 'user' ? { userId: 'customer1', token: 'user' } : null },
     manualPayment: { findMany: async () => state.payments },
@@ -94,6 +95,7 @@ function fixture() {
     '@/server/finance/yemen-payments': { normalizePaymentReference: value => value },
     '@/server/finance/payment-amount': load('server/finance/payment-amount'),
   };
+  deps['@/server/finance/payment-review-scope'] = load('server/finance/payment-review-scope', deps);
   deps['@/server/middleware/agent-auth'] = load('server/middleware/agent-auth', deps);
   const { canReadRelatedUpload } = load('server/services/related-upload-access', deps);
   state.request = (token, body) => ({
@@ -238,6 +240,9 @@ test('proof upload, attachment, review and replay remain tied to the current age
   f.atWrite = { ...f.actor, collectorRouterIds: ['B'] };
   assert.equal((await decide('approve')).status, 409);
   assert.equal((await decide('reject')).status, 409);
+  assert.equal(f.credits, 0);
+  f.atWrite = { ...f.actor, userPermissions: [{ permission: { key: 'invoices.view', isActive: true } }] };
+  assert.equal((await decide('approve')).status, 409);
   assert.equal(f.credits, 0);
   f.atWrite = f.actor;
   assert.equal((await decide('approve')).status, 200);

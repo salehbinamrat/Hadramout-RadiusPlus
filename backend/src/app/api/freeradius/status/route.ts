@@ -2,12 +2,13 @@
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
 
 const execAsync = promisify(exec);
 
 export async function GET() {
-    const authCheck = await requirePermission('settings.view');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
     if (!authCheck.authorized) return authCheck.response;
     try {
         let running = false;

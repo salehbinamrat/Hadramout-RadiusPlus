@@ -4,7 +4,7 @@ import { prisma } from '@/server/db/client';
 // Auth helper (shared pattern from other customer routes)
 async function verifyCustomerToken(request: NextRequest) {
   try {
-    const token = request.headers.get('authorization')?.replace('Bearer ', '');
+    const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) return null;
 
     const session = await prisma.customerSession.findFirst({
@@ -13,9 +13,9 @@ async function verifyCustomerToken(request: NextRequest) {
         verified: true,
         expiresAt: { gt: new Date() },
       },
-      select: { userId: true },
+      select: { userId: true, token: true },
     });
-    if (!session) return null;
+    if (!session || session.token !== token) return null;
 
     return await prisma.pppoeUser.findUnique({
       where: { id: session.userId },
@@ -106,7 +106,7 @@ async function notificationFeed(request: NextRequest) {
     }),
     prisma.manualPayment.findMany({
       where: {
-        userId: user.id,
+        userId: user.id, invoice: { userId: user.id },
         status: 'REJECTED',
         approvedAt: { gte: since },
       },
@@ -119,7 +119,7 @@ async function notificationFeed(request: NextRequest) {
     }),
     prisma.manualPayment.findMany({
       where: {
-        userId: user.id,
+        userId: user.id, invoice: { userId: user.id },
         status: 'APPROVED',
         approvedAt: { gte: since },
       },
@@ -294,5 +294,5 @@ async function notificationFeed(request: NextRequest) {
 
   const unreadCount = eventsWithRead.filter(e => !e.isRead).length;
 
-  return NextResponse.json({ success: true, events: eventsWithRead, unreadCount });
+  return NextResponse.json({ success: true, events: eventsWithRead, unreadCount }, { headers: { 'Cache-Control': 'private, no-store' } });
 }

@@ -4,13 +4,14 @@ import { requirePermission } from '@/server/middleware/api-auth';
 import { ok, badRequest, serverError } from '@/lib/api-response';
 
 export async function GET(request: NextRequest) {
-  const authCheck = await requirePermission('notifications.view');
+  const authCheck = await requirePermission('notifications.view', 'global');
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { searchParams } = request.nextUrl;
     const unreadOnly = searchParams.get('unreadOnly') === 'true';
     const type = searchParams.get('type');
-    const limit = parseInt(searchParams.get('limit') || '10');
+    const limit = Number(searchParams.get('limit') ?? '10');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) return badRequest('Invalid limit');
     const sinceParam = searchParams.get('since');
 
     const where: any = {};
@@ -50,12 +51,12 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
-  const authCheck = await requirePermission('notifications.manage');
+  const authCheck = await requirePermission('notifications.manage', 'global');
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { notificationIds, markAll } = await request.json();
 
-    if (markAll) {
+    if (markAll === true) {
       // Mark all as read
       await prisma.notification.updateMany({
         where: { isRead: false },
@@ -81,7 +82,7 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const authCheck = await requirePermission('notifications.manage');
+  const authCheck = await requirePermission('notifications.manage', 'global');
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { searchParams } = request.nextUrl;
@@ -90,12 +91,12 @@ export async function DELETE(request: NextRequest) {
 
     // Bulk delete
     if (ids) {
-      const idArray = ids.split(',').filter(Boolean);
+      const idArray = [...new Set(ids.split(',').filter(Boolean))];
       
       if (idArray.length === 0) return badRequest('No IDs provided');
 
-      await prisma.notification.deleteMany({ where: { id: { in: idArray } } });
-      return ok({ message: `${idArray.length} notifications deleted`, count: idArray.length });
+      const { count } = await prisma.notification.deleteMany({ where: { id: { in: idArray } } });
+      return ok({ message: `${count} notifications deleted`, count });
     }
 
     if (!id) return badRequest('Notification ID required');

@@ -67,7 +67,7 @@ function routeWith(db) {
 const request=(query='', keys=[])=>({url:'https://example.invalid/'+query,headers:new Headers({authorization:'Bearer local'}),json:async()=>({eventKeys:keys})});
 test('Notification read is bounded, deduplicated and idempotent in one write',async()=>{
   const calls=[];
-  const route=routeWith({customerSession:{findFirst:async()=>({userId:'self'})},pppoeUser:{findUnique:async()=>({id:'self'})},customerNotificationRead:{createMany:async arg=>calls.push(arg)}});
+  const route=routeWith({customerSession:{findFirst:async()=>({userId:'self',token:'local'})},pppoeUser:{findUnique:async()=>({id:'self'})},customerNotificationRead:{createMany:async arg=>calls.push(arg)}});
   for (const keys of [[], [''], ['notice-'], ['notice-x'.repeat(30)], [null], Array(101).fill('paid-a')]) assert.equal((await route.PATCH(request('',keys))).status,400);
   assert.equal(calls.length,0);
   assert.equal((await route.PATCH(request('',['paid-x','paid-x','notice-y']))).body.marked,2);
@@ -86,7 +86,7 @@ test('Notification feed protects dates, bounds every parallel query and skips em
     outstanding--;
     return [];
   }};
-  const route=routeWith({customerSession:{findFirst:async()=>({userId:'self'})},pppoeUser:{findUnique:async()=>({id:'self'})},
+  const route=routeWith({customerSession:{findFirst:async()=>({userId:'self',token:'local'})},pppoeUser:{findUnique:async()=>({id:'self'})},
     invoice:model,manualPayment:model,ticketMessage:model,ticket:model,customerAppNotice:model});
   assert.equal((await route.GET(request('?since=invalid'))).status,400);
   assert.equal(calls.length,0);
@@ -97,6 +97,7 @@ test('Notification feed protects dates, bounds every parallel query and skips em
   assert.equal(calls.length,6);
   for (const q of calls) {
     assert.ok(q.take<=30 && q.select.id && q.orderBy[1].id==='desc');
+    if (q.where.status === 'APPROVED' || q.where.status === 'REJECTED') assert.equal(q.where.invoice.userId,'self');
     assert.equal(q.where.userId ?? q.where.customerId ?? q.where.ticket?.customerId,'self');
   }
 });

@@ -43,6 +43,7 @@ class ApiClient {
         handler.next(options);
       },
     ));
+    uploads.bind();
   }
 
   static final ApiClient instance = ApiClient._internal();
@@ -103,8 +104,10 @@ class ApiClient {
   }
 
   Future<Map<String, dynamic>> _run(Future<Response> Function() request) async {
+    final generation = uploads.generation;
     try {
       final res = await request();
+      if (generation != uploads.generation) throw ApiException('تغيّرت الجلسة. أعد المحاولة.');
       return _unwrap(res);
     } on ApiException {
       rethrow;
@@ -134,7 +137,7 @@ class ApiClient {
       return data;
     }
 
-    if (data is List) {
+    if (data is List && res.statusCode != null && res.statusCode! < 300) {
       // Some shared (non-customer-prefixed) endpoints return a bare JSON array.
       return {'data': data};
     }

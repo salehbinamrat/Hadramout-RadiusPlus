@@ -87,7 +87,7 @@ try {
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
     if (pathname.endsWith('/permissions')) {
       actor = pathname.split('/').at(-2);
-      return route.fulfill({json:{success:true, permissions: actor === 'denied' ? [] :
+      return route.fulfill({json:{success:true, global: actor === 'admin', userId: decodeURIComponent(pathname.split('/').at(-2)), permissions: actor === 'denied' ? [] :
         ['customers.view','invoices.view','notifications.manage']}});
     }
     if (pathname === '/api/network/routers') return route.fulfill({ json: { routers: [{ id: 'slow', name: 'A' }, { id: 'fast', name: 'B' }] } });

@@ -50,3 +50,17 @@ test('server and client calendar policies agree, including invalid and repeated 
   assert.deepEqual(readSettlementRange(new URLSearchParams('date_from='+from+'&date_to='+day)),{dateFrom:from,dateTo:day});
   assert.match(formatSettlementInstant(invoice.paidAt,'Asia/Aden'),/8/);
 });
+
+import { confirmationBody } from '../src/app/admin/collector-settlements/confirmation.ts';
+test('confirm and undo send the selected invoice identities, count and reviewed amount only', () => {
+  const other = { id: 'other', amount: 75 };
+  assert.deepEqual(confirmationBody([invoice, other], true), {
+    invoiceIds: ['i', 'other'], confirm: true, expectedCount: 2, expectedAmount: 175,
+  });
+  assert.deepEqual(confirmationBody([other], false), {
+    invoiceIds: ['other'], confirm: false, expectedCount: 1, expectedAmount: 75,
+  });
+  for (const bad of [[], [invoice,invoice], [{id:'x',amount:'100'}], [{id:'x',amount:NaN}]]) {
+    assert.throws(() => confirmationBody(bad, true));
+  }
+});

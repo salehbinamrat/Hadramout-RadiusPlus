@@ -60,7 +60,7 @@ export async function checkSubscriberInvoice({ frontend, browser, build, css }) 
       }
       if (pathname.endsWith('/permissions')) {
         if (pathname.includes('/denied/')) return send({ error: 'لا توجد صلاحية' }, 403);
-        return send({ success: true, permissions: ['customers.view','invoices.create','invoices.view'] });
+        return send({ success: true, userId: decodeURIComponent(pathname.split('/').at(-2)), permissions: ['customers.view','invoices.create','invoices.view'] });
       }
       if (pathname.endsWith('/billing')) {
         reads++;

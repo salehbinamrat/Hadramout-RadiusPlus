@@ -24,10 +24,20 @@ Future<bool> bulkChangeStatus(BuildContext context, List<String> ids) => openFor
   submitLabel: 'تعديل',
   fields: const [
     FieldSpec('status', 'الحالة الجديدة', type: FieldType.select, required: true, options: _statusOptions),
-    FieldSpec.note('العزل/الحظر/الإيقاف يقطع الجلسة النشطة فورًا.'),
+    FieldSpec.note('يُحفظ التغيير أولًا ثم يُطلب فصل الجلسات المؤهلة. راجع الجلسات عند غياب التأكيد.'),
   ],
-  success: 'تم تغيير حالة ${ids.length} مشترك.',
-  onSubmit: (v) => _api.put('/api/pppoe/users/bulk-status', data: {'userIds': ids, 'status': v['status']}),
+  onSubmit: (v) async {
+    final result = await _api.put('/api/pppoe/users/bulk-status', data: {'userIds': ids, 'status': v['status']});
+    if (result is! Map || result['success'] != true || result['updated'] != ids.length || result['status'] != v['status']) {
+      throw ApiException('تعذّر تأكيد التعديل. حدّث القائمة قبل إعادة المحاولة.');
+    }
+    final coa = result['coa'];
+    final confirmed = coa is Map ? coa['disconnected'] : null;
+    final detail = confirmed is int && confirmed > 0 && confirmed <= ids.length
+        ? 'وصل تأكيد فصل لمشتركين بعدد $confirmed. راجع الجلسات المتبقية.'
+        : 'لم يصل تأكيد فصل. راجع الجلسات.';
+    if (context.mounted) showToast(context, 'تغيّرت حالة ${ids.length} مشترك. $detail');
+  },
 );
 
 /// Router, billing day and auto-isolation for many customers at once; only

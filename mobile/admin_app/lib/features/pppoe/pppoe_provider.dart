@@ -1,10 +1,11 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'package:flutter/foundation.dart';
 
 import '../../core/api/api_client.dart';
 import '../../models/pppoe_user.dart';
 import 'online_status.dart';
 
-class PppoeProvider extends ChangeNotifier {
+class PppoeProvider extends ChangeNotifier with SessionNotifications {
   List<PppoeUser> users = [];
   bool loading = false;
   bool loadingMore = false;

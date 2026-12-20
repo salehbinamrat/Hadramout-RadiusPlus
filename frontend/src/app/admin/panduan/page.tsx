@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useAdminDestination } from '../admin-context';
 import Link from "next/link";
 import { Search } from "lucide-react";
 import {
@@ -19,6 +20,7 @@ import { GuideBody } from "@/components/admin/PageGuide";
  * button on each page.
  */
 export default function GuideHubPage() {
+  const available = useAdminDestination();
   const [query, setQuery] = useState("");
 
   const q = query.trim().toLowerCase();
@@ -35,11 +37,11 @@ export default function GuideHubPage() {
         )
       : GUIDES;
     const bySection = new Map<string, typeof GUIDES>();
-    for (const g of found)
+    for (const g of found.filter(g => available(g.path)))
       bySection.set(g.section, [...(bySection.get(g.section) ?? []), g]);
     return [...bySection.entries()];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q]);
+  }, [q, available]);
 
   const troubles = q
     ? TROUBLESHOOTING.filter((t) => match(t.problem) || t.check.some(match))
@@ -114,7 +116,7 @@ export default function GuideHubPage() {
                     {step.detail}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {step.links.map((l) => (
+                    {step.links.filter(l => available(l.href)).map((l) => (
                       <Link
                         key={l.href}
                         href={l.href}
@@ -162,7 +164,7 @@ export default function GuideHubPage() {
                       <li key={c}>{c}</li>
                     ))}
                   </ol>
-                  {t.link && (
+                  {t.link && available(t.link.href) && (
                     <Link
                       href={t.link.href}
                       className="inline-flex min-h-[36px] items-center rounded-md border border-border px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
@@ -206,12 +208,12 @@ export default function GuideHubPage() {
               </li>
             ))}
           </ul>
-          <Link
+          {available("/admin/download-apk") && <Link
             href="/admin/download-apk"
             className="inline-flex min-h-[36px] items-center rounded-md border border-border px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             فتح صفحة تطبيقات Android
-          </Link>
+          </Link>}
         </section>
       )}
 

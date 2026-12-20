@@ -1,5 +1,6 @@
 'use client';
 
+import { sharedTicketCategories } from '@/lib/ticket-policy';
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -111,7 +112,7 @@ export default function AgentTicketsPage() {
     const data = localStorage.getItem('agentData');
     if (!data) { router.push('/agent'); return; }
     loadTickets();
-    loadCategories();
+    if (sharedTicketCategories) void loadCategories();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
@@ -338,7 +339,7 @@ export default function AgentTicketsPage() {
             </div>
 
             {/* Category */}
-            <div className="space-y-1">
+            {categories.length > 0 && <div className="space-y-1">
               <label className="text-xs font-semibold text-muted-foreground">التصنيف</label>
               <select
                 value={form.categoryId}
@@ -350,7 +351,7 @@ export default function AgentTicketsPage() {
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
-            </div>
+            </div>}
           </div>
 
           {/* Location Tag */}

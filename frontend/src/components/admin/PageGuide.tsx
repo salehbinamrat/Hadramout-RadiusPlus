@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useAdminDestination } from '@/app/admin/admin-context';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
@@ -9,6 +10,7 @@ import { guideFor, type PageGuide as Guide } from '@/lib/guides/admin-guides';
 
 /** The guide body, shared by the side panel and the guide hub. */
 export function GuideBody({ guide, onNavigate }: { guide: Guide; onNavigate?: () => void }) {
+  const available = useAdminDestination();
   return (
     <div className="space-y-5">
       <p className="text-sm leading-relaxed text-foreground">{guide.summary}</p>
@@ -43,11 +45,11 @@ export function GuideBody({ guide, onNavigate }: { guide: Guide; onNavigate?: ()
         </section>
       )}
 
-      {guide.related && guide.related.length > 0 && (
+      {guide.related && guide.related.some(r => available(r.href)) && (
         <section>
           <h3 className="text-xs font-semibold text-muted-foreground mb-2">صفحات ذات صلة</h3>
           <div className="flex flex-wrap gap-2">
-            {guide.related.map((r) => (
+            {guide.related.filter(r => available(r.href)).map((r) => (
               <Link
                 key={r.href}
                 href={r.href}
