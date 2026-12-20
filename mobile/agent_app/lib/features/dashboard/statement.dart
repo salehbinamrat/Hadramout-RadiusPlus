@@ -31,6 +31,8 @@ String operationTitle(Map<String, dynamic> row) {
       if (row['point'] == 'ACTIVATION') return 'حجز للتفعيل';
       if (row['point'] == 'SALE') return 'حجز للبيع';
       return "${row['deferred'] == true ? 'شراء آجل' : 'شراء مسبق الدفع'} · ${row['count']} كرت";
+    case 'pdf':
+      return "تحضير ملف مشاركة PDF · ${row['count']} كرت";
     case 'print':
       return "طباعة ${row['count']} كرت · ${switch (row['status']) {
         'CONFIRMED' => 'مؤكدة', 'FAILED' => 'فشلت', _ => 'غير مؤكدة'}}";

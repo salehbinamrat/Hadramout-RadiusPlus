@@ -2,6 +2,7 @@ import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSe
 import 'package:dio/dio.dart';
 
 import '../storage/app_storage.dart';
+import '../../features/print/private_pdf.dart' show forgetCardPdf;
 
 /// Every Hadramout RADIUS installation runs on its own operator-chosen domain,
 /// so this is only the fallback shown before the agent sets their own server
@@ -75,13 +76,13 @@ class ApiClient {
   Future<void> setToken(String token) async {
     uploads.invalidate();
     _token = token;
-    await AppStorage.instance.saveToken(token);
+    await Future.wait([AppStorage.instance.saveToken(token), forgetCardPdf()]);
   }
 
   Future<void> clearSession() async {
     uploads.invalidate();
     _token = null;
-    await AppStorage.instance.clearToken();
+    await Future.wait([AppStorage.instance.clearToken(), forgetCardPdf()]);
   }
 
   // ── Agent auth flow ────────────────────────────────────────────────

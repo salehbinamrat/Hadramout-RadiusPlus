@@ -16,6 +16,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
 import 'thermal_delivery.dart';
 import 'local_printer.dart';
+import 'private_pdf.dart';
 
 /// Buka sheet cetak untuk daftar voucher (A4 biasa atau thermal Bluetooth).
 Future<void> showVoucherPrintSheet(BuildContext context, List<Map<String, dynamic>> vouchers) {
@@ -293,7 +294,7 @@ class _PrintSheetState extends State<_PrintSheet> {
 
   List<String> get _codes => [for (final v in widget.vouchers) if (v['code'] != null) v['code'].toString()];
 
-  Future<void> _print() async {
+  Future<void> _print({bool share = false}) async {
     if (_busy || _loadingDev || _loadingTpl) return;
     setState(() {
       _busy = true;
@@ -302,7 +303,15 @@ class _PrintSheetState extends State<_PrintSheet> {
     });
     try {
       _checkSession();
-      final paper = _mode == _Mode.a4 ? 'a4' : _paper;
+      if (share) {
+        if (widget.vouchers.length > maxSharedCards) throw ApiException('الحد الأقصى للمشاركة $maxSharedCards كرتًا.');
+        final accepted = await confirmAction(context, title:'مشاركة ملف يحتوي بيانات دخول',
+          message:'اختر جهة موثوقة فقط. ينتهي إذن القراءة بعد دقيقتين أو عند تسجيل الخروج. قد يحتفظ المستلم بنسخة من الكروت.',
+          confirmLabel:'تجهيز الملف');
+        if (!accepted) return;
+        _checkSession();
+      }
+      final paper = share ? '80' : _mode == _Mode.a4 ? 'a4' : _paper;
       if (_mode != _Mode.a4 && _target == null) throw ApiException('اختر الطابعة أولًا.');
       if (_mode != _Mode.a4 && !_bluetooth && !_tested) throw ApiException('تحقق من ورقة الاختبار أولًا.');
       final selection = {
@@ -315,7 +324,8 @@ class _PrintSheetState extends State<_PrintSheet> {
         'paper': paper,
         'trackAttempt': true,
         if (_templateId != null) 'templateId': _templateId,
-        if (_mode == _Mode.a4) 'confirmBeforePrint': true,
+        if (share) 'output':'share-pdf',
+        if (_mode == _Mode.a4 && !share) 'confirmBeforePrint': true,
         if (_mode == _Mode.thermalTheme) 'output': 'thermal-raster',
         if (_mode == _Mode.thermalText) 'output': 'thermal-text',
       });
@@ -330,6 +340,11 @@ class _PrintSheetState extends State<_PrintSheet> {
           ...selection, 'output': 'confirm-print', 'times': times,
         }),
       );
+      if (share) {
+        if (res['sharePrepared'] != true) throw const FormatException();
+        await shareCardPdf(job);
+        return;
+      }
       switch (_mode) {
         case _Mode.a4:
           await job.printA4();
@@ -641,13 +656,18 @@ class _PrintSheetState extends State<_PrintSheet> {
               onPressed: _target == null || _busy || _loadingDev ? null : _testPrinter,
             ),
           ],
+          if (!thermal) OutlinedButton.icon(
+            onPressed: _busy || _loadingTpl || widget.vouchers.length > maxSharedCards ? null : ()=>_print(share:true),
+            icon: const Icon(Icons.ios_share_rounded),
+            label: const Text('مشاركة PDF خاص · حتى $maxSharedCards كرتًا'),
+          ),
           if (_error != null) ...[
             const SizedBox(height: Gap.md),
             Text(_error!, style: TextStyle(color: context.tone(Tone.danger), fontWeight: FontWeight.w600)),
           ],
           const SizedBox(height: Gap.lg),
           FilledButton.icon(
-            onPressed: _busy || _loadingDev || _loadingTpl ? null : _print,
+            onPressed: _busy || _loadingDev || _loadingTpl ? null : ()=>_print(),
             icon: _busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.print_rounded, size: 20),
             label: Text(_busy ? 'جاري التحضير…' : 'طباعة'),
           ),

@@ -8,9 +8,13 @@ import { printVoucherHtml } from './voucher-print.service';
 /** Single-page HTML and thermal tickets use the same inventory checks as bulk printing. */
 export async function directVoucherPrint(body: Record<string, unknown>, scope: OperatorScope | { agentId: string }) {
   const { codes, voucherIds } = body;
+  const share = body.output==='share-pdf';
+  if (share && (!('agentId' in scope) || body.paper!=='80' || !Array.isArray(codes) || codes.length>12)) {
+    return NextResponse.json({error:'حدد حتى ١٢ كرتًا للمشاركة.'},{status:400});
+  }
   const thermal = body.output === 'thermal-text';
   const check = body.output === 'confirm-print';
-  const raster = body.output === 'thermal-raster';
+  const raster = share || body.output === 'thermal-raster';
   if ((raster && body.paper !== '58' && body.paper !== '80') || !Array.isArray(codes) || !codes.length || codes.length > 500 || new Set(codes).size !== codes.length ||
       codes.some(c => typeof c !== 'string' || !c.trim() || c.length > 255) ||
       ((thermal || check || raster || voucherIds !== undefined) && (!Array.isArray(voucherIds) || voucherIds.length !== codes.length))) {
@@ -32,7 +36,7 @@ export async function directVoucherPrint(body: Record<string, unknown>, scope: O
     }
     const track = 'agentId' in scope
       ? (templates: { id: string; version: string }[]) => beginAgentPrint(
-          scope.agentId, rows, body.paper === '58' || body.paper === '80' ? body.paper : 'a4', templates)
+          scope.agentId, rows, body.paper === '58' || body.paper === '80' ? body.paper : 'a4', templates, share)
       : undefined;
     if (thermal) {
       const cards = [];

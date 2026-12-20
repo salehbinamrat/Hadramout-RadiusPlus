@@ -4,21 +4,21 @@ import { prisma } from '@/server/db/client';
 const action = 'AGENT_PRINT_ATTEMPT';
 
 export async function beginAgentPrint(agentId: string, rows: { id: string; routerId: string | null }[],
-  paper: string, templates: { id: string; version: string }[]) {
+  paper: string, templates: { id: string; version: string }[], share=false) {
   const agent = await prisma.agent.findUnique({
     where: { id: agentId }, select: { name: true, routerId: true, isActive: true },
   });
   if (!agent?.isActive || !agent.routerId || rows.some(row => row.routerId !== agent.routerId)) {
     throw new Error('Inventory changed');
   }
-  const id = 'print_' + crypto.randomUUID();
+  const id = (share?'share_':'print_') + crypto.randomUUID();
   const metadata = JSON.stringify({
     routerId: agent.routerId, voucherIds: rows.map(v => v.id), paper, templates,
   });
   if (Buffer.byteLength(metadata) > 65535) throw new Error('Print record exceeds capacity');
   await prisma.activityLog.create({ data: {
-    id, action, userRole: 'AGENT', userId: agentId, username: agent.name, module: 'agent',
-    status: 'UNKNOWN', description: 'تحضير طباعة كروت الوكيل', metadata,
+    id, action:share?'AGENT_PDF_SHARE':action, userRole: 'AGENT', userId: agentId, username: agent.name, module: 'agent',
+    status:share?'PREPARED':'UNKNOWN', description:share?'تحضير ملف مشاركة':'تحضير طباعة كروت الوكيل', metadata,
   } });
   return id;
 }

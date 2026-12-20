@@ -125,6 +125,14 @@ async function main() {
   assert.equal(await finishAgentPrint(root,next.attemptId,'CONFIRMED'),true);
   const printed = await db.hotspotVoucher.findUniqueOrThrow({where:{id:codes[0]}});
   assert.equal(printed.agentPrintCount,1);
+  const share={...thermal,output:'share-pdf',paper:'80',trackAttempt:true};
+  await expect(directVoucherPrint({...share,codes:Array(13).fill('x')},{agentId:root}),400);
+  await expect(directVoucherPrint(share,{agentId:root+'other'}),409);
+  const pdf=await (await expect(directVoucherPrint(share,{agentId:root}),200)).json();
+  assert.equal(pdf.sharePrepared,true);
+  assert.ok(pdf.attemptId.startsWith('share_'));
+  assert.equal(await finishAgentPrint(root,pdf.attemptId,'CONFIRMED'),false);
+  assert.equal((await db.hotspotVoucher.findUniqueOrThrow({where:{id:codes[0]}})).agentPrintCount,1);
   assert.ok(printed.agentPrintedAt);
   assert.equal(await db.agentSale.count({where:{agentId:root}}),0);
   assert.equal((await db.agent.findUniqueOrThrow({where:{id:root}})).balance,0);
