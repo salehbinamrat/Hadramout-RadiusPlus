@@ -57,6 +57,10 @@ model agentDeposit {
 }
 
 model agent {
+  creditLimit       Int                     @default(0)
+  creditUsed        Int                     @default(0)
+  commissionBps     Int?
+  parentShareBps    Int                     @default(0)
   canSell           Boolean                 @default(false)
   parentAgentId     String?
   parentAgent       agent?                  @relation("AgentTree", fields: [parentAgentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
