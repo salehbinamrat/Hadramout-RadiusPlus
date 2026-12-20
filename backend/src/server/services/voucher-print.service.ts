@@ -257,13 +257,14 @@ export async function printVoucherHtml(
     };
     // Keep one copy of the embedded font and backgrounds. Each raster operation
     // receives one complete card, including legacy templates with multiple roots.
-    if (!jobSlice && body.output === 'thermal-raster' && paper !== 'a4') {
+    const sharePrepared=!!agentId && body.output==='share-pdf';
+    if (!jobSlice && (body.output === 'thermal-raster' || sharePrepared) && paper !== 'a4') {
       const start = html.lastIndexOf(rendered);
       if (start < 0 || parts.some(part => !part.trim())) {
         return NextResponse.json({ error: 'تعذّر تجهيز بطاقات الطباعة الحرارية.' }, { status: 409 });
       }
       return NextResponse.json({
-        success: true, count: parts.length, paper, ...await recordAttempt(),
+        success: true, count: parts.length, paper, ...(sharePrepared && {sharePrepared}), ...await recordAttempt(),
         prefix: html.slice(0, start), parts, suffix: html.slice(start + rendered.length),
         times: vouchers.map(v => v.updatedAt.getTime()),
       }, { headers: { 'Cache-Control': 'private, no-store' } });

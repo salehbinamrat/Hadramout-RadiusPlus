@@ -90,6 +90,7 @@ interface MonthDetail {
 type Operation = { id: string; actor: string; createdAt: string; count: number } & (
   | { kind:'access'; voidAmount?:number; source?:string; voucherId:string; action:'pause'|'resume'|'stop'; revision:number; status:string }
   | { kind: 'sale'; batch: string; price: number; commission: number }
+  | { kind:'pdf' }
   | { kind: 'print'; paper: string; status: string }
   | { kind:'void'; price?:number; batch:string;commission:number;debt?:number }
   | { kind:'accrual'; price?:number; batch:string;commission:number;debt?:number }
@@ -132,6 +133,7 @@ function movement(op:Operation) {
     case 'accrual': return 'استحقاق الكرت';
     case 'issue': return op.point==='SALE'?'حجز للبيع':op.point==='ACTIVATION'?'حجز للتفعيل':op.deferred ? 'إصدار آجل' : 'إصدار مسبق الدفع';
     case 'share': return 'حصة من إصدار تابع';
+    case 'pdf': return 'تحضير مشاركة PDF';
     case 'print': return 'طباعة · ' + op.status;
   }
 }
@@ -187,6 +189,7 @@ function AgentOperations({ id }: { id: string }) {
           {op.debt != null && <> · مديونية {op.debt}</>} · <bdi>{op.id}</bdi></p>
           : op.kind === 'accrual' || op.kind === 'void' ? <p>{movement(op)} · {op.price!=null && <>التكلفة {op.price} ر.ي · </>}حصة العمولة {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
           : op.kind === 'share' ? <p>{movement(op)} · {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
+          : op.kind === 'pdf' ? <p>تحضير ملف مشاركة PDF · {op.count} كرت</p>
           : op.kind === 'sale' ? <p>بيع نقدي · {op.price} ر.ي · العمولة {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
           : op.kind === 'issue' ? <>
           <p>{op.profile} · {op.count} كرت · {movement(op)} {op.debit} ر.ي · حصة المنفذ {op.commission} ر.ي</p>

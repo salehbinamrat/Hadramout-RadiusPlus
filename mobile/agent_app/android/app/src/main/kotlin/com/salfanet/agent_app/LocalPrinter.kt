@@ -53,6 +53,14 @@ class LocalPrinter(private val activity: Activity, messenger: BinaryMessenger) :
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
             when (call.method) {
+                "sharePdf" -> {
+                    VoucherShareProvider.share(activity, call.arguments as ByteArray)
+                    result.success(null)
+                }
+                "forgetPdf" -> {
+                    VoucherShareProvider.clear(activity)
+                    result.success(null)
+                }
                 "pair" -> {
                     activity.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
                     result.success(null)

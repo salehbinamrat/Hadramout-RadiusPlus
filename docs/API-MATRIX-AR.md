@@ -193,7 +193,7 @@
 | [`/api/agent/voucher-templates`](../backend/src/app/api/agent/voucher-templates/route.ts) | `GET` و |
 | [`/api/agent/vouchers/access`](../backend/src/app/api/agent/vouchers/access/route.ts) | `POST` طلب تعليق أو استئناف أو إيقاف غير المستخدم للمراجعة |
 | [`/api/agent/vouchers/sell`](../backend/src/app/api/agent/vouchers/sell/route.ts) | `POST` إثبات بيع الكرت الصادر للوكيل نقدًا |
-| [`/api/agent/vouchers/print-html`](../backend/src/app/api/agent/vouchers/print-html/route.ts) | `POST` ويب، و |
+| [`/api/agent/vouchers/print-html`](../backend/src/app/api/agent/vouchers/print-html/route.ts) | `POST` طباعة القالب وتأكيد المخزون ونتيجة الطباعة وتحضير مشاركة PDF خاصة |
 
 ## `attendance` · 4
 
