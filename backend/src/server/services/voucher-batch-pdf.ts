@@ -106,7 +106,8 @@ export async function createBatchPdf(scope: OperatorScope, body: Record<string, 
     doc.on('end', resolve);
     doc.on('error', reject);
   });
-  const common = { network, profile: snapshot.name, validity: interval(snapshot.validity[0], snapshot.validity[1]),
+  // Administrative PDF jobs have no authenticated agent to disclose.
+  const common = { agentContact: '', network, profile: snapshot.name, validity: interval(snapshot.validity[0], snapshot.validity[1]),
     quota: formatQuotaBytes(snapshot.usage[0] ? BigInt(snapshot.usage[0]) : null),
     duration: interval(snapshot.usage[1], snapshot.usage[2]) };
   try {
