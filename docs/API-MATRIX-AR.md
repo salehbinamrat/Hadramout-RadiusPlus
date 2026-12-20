@@ -28,6 +28,21 @@
 
 أكملت [مراجعة فروع الويب](PHASE-04-INDIRECT-AR.md) مطابقة العناوين والأفعال المتبقية. يُختبر كل دور وحقل استجابة على حدة.
 
+#### الدفعة الرابعة · حدود الاستجابات والكتابة
+
+نقطة البدء `/api/pppoe/` ما لم يُذكر مسار كامل. أحصى الفاحص 474 مسارًا و671 موضع استدعاء ويب مباشرًا و93 موضعًا غير مباشر. لا يُعاد احتساب الفهرس التاريخي أدناه كاختبارات صلاحية.
+
+| العملية | الصلاحية وحدود البيانات | التنفيذ والتحقق |
+|---|---|---|
+| `GET users` و`GET users/{id}` | عرض المشتركين ضمن النطاق. تُستبعد كلمة المرور والرموز والوثائق. طلب `includeDocuments=1` يحتاج حق التعديل أو المدير العام. | [قائمة الحقول](../backend/src/server/services/subscriber-register.ts) و[اختبار ب08](../backend/tests/subscriber-register.mariadb.lab.ts) |
+| `GET users/{id}/password` | عرض المشتركين ومدير عام نشط. يُسلّم حقل واحد بعد تسجيل معرّف المستهدف وصاحب الطلب دون كلمة المرور. لا تخزين مؤقت. | [مسار الكشف](../backend/src/app/api/pppoe/users/%5Bid%5D/password/route.ts) و[اختبار الذاكرة دون اتصال](../frontend/scripts/subscriber-privacy.test.mjs) |
+| `GET users/bulk?type=export` و`GET users/export` | كلمات المرور تتطلب `includePassword=true` ومديرًا عامًا. مرشح المدفوع وغير المدفوع يحتاج `invoices.view`. يظل تصدير النسخة الاحتياطية أوسع من القائمة في حالات التوقف. | [CSV](../backend/src/app/api/pppoe/users/bulk/route.ts) و[Excel وبيانات PDF](../backend/src/app/api/pppoe/users/export/route.ts) |
+| `POST users` و`PUT users` و`PUT users/{id}` | يتحقق الخادم من التعيين الفعلي والوجهة عند التحرير، ومن الوجهة عند الإنشاء. تختلف حالة تعارض الكتابة 409 عن تعذّر العثور في النطاق 404. | [خدمة الاشتراك](../backend/src/server/services/pppoe.service.ts) · [التعديل الجماعي والحالة](../backend/tests/pppoe-bulk-scope.test.mjs) |
+| `customers` و`customers/bulk` و`customers/export` | التعيين للمنطقة والاشتراكات المرتبطة، مع رفض تعديل هوية مشتركة خارج حدود الموظف. يتطلب إنشاء هوية مستقلة نطاقًا يسمح بسجل غير مربوط براوتر. | [تجارب سجل العملاء](../backend/tests/pppoe-customer-scope.test.mjs) |
+| `GET` و`POST approvals` | تُعرض الوثائق في مراجعة الطلب لمن يملك حق التعديل. يُقبل قرار واحد لسجل معلّق. لا يتضمن الرد بيانات دخول. | [اختبار الموافقة](../backend/tests/pppoe-approvals.test.mjs) و[التسجيل العام](../backend/tests/registration-credentials.test.mjs) |
+| المعاينة وفحص المزامنة وإصلاحها | يثبت الخادم جهاز المشترك ويمنع إعادة كتابة حساب غامض الملكية. تُمنع صيانة المجموعة المشتركة لغير المدير العام. | [المزامنة الفردية](../backend/tests/pppoe-sync-scope.test.mjs) و[الصيانة](../backend/tests/pppoe-maintenance.test.mjs) |
+| `POST /api/customer/topup-request` | لا تكفي البصمة وحدها لإرجاع الطلب. يفحص الخادم جلسة المشترك بعد قفل صفه ويعيد التحقق من الصف السابق. | [اختبارات السباق](../backend/tests/topup-proof-replay.test.mjs) · [مصفوفة رفع الملفات](PHASE-01-MOBILE-FORMS-AR.md) |
+
 ### ملاحظات الفهرس التاريخي
 
 في [5C.2](PHASE-05C2-AR.md) يدعم [ستارلينك](../backend/src/app/api/network/starlink/route.ts) البحث والترقيم وربط الطرفية والتحقق من السجل أثناء الفحص. يتتبع عرض الخريطة صفحات [العقد](../backend/src/app/api/network/nodes/route.ts) و[الوصلات](../backend/src/app/api/network/connections/route.ts) و[المشتركين](../backend/src/app/api/customers/with-location/route.ts) ونطاقها.
