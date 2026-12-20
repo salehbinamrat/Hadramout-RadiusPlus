@@ -87,6 +87,34 @@ test('B05 | agent dashboard uses historical prices and Aden sale times', async t
       assert.deepEqual([today.missingSalePrices,today.missingFees,today.missingCosts],[13,13,13]);
       assert.deepEqual([today.income,today.total],[1000,125]);
     });
+    await t.test('manual balance changes require a scoped operator and one receipt per request',async()=>{
+      const {adjustAgent,adjustmentSchema} = require('@/server/finance/agent-adjustment');
+      const scope={userId:key,username:key,role:'ADMIN',isDenied:false,isGlobal:false,allowedRouterIds:[routerId]};
+      const request={agentId,amount:200,type:'add',expectedBalance:0,idempotencyKey:crypto.randomUUID(),note:null};
+      const apply = (changes={},actor=scope)=>adjustAgent(db,actor,adjustmentSchema.parse({...request,...changes}));
+      try {
+        for (const amount of [-100,0,1.5,2147483648,'200']) {
+          assert.equal(adjustmentSchema.safeParse({...request,amount}).success,false);
+        }
+        await assert.rejects(apply({},{...scope,allowedRouterIds:[away]}),{status:404});
+        const answers=await Promise.all([apply(),apply(),apply()]);
+        assert.equal(answers.filter(r=>!r.replayed).length,1);
+        assert.ok(answers.every(r=>r.newBalance===200));
+        await assert.rejects(apply({amount:201}),{status:409});
+        await assert.rejects(apply({idempotencyKey:crypto.randomUUID()}),{status:409});
+        await db.agent.update({where:{id:agentId},data:{minBalance:50}});
+        const debit={type:'subtract',expectedBalance:200,idempotencyKey:crypto.randomUUID()};
+        await assert.rejects(apply({...debit,amount:151}),{status:409});
+        assert.equal((await apply({...debit,amount:150})).newBalance,50);
+        assert.equal((await apply()).replayed,true);
+        assert.equal((await db.agent.findUniqueOrThrow({where:{id:agentId}})).balance,50);
+        assert.equal(await db.agentDeposit.count({where:{agentId}}),2);
+        assert.equal(await db.activityLog.count({where:{userId:key,action:'AGENT_BALANCE_ADJUSTED'}}),2);
+      } finally {
+        await db.agentDeposit.deleteMany({where:{agentId}});
+        await db.activityLog.deleteMany({where:{userId:key,action:'AGENT_BALANCE_ADJUSTED'}});
+      }
+    });
     await t.test('print and dashboard follow changes to the assigned NAS', async()=>{
       const {currentPrintStock} = require('@/server/services/voucher-print-stock');
       const stock = router => currentPrintStock({agentId},router,[key+'waiting']);

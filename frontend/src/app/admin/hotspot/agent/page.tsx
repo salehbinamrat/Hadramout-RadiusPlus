@@ -92,6 +92,7 @@ export default function AgentPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkStatusOpen, setBulkStatusOpen] = useState(false);
   const [bulkStatusValue, setBulkStatusValue] = useState<boolean>(true);
+  const [adjustmentKey, setAdjustmentKey] = useState('');
   const [balanceModalOpen, setBalanceModalOpen] = useState(false);
   const [selectedAgentForBalance, setSelectedAgentForBalance] = useState<Agent | null>(null);
   const [balanceAmount, setBalanceAmount] = useState('');
@@ -229,8 +230,8 @@ export default function AgentPage() {
       await showError(t('agent.enterAmount'));
       return;
     }
-    const amount = parseInt(balanceAmount);
-    if (isNaN(amount) || amount <= 0) {
+    const amount = Number(balanceAmount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
       await showError(t('common.invalidAmount'));
       return;
     }
@@ -241,6 +242,8 @@ export default function AgentPage() {
         method: 'POST',
         body: JSON.stringify({
           agentId: selectedAgentForBalance.id,
+          expectedBalance: selectedAgentForBalance.balance,
+          idempotencyKey: adjustmentKey,
           amount,
           type: balanceType,
           note: balanceNote || null,
@@ -258,6 +261,7 @@ export default function AgentPage() {
   };
 
   const openBalanceModal = (agent: Agent) => {
+    setAdjustmentKey(Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''));
     setSelectedAgentForBalance(agent);
     setBalanceModalOpen(true);
     setBalanceAmount('');
