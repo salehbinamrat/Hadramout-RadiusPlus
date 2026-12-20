@@ -1,5 +1,6 @@
 'use client';
 
+import { useSession } from 'next-auth/react';
 import { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Plus, TrendingUp, Wallet, Calendar, DollarSign, CheckCircle2, XCircle, Loader2, AlertCircle, Download, Receipt } from 'lucide-react';
@@ -50,6 +51,7 @@ interface PppoeUser {
 
 export default function BalanceManagementPage() {
   const params = useParams();
+  const { data: session } = useSession();
   const router = useRouter();
   const { t } = useTranslation();
   const userId = params.id as string;
@@ -133,16 +135,25 @@ export default function BalanceManagementPage() {
 
     try {
       setSubmitting(true);
+      if (!session?.user?.id) throw new Error('أعد تسجيل الدخول.');
+      // Keep only a random operation identifier across a lost reply or reload.
+      const slot = JSON.stringify(['pppoe-deposit', session.user.id, userId, amount, topUpData.paymentMethod]);
+      let requestId = localStorage.getItem(slot);
+      if (!requestId) {
+        requestId = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem(slot, requestId);
+      }
       const result = await apiAdmin<{ data: { newBalance: number } }>(`/api/admin/pppoe/users/${userId}/deposit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          amount: amount,
+          requestId, amount,
           paymentMethod: topUpData.paymentMethod,
           note: topUpData.note || t('pppoe.balance.topUpVia', { method: topUpData.paymentMethod }),
         }),
       });
 
+      if (localStorage.getItem(slot) === requestId) localStorage.removeItem(slot);
       showSuccess(
         t('pppoe.topUpSuccess'),
         t('pppoe.topUpSuccessMsg').replace('{amount}', amount.toLocaleString('en-US')).replace('{newBalance}', result.data.newBalance.toLocaleString('en-US'))

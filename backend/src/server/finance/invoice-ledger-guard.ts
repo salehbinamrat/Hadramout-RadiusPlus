@@ -10,7 +10,7 @@ export class LedgerConflict extends Error {
 // ordinary editable journal items, including via filters and mixed selections.
 export async function assertManualReferences(tx: Prisma.TransactionClient, references: Array<string | null>) {
   const refs = references.filter((value): value is string => value !== null);
-  if (refs.some(value => /^(?:INV|TOPUP|REV|AUTO-RENEW)-/i.test(value.trim())) ||
+  if (refs.some(value => /^(?:INV|TOPUP|REV|AUTO-RENEW|DEPOSIT)-/i.test(value.trim())) ||
       (refs.length && await tx.invoice.findFirst({
         where: { invoiceNumber: { in: refs } }, select: { id: true },
       }))) {

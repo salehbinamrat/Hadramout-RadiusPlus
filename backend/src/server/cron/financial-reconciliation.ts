@@ -49,117 +49,79 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
 
   await remindRegulatoryDeadline().catch((e) => console.error('[Financial Reconciliation] Regulatory reminder failed:', e));
 
-  // ── Check 1: PAID invoices without payment records ──────────────────────
-  const paidInvoicesWithoutPayment = await prisma.invoice.findMany({
-    where: {
-      status: 'PAID',
-      payments: { none: { status: 'completed' } },
-    },
-    select: { id: true, invoiceNumber: true, amount: true, userId: true },
-    take: 100,
-  });
-
-  for (const inv of paidInvoicesWithoutPayment) {
-    issues.push({
-      type: 'paid_without_payment',
-      entityId: inv.id,
-      entityLabel: inv.invoiceNumber,
-      details: `Invoice ${inv.invoiceNumber} is PAID but has no completed payment record (amount: ${inv.amount})`,
-      severity: 'critical',
-    });
-  }
-
-  // ── Check 2: Payment amount mismatches ──────────────────────────────────
-  const paidInvoices = await prisma.invoice.findMany({
-    where: { status: 'PAID' },
-    include: { payments: { where: { status: 'completed' }, select: { id: true, amount: true } } },
-    take: 5000,
-  });
-
-  for (const inv of paidInvoices) {
-    const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-    if (totalPaid !== inv.amount) {
-      issues.push({
-        type: 'amount_mismatch',
-        entityId: inv.id,
-        entityLabel: inv.invoiceNumber,
-        details: `Invoice ${inv.invoiceNumber}: invoice amount=${inv.amount}, total payments=${totalPaid}, diff=${inv.amount - totalPaid}`,
-        severity: 'critical',
-      });
+  // Use one consistent view. A concurrent settlement must not look like a
+  // missing payment in one query and an orphan in the next. Fail the run if
+  // the snapshot cannot finish, rather than returning a partial success.
+  const totals = await prisma.$transaction(async tx => {
+    const totalInvoices = await tx.invoice.count()
+    const totalPayments = await tx.payment.count({where:{status:'completed'}})
+    let paidInvoices = 0
+    const size = 500
+    // Keyset pagination keeps each query bounded without large offsets.
+    async function pages<T extends {id:string}>(
+      fetchPage:(after?:string)=>Promise<T[]>, visit:(rows:T[])=>Promise<void>
+    ) {
+      let after: string | undefined
+      for (;;) {
+        const rows = await fetchPage(after)
+        if (!rows.length) break
+        await visit(rows)
+        if (rows.length < size) break
+        after = rows[rows.length-1].id
+      }
     }
-  }
-
-  // ── Check 3: Orphaned payments (payment for non-PAID invoice) ───────────
-  const orphanPayments = await prisma.payment.findMany({
-    where: {
-      // Pending attempts are not receipts. A reversal is exempt only after
-      // both ledger entries and the independent review have been verified.
-      status: { in: ['completed', 'reversed'] },
-      invoice: { status: { not: 'PAID' } },
-    },
-    include: { invoice: { select: { invoiceNumber: true, status: true, amount: true, invoiceType: true } } },
-    orderBy: { status: 'asc' },
-    take: 100,
-  });
-
-  const refs = orphanPayments.filter(p => p.status === 'reversed').flatMap(p =>
-    ['INV-' + p.invoice.invoiceNumber, 'REV-' + p.invoice.invoiceNumber]);
-  const reversalEntries = refs.length ? await prisma.transaction.findMany({
-    where: { reference: { in: refs } },
-    select: { id: true, reference: true, categoryId: true, amount: true, type: true, notes: true, createdBy: true },
-  }) : [];
-  for (const p of orphanPayments) {
-    if (isReconciledReversal(p, reversalEntries)) continue;
-    issues.push({
-      type: 'orphan_payment',
-      entityId: p.id,
-      entityLabel: p.invoice?.invoiceNumber || 'unknown',
-      details: `Payment ${p.id} for invoice ${p.invoice?.invoiceNumber} but invoice status is ${p.invoice?.status}`,
-      severity: 'warning',
-    });
-  }
-
-  // ── Check 4: Duplicate payments for same invoice ────────────────────────
-  // NOTE: payment.invoiceId has a @unique constraint in the Prisma schema, so
-  // duplicates cannot occur at the DB level. This check is a defensive safety
-  // net in case the constraint is ever dropped. We avoid the `having` clause
-  // because Prisma 6's typing for groupBy `having` with `_count._all` does not
-  // type-check (see paymentScalarWhereWithAggregatesInput). Filter in JS instead.
-  const paymentCounts = await prisma.payment.groupBy({
-    by: ['invoiceId'],
-    where: { status: 'completed' },
-    _count: { _all: true },
-    orderBy: { _count: { invoiceId: 'desc' } },
-    take: 200,
-  });
-  const duplicatePayments = paymentCounts.filter((d) => d._count._all > 1);
-
-  for (const dup of duplicatePayments) {
-    issues.push({
-      type: 'duplicate_payment',
-      entityId: dup.invoiceId,
-      entityLabel: dup.invoiceId,
-      details: `Invoice ${dup.invoiceId} has ${dup._count._all} payment records (should be 1)`,
-      severity: 'critical',
-    });
-  }
-
-  // ── Check 5: Users with negative balance ────────────────────────────────
-  const negativeBalanceUsers = await prisma.pppoeUser.findMany({
-    where: { balance: { lt: 0 } },
-    select: { id: true, username: true, balance: true },
-    take: 100,
-  });
-
-  for (const u of negativeBalanceUsers) {
-    issues.push({
-      type: 'negative_balance',
-      entityId: u.id,
-      entityLabel: u.username,
-      details: `User ${u.username} has negative balance: ${u.balance}`,
-      severity: 'warning',
-    });
-  }
+    await pages(after => tx.invoice.findMany({
+      where:{status:'PAID', ...(after && {id:{gt:after}})},
+      orderBy:{id:'asc'},take:size,
+      select:{id:true,invoiceNumber:true,amount:true,
+        payments:{where:{status:'completed'},select:{amount:true}}},
+    }), async rows => {
+      paidInvoices += rows.length
+      for (const inv of rows) {
+        const base = {entityId:inv.id,entityLabel:inv.invoiceNumber,severity:'critical' as const}
+        if (!inv.payments.length) {
+          issues.push({...base,type:'paid_without_payment',details:'فاتورة مدفوعة دون إيصال مكتمل'})
+          continue
+        }
+        const paid = inv.payments.reduce((sum,p)=>sum+p.amount,0)
+        if (paid !== inv.amount) issues.push({...base,type:'amount_mismatch',
+          details:`Invoice ${inv.invoiceNumber}: invoice amount=${inv.amount}, total payments=${paid}, diff=${inv.amount-paid}`})
+      }
+    })
+    await pages(after => tx.payment.findMany({
+      where:{status:{in:['completed','reversed']},invoice:{status:{not:'PAID'}},...(after && {id:{gt:after}})},
+      select:{id:true,invoiceId:true,status:true,amount:true,
+        invoice:{select:{invoiceNumber:true,status:true,amount:true,invoiceType:true}}},
+      orderBy:{id:'asc'},take:size,
+    }), async rows => {
+      const refs = rows.filter(p=>p.status==='reversed').flatMap(p=>
+        ['INV-'+p.invoice.invoiceNumber,'REV-'+p.invoice.invoiceNumber])
+      const entries = refs.length ? await tx.transaction.findMany({
+        where:{reference:{in:refs}},
+        select:{id:true,reference:true,categoryId:true,amount:true,type:true,notes:true,createdBy:true},
+      }) : []
+      for (const p of rows) {
+        if (isReconciledReversal(p,entries)) continue
+        issues.push({type:'orphan_payment', entityId:p.id, entityLabel:p.invoice.invoiceNumber,
+          details:`Payment ${p.id} for invoice ${p.invoice.invoiceNumber} but invoice status is ${p.invoice.status}`,
+          severity:'warning'})
+      }
+    })
+    // invoiceId is unique in supported schemas. Check also for legacy drift.
+    const duplicates = await tx.$queryRaw<Array<{invoiceId:string; qty:bigint}>>`
+      SELECT invoiceId, COUNT(*) AS qty FROM payments WHERE status='completed'
+      GROUP BY invoiceId HAVING COUNT(*) > 1`
+    for (const d of duplicates) issues.push({type:'duplicate_payment',entityId:d.invoiceId,entityLabel:d.invoiceId,
+      details:`Invoice ${d.invoiceId} has ${d.qty} payment records (should be 1)`,severity:'critical'})
+    await pages(after => tx.pppoeUser.findMany({
+      where:{balance:{lt:0},...(after && {id:{gt:after}})},
+      select:{id:true,username:true,balance:true},orderBy:{id:'asc'},take:size,
+    }), async rows => {
+      for (const u of rows) issues.push({type:'negative_balance',entityId:u.id,entityLabel:u.username,
+        details:`Negative balance: ${u.balance}`,severity:'warning'})
+    })
+    return {totalInvoices,paidInvoices,totalPayments}
+  },{isolationLevel:'RepeatableRead',timeout:120000})
 
   // ── Check 6: collector payments without a Riwayat Transaksi row ────────
   const ledgerBackfilled = await backfillCollectorLedger(issues);
@@ -173,9 +135,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   const result: ReconciliationResult = {
     success: true,
     runAt: startedAt,
-    totalInvoices: paidInvoices.length,
-    paidInvoices: paidInvoices.length,
-    totalPayments: orphanPayments.length,
+    ...totals,
     issues,
     issueCount: issues.length,
     ledgerBackfilled,

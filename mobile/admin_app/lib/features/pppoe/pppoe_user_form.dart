@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:math' show Random, max;
 
 import 'package:flutter/material.dart';
@@ -352,6 +354,10 @@ Future<bool> extendCustomer(BuildContext context, Map<String, dynamic> user) {
 }
 
 Future<bool> topUpCustomer(BuildContext context, Map<String, dynamic> user) {
+  final auth = context.read<AuthProvider>();
+  final actor = auth.user?.id;
+  final server = _api.baseUrl;
+  const storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
   return openForm(
     context,
     title: 'شحن الرصيد',
@@ -369,8 +375,21 @@ Future<bool> topUpCustomer(BuildContext context, Map<String, dynamic> user) {
       FieldSpec('note', 'ملاحظة'),
     ],
     success: 'تمت إضافة الرصيد.',
-    onSubmit: (v) =>
-        _api.post('/api/admin/pppoe/users/${user['id']}/deposit', data: {...v, 'note': (v['note'] as String?) ?? 'Top up via ${v['paymentMethod']}'}),
+    onSubmit: (v) async {
+      final slot = 'deposit_${base64Url.encode(utf8.encode(jsonEncode([server, actor, user['id'], v['amount'], v['paymentMethod']])))}';
+      final random = Random.secure();
+      final id = await storage.read(key: slot) ??
+          base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
+      await storage.write(key: slot, value: id);
+      if (actor == null || auth.user?.id != actor || server != _api.baseUrl) {
+        throw ApiException('تغيّر الحساب. راجع سجل الإيداعات.');
+      }
+      final result = await _api.post('/api/admin/pppoe/users/${user['id']}/deposit', data: {
+        ...v, 'requestId': id, 'note': (v['note'] as String?) ?? 'Top up via ${v['paymentMethod']}',
+      });
+      if (await storage.read(key: slot) == id) await storage.delete(key: slot);
+      return result;
+    },
   );
 }
 
