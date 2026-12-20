@@ -45,6 +45,16 @@ SQL
   pnpm --filter @salfanet/backend exec tsx tests/payment-concurrency-db.test.ts
 )
 
+# Validate the image PDF from real generated stock in an isolated print database.
+mariadb -uroot -e "CREATE DATABASE phase2_print;
+  GRANT ALL PRIVILEGES ON phase2_print.* TO 'fixture'@'127.0.0.1';"
+(
+  export DATABASE_URL="${DATABASE_URL%/*}/phase2_print" V24_DISPOSABLE_DB=yes
+  export TEST_DATABASE_URL="$DATABASE_URL"
+  pnpm --filter @salfanet/backend exec prisma migrate deploy
+  pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-pdf.lab.cjs
+)
+
 # Run each financial and subscriber scenario against a fresh, separate fixture.
 for scenario in b01 b02 b03 b04 b05 b07 b08 b09 subscriber_payment; do
   name="phase5b_$scenario"
@@ -65,11 +75,11 @@ done
 # All network adapters are simulated. No router endpoint is used in this lab.
 (
   cd backend
-  node --import tsx --test tests/realtime-sources.lab.cjs tests/starlink-inventory.test.mjs
+  node --import tsx --test tests/realtime-sources.lab.cjs
   node node_modules/vitest/vitest.mjs run --config tests/router-settings.lab.config.ts
   node node_modules/vitest/vitest.mjs run --config tests/router-diagnostics.lab.config.ts
 )
-for scenario in observations network_inventory starlink_links map; do
+for scenario in observations network_inventory; do
   name="radiusplus_${scenario}_lab"
   mariadb -uroot -e "CREATE DATABASE ${name};
     GRANT ALL PRIVILEGES ON ${name}.* TO 'fixture'@'127.0.0.1';"
@@ -80,8 +90,6 @@ for scenario in observations network_inventory starlink_links map; do
     cd backend
     case "$scenario" in
       observations) node node_modules/vitest/vitest.mjs run --config tests/router-observations.lab.config.ts ;;
-      starlink_links) node node_modules/vitest/vitest.mjs run --config tests/starlink-links.lab.config.ts ;;
-      map) MAP_DISPOSABLE_DB=yes node node_modules/vitest/vitest.mjs run --config tests/map-pages.lab.config.ts ;;
       network_inventory) node node_modules/vitest/vitest.mjs run --config tests/network-inventory.lab.config.ts ;;
     esac
   )

@@ -60,11 +60,16 @@ function generateVoucherCode(length: number, prefix = '', codeType = 'alpha-uppe
   return code;
 }
 
-function generatePassword(length: number, codeType = 'alpha-upper'): string {
+function generatePassword(length: number, codeType: string, code: string): string {
   const chars = CODE_TYPES[codeType]?.chars ?? CODE_TYPES['alpha-upper'].chars;
   let password = '';
   for (let i = 0; i < length; i++) {
     password += chars.charAt(randomInt(chars.length));
+  }
+  // A separate password cannot equal the login, even for short numeric cards.
+  if (password === code) {
+    const digit = chars.indexOf(password[0]);
+    password = chars[(digit + 1 + randomInt(chars.length - 1)) % chars.length] + password.slice(1);
   }
   return password;
 }
@@ -256,7 +261,7 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     await reserveFreeCodes(tx, choices, quantity, groupPrefix,
       () => generateVoucherCode(codeLength, normalizedPrefix, codeType));
     const voucherData: Prisma.hotspotVoucherCreateManyInput[] = Array.from(choices.values(), code => ({
-      id: crypto.randomUUID(), code, password: voucherType === 'different' ? generatePassword(codeLength, codeType) : null,
+      id: crypto.randomUUID(), code, password: voucherType === 'different' ? generatePassword(codeLength, codeType, code) : null,
       profileId, routerId: routerId || null, agentId: agentId || null, voucherType, codeType, batchCode,
       status: 'WAITING', ...prices,
     }));

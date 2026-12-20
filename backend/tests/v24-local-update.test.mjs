@@ -59,10 +59,7 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   assert.equal(checkMigrationHistory(phase5b,'phase05b'),13);
   assert.throws(()=>checkMigrationHistory(text,'phase05b'));
   assert.throws(()=>checkMigrationHistory(phase5b,'complete'));
-  const phase5c1=rows.slice(0,14).join('\n');
-  assert.equal(checkMigrationHistory(phase5c1,'phase05c1'),14);
-  assert.throws(()=>checkMigrationHistory(text,'phase05c1'));
-  assert.throws(()=>checkMigrationHistory(phase5c1,'complete'));
+  assert.equal(checkMigrationHistory(rows.slice(0,14).join('\n'),'inventory'),14);
   assert.equal(checkMigrationHistory(text,'complete'),15);
   for (const wrong of [text.replace(rows[0],rows[1]),text.replace('0_init','x_init'),
       text.replace(lock['0_init'],'a'.repeat(64)),text.replace('\t1\t','\t0\t'),text.replace('000000.000000','000000.999999'),

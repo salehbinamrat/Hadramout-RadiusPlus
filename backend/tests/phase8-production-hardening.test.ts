@@ -211,7 +211,7 @@ describe('Phase 8 — Final Production Hardening', () => {
       const qualified = JSON.parse(readFile(path.join(ROOT, '../deploy/migrations-v24.json')));
       expect(Object.keys(qualified).slice(0, 2)).toEqual(['0_init', '20261213_p0_central_radius_and_templates']);
       expect(Object.keys(qualified)).toHaveLength(15);
-      expect(Object.keys(qualified).slice(-3)).toEqual(['20261220001000_v24_topup_requests', '20261220002000_v24_network_inventory', '20261220003000_v24_starlink_links']);
+      expect(Object.keys(qualified).slice(-3)).toEqual(['20261220001000_v24_topup_requests', '20261220002000_v24_network_inventory', '20261220003000_v24_voucher_code_history']);
       expect(dirs.sort()).toEqual(Object.keys(qualified).sort());
       for (const dir of dirs) {
         const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dir, 'migration.sql'));

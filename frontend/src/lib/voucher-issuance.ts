@@ -4,6 +4,7 @@ export interface VoucherIssueDraft {
   operatorId: string;
   batchCode: string;
   confirmed: number;
+  pdfTemplateId?: string;
   totalQuantity: number;
   options: {
     profileId: string; routerId: string; agentId: string; codeLength: number;

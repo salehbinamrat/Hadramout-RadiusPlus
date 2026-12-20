@@ -72,17 +72,19 @@ check_history phase05b
 [[ $(sql "SELECT COUNT(*) FROM topup_requests") = 0 ]]
 sql "INSERT INTO topup_requests (id,pppoeUsername,requestedBy,amount,paymentMethod)
      VALUES ('sample-request','lab','lab',10000,'CASH')"
-readonly inventory_schema=da5f72182ee85f5ca62208421a2db36d865565a7
+readonly inventory_schema=ca9d848c802ac3f322c400bc8d9f9f50019ea52a
 git merge-base --is-ancestor "$inventory_schema" HEAD
 git archive "$inventory_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
 prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
-check_history phase05c1
-sql "INSERT INTO starlink_terminals (id,name,site,updatedAt) VALUES ('lab-kit','Lab','Test',UTC_TIMESTAMP(3))"
+check_history inventory
+sql "INSERT INTO hotspot_profiles (id,name,updatedAt,costPrice,sellingPrice,speed,validityUnit,validityValue)
+     VALUES ('lab-profile','lab-profile',UTC_TIMESTAMP(3),150,200,'1M/2M','DAYS',7);
+     INSERT INTO hotspot_vouchers (id,code,profileId,updatedAt)
+     VALUES ('lab-card','LabCode1','lab-profile',UTC_TIMESTAMP(3))"
 prisma migrate deploy
 check_history complete
-[[ $(sql "SELECT COUNT(*) FROM starlink_terminals WHERE id='lab-kit' AND name='Lab' AND site='Test'
-          AND routerId IS NULL AND areaId IS NULL AND wanPort IS NULL AND linkVersion=1") = 1 ]]
-[[ $(sql "SELECT COUNT(*) FROM starlink_readings") = 0 ]]
+[[ $(sql "SELECT COUNT(*) FROM voucher_code_history WHERE digest=SHA2('labcode1',256)") = 1 ]]
+[[ $(sql "SELECT COUNT(*) FROM hotspot_vouchers WHERE code='LabCode1'") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM network_devices") = 0 ]]
 [[ $(sql "SELECT COUNT(*) FROM topup_requests WHERE id='sample-request' AND status='PENDING' AND amount=10000") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM transactions WHERE id='txn-lab' AND amount=10000 AND notes='{}' AND reference='TOPUP-lab-1'") = 1 ]]

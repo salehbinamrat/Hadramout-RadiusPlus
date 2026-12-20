@@ -50,6 +50,11 @@ function scopedWhere(scope: OperatorScope, routerId: string | null): Prisma.hots
 }
 
 export async function preparePrintStock(body: Record<string, unknown>, scope: OperatorScope, routerId: string | null) {
+  const { rows: _rows, ...job } = await readPrintStock(body, scope, routerId);
+  return job;
+}
+
+export async function readPrintStock(body: Record<string, unknown>, scope: OperatorScope, routerId: string | null) {
   const where = scopedWhere(scope, routerId);
   if (body.status && body.status !== 'all' && body.status !== 'WAITING') {
     throw voucherInputError('تُطبع فقط الكروت المتاحة للبيع. استخدم التقارير لعرض الحالات الأخرى.');
@@ -89,7 +94,7 @@ export async function preparePrintStock(body: Record<string, unknown>, scope: Op
     where: { batchCode }, select: { issued: true, total: true },
   }) : null;
   return {
-    voucherCodes: selection ?? ready.map(v => v.code), stockVersions,
+    rows: ready, voucherCodes: selection ?? ready.map(v => v.code), stockVersions,
     issueProgress: progress && progress.issued < progress.total ? progress : undefined, batchCode,
   };
 }

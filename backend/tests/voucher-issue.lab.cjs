@@ -14,7 +14,7 @@ test('M07 | resumable 2 × 2,000 numeric vouchers with collisions and lost ackno
   const db = new PrismaClient();
   const id = 'issue'+crypto.randomUUID().slice(0,8);
   const batchCode = id+'-batch';
-  const largeBatch = id+'-large';
+  const largeBatch = 'BATCH-' + rng.randomBytes(12).toString('hex');
   const session = {user:{id, username:id, role:'ADMIN'}};
   let interrupt = false;
   const client = db.$extends({query:{$allModels:{async $allOperations({model,operation,args,query}) {
@@ -152,6 +152,17 @@ test('M07 | resumable 2 × 2,000 numeric vouchers with collisions and lost ackno
       assert.equal(await db.radusergroup.count({where:{username:{in:largeNames}}}),25000);
       assert.equal(await db.radgroupreply.count({where:{groupname:{in:largeNames.map(n=>groupPrefix+n)}}}),75000);
       console.log('PASS: 25,000 additional random 6-digit cards in 13 parts, 25,000 checks, 25,000 groups, 75,000 replies. Lab issuance and counts took '+(Date.now()-started)+' ms.');
+      const { createBatchPdf } = require('../src/server/services/voucher-batch-pdf.ts');
+      const image = await require('sharp')({create:{width:180,height:80,channels:3,background:'#eeeeff'}}).png().toBuffer();
+      const item = { id:'code', field:'username', text:'', x:5, y:7, width:50, height:12, color:'#103355', align:'center', fontPt:14, bold:true };
+      const visualConfig = {size:{width:60,height:30},fit:'cover',mode:'same',items:[item],a4:{columns:3,rows:7,gapMm:3,marginMm:6}};
+      await db.voucherTemplate.create({data:{id,name:id,htmlTemplate:'test',visualConfig,backgroundImage:'data:image/png;base64,' + image.toString('base64')}});
+      const pdfStart = Date.now();
+      const pdf = await createBatchPdf({isGlobal:true,isDenied:false,allowedRouterIds:null,userId:id},
+        {batchCode:largeBatch,profileId:id,totalQuantity:25000,templateId:id});
+      const pages = pdf.toString('latin1').match(/\/Type \/Page\b/g).length;
+      assert.equal(pages, Math.ceil(25000/21));
+      console.log('PASS: image batch PDF', pages, 'pages', pdf.length, 'bytes', Date.now()-pdfStart,'ms');
     }
   } finally {
     const names = (await stock()).map(v=>v.code);
@@ -160,6 +171,7 @@ test('M07 | resumable 2 × 2,000 numeric vouchers with collisions and lost ackno
     await db.radcheck.deleteMany({where:{username:{in:names}}});
     await db.hotspotVoucher.deleteMany({where:{profileId:id}});
     await db.voucherIssueBatch.deleteMany({where:{batchCode:{in:[batchCode,id+'-mobile',id+'-single',largeBatch]}}});
+    await db.voucherTemplate.deleteMany({where:{id}});
     await db.adminUser.deleteMany({where:{id}});
     await db.hotspotProfile.deleteMany({where:{id}});
     if (touchedArchive) await db.radacctUsageArchive.deleteMany({where:{username:historic}});
