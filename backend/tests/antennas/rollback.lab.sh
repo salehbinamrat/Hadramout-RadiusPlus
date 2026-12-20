@@ -16,6 +16,14 @@ files=(backend/prisma/migrations/*/migration.sql)
 for file in "${files[@]:0:24}"; do sql < "$file"; done
 sql -e "INSERT INTO radreply (username,attribute,value) VALUES ('lab','Session-Timeout','1800')"
 before=$(sql -e 'SHOW TABLES')
+# Exercise the same dump, isolated import, pinned SQL and trigger comparison
+# as the supervisor, on the disposable pre-expansion schema only.
+docker exec "$name" mkdir -m 700 /lab-backup
+docker exec -i "$name" sh -c 'cat >/lab-backup/airmax.sql' < "${files[24]}"
+docker exec -i "$name" bash -s -- rehearsal /lab-backup /lab-restore <frontend/vps-install/safe-update/db-backup-verify.sh
+docker exec "$name" bash -ec '[[ $(cat /lab-backup/database-expanded-tables) -eq $(( $(cat /lab-backup/database-restored-tables) + 5 )) ]]'
+[[ $(sql -e 'SHOW TABLES') == "$before" ]]
+echo 'PASS supervisor verified backup and additive rehearsal before live fixture change'
 verify() {
   [[ $(sql -e "SELECT value FROM radreply WHERE username='lab'") == 1800 ]]
   [[ $(sql -e 'SHOW TABLES' | grep -c '^antenna_' || true) == "$1" ]]

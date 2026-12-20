@@ -83,9 +83,25 @@ const wirelessInputs = [
   'deploy/migrations-v24.json',
 ];
 
+// Qualify the separately installed supervisor in the disposable lab only.
+// Pin every changed privileged path and re-run the earlier migration chain.
+const maintenanceSupervisor='d02a6e151296b0f60131f7db7a51be4d70ae8590';
+const supervisorInputs=[
+  'backend/src/server/server-update-policy.ts',
+  ...['db-backup-verify.sh','request.sh','verify-approval.mjs','verify-deployment.sh',
+      'verify-recovery.sh','worker.sh'].map(file=>'frontend/vps-install/safe-update/'+file),
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
+  const protectedAndGateway=[...protectedPaths,...gatewayInputs];
+  if (changed.includes('backend/src/server/server-update-policy.ts\0') &&
+      git(['merge-base',wirelessRevision,maintenanceSupervisor]).trim()===wirelessRevision &&
+      git(['merge-base',maintenanceSupervisor,target]).trim()===maintenanceSupervisor &&
+      git(['diff','--name-only','--no-renames','-z',wirelessRevision,maintenanceSupervisor,'--',...protectedAndGateway])===supervisorInputs.join('\0')+'\0' &&
+      git(['diff','--name-only','--no-renames','-z',maintenanceSupervisor,target,'--',...protectedAndGateway])==='' &&
+      switchPlan(git,baseline,wirelessRevision)==='maintenance-9-to-25-uploads') return 'maintenance-9-to-25-uploads';
   if (changed === [...expected.slice(0,-3), distributionInputs[0], cashInputs[0], creditInputs[0], profileInputs[0], settlementInputs[0], loginInputs[0], ...wirelessInputs, ...uploadChanges].join('\0') + '\0' &&
       git(['merge-base',loginRevision,wirelessRevision]).trim() === loginRevision &&
       git(['merge-base',wirelessRevision,target]).trim() === wirelessRevision &&
