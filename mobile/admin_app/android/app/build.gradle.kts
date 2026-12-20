@@ -58,7 +58,7 @@ android {
 
     buildTypes {
         release {
-            if (System.getenv("PREVIEW_APK") == "true") {
+            if (keyProps.getProperty("PREVIEW_APK") == "true") {
                 applicationIdSuffix = ".preview"
                 versionNameSuffix = "-preview"
             }
