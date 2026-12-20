@@ -72,6 +72,39 @@ interface MonthDetail {
   }[];
 }
 
+type Operation = { id: string; actor: string; createdAt: string; count: number } & (
+  | { kind: 'print'; paper: string; status: string }
+  | { kind: 'issue'; batch: string; profile: string; debit: number; commission: number }
+);
+
+function AgentOperations({ id }: { id: string }) {
+  const [page, setPage] = useState(1);
+  const { data, isError, isFetching } = useApiQuery<{ operations: Operation[]; hasMore: boolean }>(
+    `/api/hotspot/agents/${encodeURIComponent(id)}/history`,
+    { params: {view: 'operations', page}, staleTime: 0, refetchInterval: page === 1 ? 30000 : false,
+      cacheScope: 'agent-operations-' + id },
+  );
+  return <section className="mb-4 space-y-2 text-xs" dir="rtl">
+    <h3 className="font-bold">دفعات الإصدار ومحاولات الطباعة</h3>
+    {isError ? <p role="alert">تعذّر تحميل العمليات</p> : !data ? <p>جاري التحميل…</p> :
+      data.operations.length === 0 ? <p>لا توجد عمليات مسجّلة في هذه الصفحة.</p> :
+      data.operations.map(op => <div key={op.id} className="rounded-lg border border-border p-2">
+        <p className="text-muted-foreground">{op.actor} · {formatWIB(new Date(op.createdAt), 'yyyy-MM-dd HH:mm')}</p>
+        {op.kind === 'issue' ? <>
+          <p>{op.profile} · {op.count} كرت · الخصم {op.debit} ر.ي · العمولة {op.commission} ر.ي</p>
+          <bdi className="break-all">{op.batch}</bdi>
+        </> : <p>طباعة {op.count} كرت · {op.paper === 'a4' ? 'A4' : op.paper + ' مم'} · {
+          op.status === 'CONFIRMED' ? 'أكدها الوكيل' : op.status === 'FAILED' ? 'أبلغ الوكيل بالفشل' : 'غير مؤكدة'
+        }</p>}
+      </div>)}
+    <div className="flex justify-between">
+      <button type="button" disabled={page === 1 || isFetching} onClick={() => setPage(page-1)}>السابق</button>
+      <span>{page}</span>
+      <button type="button" disabled={!data?.hasMore || isFetching} onClick={() => setPage(page+1)}>التالي</button>
+    </div>
+  </section>;
+}
+
 export default function AgentPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -712,6 +745,8 @@ export default function AgentPage() {
             <ModalDescription>{t('agent.salesHistory')}</ModalDescription>
           </ModalHeader>
           <ModalBody className="max-h-[60vh] overflow-y-auto">
+            {historyModalOpen && selectedAgent && !selectedMonthDetail &&
+              <AgentOperations key={selectedAgent.id} id={selectedAgent.id} />}
             {loadingHistory ? (
               <div className="flex items-center justify-center h-24">
                 <RefreshCw className="w-4 h-4 animate-spin text-brand-500" />

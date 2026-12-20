@@ -87,6 +87,37 @@ test('B05 | agent dashboard uses historical prices and Aden sale times', async t
       assert.deepEqual([today.missingSalePrices,today.missingFees,today.missingCosts],[13,13,13]);
       assert.deepEqual([today.income,today.total],[1000,125]);
     });
+    await t.test('agent and operator see only events attributed to the permitted network',async()=>{
+      const {agentOperations}=require('@/server/services/agent-operations');
+      const event=(id,network,actor=agentId)=>({
+        id:key+id,userId:actor,userRole:'AGENT',username:key,module:'agent',description:key,
+        action:'AGENT_PRINT_ATTEMPT',status:'UNKNOWN',
+        metadata:JSON.stringify({routerId:network,paper:'58',voucherIds:['private-id']}),
+      });
+      try {
+        await db.activityLog.createMany({data:[
+          event('print',routerId),event('elsewhere',away),event('foreign',routerId,other),
+          {...event('issued',routerId),action:'AGENT_GENERATE_VOUCHER',metadata:JSON.stringify({
+            scope:{routerId},batchCode:'AGENT-test',profileName:'يومي',quantity:2,
+            voucherIds:['private-id','private-other'],costPrice:300,quote:{resellerFee:50},
+          })},
+        ]});
+        const result=await dashboard('?recent=1');
+        assert.equal(result.recentOperations.length,2);
+        assert.equal(result.recentOperations.find(op=>op.kind==='issue').commission,100);
+        assert.equal(result.recentOperations.find(op=>op.kind==='print').status,'UNKNOWN');
+        assert.ok(!JSON.stringify(result.recentOperations).includes('private-id'));
+        const scope={allowed:true,where:{routerId:{in:[routerId]}}};
+        const first=await agentOperations(agentId,scope,1,1);
+        const second=await agentOperations(agentId,scope,2,1);
+        assert.equal(first.hasMore,true);
+        assert.equal(second.hasMore,false);
+        assert.notEqual(first.operations[0].id,second.operations[0].id);
+        assert.equal((await agentOperations(agentId,{allowed:false,where:{}})).operations.length,0);
+      } finally {
+        await db.activityLog.deleteMany({where:{username:key,userRole:'AGENT'}});
+      }
+    });
     await t.test('manual balance changes require a scoped operator and one receipt per request',async()=>{
       const {adjustAgent,adjustmentSchema} = require('@/server/finance/agent-adjustment');
       const scope={userId:key,username:key,role:'ADMIN',isDenied:false,isGlobal:false,allowedRouterIds:[routerId]};

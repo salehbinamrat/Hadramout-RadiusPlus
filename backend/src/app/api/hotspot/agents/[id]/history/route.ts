@@ -1,4 +1,5 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { agentOperations } from '@/server/services/agent-operations';
+import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
 import { Prisma } from '@prisma/client';
@@ -25,6 +26,15 @@ export async function GET(
     const scope = intersectRouterScope(await resolveSessionOperatorScope(authCheck.session), searchParams.get('routerId'));
     if (!scope.allowed || !await prisma.agent.findFirst({where:{id,...scope.where},select:{id:true}})) {
       return NextResponse.json({error:'الوكيل غير متاح'}, {status:404});
+    }
+    if (searchParams.get('view') === 'operations') {
+      const page = Number(searchParams.get('page') ?? '1');
+      if (!Number.isInteger(page) || page < 1 || page > 100000) {
+        return NextResponse.json({error:'صفحة غير صالحة'}, {status:400});
+      }
+      return NextResponse.json(await agentOperations(id, scope, page), {
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
     }
     if (month !== null || year !== null) {
       // Preserve the zero-based month contract of the existing agent history page.

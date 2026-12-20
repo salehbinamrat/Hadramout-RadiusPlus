@@ -1,3 +1,4 @@
+import { agentOperations } from '@/server/services/agent-operations';
 import { agentInventory } from '@/server/auth/agent-inventory';
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
@@ -191,6 +192,9 @@ export async function GET(request: NextRequest) {
         voucherStock: stats.waiting,
       },
       stats,
+      recentOperations: searchParams.get('recent') === '1' && agent.routerId
+        ? (await agentOperations(agentId, { allowed: true, where: {routerId: agent.routerId} }, 1, 5)).operations
+        : [],
       profiles: profiles.map((p) => ({ ...p, usageQuota: p.usageQuota?.toString() ?? null, ...parseSpeed(p.speed) })),
       deposits: deposits.map((d) => ({
         id: d.id,
