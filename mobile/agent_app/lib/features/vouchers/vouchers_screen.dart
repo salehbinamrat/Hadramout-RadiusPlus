@@ -77,6 +77,8 @@ class _VouchersScreenState extends State<VouchersScreen> {
   List<Map<String, dynamic>> _items = [];
   List<Map<String, dynamic>> _profiles = [];
   num _balance = 0;
+  bool _canIssue = false;
+  bool _canPrint = false;
   int _page = 1;
   int _totalPages = 1;
   int _total = 0;
@@ -135,7 +137,10 @@ class _VouchersScreenState extends State<VouchersScreen> {
       setState(() {
         _items = _list(res['vouchers']);
         _profiles = _list(res['profiles']);
-        _balance = numOf(mapOf(res, 'agent'), 'balance');
+        final agent = mapOf(res, 'agent');
+        _balance = numOf(agent, 'balance');
+        _canIssue = agent?['canIssue'] != false;
+        _canPrint = agent?['canPrint'] != false;
         _page = 1;
         _totalPages = numOf(pg, 'totalPages').toInt();
         _total = numOf(pg, 'total').toInt();
@@ -183,6 +188,10 @@ class _VouchersScreenState extends State<VouchersScreen> {
   }
 
   Future<void> _generate() async {
+    if (!_canIssue) {
+      showToast(context, 'الإصدار غير متاح لهذا الحساب حاليًا.');
+      return;
+    }
     final agentId = context.read<AuthProvider>().user?.id ?? '';
     final done = await showModalBottomSheet<bool>(
       context: context,
@@ -250,7 +259,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
                   ),
                 ],
               ),
-              if (v['status'] == 'WAITING') ...[
+              if (_canPrint && v['status'] == 'WAITING') ...[
                 const SizedBox(height: Gap.sm),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
@@ -405,7 +414,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
           onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BatchHistory()))),
       ]),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _profiles.isEmpty && _loading ? null : _generate,
+        onPressed: !_canIssue || _loading ? null : _generate,
         icon: const Icon(Icons.add_rounded),
         label: const Text('إنشاء كروت'),
       ),

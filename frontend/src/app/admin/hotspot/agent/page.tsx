@@ -30,6 +30,11 @@ interface Router {
 }
 
 interface Agent {
+  parentAgentId: string | null;
+  canIssue: boolean;
+  canPrint: boolean;
+  dailyIssueLimit: number | null;
+  monthlyIssueLimit: number | null;
   id: string;
   name: string;
   phone: string;
@@ -138,7 +143,9 @@ export default function AgentPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const currentMonthName = formatWIB(new Date(), 'MMMM yyyy');
 
+  const defaultPolicy = {parentAgentId:'', canIssue:true, canPrint:true, dailyIssueLimit:'', monthlyIssueLimit:''};
   const [formData, setFormData] = useState({
+    ...defaultPolicy,
     name: '',
     phone: '',
     email: '',
@@ -152,7 +159,12 @@ export default function AgentPage() {
     try {
       const url = '/api/hotspot/agents';
       const method = editingAgent ? 'PUT' : 'POST';
-      const payload = { ...formData, ...(editingAgent && { id: editingAgent.id }) };
+      const payload = {
+        ...formData, ...(editingAgent && { id: editingAgent.id }),
+        parentAgentId: formData.parentAgentId || null,
+        dailyIssueLimit: formData.dailyIssueLimit === '' ? null : Number(formData.dailyIssueLimit),
+        monthlyIssueLimit: formData.monthlyIssueLimit === '' ? null : Number(formData.monthlyIssueLimit),
+      };
       await apiAdmin(url, {
         method,
         body: JSON.stringify(payload),
@@ -170,6 +182,9 @@ export default function AgentPage() {
   const handleEdit = (agent: Agent) => {
     setEditingAgent(agent);
     setFormData({
+      parentAgentId: agent.parentAgentId || '',
+      canIssue: agent.canIssue, canPrint: agent.canPrint,
+      dailyIssueLimit: String(agent.dailyIssueLimit ?? ''), monthlyIssueLimit: String(agent.monthlyIssueLimit ?? ''),
       name: agent.name,
       phone: agent.phone,
       email: agent.email || '',
@@ -196,7 +211,7 @@ export default function AgentPage() {
   };
 
   const resetForm = () => {
-    setFormData({ name: '', phone: '', email: '', address: '', routerId: '', isActive: true });
+    setFormData({ ...defaultPolicy, name: '', phone: '', email: '', address: '', routerId: '', isActive: true });
   };
 
   const toggleSelectAll = () => {
@@ -659,10 +674,30 @@ export default function AgentPage() {
               </div>
               <div>
                 <ModalLabel>{t('agent.router')}/NAS</ModalLabel>
-                <ModalSelect value={formData.routerId} onChange={(e) => setFormData({ ...formData, routerId: e.target.value })}>
+                <ModalSelect value={formData.routerId} onChange={(e) => setFormData({ ...formData, routerId: e.target.value, parentAgentId: '' })}>
                   <option value="" className="dark:bg-card">{t('agent.noRouter')}</option>
                   {routers.map((router) => (<option key={router.id} value={router.id} className="dark:bg-card">{router.name} ({router.nasname})</option>))}
                 </ModalSelect>
+              </div>
+              <div>
+                <ModalLabel>الحساب الرئيسي على الشبكة</ModalLabel>
+                <ModalSelect value={formData.parentAgentId} onChange={e => setFormData({...formData,parentAgentId:e.target.value})}>
+                  <option value="">وكيل رئيسي</option>
+                  {agents.filter(a => a.routerId && a.routerId === formData.routerId && a.id !== editingAgent?.id &&
+                    (!a.parentAgentId || agents.some(parent => parent.id === a.parentAgentId && !parent.parentAgentId)))
+                    .map(a => <option key={a.id} value={a.id}>{a.name} · {a.parentAgentId ? 'نقطة بيع تابعة للموزع' : 'موزع تابع للوكيل'}</option>)}
+                </ModalSelect>
+              </div>
+              <div className="flex gap-4">
+                <label><input type="checkbox" checked={formData.canIssue} onChange={e => setFormData({...formData,canIssue:e.target.checked})}/> إصدار الكروت</label>
+                <label><input type="checkbox" checked={formData.canPrint} onChange={e => setFormData({...formData,canPrint:e.target.checked})}/> الطباعة</label>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {(['dailyIssueLimit','monthlyIssueLimit'] as const).map(field => <div key={field}>
+                  <ModalLabel>{field === 'dailyIssueLimit' ? 'الحد اليومي' : 'الحد الشهري'}</ModalLabel>
+                  <ModalInput type="number" min={0} step={1} placeholder="بلا حد" value={formData[field]}
+                    onChange={e => setFormData({...formData,[field]:e.target.value})}/>
+                </div>)}
               </div>
               {editingAgent && (
                 <div>

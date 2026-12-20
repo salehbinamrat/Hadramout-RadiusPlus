@@ -57,6 +57,14 @@ model agentDeposit {
 }
 
 model agent {
+  parentAgentId     String?
+  parentAgent       agent?                  @relation("AgentTree", fields: [parentAgentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  distributors      agent[]                 @relation("AgentTree")
+  canIssue          Boolean                 @default(true)
+  canPrint          Boolean                 @default(true)
+  dailyIssueLimit   Int?
+  monthlyIssueLimit Int?
+  @@index([parentAgentId])
   id                String                  @id
   name              String
   phone             String                  @unique
@@ -2296,6 +2304,7 @@ model activityLog {
   @@index([module])
   @@index([status])
   @@index([createdAt])
+  @@index([userId, action, createdAt])
   @@map("activity_logs")
 }
 

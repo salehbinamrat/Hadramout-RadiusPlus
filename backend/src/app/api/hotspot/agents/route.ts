@@ -1,3 +1,4 @@
+import { distributionFields, InvalidAssignment, validateAssignment } from '@/server/auth/agent-distribution';
 import { agentRepository } from '@/server/db/repositories/agent.repository';
 import { NextRequest, NextResponse } from 'next/server';
 import { WhatsAppService } from '@/server/services/notifications/whatsapp.service';
@@ -80,6 +81,8 @@ export async function GET(request: NextRequest) {
         email: agent.email,
         address: agent.address,
         isActive: agent.isActive,
+        parentAgentId: agent.parentAgentId, canIssue: agent.canIssue, canPrint: agent.canPrint,
+        dailyIssueLimit: agent.dailyIssueLimit, monthlyIssueLimit: agent.monthlyIssueLimit,
         balance: agent.balance,
         minBalance: agent.minBalance,
         router: agent.router,
@@ -122,6 +125,8 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
+    const policy = distributionFields.safeParse(body);
+    if (!policy.success) return NextResponse.json({error:'إعدادات الحساب غير صالحة.'},{status:422});
     const { name, phone, email, address, routerId } = body;
 
     if (!name || !phone) {
@@ -151,16 +156,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const agent = await prisma.agent.create({
-      data: {
-        id: crypto.randomUUID(),
-        name,
-        phone,
-        email: email || null,
-        address: address || null,
-        routerId: routerId || null,
-      },
-    });
+    const agent = await prisma.$transaction(async tx => {
+      const id = crypto.randomUUID();
+      await validateAssignment(tx, id, routerId || null, policy.data.parentAgentId ?? null, false);
+      const created = await tx.agent.create({ data: {
+        id, name, phone, email: email || null, address: address || null,
+        routerId: routerId || null, ...policy.data,
+      } });
+      await tx.activityLog.create({data:{
+        userId: operatorScope.userId, username: operatorScope.username, module:'agent',
+        action:'AGENT_POLICY', description:'إنشاء حساب توزيع',
+        metadata: JSON.stringify({agentId:id, routerId:created.routerId, ...policy.data}),
+      }});
+      return created;
+    }, {isolationLevel:'Serializable'});
 
     try {
       const company = await prisma.company.findFirst();
@@ -192,7 +201,8 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ agent }, { status: 201 });
   } catch (error) {
-    console.error('Create agent error:', error);
+    if (error instanceof InvalidAssignment) return NextResponse.json({error:error.message},{status:409});
+    console.error('تعذر حفظ حساب التوزيع');
     return NextResponse.json({ error: 'حدث خطأ داخلي في الخادم.' }, { status: 500 });
   }
 }
@@ -209,6 +219,8 @@ export async function PUT(request: NextRequest) {
     }
 
     const body = await request.json();
+    const policy = distributionFields.safeParse(body);
+    if (!policy.success) return NextResponse.json({error:'إعدادات الحساب غير صالحة.'},{status:422});
     const { id, name, phone, email, address, isActive, routerId } = body;
 
     if (!id) {
@@ -252,25 +264,46 @@ export async function PUT(request: NextRequest) {
       }
     }
 
-    const revoke = isActive === false ||
+    const nextRouter = routerId === undefined ? existing.routerId : routerId || null;
+    const parentId = policy.data.parentAgentId === undefined ? existing.parentAgentId : policy.data.parentAgentId;
+    const moving = parentId !== existing.parentAgentId || nextRouter !== existing.routerId;
+    const revoke = moving || isActive === false ||
       (routerId !== undefined && (routerId || null) !== existing.routerId) ||
       (phone && phone !== existing.phone);
-    const agent = await prisma.agent.update({
-      where: { id, routerId: existing.routerId, sessionVersion: existing.sessionVersion },
-      data: {
-        ...(revoke && { sessionVersion: { increment: 1 } }),
-        ...(name && { name }),
-        ...(phone && { phone }),
-        ...(email !== undefined && { email: email || null }),
-        ...(address !== undefined && { address: address || null }),
-        ...(isActive !== undefined && { isActive }),
-        ...(routerId !== undefined && { routerId: routerId || null }),
-      },
-    });
+    const agent = await prisma.$transaction(async tx => {
+      if (moving) await validateAssignment(tx, existing.id, nextRouter, parentId, true);
+      const updated = await tx.agent.update({
+        where: { id, routerId: existing.routerId, sessionVersion: existing.sessionVersion },
+        data: {
+          ...policy.data,
+          ...(revoke && { sessionVersion: { increment: 1 } }),
+          ...(name && { name }), ...(phone && { phone }),
+          ...(email !== undefined && { email: email || null }),
+          ...(address !== undefined && { address: address || null }),
+          ...(isActive !== undefined && { isActive }),
+          ...(routerId !== undefined && { routerId: nextRouter }),
+        },
+      });
+      if (isActive === false) {
+        const children = await tx.agent.findMany({where:{parentAgentId:id},select:{id:true}});
+        await tx.agent.updateMany({
+          where:{parentAgentId:{in:[id,...children.map(child=>child.id)]}},
+          data:{sessionVersion:{increment:1}},
+        });
+      }
+      await tx.activityLog.create({data:{
+        userId:operatorScope.userId, username:operatorScope.username, module:'agent',
+        action:'AGENT_POLICY', description:'تعديل حساب توزيع',
+        metadata:JSON.stringify({agentId:id, previousParent:existing.parentAgentId, parentAgentId:parentId,
+          routerId:nextRouter, isActive:updated.isActive, ...policy.data}),
+      }});
+      return updated;
+    }, {isolationLevel:'Serializable'});
 
     return NextResponse.json({ agent });
   } catch (error) {
-    console.error('Update agent error:', error);
+    if (error instanceof InvalidAssignment) return NextResponse.json({error:error.message},{status:409});
+    console.error('تعذر حفظ حساب التوزيع');
     return NextResponse.json({ error: 'حدث خطأ داخلي في الخادم.' }, { status: 500 });
   }
 }

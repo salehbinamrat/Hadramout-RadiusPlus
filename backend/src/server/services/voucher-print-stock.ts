@@ -1,3 +1,4 @@
+import { distributionAccess, parentSelection, tree } from '@/server/auth/agent-distribution';
 import { availableVouchers } from './voucher-availability';
 import { agentInventory } from '@/server/auth/agent-inventory';
 import type { Prisma } from '@prisma/client';
@@ -88,9 +89,9 @@ export async function currentPrintStock(scope: OperatorScope | { agentId: string
   let where: Prisma.hotspotVoucherWhereInput;
   if ('agentId' in scope) {
     const agent = await prisma.agent.findUnique({
-      where: { id: scope.agentId }, select: { routerId: true },
+      where: { id: scope.agentId }, select: { ...parentSelection, ...tree },
     });
-    if (!agent?.routerId || (routerId && routerId !== agent.routerId)) {
+    if (!agent?.routerId || !distributionAccess(agent).canPrint || (routerId && routerId !== agent.routerId)) {
       throw voucherInputError('لا تملك صلاحية طباعة كروت هذه الشبكة.', 'FORBIDDEN');
     }
     where = agentInventory(scope.agentId, agent.routerId);
