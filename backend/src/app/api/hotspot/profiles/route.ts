@@ -1,5 +1,6 @@
 ﻿import { NextResponse } from 'next/server'
 import { prisma } from '@/server/db/client'
+import { profileImpact, staleImpact } from '@/server/services/hotspot-profile-impact'
 import { parseHotspotSpeed } from '@/lib/hotspot-speed'
 import { parseProfileUsageDuration } from '@/lib/radius-quota'
 import { syncProfileToRadius, syncExistingHotspotVoucherRates } from '@/server/services/radius/hotspot-sync.service'
@@ -219,29 +220,36 @@ export async function PUT(request: Request) {
         }
       }
     }
-    const profile = await prisma.hotspotProfile.update({
-      where: { id },
-      data: {
-        name: name.trim(),
-        costPrice: parseInt(costPrice),
-        resellerFee: parseInt(resellerFee) || 0,
-        sellingPrice,
-        speed,
-        groupProfile,
-        sharedUsers: parseInt(sharedUsers) || 1,
-        validityValue: parseInt(validityValue),
-        validityUnit,
-        usageQuota: usageQuota ? BigInt(usageQuota) : null,
-        usageDuration: usage.duration,
-        usageDurationUnit: usage.unit,
-        agentAccess,
-        eVoucherAccess,
-        isActive,
-        ...(cleanVoucherTemplateId !== undefined && {
-          voucherTemplateId: cleanVoucherTemplateId,
-        }),
-      },
-    })
+    const profile = await prisma.$transaction(async tx => {
+      if (body.expectedImpact !== undefined) {
+        const current = await profileImpact(tx, id)
+        if (!current || current.snapshot !== body.expectedImpact) return null
+      }
+      return tx.hotspotProfile.update({
+        where: { id },
+        data: {
+          name: name.trim(),
+          costPrice: parseInt(costPrice),
+          resellerFee: parseInt(resellerFee) || 0,
+          sellingPrice,
+          speed,
+          groupProfile,
+          sharedUsers: parseInt(sharedUsers) || 1,
+          validityValue: parseInt(validityValue),
+          validityUnit,
+          usageQuota: usageQuota ? BigInt(usageQuota) : null,
+          usageDuration: usage.duration,
+          usageDurationUnit: usage.unit,
+          agentAccess,
+          eVoucherAccess,
+          isActive,
+          ...(cleanVoucherTemplateId !== undefined && {
+            voucherTemplateId: cleanVoucherTemplateId,
+          }),
+        },
+      })
+    }, { isolationLevel:'Serializable', timeout:15000 })
+    if (!profile) return NextResponse.json({error:staleImpact}, {status:409})
 
     const syncWarnings: string[] = []
     // Auto-sync to RADIUS
@@ -277,6 +285,7 @@ export async function PUT(request: Request) {
 
     return NextResponse.json({ profile: serializedProfile, syncWarnings })
   } catch (error: any) {
+    if (error.code === 'P2034') return NextResponse.json({error:staleImpact}, {status:409})
     console.error('Update profile error:', error)
     if (error.code === 'P2003') {
       return NextResponse.json({ error: 'قالب الكرت المحدد غير صالح أو غير موجود.' }, { status: 400 })
@@ -307,32 +316,34 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: 'Profile ID required' }, { status: 400 })
     }
 
-    const voucherCount = await prisma.hotspotVoucher.count({
-      where: { profileId: id }
-    })
+    const impact = await prisma.$transaction(tx => profileImpact(tx,id), {isolationLevel:'RepeatableRead'})
+    if (!impact) return NextResponse.json({error:'الباقة غير موجودة'}, {status:404})
+    if (searchParams.has('expectedImpact') && impact.snapshot !== searchParams.get('expectedImpact'))
+      return NextResponse.json({error:staleImpact}, {status:409})
+    if (impact.orders) return NextResponse.json({ error: 'ترتبط الباقة بطلبات بيع. أوقف الإصدار بدل الحذف.' }, { status: 409 })
+    if (impact.total) return NextResponse.json({ error: `ترتبط بالباقة ${impact.total} كروت. أوقف الإصدار بدل الحذف.` }, {status:400})
 
-    const orderCount = await prisma.voucherOrder.count({ where: { profileId: id } })
-    if (orderCount) return NextResponse.json({ error: 'ترتبط الباقة بطلبات بيع. أوقف الإصدار بدل الحذف.' }, { status: 409 })
-    if (voucherCount > 0) {
-      return NextResponse.json(
-        { error: `ترتبط بالباقة ${voucherCount} كروت. أوقف الإصدار بدل الحذف.` },
-        { status: 400 }
-      )
-    }
-
-    // Remove from MikroTik local-only routers before deleting from DB
+    // Never hold a database transaction open during RouterOS calls.
+    const incomplete = () => NextResponse.json({
+      error:'لم يتأكد حذف الباقة من جميع الراوترات المحلية النشطة. بقيت الباقة في النظام. راجع الاتصال ثم أعد المحاولة أو زامن الباقة لاستعادتها.',
+    }, {status:409})
     try {
-      await deleteHotspotProfileFromAllLocalRouters(id)
-    } catch (syncError) {
-      console.error('MikroTik local delete error:', syncError)
+      const cleanup = await deleteHotspotProfileFromAllLocalRouters(id, impact.updatedAt)
+      if (cleanup.failed || cleanup.success !== impact.local || cleanup.total !== impact.local) return incomplete()
+    } catch {
+      return incomplete()
     }
-
-    await prisma.hotspotProfile.delete({
-      where: { id }
-    })
+    const deleted = await prisma.$transaction(async tx => {
+      const current = await profileImpact(tx, id)
+      if (!current || current.snapshot !== impact.snapshot || current.total || current.orders) return false
+      await tx.hotspotProfile.delete({where: { id, updatedAt:impact.updatedAt }})
+      return true
+    }, {isolationLevel:'Serializable',timeout:15000})
+    if (!deleted) return NextResponse.json({error:staleImpact + ' راجع مزامنة الراوترات المحلية.'}, {status:409})
 
     return NextResponse.json({ message: 'Profile deleted successfully' })
   } catch (error: any) {
+    if (['P2034','P2003'].includes(error.code)) return NextResponse.json({error:staleImpact + ' راجع مزامنة الراوترات المحلية.'}, {status:409})
     console.error('Delete profile error:', error)
     if (error.code === 'P2025') {
       return NextResponse.json({ error: 'Profile not found' }, { status: 404 })

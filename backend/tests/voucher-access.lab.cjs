@@ -23,6 +23,10 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
   const when = Date.now(), deadline=new Date(when+3600000), firstLoginAt=new Date(when-7200000);
   const card=id=>db.hotspotVoucher.findUniqueOrThrow({where:{id}});
   const live=username=>db.radacct.count({where:{username,acctstoptime:null}});
+  const {POST:authorize} = require('../src/app/api/radius/authorize/route.ts');
+  const access=async username=>(await authorize(new Request('http://localhost/api/radius/authorize',{
+    method:'POST',body:JSON.stringify({username,nasIp:ip}),
+  }))).json();
   const request=(action,revision,id=user)=>({id,revision,action,reason:'اختبار'});
   let sent=[];
   const send=async args=>{sent.push(args.acctSessionId);return {success:args.acctSessionId==='s1'}};
@@ -46,6 +50,7 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     await assert.rejects(changeVoucherAccess(scope,{...request('pause',0),reason:''},send),{code:'VALIDATION'});
     assert.equal(sent.length,0);
     const paused=await act('pause',0);
+    assert.equal((await access(user))['control:Auth-Type'],'Reject');
     assert.equal(paused.disconnectState,'pending');
     assert.equal(paused.remaining,1);
     assert.equal(await live(user),1);
@@ -81,6 +86,10 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     assert.equal(restored.pauseRevision,2);
     assert.equal(+restored.firstLoginAt,+firstLoginAt);
     assert.equal(restored.status,'ACTIVE');
+    const granted=await access(user);
+    assert.equal(granted['control:Cleartext-Password'],user);
+    const seconds=Number(granted['reply:Session-Timeout']);
+    assert.ok(seconds>0 && seconds<=Math.ceil(frozen/1000) && seconds>=Math.floor((+restored.expiresAt-Date.now())/1000)-1);
     assert.equal(await live(user),0);
     await assert.rejects(act('resume',1),{code:'CONFLICT'});
     assert.equal(await db.radcheck.count({where:{username:user,attribute:'Auth-Type'}}),0);
@@ -88,7 +97,9 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     assert.equal((await act('pause',0,cold)).disconnectState,'idle');
     await assert.rejects(deleteVoucherSelection(db,{id:cold}),{code:'PROTECTED'});
     await assert.rejects(preparePrintStock({codes:[cold]},scope,null),{code:'CONFLICT'});
+    assert.equal((await access(cold))['control:Auth-Type'],'Reject');
     await act('resume',1,cold);
+    assert.equal((await access(cold))['control:Auth-Type'],'Accept');
     assert.equal((await card(cold)).expiresAt,null);
     assert.equal((await card(cold)).firstLoginAt,null);
     assert.equal(await db.radcheck.count({where:{username:cold,attribute:'Auth-Type',value:'Accept'}}),1);
@@ -113,6 +124,21 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     await session(foreign,'s3','192.0.2.99');
     assert.equal((await act('pause',0,foreign)).remaining,1);
     assert.deepEqual(sent,['s1','s2','s2']);
+    const {disconnectExpiredVoucherSessions}=require('../src/server/services/voucher-access.ts');
+    await db.hotspotVoucher.update({where:{id:user},data:{expiresAt:new Date(Date.now()-5000)}});
+    await session(user,'s4');
+    const attempts=[];
+    const expired=ok=>disconnectExpiredVoucherSessions(async row=>{
+      attempts.push(row.acctSessionId);
+      return {success:ok};
+    });
+    assert.equal((await expired(false)).disconnected,0);
+    assert.equal(await live(user),1);
+    assert.equal((await card(user)).status,'EXPIRED');
+    assert.equal((await expired(true)).disconnected,1);
+    assert.equal(await live(user),0);
+    assert.equal(await live(foreign),1);
+    assert.deepEqual(attempts,['s4','s4']);
     assert.equal(await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}}),3);
     console.log('PASS scoped reject, two sessions, partial ACK, pending retry, stale/concurrent resume, freeze, unused credential, independent ban, foreign NAS.');
   } finally {
