@@ -30,3 +30,14 @@ class AgentVoucherQuote {
   bool get eligible => data['eligible'] == true;
   int amount(String field) => data[field] as int;
 }
+
+AgentVoucherQuote? pendingQuote(dynamic request, String agentId) {
+  if (request is! Map<String, dynamic> || request['agentId'] != agentId ||
+      request['profileId'] is! String || request['quantity'] is! int ||
+      request['prefix'] is! String || request['codeLength'] is! int ||
+      request['codeType'] is! String || request['voucherType'] is! String ||
+      request.length != 8) return null;
+  final quote = AgentVoucherQuote.read(request, agentId: agentId,
+      profileId: request['profileId'], quantity: request['quantity']);
+  return quote != null && quote.eligible ? quote : null;
+}

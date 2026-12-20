@@ -1,5 +1,6 @@
 import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show yemenMobile;
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/formatters.dart';
+import '../../core/storage/app_storage.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
@@ -516,6 +518,13 @@ class _GenerateSheetState extends State<_GenerateSheet> {
   final _qty = TextEditingController(text: '1');
   final _len = TextEditingController(text: '6');
   final _prefix = TextEditingController();
+  final _generation = ApiClient.instance.uploads.generation;
+  late final String _scope;
+  bool _restoring = true;
+  Map<String, dynamic>? _pending;
+  bool get _current => mounted && ModalRoute.of(context)?.isCurrent == true && _generation == ApiClient.instance.uploads.generation &&
+      context.read<AuthProvider>().user?.id == widget.agentId;
+
   AgentVoucherQuote? _quote;
   Timer? _quoteTimer;
   int _revision = 0;
@@ -527,7 +536,49 @@ class _GenerateSheetState extends State<_GenerateSheet> {
   void initState() {
     super.initState();
     if (widget.profiles.isNotEmpty) _profileId = str(widget.profiles.first, 'id');
-    _queueQuote();
+    _scope = base64Url.encode(utf8.encode(jsonEncode([ApiClient.instance.baseUrl, widget.agentId])));
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    try {
+      final raw = await AppStorage.instance.pendingIssue(_scope);
+      if (!_current) return;
+      if (raw == null) {
+        setState(() {
+          _restoring = false;
+          _queueQuote();
+        });
+        return;
+      }
+      final request = jsonDecode(raw);
+      final quote = pendingQuote(request, widget.agentId);
+      if (quote == null) throw const FormatException();
+      setState(() {
+        _pending = request;
+        _quote = quote;
+        _restoring = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _error = 'تعذر قراءة الطلب المحفوظ. راجع سجل الدفعات قبل إعادة المحاولة.');
+    }
+  }
+
+  Future<void> _discard() async {
+    final accepted = await confirmAction(context, title: 'إغلاق الطلب المعلق',
+      message: 'هل راجعت سجل الدفعات والرصيد؟ الإغلاق لا يلغي طلبًا وصل إلى الخادم. إصدار جديد قد يخصم مرة أخرى.',
+      confirmLabel: 'راجعت السجل', destructive: true);
+    if (!_current || !accepted) return;
+    setState(() => _busy = true);
+    try {
+      await AppStorage.instance.clearIssue(_scope);
+      if (mounted && _current) Navigator.of(context).pop(true);
+    } catch (_) {
+      if (mounted) setState(() {
+        _busy = false;
+        _error = 'تعذر إغلاق الطلب المحفوظ.';
+      });
+    }
   }
 
   @override
@@ -541,12 +592,12 @@ class _GenerateSheetState extends State<_GenerateSheet> {
 
   // Call during initState or setState. An older response may arrive after
   // the agent has already selected another plan or changed the quantity.
-  void _queueQuote({String? notice}) {
+  void _queueQuote() {
     _quoteTimer?.cancel();
     final revision = ++_revision;
     _quote = null;
     _quoting = false;
-    _error = notice;
+    _error = null;
     final profileId = _profileId;
     final quantity = int.tryParse(_qty.text.trim()) ?? 0;
     if (profileId == null) return;
@@ -585,7 +636,9 @@ class _GenerateSheetState extends State<_GenerateSheet> {
 
   Future<void> _submit() async {
     final quote = _quote;
-    if (_busy || quote == null || !quote.eligible) return;
+    if (!_current || _busy || quote == null || !quote.eligible) return;
+    final pending = _pending;
+    if (pending != null) return _send(pending, quote);
     final qty = int.tryParse(_qty.text.trim()) ?? 0;
     final len = int.tryParse(_len.text.trim()) ?? 0;
     if (_profileId == null) {
@@ -604,28 +657,40 @@ class _GenerateSheetState extends State<_GenerateSheet> {
       setState(() => _error = 'طول الرمز من 4 إلى 32 حرفًا.');
       return;
     }
+    await _send({
+      'agentId': widget.agentId,
+      'profileId': _profileId,
+      'quantity': qty,
+      'quote': quote.data,
+      'codeLength': len,
+      'codeType': _codeType,
+      'voucherType': _voucherType,
+      'prefix': _prefix.text.trim(),
+    }, quote);
+  }
+
+  Future<void> _send(Map<String, dynamic> request, AgentVoucherQuote quote) async {
+    final qty = quote.amount('quantity');
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final res = await ApiClient.instance.post('/api/agent/generate-voucher', data: {
-        'agentId': widget.agentId,
-        'profileId': _profileId,
-        'quantity': qty,
-        'quote': quote.data,
-        'codeLength': len,
-        'codeType': _codeType,
-        'voucherType': _voucherType,
-        'prefix': _prefix.text.trim(),
-      });
-      if (!mounted) return;
+      if (_pending == null) {
+        await AppStorage.instance.saveIssue(_scope, jsonEncode(request));
+        if (!_current) return;
+        setState(() => _pending = request);
+      }
+      final res = await ApiClient.instance.post('/api/agent/generate-voucher', data: request);
+      if (!_current) return;
       final vouchers = ((res is Map ? res['vouchers'] : null) as List?)?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ?? [];
       if (res is! Map || vouchers.length != qty || res['cost'] != quote.amount('totalCost') ||
-          res['newBalance'] != quote.amount('remaining') || res['batchCode'] is! String) {
+          res['newBalance'] != quote.amount('remaining') || res['batchCode'] != "AGENT-${quote.data['id']}") {
         setState(() => _error = 'تعذّر التحقق من الإيصال. راجع كروتك أو أعد المحاولة بنفس العرض.');
         return;
       }
+      await AppStorage.instance.clearIssue(_scope);
+      if (!mounted || !_current) return;
       final receipt = Map<String, dynamic>.from(res);
       final nav = Navigator.of(context);
       nav.pop(true);
@@ -642,15 +707,11 @@ class _GenerateSheetState extends State<_GenerateSheet> {
       ));
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() {
-        if (e.statusCode == 409 || e.statusCode == 403) {
-          _queueQuote(notice: 'تغيّر العرض أو سبق تنفيذ الطلب. راجع كروتك والعرض الجديد قبل الإصدار.');
-        } else {
-          _error = e.statusCode == null || e.statusCode! >= 500
-              ? 'تعذّر تأكيد الإصدار. أعد المحاولة بنفس العرض لاسترجاع الدفعة.'
-              : e.message;
-        }
-      });
+      setState(() => _error = e.statusCode == null || e.statusCode! >= 500
+          ? 'تعذّر تأكيد الإصدار. أعد المحاولة بنفس العرض لاسترجاع الدفعة.'
+          : e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'تعذّر توثيق الطلب. راجع سجل الدفعات قبل المتابعة.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -659,6 +720,10 @@ class _GenerateSheetState extends State<_GenerateSheet> {
   @override
   Widget build(BuildContext context) {
     final quote = _quote;
+    if (_restoring) {
+      return Padding(padding: const EdgeInsets.all(Gap.page),
+        child: _error == null ? const LinearProgressIndicator() : Text(_error!));
+    }
     return Padding(
       padding: EdgeInsets.fromLTRB(Gap.page, Gap.md, Gap.page, (MediaQuery.viewInsetsOf(context).bottom > 0 ? MediaQuery.viewInsetsOf(context).bottom : MediaQuery.viewPaddingOf(context).bottom) + Gap.page),
       child: SingleChildScrollView(
@@ -666,71 +731,78 @@ class _GenerateSheetState extends State<_GenerateSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('إنشاء كروت', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 2),
-            const Text('راجع عرض السعر والرصيد المتبقي قبل إصدار الكروت.'),
-            const SizedBox(height: Gap.lg),
-            if (widget.profiles.isEmpty)
-              Text('لا توجد باقات كروت متاحة للوكيل حاليًا. تواصل مع الإدارة.', style: TextStyle(color: context.tone(Tone.danger)))
-            else
+            if (_pending != null && quote != null) ...[
+              const Text('طلب إصدار محفوظ', style: TextStyle(fontWeight: FontWeight.bold)),
+              SelectableText("AGENT-${quote.data['id']}", textDirection: TextDirection.ltr),
+              const Text('الأرقام أدناه وقت الطلب. إعادة المحاولة تسترجع الدفعة أو تنفذ الخصم إن لم يسبق إصدارها.'),
+              TextButton(onPressed: _busy ? null : _discard, child: const Text('إغلاق الطلب بعد مراجعة السجل')),
+            ] else ...[
+              const Text('إنشاء كروت', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 2),
+              const Text('راجع عرض السعر والرصيد المتبقي قبل إصدار الكروت.'),
+              const SizedBox(height: Gap.lg),
+              if (widget.profiles.isEmpty)
+                Text('لا توجد باقات كروت متاحة للوكيل حاليًا. تواصل مع الإدارة.', style: TextStyle(color: context.tone(Tone.danger)))
+              else
+                DropdownButtonFormField<String>(
+                  key: ValueKey(_profileId),
+                  initialValue: _profileId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'الباقة'),
+                  items: [
+                    for (final p in widget.profiles)
+                      DropdownMenuItem(
+                        value: str(p, 'id'),
+                        child: Text(str(p, 'name') ?? '-', overflow: TextOverflow.ellipsis),
+                      ),
+                  ],
+                  onChanged: _busy ? null : (v) => setState(() {
+                    _profileId = v;
+                    _queueQuote();
+                  }),
+                ),
+              const SizedBox(height: Gap.md),
               DropdownButtonFormField<String>(
-                key: ValueKey(_profileId),
-                initialValue: _profileId,
+                key: ValueKey(_voucherType),
+                initialValue: _voucherType,
                 isExpanded: true,
-                decoration: const InputDecoration(labelText: 'الباقة'),
-                items: [
-                  for (final p in widget.profiles)
-                    DropdownMenuItem(
-                      value: str(p, 'id'),
-                      child: Text(str(p, 'name') ?? '-', overflow: TextOverflow.ellipsis),
-                    ),
+                decoration: const InputDecoration(labelText: 'نوع الكرت'),
+                items: const [
+                  DropdownMenuItem(value: 'same', child: Text('Username = Password')),
+                  DropdownMenuItem(value: 'different', child: Text('Username ≠ Password')),
                 ],
-                onChanged: _busy ? null : (v) => setState(() {
-                  _profileId = v;
-                  _queueQuote();
-                }),
+                onChanged: _busy ? null : (v) => setState(() => _voucherType = v ?? _voucherType),
               ),
-            const SizedBox(height: Gap.md),
-            DropdownButtonFormField<String>(
-              key: ValueKey(_voucherType),
-              initialValue: _voucherType,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'نوع الكرت'),
-              items: const [
-                DropdownMenuItem(value: 'same', child: Text('Username = Password')),
-                DropdownMenuItem(value: 'different', child: Text('Username ≠ Password')),
-              ],
-              onChanged: _busy ? null : (v) => setState(() => _voucherType = v ?? _voucherType),
-            ),
-            const SizedBox(height: Gap.md),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(textDirection: TextDirection.ltr, enabled: !_busy, onChanged: (_) => setState(() => _queueQuote()), controller: _qty, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'الكمية')),
-                ),
-                const SizedBox(width: Gap.md),
-                Expanded(
-                  child: TextField(textDirection: TextDirection.ltr, enabled: !_busy, controller: _len, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'طول الرمز')),
-                ),
-              ],
-            ),
-            const SizedBox(height: Gap.md),
-            DropdownButtonFormField<String>(
-              key: ValueKey(_codeType),
-              initialValue: _codeType,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'نوع الأحرف والأرقام'),
-              items: [for (final t in _codeTypes) DropdownMenuItem(value: t.$1, child: Text(t.$2))],
-              onChanged: _busy ? null : (v) => setState(() => _codeType = v ?? _codeType),
-            ),
-            const SizedBox(height: Gap.md),
-            TextField(textDirection: TextDirection.ltr, enabled: !_busy, controller: _prefix, maxLength: 10, decoration: const InputDecoration(labelText: 'البادئة (اختياري — حروف إنجليزية وأرقام)', hintText: 'HS-', counterText: '', helperText: 'طول الرمز يشمل البادئة، ويُسمح بالحروف الإنجليزية والأرقام.')),
-            if (widget.profiles.isNotEmpty)
-              TextButton.icon(
-                onPressed: _busy || _quoting ? null : () => setState(() => _queueQuote()),
-                icon: const Icon(Icons.refresh),
-                label: Text(_quoting ? 'جارٍ حساب التكلفة…' : 'تحديث عرض السعر'),
+              const SizedBox(height: Gap.md),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(textDirection: TextDirection.ltr, enabled: !_busy, onChanged: (_) => setState(() => _queueQuote()), controller: _qty, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'الكمية')),
+                  ),
+                  const SizedBox(width: Gap.md),
+                  Expanded(
+                    child: TextField(textDirection: TextDirection.ltr, enabled: !_busy, controller: _len, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'طول الرمز')),
+                  ),
+                ],
               ),
+              const SizedBox(height: Gap.md),
+              DropdownButtonFormField<String>(
+                key: ValueKey(_codeType),
+                initialValue: _codeType,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'نوع الأحرف والأرقام'),
+                items: [for (final t in _codeTypes) DropdownMenuItem(value: t.$1, child: Text(t.$2))],
+                onChanged: _busy ? null : (v) => setState(() => _codeType = v ?? _codeType),
+              ),
+              const SizedBox(height: Gap.md),
+              TextField(textDirection: TextDirection.ltr, enabled: !_busy, controller: _prefix, maxLength: 10, decoration: const InputDecoration(labelText: 'البادئة (اختياري — حروف إنجليزية وأرقام)', hintText: 'HS-', counterText: '', helperText: 'طول الرمز يشمل البادئة، ويُسمح بالحروف الإنجليزية والأرقام.')),
+              if (widget.profiles.isNotEmpty)
+                TextButton.icon(
+                  onPressed: _busy || _quoting ? null : () => setState(() => _queueQuote()),
+                  icon: const Icon(Icons.refresh),
+                  label: Text(_quoting ? 'جارٍ حساب التكلفة…' : 'تحديث عرض السعر'),
+                ),
+            ],
             if (quote != null) ...[
               Container(
                 padding: const EdgeInsets.all(Gap.md),
@@ -770,7 +842,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
             const SizedBox(height: Gap.lg),
             FilledButton(
               onPressed: _busy || quote == null || !quote.eligible ? null : _submit,
-              child: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('إنشاء كروت'),
+              child: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(_pending == null ? 'إنشاء كروت' : 'إعادة المحاولة بنفس الطلب'),
             ),
           ],
         ),
