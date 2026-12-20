@@ -57,9 +57,10 @@ export async function POST(request: NextRequest) {
     }
 
     const now = new Date()
+    if (voucher.pausedAt) return NextResponse.json({ success: true, is_valid: false, paused: true });
     if (voucher.expiresAt && now > voucher.expiresAt && voucher.status === 'ACTIVE') {
-      await prisma.hotspotVoucher.update({
-        where: { id: voucher.id },
+      await prisma.hotspotVoucher.updateMany({
+        where: { id: voucher.id, updatedAt: voucher.updatedAt, pausedAt: null },
         data: { status: 'EXPIRED' }
       })
       voucher.status = 'EXPIRED'

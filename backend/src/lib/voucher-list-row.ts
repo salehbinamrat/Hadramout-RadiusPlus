@@ -7,6 +7,11 @@ export function mapVoucherListRow(v: Record<string, any>) {
     profileId: v.profileId, routerId: v.routerId, agentId: v.agentId,
     voucherType: v.voucherType, codeType: v.codeType, status: v.status,
     createdAt: v.createdAt, updatedAt: v.updatedAt, batchCode: v.batchCode,
+    pausedAt: v.pausedAt ?? null, pauseRevision: v.pauseRevision ?? 0,
+    pauseFreeze: Boolean(Number(v.pauseFreeze)), disconnectState: v.disconnectState ?? null,
+    pauseLeaseUntil: v.pauseLeaseUntil ?? null,
+    frozenMs: v.pauseDeadline && v.pausedAt && Number(v.pauseFreeze)
+      ? Math.max(0, new Date(v.pauseDeadline).getTime() - new Date(v.pausedAt).getTime()) : null,
     expiresAt: v.expiresAt, firstLoginAt: v.firstLoginAt,
     lastUsedBy: v.lastUsedBy, orderId: v.orderId,
     profile: {

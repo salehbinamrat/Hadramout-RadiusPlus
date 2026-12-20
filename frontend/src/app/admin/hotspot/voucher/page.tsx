@@ -27,7 +27,9 @@ import { apiAdmin, buildUrl } from '@/lib/api'
 import { ApiError } from '@/lib/api/client'
 import { useApiQuery, useQueryClient } from '@/lib/api/hooks'
 
-interface Voucher {
+import { VoucherAccess, type AccessCard } from './_components/VoucherAccess'
+type PdfDraft = Pick<VoucherIssueDraft,'operatorId'|'batchCode'|'pdfTemplateId'|'totalQuantity'> & { options: { profileId: string } }
+interface Voucher extends AccessCard {
   id: string; code: string; password: string | null; batchCode: string | null;
   status: 'WAITING' | 'ACTIVE' | 'EXPIRED' | 'SOLD'; voucherType: string; codeType: string;
   firstLoginAt: string | null; expiresAt: string | null; lastUsedBy: string | null; createdAt: string;
@@ -45,6 +47,7 @@ interface AgentsResponse { agents: Agent[] }
 interface VoucherTemplate { id: string; isActive: boolean; isDefault: boolean; htmlTemplate: string }
 interface VoucherListResponse {
   vouchers: Voucher[];
+  batchPdf?: { batchCode:string; total:number; profileId:string; printCount:number; lastPdfAt:string|null } | null;
   snapshot?: string;
   batches: string[];
   totalPages: number;
@@ -69,10 +72,10 @@ export default function HotspotVoucherPage() {
     return <p role="status" dir="rtl" className="ao-card p-4">عرض الكروت يتطلب إذنًا من مسؤول الشبكة.</p>;
   }
   const canReadProfiles = permissions.includes('hotspot.view');
-  return <VoucherList canReadProfiles={canReadProfiles} canIssue={canReadProfiles && permissions.includes('vouchers.generate')} />;
+  return <VoucherList canManage={permissions.includes('hotspot.manage')} canReadProfiles={canReadProfiles} canIssue={canReadProfiles && permissions.includes('vouchers.generate')} />;
 }
 
-function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canReadProfiles: boolean }) {
+function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: boolean; canIssue: boolean; canReadProfiles: boolean }) {
   const { t } = useTranslation()
   const [view,setView] = useState<HotspotView>('table')
   const queryClient = useQueryClient()
@@ -271,7 +274,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
   };
 
   const [pdfTemplateId, setPdfTemplateId] = useState('')
-  const [pdf, setPdf] = useState<{ draft: VoucherIssueDraft; url?: string; error?: string; busy: boolean }>()
+  const [pdf, setPdf] = useState<{ draft: PdfDraft; url?: string; error?: string; busy: boolean }>()
   const preparing = useRef(false)
   useEffect(() => {
     const url = pdf?.url
@@ -290,14 +293,14 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
       return tab
     } catch { return null }
   }
-  async function openBatchPdf(draft: VoucherIssueDraft, tab: Window | null) {
+  async function openBatchPdf(draft: PdfDraft, tab: Window | null, reprint = false) {
     preparing.current = true
     setPdf({ draft, busy: true })
     try {
       const response = await fetch(buildUrl('/api/hotspot/voucher/issue/pdf'), {
         method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ batchCode: draft.batchCode, totalQuantity: draft.totalQuantity,
-          profileId: draft.options.profileId, templateId: draft.pdfTemplateId || null }),
+          profileId: draft.options.profileId, templateId: draft.pdfTemplateId || null, ...(reprint ? { reprint: true } : {}), }),
       })
       if (!response.ok || !response.headers.get('content-type')?.includes('application/pdf')) {
         const data = await response.json().catch(() => null)
@@ -311,7 +314,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
     } catch (error) {
       tab?.close()
       setPdf({ draft, busy: false, error: error instanceof Error ? error.message : 'تعذّر تجهيز الملف.' })
-    } finally { preparing.current = false }
+    } finally { preparing.current = false; void refetchVouchers() }
   }
   const templateOptions = (profileId: string) => <>
     <option value="">تلقائي · {profiles.find(p => p.id === profileId)?.voucherTemplate?.name || 'قالب الباقة أو الافتراضي'}</option>
@@ -363,6 +366,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
     if (!operatorId || issuing.current) return;
     const { quantity, codeLength, ...options } = formData;
     const totalQuantity = Number(quantity);
+    if (totalQuantity > capacity) { await showError('العدد أكبر من سعة النمط. زد طول الرمز أو اختر بادئة أقصر.'); return }
     if (!Number.isInteger(totalQuantity) || totalQuantity < 1 || totalQuantity > 25000) return;
     const batchCode = 'BATCH-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
     await runGeneration({ operatorId, batchCode, totalQuantity, pdfTemplateId, confirmed: 0, options: { ...options, codeLength: Number(codeLength) } });
@@ -450,9 +454,9 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
   }
 
   const handleSelectVoucher = (id: string) => { setSelectedVouchers(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]); }
-  const handleSelectAll = () => { const w = vouchers.filter(v => v.status === 'WAITING').map(v => v.id); setSelectedVouchers(w.length === selectedVouchers.length ? [] : w); }
+  const handleSelectAll = () => { const w = vouchers.filter(v => !v.pausedAt && v.status === 'WAITING').map(v => v.id); setSelectedVouchers(w.length === selectedVouchers.length ? [] : w); }
   const handlePrintSelected = async () => {
-    const cards = vouchers.filter(v => selectedVouchers.includes(v.id) && v.status === 'WAITING')
+    const cards = vouchers.filter(v => selectedVouchers.includes(v.id) && !v.pausedAt && v.status === 'WAITING')
     if (!cards.length || cards.length !== selectedVouchers.length || cards.length > 500) {
       await showError('تغيّرت القائمة. اختر من 1 إلى 500 كرت متاح من الصفحة الحالية.')
       return
@@ -541,7 +545,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
   const handleExportPDFList = () => exportList('pdf')
   const handleExportVoucherCards = async () => {
     if (selectedVouchers.length) return handlePrintSelected()
-    const cards = vouchers.filter(v => v.status === 'WAITING')
+    const cards = vouchers.filter(v => !v.pausedAt && v.status === 'WAITING')
     if (!cards.length) return showError(t('hotspot.noVouchersToExport'))
     setPrintSelection(cards.map(({ id, code }) => ({ id, code })))
     setIsBatchPrintModalOpen(true)
@@ -602,7 +606,13 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
         setEditSaving(false)
         return
       }
-      const data = await apiAdmin<VoucherEditResponse>('/api/hotspot/voucher', { method: 'PATCH', body: JSON.stringify(body) })
+      const preview = await apiAdmin<{count:number; moving:number; price:number|null; snapshot:string}>('/api/hotspot/voucher', {
+        method:'PATCH', body: JSON.stringify({...body,preview:true}),
+      })
+      if (!await showConfirm('تعديل ' + preview.count + ' كرت؟ ' + (preview.moving
+        ? 'سيُنقل ' + preview.moving + ' إلى الباقة الجديدة بسعر ' + preview.price + ' للكرت مع تحديث قيود الخدمة. ستُطبع الكروت من المخزون حسب الباقة بعد النقل.'
+        : 'سيُحفظ ربط الشبكة والوكيل المحدد.'))) return
+      const data = await apiAdmin<VoucherEditResponse>('/api/hotspot/voucher', { method: 'PATCH', body: JSON.stringify({...body,snapshot:preview.snapshot}) })
       await showSuccess(`${data.updated} كرت تم تحديثه`)
       setIsEditDialogOpen(false)
       setSelectedVouchers([])
@@ -610,12 +620,18 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
     } catch (e: unknown) {
       console.error(e)
       await showError((e instanceof Error ? e.message : String(e)) || t('common.failed'))
-      await showError('حدث خطأ')
     } finally {
       setEditSaving(false)
     }
   }
 
+  const chars = formData.codeType === 'numeric' ? 9 : formData.codeType === 'clear' ? 23 : formData.codeType.startsWith('alphanumeric') ? 33 : 24
+  const capacity = Number(formData.codeLength) <= formData.prefix.length ? 0 : chars ** (Number(formData.codeLength)-formData.prefix.length)
+  const batchPdf = voucherData?.batchPdf
+  const access = (v: Voucher) => <VoucherAccess card={v} canManage={canManage} refresh={()=>{
+    setSelectedVouchers(prev => prev.filter(id=>id!==v.id))
+    void refetchVouchers()
+  }}/>
   const selectedProfile = profiles.find(p => p.id === formData.profileId);
   if (voucherError || (!loading && !voucherData)) { return <section dir="rtl" role="alert" className="ao-card p-5 space-y-3"><h2 className="font-bold text-destructive">تعذر تحميل قائمة الكروت</h2><p className="text-sm">لم يؤكد الخادم نتيجة الاستعلام. هذا لا يعني عدم وجود كروت.</p><div className="flex flex-wrap gap-2"><Button onClick={()=>void refetchVouchers()}>إعادة المحاولة</Button>{hasFilters&&<Button variant="outline" onClick={clearFilters}>إلغاء جميع الفلاتر</Button>}</div></section>; }
   if (loading) { return <div className="flex items-center justify-center min-h-[60vh]"><Loader2 className="w-12 h-12 animate-spin text-brand-500 dark:text-brand-500 dark:drop- relative z-10" /></div>; }
@@ -745,10 +761,21 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
         </div>
       )}
       <div dir="rtl" className="relative z-10 space-y-4 min-w-0">
-      {canIssue && pdf && pdf.draft.operatorId === operatorId && (
+      {batchPdf && batchPdf.batchCode === filterBatch && operatorId && !isPlaceholderData && !pdf && (
+        <section className="ao-card p-3 text-sm flex flex-wrap items-center gap-3">
+          <span>الدفعة الكاملة · {batchPdf.total} كرت · ملفات PDF المجهزة {batchPdf.printCount}</span>
+          {batchPdf.lastPdfAt && <span>آخر إعداد {formatLocal(batchPdf.lastPdfAt, 'dd/MM/yyyy HH:mm')}</span>}
+          <Button disabled={generating} variant="outline" onClick={() => {
+            const draft = {operatorId, batchCode:batchPdf.batchCode,totalQuantity:batchPdf.total,options:{profileId:batchPdf.profileId},pdfTemplateId:batchPdf.printCount?'@original':''}
+            setPdf({draft,busy:false})
+          }}>اختيار قالب للدفعة</Button>
+        </section>
+      )}
+      {(canIssue || canReadProfiles) && pdf && pdf.draft.operatorId === operatorId && (
         <section className="ao-card p-4 space-y-2 text-sm" aria-live="polite">
           <p>صدرت الدفعة · <bdi className="break-all">{pdf.draft.batchCode}</bdi> · {pdf.draft.totalQuantity} كرت</p>
           {pdf.busy ? <p>جارٍ تجهيز ملف PDF…</p> : <>
+            {batchPdf && batchPdf.batchCode===pdf.draft.batchCode && batchPdf.printCount>0 && <p>سبق تجهيز هذه الدفعة. إعادة الإخراج تطبع الأرقام نفسها. تحقّق من النسخ الموزعة قبل الطباعة.</p>}
             {pdf.error && <p role="alert">{pdf.error} الكروت محفوظة ولا تحتاج إلى إصدارها مجددًا.</p>}
             <div className="flex flex-wrap items-center gap-3">
               {pdf.url && <>
@@ -757,9 +784,10 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
               </>}
               <select aria-label="تغيير قالب الدفعة" className="max-w-full p-2 bg-background border rounded"
                 value={pdf.draft.pdfTemplateId || ''} onChange={e => setPdf({ busy: false, draft: { ...pdf.draft, pdfTemplateId: e.target.value } })}>
+                {batchPdf?.printCount && batchPdf.batchCode===pdf.draft.batchCode ? <option value="@original">تصميم أول ملف محفوظ</option> : null}
                 {templateOptions(pdf.draft.options.profileId)}
               </select>
-              <Button variant="outline" disabled={generating} onClick={() => void openBatchPdf(pdf.draft, reserveWindow())}>تجهيز PDF لنفس الكروت</Button>
+              <Button variant="outline" disabled={generating} onClick={() => void openBatchPdf(pdf.draft, reserveWindow(), true)}>تجهيز PDF لنفس الكروت</Button>
               <Button variant="ghost" onClick={() => setPdf(undefined)}>إغلاق</Button>
             </div>
           </>}
@@ -911,7 +939,8 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                           <SelectItem value="alpha-upper">حروف إنجليزية كبيرة (A-Z)</SelectItem>
                           <SelectItem value="alpha-lower">حروف إنجليزية صغيرة (a-z)</SelectItem>
                           <SelectItem value="alpha-mixed">حروف إنجليزية كبيرة وصغيرة (A-Za-z)</SelectItem>
-                          <SelectItem value="numeric">أرقام إنجليزية فقط (0-9)</SelectItem>
+                          <SelectItem value="numeric">أرقام إنجليزية فقط (1-9)</SelectItem>
+                          <SelectItem value="clear">رموز واضحة للطباعة بأحرف وأرقام متباعدة الشكل</SelectItem>
                           <SelectItem value="alphanumeric-upper">حروف كبيرة وأرقام إنجليزية (A-Z, 0-9)</SelectItem>
                           <SelectItem value="alphanumeric-lower">حروف صغيرة وأرقام إنجليزية (a-z, 0-9)</SelectItem>
                           <SelectItem value="alphanumeric-mixed">حروف كبيرة وصغيرة وأرقام إنجليزية (A-Za-z, 0-9)</SelectItem>
@@ -950,6 +979,8 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                   </div>
                 </div>
 
+                <p className="text-xs text-muted-foreground" aria-live="polite">السعة النظرية قبل طرح الرموز المحجوزة · <bdi>{capacity.toLocaleString('en-US')}</bdi>
+                  {Number(formData.quantity)>capacity && <strong className="text-destructive"> · زد الطول أو قصّر البادئة</strong>}</p>
                 {/* Assignment & Options */}
                 <div className="space-y-3">
                   <h3 className="text-sm font-semibold text-foreground">{t('hotspot.assignmentOptions')}</h3>
@@ -1011,7 +1042,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                   <Button 
                     type="submit" 
                     size="sm" 
-                    disabled={pdf?.busy || generating || !operatorId}
+                    disabled={pdf?.busy || generating || !operatorId || Number(formData.quantity)>capacity}
                     className="h-9 text-sm px-6"
                   >
                     {generating ? (
@@ -1046,7 +1077,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
           <select value={filterRouter} onChange={(e) => setFilterRouter(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('nav.routers')}</option><option value="all">{t('common.all')} {t('nav.routers')}</option>{routers.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
           <select value={filterAgent} onChange={(e) => setFilterAgent(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('nav.agent')}</option><option value="all">{t('common.all')} {t('nav.agent')}</option>{agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
           <select value={filterBatch} onChange={(e) => setFilterBatch(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">جميع الدفعات</option><option value="all">جميع الدفعات</option>{batches.map(b => <option key={b} value={b}>{b}</option>)}</select>
-          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('common.status')}</option><option value="all">{t('common.all')} {t('common.status')}</option><option value="ACTIVE">{t('hotspot.active')}</option><option value="EXPIRED">{t('hotspot.expired')}</option><option value="WAITING">{t('hotspot.waiting')}</option><option value="SOLD">مباعة</option><option value="DISABLED">موقوفة (معطلة)</option></select>
+          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('common.status')}</option><option value="all">{t('common.all')} {t('common.status')}</option><option value="ACTIVE">{t('hotspot.active')}</option><option value="EXPIRED">{t('hotspot.expired')}</option><option value="WAITING">{t('hotspot.waiting')}</option><option value="SOLD">مباعة</option><option value="PAUSED">الموقوفة من إدارة الكروت</option><option value="DISABLED">موقوفة (معطلة)</option></select>
         </div>
       </div>
 
@@ -1085,7 +1116,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                 {/* Header: Checkbox + Code + Status + Delete */}
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <div className="flex items-center gap-2 min-w-0">
-                    {v.status === 'WAITING' && (
+                    {!v.pausedAt && v.status === 'WAITING' && (
                       <input type="checkbox" checked={selectedVouchers.includes(v.id)} onChange={() => handleSelectVoucher(v.id)} className="rounded border-border w-4 h-4 shrink-0" />
                     )}
                     <div className="min-w-0">
@@ -1096,17 +1127,18 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {v.status === 'WAITING' && <Badge className="text-[11px] px-1.5 py-0.5 bg-warning/10 text-warning">{t('hotspot.waiting')}</Badge>}
-                    {v.status === 'ACTIVE' && <Badge className="text-[11px] px-1.5 py-0.5 bg-success/10 text-success">{t('hotspot.active')}</Badge>}
-                    {v.status === 'SOLD' && <Badge className="text-[11px] px-1 bg-primary/10 text-primary">مباع</Badge>}
+                    {!v.pausedAt && v.status === 'WAITING' && <Badge className="text-[11px] px-1.5 py-0.5 bg-warning/10 text-warning">{t('hotspot.waiting')}</Badge>}
+                    {!v.pausedAt && v.status === 'ACTIVE' && <Badge className="text-[11px] px-1.5 py-0.5 bg-success/10 text-success">{t('hotspot.active')}</Badge>}
+                    {!v.pausedAt && v.status === 'SOLD' && <Badge className="text-[11px] px-1 bg-primary/10 text-primary">مباع</Badge>}
                     {v.status === 'EXPIRED' && <Badge className="text-[11px] px-1.5 py-0.5 bg-destructive/10 text-destructive">{t('hotspot.expired')}</Badge>}
-                    <button onClick={() => openEditSingle(v)} className="p-2 text-primary hover:bg-primary/10 rounded" title="تعديل الكرت"><Pencil className="h-4 w-4" /></button>
-                    <button onClick={() => handleDeleteVoucher(v.id, v.code)} className="p-2 text-destructive hover:bg-destructive/10 rounded" title="حذف الكرت">
+                    <button disabled={!!v.pausedAt || v.status !== 'WAITING'} onClick={() => openEditSingle(v)} className="p-2 text-primary hover:bg-primary/10 rounded" title="تعديل الكرت"><Pencil className="h-4 w-4" /></button>
+                    <button disabled={!!v.pausedAt} onClick={() => handleDeleteVoucher(v.id, v.code)} className="p-2 text-destructive hover:bg-destructive/10 rounded" title="حذف الكرت">
                       <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
 
+                {access(v)}
                 {/* Details Grid */}
                 <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
                   <div className="flex flex-col">
@@ -1161,7 +1193,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
           <Table dir="rtl" className="min-w-[1080px] [&_th]:border-e [&_td]:border-e [&_th]:border-border [&_td]:border-border [&_th]:text-start">
             <TableHeader className="hr-sticky">
               <TableRow>
-                <TableHead className="w-8 py-2"><input type="checkbox" checked={selectedVouchers.length > 0 && selectedVouchers.length === vouchers.filter(v => v.status === 'WAITING').length} onChange={handleSelectAll} className="rounded border-border w-3 h-3" /></TableHead>
+                <TableHead className="w-8 py-2"><input type="checkbox" checked={selectedVouchers.length > 0 && selectedVouchers.length === vouchers.filter(v => !v.pausedAt && v.status === 'WAITING').length} onChange={handleSelectAll} className="rounded border-border w-3 h-3" /></TableHead>
                 <TableHead className="text-[11px] py-2">#</TableHead>
                 <TableHead className="text-[11px] py-2">المستخدم</TableHead>
                 <TableHead className="text-[11px] py-2">المرور</TableHead>
@@ -1183,7 +1215,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
               ) : (
                 vouchers.map((v,index) => (
                   <TableRow key={v.id}>
-                    <TableCell className="py-1.5">{v.status === 'WAITING' && <input type="checkbox" checked={selectedVouchers.includes(v.id)} onChange={() => handleSelectVoucher(v.id)} className="rounded border-border w-3 h-3" />}</TableCell>
+                    <TableCell className="py-1.5">{!v.pausedAt && v.status === 'WAITING' && <input type="checkbox" checked={selectedVouchers.includes(v.id)} onChange={() => handleSelectVoucher(v.id)} className="rounded border-border w-3 h-3" />}</TableCell>
                     <TableCell className="py-1.5 text-xs tabular-nums">{(currentPage-1)*pageSize+index+1}</TableCell>
                     <TableCell className="py-1.5 font-mono font-bold text-xs"><bdi>{v.code}</bdi></TableCell>
                     <TableCell className="py-1.5 font-mono text-xs"><bdi>{v.password && v.voucherType === 'different' ? v.password : '—'}</bdi></TableCell>
@@ -1193,9 +1225,10 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                     <TableCell className="py-1.5"><span className="text-[11px] font-mono text-muted-foreground">{v.batchCode || 'N/A'}</span></TableCell>
                     <TableCell className="py-1.5 text-xs font-medium">{v.profile.sellingPrice == null ? 'غير مثبت' : formatCurrency(v.profile.sellingPrice)}</TableCell>
                     <TableCell className="py-1.5">
-                      {v.status === 'WAITING' && <Badge className="text-[11px] px-1 bg-warning/10 text-warning">{t('hotspot.waiting')}</Badge>}
-                      {v.status === 'ACTIVE' && <Badge className="text-[11px] px-1 bg-success/10 text-success">{t('hotspot.active')}</Badge>}
-                      {v.status === 'SOLD' && <Badge className="text-[11px] px-1 bg-primary/10 text-primary">مباع</Badge>}
+                      {access(v)}
+                      {!v.pausedAt && v.status === 'WAITING' && <Badge className="text-[11px] px-1 bg-warning/10 text-warning">{t('hotspot.waiting')}</Badge>}
+                      {!v.pausedAt && v.status === 'ACTIVE' && <Badge className="text-[11px] px-1 bg-success/10 text-success">{t('hotspot.active')}</Badge>}
+                      {!v.pausedAt && v.status === 'SOLD' && <Badge className="text-[11px] px-1 bg-primary/10 text-primary">مباع</Badge>}
                       {v.status === 'EXPIRED' && <Badge className="text-[11px] px-1 bg-destructive/10 text-destructive">{t('hotspot.expired')}</Badge>}
                     </TableCell>
                     <TableCell className="py-1.5 text-[11px]">{v.createdAt ? <div><div>{formatLocal(v.createdAt, 'dd/MM/yyyy')}</div><div className="text-muted-foreground">{formatLocal(v.createdAt, 'HH:mm:ss')}</div></div> : <span className="text-muted-foreground">-</span>}</TableCell>
@@ -1203,8 +1236,8 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                     <TableCell className="py-1.5 text-[11px]">{v.expiresAt ? <div><div>{formatLocal(v.expiresAt, 'dd MMM yyyy HH:mm')}</div>{v.status === 'ACTIVE' && <div className="text-primary font-medium">{timeLeft(v.expiresAt)}</div>}</div> : <span className="text-muted-foreground">-</span>}</TableCell>
                     <TableCell className="py-1.5 text-right">
                       <div className="flex items-center justify-end gap-0.5">
-                        <button onClick={() => openEditSingle(v)} className="p-1 text-primary hover:bg-primary/10 rounded" title="تعديل الكرت"><Pencil className="h-3 w-3" /></button>
-                        <button onClick={() => handleDeleteVoucher(v.id, v.code)} className="p-1 text-destructive hover:bg-destructive/10 rounded" title="حذف الكرت"><Trash2 className="h-3 w-3" /></button>
+                        <button disabled={!!v.pausedAt || v.status !== 'WAITING'} onClick={() => openEditSingle(v)} className="p-1 text-primary hover:bg-primary/10 rounded" title="تعديل الكرت"><Pencil className="h-3 w-3" /></button>
+                        <button disabled={!!v.pausedAt} onClick={() => handleDeleteVoucher(v.id, v.code)} className="p-1 text-destructive hover:bg-destructive/10 rounded" title="حذف الكرت"><Trash2 className="h-3 w-3" /></button>
                       </div>
                     </TableCell>
                   </TableRow>

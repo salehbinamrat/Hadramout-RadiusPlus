@@ -111,12 +111,13 @@ export async function PATCH(request: Request) {
     if (operatorScope.isDenied) {
       return NextResponse.json({ success: false, error: 'ليس لديك صلاحية تعديل الكروت.' }, { status: 403 });
     }
-    const result = await patchVouchers(ids, { profileId, routerId, agentId, clearAgent, clearRouter }, session, operatorScope);
+    const result = await patchVouchers(ids, { profileId, routerId, agentId, clearAgent, clearRouter, preview:body.preview, snapshot:body.snapshot }, session, operatorScope);
     return ok(result);
   } catch (error: unknown) {
     const err = error as { code?: string; message?: string };
     if (err.code === 'FORBIDDEN') return NextResponse.json({ success: false, error: err.message }, { status: 403 });
     if (err.code === 'VALIDATION') return badRequest(err.message!);
+    if (err.code === 'CONFLICT' || err.code === 'P2034') return NextResponse.json({error:err.code==='CONFLICT' ? err.message : 'تغيرت القائمة. أعد معاينة النقل.'}, { status: 409 });
     console.error('Patch voucher error:', error);
     return serverError();
   }

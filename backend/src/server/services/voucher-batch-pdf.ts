@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
 import sharp from 'sharp';
@@ -48,13 +50,20 @@ export async function createBatchPdf(scope: OperatorScope, body: Record<string, 
       first.rows.some(v => v.batchCode !== batchCode || v.profileId !== profileId)) throw changed();
   const batch = await prisma.voucherIssueBatch.findUnique({ where: { batchCode } });
   if (!batch || batch.total !== totalQuantity || batch.issued !== batch.total) throw changed();
+  if (batch.printCount && body?.reprint !== true) {
+    throw voucherInputError('سبق تجهيز الدفعة. استخدم إعادة الإخراج لنفس الكروت بعد مراجعة النسخ السابقة.', 'CONFLICT');
+  }
   const snapshot = JSON.parse(batch.profileSnapshot);
+  if (snapshot.transferred) throw voucherInputError('نُقلت كروت من الدفعة. استخدم الطباعة حسب الباقة الحالية من قائمة المخزون.');
   const profile = await prisma.hotspotProfile.findUniqueOrThrow({ where: { id: profileId } });
   const selected = templateId ?? profile.voucherTemplateId;
-  const template = selected
+  const original = templateId === '@original';
+  const template = original
+    ? batch.printDesignId ? await prisma.voucherPrintDesign.findUnique({ where: { id: batch.printDesignId } }) : null
+    : selected
     ? await prisma.voucherTemplate.findUnique({ where: { id: selected } })
     : await prisma.voucherTemplate.findFirst({ where: { isDefault: true, isActive: true }, orderBy: { id: 'asc' } });
-  if (!template?.isActive || !template.backgroundImage || !template.visualConfig) {
+  if (!template || ('isActive' in template && !template.isActive) || !template.backgroundImage || !template.visualConfig) {
     throw voucherInputError('اختر قالب صورة نشطًا أو اربط الباقة بقالب من المصمم المرئي.');
   }
   const config = template.visualConfig as Record<string, unknown>;
@@ -139,5 +148,24 @@ export async function createBatchPdf(scope: OperatorScope, body: Record<string, 
   const last = await stock();
   if (last.rows.length !== totalQuantity ||
       first.rows.some(v => first.stockVersions.get(v.code) !== last.stockVersions.get(v.code))) throw changed();
+  const visualConfig = JSON.parse(JSON.stringify({ size: design.size, items: design.items, mode: design.mode, fit: design.fit, a4 })) as Prisma.InputJsonObject;
+  const backgroundImage = template.backgroundImage;
+  const designId = createHash('sha256').update(JSON.stringify([template.name, visualConfig])).update(backgroundImage).digest('hex');
+  await prisma.$transaction(async tx => {
+    if (!batch.printDesignId) await tx.voucherPrintDesign.upsert({
+      where: { id: designId }, update: {},
+      create: { id: designId, name: template.name, backgroundImage, visualConfig },
+    });
+    const claimed = await tx.voucherIssueBatch.updateMany({
+      where: { batchCode, printCount: batch.printCount, issued: totalQuantity, total: totalQuantity },
+      data: { printDesignId: batch.printDesignId ?? designId, printCount: { increment: 1 }, lastPdfAt: new Date() },
+    });
+    if (claimed.count !== 1) throw changed();
+    await tx.activityLog.create({data: {
+      userId: scope.userId, username: scope.username || scope.userId, userRole: scope.role,
+      module: 'voucher', action: batch.printCount ? 'VOUCHER_PDF_REPRINT' : 'VOUCHER_PDF',
+      description: 'تجهيز ملف كروت', metadata: JSON.stringify({ batchCode, designId, totalQuantity, attempt: batch.printCount + 1 }),
+    }});
+  }, {timeout: 20000});
   return Buffer.concat(chunks);
 }

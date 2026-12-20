@@ -534,6 +534,37 @@ CrudConfig vouchersConfig() {
   Json profileOf(Json v) => mapOf(v, 'profile') ?? const {};
   List<Json> sel(Json s) => (s['items'] as List).cast<Json>();
 
+  String frozenTime(Json v) {
+    final ms = v['frozenMs'];
+    if (ms is! num) return 'لم تبدأ الصلاحية';
+    final seconds = (ms / 1000).ceil();
+    return [seconds ~/ 3600, seconds ~/ 60 % 60, seconds % 60].map((n) => n.toString().padLeft(2, '0')).join(':');
+  }
+
+  CrudAction control(String action, String label, IconData icon) => CrudAction(
+    label,
+    icon,
+    (ctx, v) async {
+      final reason = await askReason(ctx, title: "$label · ${v['code']}", confirmLabel: label, destructive: action != 'resume');
+      if (reason == null || !ctx.mounted) return false;
+      return runAction(ctx, () async {
+        final reply = await _api.postLong('/api/hotspot/voucher/access', data: {
+          'action': action, 'id': v['id'], 'revision': v['pauseRevision'], 'reason': reason,
+        });
+        if (reply is! Map || reply['paused'] != (action != 'resume') || reply['remaining'] is! int) {
+          throw ApiException('تعذّر تأكيد حالة الكرت. حدّث القائمة.');
+        }
+        if (ctx.mounted) {
+          showToast(ctx, action == 'resume' ? 'يمكن للمشترك تسجيل الدخول مجددًا.' :
+            reply['remaining'] == 0 ? 'الكرت موقوف ولا توجد جلسات مفتوحة.' : 'الكرت موقوف. الفصل غير مؤكد، أعد المحاولة.');
+        }
+      });
+    },
+    anyPermission: const ['hotspot.manage'],
+    visible: (v) => v['pauseRevision'] is int && (action == 'retry' || v['status'] != 'EXPIRED') &&
+        ((v['pausedAt'] != null) == (action == 'resume' || action == 'retry')),
+  );
+
   Json filtersOf(Json action) {
     final query = mapOf(action, 'query');
     if (query == null) throw ApiException('تعذر تحديد نطاق الكروت. حدّث القائمة.');
@@ -554,17 +585,21 @@ CrudConfig vouchersConfig() {
     pageSize: 100,
     searchParam: 'search',
     searchHint: 'البحث برقم الكرت',
-    filters: const [('all', 'الكل'), ('WAITING', 'غير مستخدم'), ('ACTIVE', 'نشط'), ('EXPIRED', 'منتهي الصلاحية')],
+    filters: const [('all', 'الكل'), ('WAITING', 'غير مستخدم'), ('ACTIVE', 'نشط'), ('PAUSED', 'موقوف من الإدارة'), ('EXPIRED', 'منتهي الصلاحية')],
     fetchLimitNote: 'استخدم البحث للوصول إلى الكروت المطلوبة.',
     titleOf: (v) => str(v, 'code') ?? '-',
     subtitleOf: (v) => [str(profileOf(v), 'name'), str(v, 'batchCode')].whereType<String>().join(' · '),
     metaOf: (v) => [
       str(mapOf(v, 'agent'), 'name'),
       str(mapOf(v, 'router'), 'name'),
+      if (v['pausedAt'] != null && v['pauseFreeze'] == true) 'المتبقي ${frozenTime(v)}',
+      if (v['pausedAt'] != null && ['working', 'pending'].contains(v['disconnectState'])) 'الفصل غير مؤكد',
       if (v['expiresAt'] != null) 'انتهاء الصلاحية ${formatDateTimeOrNull(dateOf(v, 'expiresAt'))}',
     ].whereType<String>().join(' · '),
     toneOf: (v) => statusTone(str(v, 'status') ?? 'WAITING'),
-    trailingOf: (context, v) => StatusPill.status(str(v, 'status') ?? 'WAITING'),
+    trailingOf: (context, v) => v['pausedAt'] != null
+        ? Text(v['pauseFreeze'] == true ? 'معلّق' : 'موقوف')
+        : StatusPill.status(str(v, 'status') ?? 'WAITING'),
     figureLabel: 'سعر البيع',
     figureOf: (v) => formatCurrency(numOf(profileOf(v), 'sellingPrice')),
     sectionsOf: (context, v) => [
@@ -617,6 +652,7 @@ CrudConfig vouchersConfig() {
           ('alpha-mixed', 'حروف إنجليزية مختلطة (AbCd)'),
           ('alpha-camel', 'حروف متناوبة (aBcD)'),
           ('numeric', 'أرقام إنجليزية فقط (1234)'),
+          ('clear', 'رموز واضحة للطباعة (AC46)'),
           ('alphanumeric-upper', 'حروف كبيرة وأرقام (AB12)'),
           ('alphanumeric-lower', 'حروف صغيرة وأرقام (ab12)'),
           ('alphanumeric-mixed', 'حروف مختلطة وأرقام (Ab12)'),
@@ -662,18 +698,22 @@ CrudConfig vouchersConfig() {
     delete: CrudRoutes.deleteById('/api/hotspot/voucher'),
     deleteMessage: (v) => 'سيتم حذف الكرت ${v['code']} من النظام وRADIUS.',
     itemActions: [
+      control('pause', 'تعليق وتجميد المدة', Icons.pause_circle_outline),
+      control('stop', 'إيقاف دون تجميد', Icons.stop_circle_outlined),
+      control('resume', 'إعادة التفعيل', Icons.play_circle_outline),
+      control('retry', 'إعادة محاولة الفصل', Icons.refresh),
       CrudAction('مشاركة', Icons.share_rounded, (ctx, v) async {
         final p = profileOf(v);
         await Share.share(
           'كرت إنترنت ${str(p, 'name') ?? ''}\nرقم الكرت: ${v['code']}${v['password'] != null ? '\nكلمة المرور: ${v['password']}' : ''}\nمدة الصلاحية: ${validityText(p)}',
         );
         return false;
-      }),
+      }, visible: (v) => v['pausedAt'] == null),
       CrudAction('طباعة', Icons.print_rounded, (ctx, v) async {
         await showVoucherPrintSheet(ctx, [v]);
         return false;
-      }),
-      CrudAction('إرسال عبر واتساب', Icons.chat_rounded, (ctx, v) => _sendWa(ctx, [v]), anyPermission: const ['whatsapp.send']),
+      }, visible: (v) => v['pausedAt'] == null),
+      CrudAction('إرسال عبر واتساب', Icons.chat_rounded, (ctx, v) => _sendWa(ctx, [v]), visible: (v) => v['pausedAt'] == null, anyPermission: const ['whatsapp.send']),
       CrudAction(
         'حذف الدفعة كاملة',
         Icons.delete_sweep_rounded,
@@ -714,16 +754,22 @@ CrudConfig vouchersConfig() {
             const FieldSpec('clearAgent', 'إلغاء تخصيص الوكيل', type: FieldType.toggle),
           ],
           success: 'تم تحديث الكروت.',
-          onSubmit: (v) => _api.patch(
-            '/api/hotspot/voucher',
-            data: {
+          onSubmit: (v) async {
+            const path = '/api/hotspot/voucher';
+            final body = {
               'ids': [for (final x in sel(s)) x['id']],
-              ...{
-                for (final e in v.entries)
-                  if (!isBlank(e.value) && e.value != false) e.key: e.value,
-              },
-            },
-          ),
+              for (final e in v.entries) if (!isBlank(e.value) && e.value != false) e.key: e.value,
+            };
+            final preview = await _api.patch(path, data: {...body, 'preview': true});
+            if (preview is! Map || preview['snapshot'] is! String || !ctx.mounted) {
+              throw ApiException('تعذّرت معاينة النقل.');
+            }
+            final confirmed = await confirmAction(ctx, title: 'مراجعة التعديل',
+              message: "عدد الكروت ${preview['count']} · تغيير الباقة ${preview['moving']} · السعر ${preview['price'] ?? 'دون تغيير'}",
+              confirmLabel: 'تأكيد');
+            if (!confirmed) throw ApiException('لم يتم التعديل.');
+            await _api.patch(path, data: {...body, 'snapshot': preview['snapshot']});
+          },
         ),
         anyPermission: const ['hotspot.manage'],
       ),

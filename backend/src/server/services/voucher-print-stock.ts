@@ -9,7 +9,7 @@ import { MAX_PRINT_JOB_VOUCHERS, voucherPrintJobManager } from './voucher-print-
 const fields = {
   id: true, code: true, updatedAt: true, createdAt: true, batchCode: true, routerId: true,
   agentId: true, profileId: true, snapshotSellingPrice: true, voucherType: true,
-  password: true, expiresAt: true, status: true, firstLoginAt: true, orderId: true, lastUsedBy: true,
+  pausedAt: true, password: true, expiresAt: true, status: true, firstLoginAt: true, orderId: true, lastUsedBy: true,
   profile: { select: { name: true, speed: true, validityValue: true, validityUnit: true } },
 } as const;
 type Row = Prisma.hotspotVoucherGetPayload<{ select: typeof fields }>;
@@ -38,7 +38,7 @@ async function available(rows: Row[]) {
     for (const r of [...disabled, ...used, ...archived]) blocked.add(r.username.toLowerCase());
   }
   const now = Date.now();
-  return rows.filter(v => v.status === 'WAITING' && !v.firstLoginAt && !v.lastUsedBy && !v.orderId &&
+  return rows.filter(v => !v.pausedAt && v.status === 'WAITING' && !v.firstLoginAt && !v.lastUsedBy && !v.orderId &&
     (!v.expiresAt || v.expiresAt.getTime() > now) && !blocked.has(v.code.toLowerCase()));
 }
 

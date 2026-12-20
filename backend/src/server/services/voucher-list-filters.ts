@@ -51,15 +51,16 @@ export function resolveVoucherFilters(params: ListVouchersParams) {
   if (batchCode) conditions.push(Prisma.sql`v.batchCode = ${batchCode}`);
   if (agentId) conditions.push(Prisma.sql`v.agentId = ${agentId}`);
   if (search) conditions.push(Prisma.sql`v.code LIKE ${'%' + escapeVoucherSearch(search) + '%'}`);
-  if (isDisabledFilter) conditions.push(Prisma.sql`EXISTS (
+  if (params.status === 'PAUSED') conditions.push(Prisma.sql`v.pausedAt IS NOT NULL`);
+  if (isDisabledFilter) conditions.push(Prisma.sql`(v.pausedAt IS NOT NULL OR EXISTS (
     SELECT 1 FROM radcheck rc WHERE rc.username = v.code AND rc.attribute = 'Auth-Type' AND rc.value = 'Reject'
-  )`);
+  ))`);
 
   const base = Prisma.sql`${joins} WHERE ${Prisma.join(conditions, ' AND ')}`;
   const rows = status ? Prisma.sql`${base} AND v.status = ${status}` : base;
   return {
     scopedRouterIds, status, isDisabledFilter, base, rows,
-    identity: [scope?.userId, scope?.isGlobal, scopedRouterIds, routerId, agentId, profileId, batchCode, status, isDisabledFilter, search],
+    identity: [scope?.userId, scope?.isGlobal, params.status === 'PAUSED', scopedRouterIds, routerId, agentId, profileId, batchCode, status, isDisabledFilter, search],
   };
 }
 

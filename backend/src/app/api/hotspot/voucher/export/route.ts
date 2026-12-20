@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
   const expectedTotal = searchParams.get('expectedTotal');
   const snapshot = searchParams.get('snapshot');
   if (!['excel', 'pdf', 'voucher-cards'].includes(format) ||
-      (status && !['all', ...voucherStatuses, 'DISABLED'].includes(status)) ||
+      (status && !['all', ...voucherStatuses, 'DISABLED', 'PAUSED'].includes(status)) ||
       (expectedTotal !== null && !/^\d+$/.test(expectedTotal))) {
     return NextResponse.json({ error: 'صيغة التصدير أو مرشّحات التقرير غير صالحة' }, { status: 400 });
   }
@@ -69,9 +69,12 @@ export async function GET(req: NextRequest) {
 
     const generatedAt = formatWIB(new Date(), 'yyyy-MM-dd HH:mm');
     const statuses: Record<string, string> = {
-      WAITING: 'قيد الانتظار', ACTIVE: 'نشط', EXPIRED: 'منتهي الصلاحية', SOLD: 'مباع', DISABLED: 'معطّل',
+      WAITING: 'قيد الانتظار', ACTIVE: 'نشط', EXPIRED: 'منتهي الصلاحية', SOLD: 'مباع', DISABLED: 'معطّل', PAUSED: 'معلّق أو موقوف',
     };
-    const statusLabel = (value: string) => (selection.isDisabledFilter ? 'معطّل · ' : '') + (statuses[value] ?? value);
+    const statusLabel = (v: (typeof vouchers)[number]) => {
+      const access = v.pausedAt ? (v.pauseFreeze ? 'معلّق · ' : 'موقوف · ') : selection.isDisabledFilter ? 'معطّل · ' : '';
+      return access + (statuses[v.status] ?? v.status);
+    };
     const selected = (id?: string | null, label?: string) =>
       id && id !== 'all' ? (label ? `${label} (${id})` : id) : 'الكل';
     const summary = [
@@ -100,7 +103,7 @@ export async function GET(req: NextRequest) {
         v.code,
         v.profile.name,
         v.profile.sellingPrice === null ? 'غير مثبت' : formatCurrencyExport(v.profile.sellingPrice),
-        statusLabel(v.status),
+        statusLabel(v),
         v.router?.name || 'جميع الشبكات',
         v.agent?.name || '-',
         v.batchCode || '-'
@@ -155,7 +158,8 @@ export async function GET(req: NextRequest) {
       { key: 'profile', header: 'الباقة', width: 20 },
       { key: 'price', header: 'السعر', width: 15 },
       { key: 'validity', header: 'مدة الصلاحية', width: 15 },
-      { key: 'status', header: 'الحالة', width: 12 },
+      { key: 'status', header: 'الحالة', width: 28 },
+      { key: 'frozenSeconds', header: 'المتبقي المجمّد بالثواني', width: 24 },
       { key: 'router', header: 'الراوتر', width: 15 },
       { key: 'agent', header: 'الوكيل', width: 15 },
       { key: 'batch', header: 'الدفعة', width: 18 },
@@ -171,7 +175,8 @@ export async function GET(req: NextRequest) {
       profile: v.profile.name,
       price: v.profile.sellingPrice ?? 'غير مثبت',
       validity: `${v.profile.validityValue} ${v.profile.validityUnit.toLowerCase()}`,
-      status: statusLabel(v.status),
+      status: statusLabel(v),
+      frozenSeconds: v.frozenMs === null ? '' : Math.floor(v.frozenMs / 1000),
       router: v.router?.name || 'جميع الشبكات',
       agent: v.agent?.name || '',
       batch: v.batchCode || '',

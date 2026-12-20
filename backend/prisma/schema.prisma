@@ -227,6 +227,15 @@ model voucherCodeHistory {
 }
 
 model hotspotVoucher {
+  pausedAt          DateTime?
+  pauseDeadline     DateTime?
+  pauseFreeze       Boolean   @default(false)
+  pauseRevision     Int       @default(0)
+  pauseCheckId      Int?
+  disconnectState   String?   @db.VarChar(16)
+  pauseAttempt      String?   @db.VarChar(36)
+  pauseLeaseUntil   DateTime?
+  @@index([pausedAt])
   id           String                  @id
   code         String                  @unique
   password     String? // Separate password for username != password mode
@@ -878,7 +887,20 @@ model users {
 }
 
 /// Each receipt describes the committed range of a resumable print-stock issue.
+// Store one immutable copy per image design, not one per voucher.
+model voucherPrintDesign {
+  id              String   @id @db.Char(64)
+  name            String
+  visualConfig    Json
+  backgroundImage String   @db.LongText
+  createdAt       DateTime @default(now())
+  @@map("voucher_print_designs")
+}
+
 model voucherIssueBatch {
+  printDesignId   String?   @db.Char(64)
+  printCount      Int       @default(0)
+  lastPdfAt       DateTime?
   batchCode       String   @id @map("batch_code")
   fingerprint     String   @db.VarChar(64)
   profileSnapshot String   @map("profile_snapshot") @db.Text

@@ -13,7 +13,7 @@ const reject=()=>{throw new Error('سجل الهجرات غير مكتمل أو 
 export function verifyMigrationFiles(root=source) {
   const folder=join(root,'backend/prisma/migrations');
   const entries=readdirSync(folder,{withFileTypes:true}).filter(x=>x.name!=='migration_lock.toml');
-  if (names.length!==16 || entries.length!==names.length) reject();
+  if (names.length!==17 || entries.length!==names.length) reject();
   for(const item of entries) {
     if(!item.isDirectory() || !Object.hasOwn(manifest,item.name)) reject();
     const digest=createHash('sha256').update(readFileSync(join(folder,item.name,'migration.sql'))).digest('hex');
@@ -26,9 +26,9 @@ export function verifyMigrationFiles(root=source) {
 // be returned in any order by MariaDB. Check monotonic time in the qualified sequence.
 export function checkMigrationHistory(input,mode) {
   // Published versions 24.0.0–24.0.3 have nine migrations. Check those
-  // exact inputs before upgrading, and all sixteen after applying this branch.
+  // exact inputs before upgrading, and all seventeen after applying this branch.
   const count=mode==='complete'?names.length:
-    mode==='vouchers'?15:mode==='inventory'?14:mode==='phase05b'?13:mode==='phase05a'?12:mode==='phase02'?10:mode==='23.0.0'?6:['24.0.0','24.0.1','24.0.2','24.0.3'].includes(mode)?9:0;
+    mode==='starlink'?16:mode==='vouchers'?15:mode==='inventory'?14:mode==='phase05b'?13:mode==='phase05a'?12:mode==='phase02'?10:mode==='23.0.0'?6:['24.0.0','24.0.1','24.0.2','24.0.3'].includes(mode)?9:0;
   if (!count) reject();
   const seen=new Map();
   for(const line of input.trimEnd().split(/\r?\n/)) {

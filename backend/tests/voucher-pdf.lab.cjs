@@ -39,6 +39,11 @@ test('Image PDF, credentials, eligibility and permanent code reservation', async
     const pdf = await createBatchPdf(scope,request);
     assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
     assert.equal(pdf.toString('latin1').match(/\/Type \/Page\b/g).length,2);
+    await assert.rejects(createBatchPdf(scope,request),{code:'CONFLICT'});
+    request.reprint = true;
+    await db.voucherTemplate.update({where:{id},data:{isActive:false}});
+    assert.ok((await createBatchPdf(scope,{...request,templateId:'@original'})).length>1000);
+    await db.voucherTemplate.update({where:{id},data:{isActive:true}});
     await assert.rejects(createBatchPdf(scope,{...request,totalQuantity:6}),{code:'CONFLICT'});
     await assert.rejects(createBatchPdf({...scope,isGlobal:false,allowedRouterIds:['outside']},request));
     await assert.rejects(createBatchPdf(scope,{...request,templateId:'missing'}),{code:'VALIDATION'});

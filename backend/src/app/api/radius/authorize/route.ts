@@ -61,6 +61,7 @@ export async function POST(request: NextRequest) {
     }),prisma.pppoeUser.findUnique({
       where:{username},select:{id:true,routerId:true,status:true,expiredAt:true,autoIsolationEnabled:true},
     })]);
+    if(voucher?.pausedAt) return deny();
     if(voucher && pppoeUser)return deny();
     if(!await assignedNasAllowed(prisma,voucher?.routerId??pppoeUser?.routerId??null,requestNasIp))return deny();
     if (!voucher) {

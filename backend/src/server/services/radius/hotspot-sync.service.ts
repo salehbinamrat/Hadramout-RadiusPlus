@@ -82,7 +82,7 @@ export async function syncVoucherToRadius(
     }
 
     // A credential repair must never reactivate a disabled or expired voucher.
-    if (voucher.status === 'EXPIRED' || (voucher.expiresAt && voucher.expiresAt <= new Date()) ||
+    if (voucher.pausedAt || voucher.status === 'EXPIRED' || (voucher.expiresAt && voucher.expiresAt <= new Date()) ||
         await db.radcheck.findFirst({ where: { username: voucher.code, attribute: 'Auth-Type', value: 'Reject' }, select: { id: true } })) {
       throw new Error('الكرت موقوف أو منتهي. لا يمكن تفعيله بالمزامنة.')
     }
@@ -298,7 +298,7 @@ export async function syncVoucherStatusFromRadius(): Promise<{
       WHERE a.acctstoptime IS NULL AND a.acctstarttime IS NOT NULL
         AND a.acctstarttime <= ${now} AND a.acctstarttime >= v.createdAt
         AND a.acctsessionid NOT LIKE 'hs-sync-%' AND a.acctsessionid NOT LIKE 'mt-sync-%'
-        AND v.firstLoginAt IS NULL AND v.status IN ('WAITING','ACTIVE','SOLD')
+        AND v.pausedAt IS NULL AND v.firstLoginAt IS NULL AND v.status IN ('WAITING','ACTIVE','SOLD')
       GROUP BY v.code ORDER BY started, v.code LIMIT 500`;
     total = candidates.length;
     for (const row of candidates) {

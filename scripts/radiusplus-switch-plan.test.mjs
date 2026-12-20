@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 const base = 'a'.repeat(40);
 const target = 'b'.repeat(40);
-const schema = '6d82471b2154f589c0cda191b84527122cc0bc92';
+const schema = '4f1d7b3fc5433d3e87f6bbdf575a5615853d432b';
 const manifest = JSON.parse(readFileSync(new URL('../deploy/migrations-v24.json', import.meta.url)));
 const migrations = Object.keys(manifest).slice(9).map(name => 'backend/prisma/migrations/' + name + '/migration.sql');
 const paths = [...migrations, 'backend/prisma/schema.prisma', 'deploy/check-migration-history.mjs', 'deploy/migrations-v24.json'];
@@ -28,7 +28,7 @@ test('routine rehearsal still requires unchanged protected paths', () => {
 test('maintenance rehearsal does not authorize a panel upgrade', () => {
   const git = fixture(paths);
   assert.equal(routineUpgrade(git, base, target), false);
-  assert.equal(switchPlan(git, base, target), 'maintenance-9-to-16');
+  assert.equal(switchPlan(git, base, target), 'maintenance-9-to-17');
 });
 test('a partial schema, unrelated revision or changed protected files block the rehearsal', () => {
   for (const git of [fixture(paths.slice(1)), fixture(paths, [], base),

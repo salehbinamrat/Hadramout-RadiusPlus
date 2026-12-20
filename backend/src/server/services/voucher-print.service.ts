@@ -60,7 +60,7 @@ export async function printVoucherHtml(
     }
 
     const vouchers = await prisma.hotspotVoucher.findMany({
-      where: { code: { in: codes }, ...(agentId ? { agentId } : {}), ...(scopeCheck.where as Record<string, unknown>) },
+      where: { pausedAt: null, code: { in: codes }, ...(agentId ? { agentId } : {}), ...(scopeCheck.where as Record<string, unknown>) },
       include: {
         profile: {
           include: {

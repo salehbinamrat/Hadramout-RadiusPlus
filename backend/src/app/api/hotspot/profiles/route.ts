@@ -311,9 +311,11 @@ export async function DELETE(request: Request) {
       where: { profileId: id }
     })
 
+    const orderCount = await prisma.voucherOrder.count({ where: { profileId: id } })
+    if (orderCount) return NextResponse.json({ error: 'ترتبط الباقة بطلبات بيع. أوقف الإصدار بدل الحذف.' }, { status: 409 })
     if (voucherCount > 0) {
       return NextResponse.json(
-        { error: `Cannot delete profile with ${voucherCount} associated voucher(s)` },
+        { error: `ترتبط بالباقة ${voucherCount} كروت. أوقف الإصدار بدل الحذف.` },
         { status: 400 }
       )
     }
