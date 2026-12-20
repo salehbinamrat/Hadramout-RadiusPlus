@@ -41,6 +41,35 @@ export interface CreatePppoeUserPayload {
   [key: string]: unknown;
 }
 
+export type NotificationKind = 'outage' | 'invoice' | 'payment';
+export interface NotificationForm {
+  userIds: string[];
+  notificationType: NotificationKind;
+  notificationMethod: 'both' | 'whatsapp' | 'email';
+  status?: string;
+  issueType?: string;
+  description?: string;
+  estimatedTime?: string;
+  affectedArea?: string;
+  additionalMessage?: string;
+}
+export interface NotificationRecipient {
+  userId: string;
+  name: string;
+  invoiceId: string | null;
+  invoiceNumber: string | null;
+  reason: string | null;
+}
+export interface NotificationRequest extends NotificationForm {
+  invoiceIds?: Record<string, string | null>;
+  requestId: string;
+}
+export interface NotificationOutcome {
+  success: boolean;
+  message: string;
+  details: { total: number; success: number; failed: number; partial: number; errors: string[] };
+}
+
 export interface UpdatePppoeUserPayload {
   id: string;
   [key: string]: unknown;
@@ -109,6 +138,7 @@ export const pppoeApi = {
     routerId?: string | null;
     billingDay?: number;
     autoIsolationEnabled?: boolean;
+    postpaidIsolirMode?: string;
   }): Promise<{ success: boolean; updated: number; fields: string[] }> {
     return apiAdmin<{ success: boolean; updated: number; fields: string[] }>('/api/pppoe/users/bulk-update', {
       method: 'PUT',
@@ -177,9 +207,16 @@ export const pppoeApi = {
     });
   },
 
-  /** Send notification to user */
-  sendNotification(payload: Record<string, unknown>): Promise<{ success: boolean; message?: string }> {
-    return apiAdmin<{ success: boolean; message?: string }>('/api/pppoe/users/send-notification', {
+  /** Legacy servers reject the distinct "preview" type before any delivery. */
+  previewNotification(payload: NotificationForm): Promise<{ success: boolean; recipients: NotificationRecipient[] }> {
+    return apiAdmin('/api/pppoe/users/send-notification', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, preview: true, previewType: payload.notificationType, notificationType: 'preview' }),
+    });
+  },
+
+  sendNotification(payload: NotificationRequest): Promise<NotificationOutcome> {
+    return apiAdmin('/api/pppoe/users/send-notification', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

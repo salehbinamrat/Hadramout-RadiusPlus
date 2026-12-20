@@ -2,24 +2,36 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { buildPppoeScopeWhere, intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
 import { customerPredicate, routerPredicate } from '@/server/finance/revenue-series';
 
-// Both the KPI and the paginated list must classify the same open rows.
-function sessionSource(scope: OperatorScope, routerId: string | null,
-    ips: string[], type: string | null, search: string | null) {
+// The table, KPI and both export formats share classification and literal search.
+// Only the global accounting ledger may retain deleted/unregistered accounts.
+export function sessionSource(scope: OperatorScope, routerId: string | null,
+    ips: string[] | null, type: string | null, search: string | null,
+    ledger?: {mode: 'active' | 'history'; username: string | null; start: string | null; endExclusive: string | null}) {
   const customers = buildPppoeScopeWhere(scope,routerId);
   const cards = intersectRouterScope(scope,routerId);
-  const conditions = [
-    ips.length ? Prisma.sql`a.nasipaddress IN (${Prisma.join(ips)})` : Prisma.sql`0=1`,
-    Prisma.sql`a.acctsessionid NOT LIKE 'mt-sync-%' AND a.acctsessionid NOT LIKE 'hs-sync-%'`,
-    Prisma.sql`a.acctstoptime IS NULL`,
-    type === 'pppoe' ? Prisma.sql`u.id IS NOT NULL` :
-      type === 'hotspot' ? Prisma.sql`u.id IS NULL AND v.id IS NOT NULL` : Prisma.sql`(u.id IS NOT NULL OR v.id IS NOT NULL)`,
-  ];
+  const conditions: Prisma.Sql[] = [];
+  if (ips !== null) {
+    conditions.push(ips.length ? Prisma.sql`a.nasipaddress IN (${Prisma.join(ips)})` : Prisma.sql`0=1`);
+  } else if (!ledger || !scope.isGlobal || routerId) {
+    // A null NAS list means the complete ledger, never an empty assignment.
+    conditions.push(Prisma.sql`0=1`);
+  }
+  if (ledger?.mode !== 'history') {
+    conditions.push(Prisma.sql`a.acctsessionid NOT LIKE 'mt-sync-%' AND a.acctsessionid NOT LIKE 'hs-sync-%'`,
+      Prisma.sql`a.acctstoptime IS NULL`);
+  }
+  if (type === 'pppoe') conditions.push(Prisma.sql`u.id IS NOT NULL`);
+  else if (type === 'hotspot') conditions.push(Prisma.sql`u.id IS NULL AND v.id IS NOT NULL`);
+  else if (!ledger || !scope.isGlobal) conditions.push(Prisma.sql`(u.id IS NOT NULL OR v.id IS NOT NULL)`);
   if (search) conditions.push(Prisma.sql`(LOCATE(${search},a.username)>0 OR LOCATE(${search},a.framedipaddress)>0
     OR LOCATE(${search},a.callingstationid)>0 OR LOCATE(${search},u.name)>0 OR LOCATE(${search},u.phone)>0)`);
+  if (ledger?.username) conditions.push(Prisma.sql`LOCATE(${ledger.username},a.username)>0`);
+  if (ledger?.start) conditions.push(Prisma.sql`a.acctstarttime >= ${ledger.start}`);
+  if (ledger?.endExclusive) conditions.push(Prisma.sql`a.acctstarttime < ${ledger.endExclusive}`);
   return Prisma.sql`FROM radacct a
     LEFT JOIN pppoe_users u ON u.username=a.username AND ${customerPredicate(customers)}
     LEFT JOIN hotspot_vouchers v ON v.code=a.username AND ${routerPredicate(cards, Prisma.sql`v.routerId`)}
-    WHERE ${Prisma.join(conditions,' AND ')}`;
+    WHERE ${conditions.length ? Prisma.join(conditions,' AND ') : Prisma.sql`1=1`}`;
 }
 
 export async function readSessionCounts(db: PrismaClient, scope: OperatorScope, routerId: string | null, ips: string[]) {

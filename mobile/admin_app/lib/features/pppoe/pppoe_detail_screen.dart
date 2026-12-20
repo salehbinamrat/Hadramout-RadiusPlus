@@ -1,5 +1,6 @@
 import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show yemenMobile;
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/api/api_client.dart';
@@ -9,7 +10,8 @@ import '../../core/widgets/detail.dart';
 import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
 import '../../core/widgets/state_views.dart';
-import '../../models/invoice.dart';
+import '../auth/auth_provider.dart';
+import 'subscriber_billing.dart';
 import '../../models/pppoe_user.dart';
 import '../invoices/invoice_detail_screen.dart';
 import 'online_status.dart';
@@ -34,14 +36,18 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
   PppoeUser? _user;
   Map<String, dynamic>? _raw;
   Map<String, dynamic>? _activeSession;
-  List<Invoice> _invoices = [];
+  SubscriberBilling? _billing;
+  String? _billingError;
+  String? _sessionsError;
+  bool _sessionsLoading = false;
+  int _version = 0;
   List<Map<String, dynamic>> _sessions = [];
   bool _loading = true;
   bool _acting = false;
   bool _showPassword = false;
   String? _error;
 
-  bool get _hasUnpaid => _invoices.any((i) => !i.isPaid && i.status.toUpperCase() != 'CANCELLED');
+  bool get _hasUnpaid => (_billing?.unpaidAmount ?? 0) > 0;
 
   @override
   void initState() {
@@ -50,56 +56,81 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final version = ++_version;
     setState(() {
       _loading = _user == null;
+      _billing = null;
+      _billingError = null;
+      _sessionsError = null;
+      _sessionsLoading = true;
+      _sessions = [];
       _error = null;
     });
     try {
       final res = await ApiClient.instance.get('/api/pppoe/users/${widget.userId}');
-      if (res is Map<String, dynamic>) {
-        _raw = (res['user'] as Map).cast<String, dynamic>();
-        _user = PppoeUser.fromJson(_raw!);
-        _activeSession = (res['activeSession'] as Map?)?.cast<String, dynamic>();
+      if (!mounted || version != _version) return;
+      if (res is! Map || res['user'] is! Map || res['user']['id'] != widget.userId) {
+        throw ApiException('تعذر التحقق من بيانات المشترك.');
       }
-      // History sections are secondary: a failure there shouldn't blank the
-      // whole screen, so they load independently and fail quietly.
-      await Future.wait([_loadInvoices(), _loadSessions(), _loadOnline()]);
-    } on ApiException catch (e) {
-      _error = e.message;
-    } finally {
-      if (mounted) setState(() => _loading = false);
+      final raw = (res['user'] as Map).cast<String, dynamic>();
+      final user = PppoeUser.fromJson(raw);
+      final active = (res['activeSession'] as Map?)?.cast<String, dynamic>();
+      setState(() {
+        _raw = raw;
+        _user = user;
+        _activeSession = active;
+        _loading = false;
+      });
+      await Future.wait([_loadInvoices(version), _loadSessions(version), _loadOnline(version, user)]);
+    } catch (e) {
+      if (!mounted || version != _version) return;
+      setState(() {
+        _user = null;
+        _raw = null;
+        _error = e is ApiException ? e.message : 'تعذر تحميل المشترك.';
+        _loading = false;
+      });
     }
   }
 
-  /// The detail endpoint only reports radacct; confirm with the same
-  /// radacct + live-MikroTik check the web list uses.
-  Future<void> _loadOnline() async {
-    final u = _user;
-    if (u == null) return;
-    if (_activeSession != null) {
-      u.isOnline = true;
-      return;
-    }
-    final online = await fetchOnlineUsernames([u.username]);
-    if (online != null) u.isOnline = u.status != 'stop' && online.contains(u.username);
-  }
-
-  Future<void> _loadInvoices() async {
+  Future<void> _loadOnline(int version, PppoeUser user) async {
     try {
-      final res = await ApiClient.instance.get('/api/invoices', query: {'userId': widget.userId, 'status': 'all', 'limit': 12});
-      if (res is Map<String, dynamic>) {
-        _invoices = ((res['invoices'] as List?) ?? []).map((e) => Invoice.fromJson((e as Map).cast<String, dynamic>())).toList();
+      final online = _activeSession == null ? await fetchOnlineUsernames([user.username]) : {user.username};
+      if (mounted && version == _version && online != null) {
+        setState(() => user.isOnline = user.status != 'stop' && online.contains(user.username));
       }
-    } on ApiException catch (_) {}
+    } catch (_) {
+      // Keep the account response if the live session lookup is unavailable.
+    }
   }
 
-  Future<void> _loadSessions() async {
+  Future<void> _loadInvoices(int version) async {
+    if (context.read<AuthProvider>().user?.can('invoices.view') != true) return;
+    try {
+      final res = await ApiClient.instance.get('/api/pppoe/users/${widget.userId}/billing');
+      if (!mounted || version != _version) return;
+      final billing = SubscriberBilling.fromJson(res, widget.userId);
+      setState(() => _billing = billing);
+    } catch (_) {
+      if (mounted && version == _version) {
+        setState(() => _billingError = 'تعذّر تحميل الفواتير. المديونية غير متاحة حاليًا.');
+      }
+    }
+  }
+
+  Future<void> _loadSessions(int version) async {
     try {
       final res = await ApiClient.instance.get('/api/pppoe/users/${widget.userId}/activity', query: {'type': 'sessions', 'limit': 10});
-      if (res is Map<String, dynamic>) {
-        _sessions = ((res['data'] as List?) ?? []).map((e) => (e as Map).cast<String, dynamic>()).toList();
-      }
-    } on ApiException catch (_) {}
+      if (!mounted || version != _version) return;
+      if (res is! Map || res['success'] == false || res['data'] is! List) throw ApiException('تعذّر تحميل الجلسات.');
+      final rows = (res['data'] as List).map((e) => (e as Map).cast<String, dynamic>()).toList();
+      setState(() => _sessions = rows);
+    } catch (_) {
+      if (mounted && version == _version) setState(() => _sessionsError = 'تعذّر تحميل سجل الجلسات.');
+    } finally {
+      if (mounted && version == _version) setState(() => _sessionsLoading = false);
+    }
   }
 
   Future<void> _changeStatus(String status) async {
@@ -123,41 +154,35 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
   }
 
   Future<void> _markPaid() async {
-    final unpaid = _invoices.where((i) => !i.isPaid && i.status.toUpperCase() != 'CANCELLED').toList();
-    final total = unpaid.fold<int>(0, (s, i) => s + i.amount);
+    final billing = _billing;
+    if (billing == null || !_hasUnpaid || _acting) return;
     final ok = await confirmAction(
       context,
-      title: 'تعيين كمدفوعة',
-      message: 'سيتم تعليم ${unpaid.length} فاتورة (${formatCurrency(total)}) كمدفوعة واستعادة الاتصال إذا كان معزولًا.',
-      confirmLabel: 'تعيين كمدفوعة',
+      title: 'تأكيد التحصيل النقدي',
+      message: 'هل استلمت ${formatCurrency(billing.unpaidAmount)} لتسوية جميع الفواتير المستحقة وعددها ${billing.unpaidCount}؟ أقدمها ${billing.oldest!.invoiceNumber}.',
+      confirmLabel: 'تأكيد التحصيل',
     );
-    if (!ok || !mounted) return;
+    if (!ok || !mounted || _billing != billing) return;
     setState(() => _acting = true);
-    final done = await runAction(context, () => ApiClient.instance.post('/api/pppoe/users/${widget.userId}/mark-paid'), success: 'تم تعليم الفواتير كمدفوعة.');
-    if (mounted) setState(() => _acting = false);
-    if (done) _load();
+    try {
+      final result = await ApiClient.instance.post('/api/pppoe/users/${widget.userId}/mark-paid', data: billing.confirmation());
+      if (!mounted) return;
+      if (!billing.acknowledged(result)) throw ApiException('لم يؤكد الخادم التسوية.');
+      showToast(context, 'سُدّدت ${billing.unpaidCount} فاتورة بمبلغ ${formatCurrency(billing.unpaidAmount)}.');
+    } catch (_) {
+      if (mounted) showToast(context, 'تعذر تأكيد التحصيل. راجع حالة الفواتير قبل أي إعادة.');
+    } finally {
+      if (mounted) {
+        setState(() => _acting = false);
+        await _load();
+      }
+    }
   }
 
   Future<void> _sendInvoiceReminder() async {
-    final ok = await confirmAction(
-      context,
-      title: 'إرسال تذكير بالفاتورة',
-      message: 'إرسال تفاصيل آخر فاتورة عبر واتساب إلى ${_user!.phone}؟',
-      confirmLabel: 'إرسال',
-    );
-    if (!ok || !mounted) return;
-    await runAction(
-      context,
-      () => ApiClient.instance.post(
-        '/api/pppoe/users/send-notification',
-        data: {
-          'userIds': [widget.userId],
-          'notificationType': 'invoice',
-          'notificationMethod': 'whatsapp',
-        },
-      ),
-      success: 'تم إرسال التذكير.',
-    );
+    final oldest = _billing?.oldest;
+    if (oldest == null) return;
+    await sendNotice(context, [widget.userId], reminderId: oldest.id, reminderNumber: oldest.invoiceNumber);
   }
 
   PopupMenuItem<String> _item(String value, IconData icon, String label, {bool danger = false}) {
@@ -223,6 +248,8 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final u = _user;
+    final account = context.watch<AuthProvider>().user;
+    final canNotify = account?.can('notifications.manage') == true;
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: widget.onClose == null,
@@ -249,8 +276,8 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
                 _item('addons', Icons.extension_rounded, 'Add-on'),
                 _item('sync', Icons.sync_rounded, 'مزامنة مع RADIUS'),
                 const PopupMenuDivider(),
-                _item('remind', Icons.send_outlined, 'إرسال تفاصيل الفاتورة'),
-                _item('notify', Icons.campaign_outlined, 'إرسال إشعار'),
+                if (_hasUnpaid && canNotify && account?.can('invoices.view') == true) _item('remind', Icons.send_outlined, 'إرسال تفاصيل الفاتورة'),
+                if (canNotify) _item('notify', Icons.campaign_outlined, 'إرسال إشعار'),
                 const PopupMenuDivider(),
                 _item('delete', Icons.delete_outline_rounded, 'حذف المشترك', danger: true),
               ],
@@ -261,7 +288,7 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
           ? null
           : ActionBar(
               actions: [
-                if (_hasUnpaid) ...[
+                if (_hasUnpaid && account?.can('invoices.view') == true && account?.can('invoices.edit') == true) ...[
                   ActionSpec('تعيين كمدفوعة', Icons.payments_rounded, _markPaid, kind: ActionKind.success, busy: _acting),
                   ActionSpec('WhatsApp', Icons.chat_rounded, _waNumber(u.phone).isEmpty ? null : () => _launch(Uri.parse('https://wa.me/${_waNumber(u.phone)}')), kind: ActionKind.neutral),
                 ] else ...[
@@ -288,7 +315,9 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
   }
 
   Widget _content(PppoeUser u) {
-    final unpaidTotal = _invoices.where((i) => !i.isPaid && i.status.toUpperCase() != 'CANCELLED').fold<int>(0, (s, i) => s + i.amount);
+    final billing = _billing;
+    final canView = context.watch<AuthProvider>().user?.can('invoices.view') == true;
+    final unpaidTotal = canView ? billing?.unpaidAmount ?? 0 : 0;
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
@@ -307,7 +336,7 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
                 StatusPill(label: u.isOnline ? 'Online' : 'Offline', tone: u.isOnline ? Tone.success : Tone.neutral),
               ],
             ),
-            figureLabel: unpaidTotal > 0 ? 'الفاتورة غير مدفوع' : null,
+            figureLabel: unpaidTotal > 0 ? 'المستحق (${billing?.unpaidCount})' : null,
             figure: unpaidTotal > 0 ? formatCurrency(unpaidTotal) : null,
           ),
           DetailSection(
@@ -381,29 +410,42 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
               ],
             ),
           const SizedBox(height: Gap.lg),
-          SectionHeader('سجل الفواتير'),
-          if (_invoices.isEmpty)
-            _emptyNote('لا توجد فواتير لهذا المشترك.')
-          else
-            ..._invoices.map(
-              (inv) => Padding(
-                padding: const EdgeInsets.only(bottom: Gap.sm),
-                child: EntityTile(
-                  icon: Icons.receipt_long_rounded,
-                  tone: statusTone(inv.status),
-                  title: inv.invoiceNumber,
-                  subtitle: inv.isPaid && inv.paidAt != null ? 'تم السداد ${formatDate(inv.paidAt!)}' : 'الاستحقاق ${formatDate(inv.dueDate)}',
-                  trailing: AmountTrailing(amount: formatCurrency(inv.amount), pill: StatusPill.status(inv.status)),
-                  onTap: () async {
-                    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoice: inv)));
-                    _load();
-                  },
+          if (canView) ...[
+            SectionHeader('سجل الفواتير'),
+            if (_billingError != null)
+              _retry(_billingError!)
+            else if (billing == null)
+              const LinearProgressIndicator()
+            else if (billing.total == 0)
+              _emptyNote('لا توجد فواتير لهذا المشترك.')
+            else ...[
+              if (billing.oldest != null)
+                _emptyNote('أقدم استحقاق ${billing.oldest!.invoiceNumber}، إجمالي الفواتير ${billing.total}، المعروض ${billing.invoices.length}.'),
+              ...billing.invoices.map(
+                (inv) => Padding(
+                  padding: const EdgeInsets.only(bottom: Gap.sm),
+                  child: EntityTile(
+                    icon: Icons.receipt_long_rounded,
+                    tone: statusTone(inv.status),
+                    title: inv.invoiceNumber,
+                    subtitle: inv.isPaid && inv.paidAt != null ? 'تم السداد ${formatDate(inv.paidAt!)}' : 'الاستحقاق ${formatDate(inv.dueDate)}',
+                    trailing: AmountTrailing(amount: formatCurrency(inv.amount), pill: StatusPill.status(inv.status)),
+                    onTap: () async {
+                      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoice: inv)));
+                      _load();
+                    },
+                  ),
                 ),
               ),
-            ),
+            ],
+          ],
           const SizedBox(height: Gap.lg),
           SectionHeader('سجل الجلسات'),
-          if (_sessions.isEmpty)
+          if (_sessionsLoading)
+            const LinearProgressIndicator()
+          else if (_sessionsError != null)
+            _retry(_sessionsError!)
+          else if (_sessions.isEmpty)
             _emptyNote('لا يوجد سجل جلسات.')
           else
             Card(
@@ -420,6 +462,13 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
       ),
     );
   }
+
+  Widget _retry(String text) => Column(
+    children: [
+      Text(text, style: TextStyle(color: context.colors.error)),
+      TextButton.icon(icon: const Icon(Icons.refresh), label: const Text('إعادة المحاولة'), onPressed: _load),
+    ],
+  );
 
   Widget _emptyNote(String text) => Card(
     child: Padding(

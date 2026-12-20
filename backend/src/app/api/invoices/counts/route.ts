@@ -1,4 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
 
@@ -16,10 +18,12 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
+    if (!scope.allowed) return NextResponse.json({ error: 'غير مصرح.' }, { status: 403 });
     const invoiceCounts = await prisma.invoice.groupBy({
       by: ['userId'],
       where: {
-        userId: { in: userIds },
+        userId: { in: userIds }, user: scope.where,
         status: { in: ['PENDING', 'OVERDUE'] },
       },
       _count: {

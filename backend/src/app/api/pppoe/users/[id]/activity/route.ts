@@ -1,6 +1,8 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
-import { requirePermission } from '@/server/middleware/api-auth';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
+import { checkPermission, requirePermission } from '@/server/middleware/api-auth';
 
 export async function GET(
   request: NextRequest,
@@ -13,10 +15,11 @@ export async function GET(
     const { id } = await params;
     const { searchParams } = request.nextUrl;
     const type = searchParams.get('type') || 'sessions';
-    const limit = parseInt(searchParams.get('limit') || '20');
-
-    const user = await prisma.pppoeUser.findUnique({
-      where: { id },
+    const limit = Math.max(1, Math.min(500, parseInt(searchParams.get('limit') || '20') || 20));
+    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
+    if (!scope.allowed) return NextResponse.json({ error: 'لا يمكن عرض هذا المشترك.' }, { status: 403 });
+    const user = await prisma.pppoeUser.findFirst({
+      where: { id, AND: [scope.where] },
       select: { username: true },
     });
 
@@ -120,6 +123,8 @@ export async function GET(
         })),
       });
     } else if (type === 'invoices') {
+      const permission = await checkPermission(authCheck.userId, 'invoices.view');
+      if (!permission.authorized) return permission.response;
       const invoices = await prisma.invoice.findMany({
         where: {
           userId: id,

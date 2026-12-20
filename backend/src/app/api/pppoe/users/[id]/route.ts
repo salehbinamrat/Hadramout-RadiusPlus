@@ -1,5 +1,7 @@
 import { NextRequest } from 'next/server';
 import { ok, notFound, serverError, conflict, badRequest } from '@/lib/api-response';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { getPppoeUserById, updatePppoeUser } from '@/server/services/pppoe.service';
 
@@ -13,7 +15,9 @@ export async function GET(
 
   try {
     const { id } = await params;
-    const result = await getPppoeUserById(id);
+    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
+    if (!scope.allowed) return notFound('User');
+    const result = await getPppoeUserById(id, scope.where);
     if (!result) return notFound('User');
     return ok(result);
   } catch (error) {

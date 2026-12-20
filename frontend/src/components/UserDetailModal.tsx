@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useSubscriberBilling } from '@/hooks/useSubscriberBilling';
 import { createPortal } from 'react-dom';
 import { X, Loader2, CheckCircle2, XCircle, Clock, Eye, EyeOff, MapPin, Map, Camera, ImageIcon, ZoomIn, IdCard, Wrench, Puzzle, CalendarClock, FileX, Plus } from 'lucide-react';
 import { formatWIB, formatLocalDate, todayWIBStr, nowWIB, isExpiredWIB } from '@/lib/timezone';
@@ -72,16 +74,6 @@ interface AuthLog {
   success: boolean;
 }
 
-interface Invoice {
-  id: string;
-  invoiceNumber: string;
-  amount: number;
-  status: string;
-  dueDate: Date;
-  paidAt: Date | null;
-  createdAt: Date;
-}
-
 interface UserDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -107,10 +99,24 @@ export default function UserDetailModal({
 }: UserDetailModalProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('info');
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [authLogs, setAuthLogs] = useState<AuthLog[]>([]);
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [loading, setLoading] = useState(false);
+  const billing = useSubscriberBilling(user?.id ?? '', isOpen && activeTab === 'invoices');
+  const invoices = billing.data?.invoices ?? [];
+  const activity = useQuery({
+    queryKey: ['/api/pppoe/users', user?.id, 'activity', activeTab],
+    enabled: isOpen && !!user && (activeTab === 'sessions' || activeTab === 'auth'),
+    queryFn: ({ signal }) => apiAdmin<{ data: Session[] | AuthLog[] }>(
+      `/api/pppoe/users/${encodeURIComponent(user!.id)}/activity?type=${activeTab}`, { signal }),
+    retry: false, gcTime: 0, staleTime: 0,
+  });
+  const sessions = (activity.data?.data ?? []) as Session[];
+  const authLogs = (activity.data?.data ?? []) as AuthLog[];
+  const current = activeTab === 'invoices' ? billing : activity;
+  const loading = current.isPending;
+  const failed = current.isError ? (
+    <p role="alert" className="p-4 text-sm text-destructive">تعذّر تحميل هذا القسم.
+      <button type="button" className="mx-2 text-primary" onClick={() => current.refetch()}>إعادة المحاولة</button>
+    </p>
+  ) : null;
   const [showPassword, setShowPassword] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
@@ -184,13 +190,6 @@ export default function UserDetailModal({
     }
   }, [user]);
 
-  useEffect(() => {
-    if (user && activeTab !== 'info') {
-      loadTabData(activeTab);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, activeTab]);
-
   // Sync lat/lng from parent (for map picker)
   useEffect(() => {
     if (currentLatLng) {
@@ -201,31 +200,6 @@ export default function UserDetailModal({
       }));
     }
   }, [currentLatLng]);
-
-  const loadTabData = async (tab: string) => {
-    if (!user) return;
-    setLoading(true);
-    try {
-      {
-        const data = await apiAdmin<{ success: boolean; data: Session[] | AuthLog[] | Invoice[] }>(`/api/pppoe/users/${user.id}/activity?type=${tab === 'sessions' ? 'sessions' : tab === 'auth' ? 'auth' : 'invoices'}`);
-
-        if (data.success) {
-          if (tab === 'sessions') {
-            setSessions(data.data as Session[]);
-          } else if (tab === 'auth') {
-            setAuthLogs(data.data as AuthLog[]);
-          } else if (tab === 'invoices') {
-            setInvoices(data.data as Invoice[]);
-          }
-        }
-      }
-    } catch (error) {
-      console.error('Load tab data error:', error);
-      showError('فشل تحميل البيانات tab');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -829,7 +803,7 @@ export default function UserDetailModal({
 
           {activeTab === 'sessions' && (
             <div>
-              {loading ? (
+              {failed || (loading ? (
                 <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin text-brand-500" /></div>
               ) : sessions.length === 0 ? (
                 <div className="text-center py-12 text-muted-foreground">
@@ -877,13 +851,13 @@ export default function UserDetailModal({
                     </div>
                   ))}
                 </div>
-              )}
+              ))}
             </div>
           )}
 
           {activeTab === 'auth' && (
             <div>
-              {loading ? (
+              {failed || (loading ? (
                 <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin text-brand-500" /></div>
               ) : authLogs.length === 0 ? (
                 <div className="text-center py-12 text-muted-foreground">
@@ -915,13 +889,19 @@ export default function UserDetailModal({
                     </div>
                   ))}
                 </div>
-              )}
+              ))}
             </div>
           )}
 
           {activeTab === 'invoices' && (
             <div>
-              {loading ? (
+              {billing.data && !failed && (
+                <p className="mb-3 text-xs">
+                  أحدث {invoices.length} من {billing.data.total} · المستحق {billing.data.unpaidAmount.toLocaleString('en-US')} ر.ي
+                  {billing.data.oldestUnpaid && ` · أقدم فاتورة مستحقة ${billing.data.oldestUnpaid.invoiceNumber}`}
+                </p>
+              )}
+              {failed || (loading ? (
                 <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin text-brand-500" /></div>
               ) : invoices.length === 0 ? (
                 <div className="text-center py-12 text-muted-foreground">
@@ -961,7 +941,7 @@ export default function UserDetailModal({
                     );
                   })}
                 </div>
-              )}
+              ))}
             </div>
           )}
 

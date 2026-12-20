@@ -11,6 +11,7 @@ import '../../core/forms/form_screen.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
+import 'customer_notice.dart';
 
 final _api = ApiClient.instance;
 
@@ -361,29 +362,41 @@ Future<bool> sendCustomerNotice(BuildContext context, Map<String, dynamic> user)
 
 /// Outage / invoice / payment notice to one or many customers — the web
 /// list's "Kirim Notifikasi" dialog.
-Future<bool> sendNotice(BuildContext context, List<String> userIds) {
+Future<bool> sendNotice(
+  BuildContext context,
+  List<String> userIds, {
+  String? reminderId,
+  String? reminderNumber,
+}) async {
+  final notice = CustomerNotice((body) => _api.postLong('/api/pppoe/users/send-notification', data: body));
+  final reminder = reminderId != null;
+  NoticeOutcome? result;
   bool outage(Map<String, dynamic> v) => v['notificationType'] == 'outage';
-  return openForm(
+  bool ongoing(Map<String, dynamic> v) => outage(v) && v['status'] != 'resolved';
+  final saved = await openForm(
     context,
-    title: userIds.length == 1 ? 'إرسال إشعار' : 'إشعار إلى ${userIds.length} مشترك',
-    submitLabel: 'إرسال',
+    title: reminder ? 'تذكير بالفاتورة' : userIds.length == 1 ? 'إرسال إشعار' : 'إشعار إلى ${userIds.length} مشترك',
+    submitLabel: 'معاينة الإشعار',
     fields: [
-      const FieldSpec(
-        'notificationType',
-        'النوع',
-        type: FieldType.select,
-        required: true,
-        initial: 'invoice',
-        options: [('invoice', 'Info فاتورة'), ('payment', 'تأكيد دفعة'), ('outage', 'عطل في الشبكة')],
-      ),
-      const FieldSpec(
-        'notificationMethod',
-        'إرسال عبر',
-        type: FieldType.select,
-        required: true,
-        initial: 'whatsapp',
-        options: [('whatsapp', 'WhatsApp'), ('email', 'Email'), ('both', 'WhatsApp & email')],
-      ),
+      if (reminder) FieldSpec.note('تذكير عبر واتساب بالفاتورة $reminderNumber'),
+      if (!reminder)
+        const FieldSpec(
+          'notificationType',
+          'النوع',
+          type: FieldType.select,
+          required: true,
+          initial: 'invoice',
+          options: [('invoice', 'تذكير بأقدم فاتورة مستحقة'), ('payment', 'تأكيد دفعة'), ('outage', 'عطل في الشبكة')],
+        ),
+      if (!reminder)
+        const FieldSpec(
+          'notificationMethod',
+          'إرسال عبر',
+          type: FieldType.select,
+          required: true,
+          initial: 'whatsapp',
+          options: [('whatsapp', 'WhatsApp'), ('email', 'Email'), ('both', 'WhatsApp & email')],
+        ),
       FieldSpec(
         'status',
         'حالة العطل',
@@ -392,7 +405,7 @@ Future<bool> sendNotice(BuildContext context, List<String> userIds) {
         visibleIf: outage,
         options: const [('in_progress', 'قيد المعالجة'), ('resolved', 'تم الإصلاح')],
       ),
-      FieldSpec('issueType', 'نوع العطل', initial: 'عطل في الشبكة', visibleIf: outage, required: true),
+      FieldSpec('issueType', 'نوع العطل', initial: 'عطل في الشبكة', visibleIf: ongoing, required: true),
       FieldSpec(
         'description',
         'البيان',
@@ -404,20 +417,58 @@ Future<bool> sendNotice(BuildContext context, List<String> userIds) {
         'estimatedTime',
         'الوقت المتوقع للانتهاء',
         hint: 'مثال: ساعتان',
-        visibleIf: outage,
-        validator: (val, v) => outage(v) && (val ?? '').toString().trim().isEmpty ? 'مطلوب' : null,
+        visibleIf: ongoing,
+        validator: (val, v) => ongoing(v) && (val ?? '').toString().trim().isEmpty ? 'مطلوب' : null,
       ),
       FieldSpec(
         'affectedArea',
         'المنطقة المتأثرة',
-        visibleIf: outage,
-        validator: (val, v) => outage(v) && (val ?? '').toString().trim().isEmpty ? 'مطلوب' : null,
+        visibleIf: ongoing,
+        validator: (val, v) => ongoing(v) && (val ?? '').toString().trim().isEmpty ? 'مطلوب' : null,
       ),
       FieldSpec('additionalMessage', 'رسالة إضافية', type: FieldType.multiline, visibleIf: (v) => !outage(v)),
     ],
-    success: 'تم إرسال الإشعار.',
-    onSubmit: (v) => _api.post('/api/pppoe/users/send-notification', data: {...v, 'userIds': userIds}),
+    onSubmit: (values) async {
+      final preview = await notice.prepare(userIds, {
+        ...values,
+        if (reminder) 'notificationType': 'invoice',
+        if (reminder) 'notificationMethod': 'whatsapp',
+      }, expectedId: reminderId, expectedNumber: reminderNumber);
+      if (!context.mounted) throw ApiException('أعد فتح بيانات المشترك.');
+      const channel = {'whatsapp': 'واتساب', 'email': 'البريد الإلكتروني', 'both': 'واتساب والبريد الإلكتروني'};
+      final retrying = notice.retrying;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: Text(retrying ? 'التحقق من الطلب السابق' : 'تأكيد الإشعار'),
+          content: Text([
+            if (retrying) 'ستُستخدم بيانات الطلب السابق دون أي تعديلات جديدة.',
+            '${channel[preview.request['notificationMethod']]}، مؤهل ${preview.eligible}، مستبعد ${preview.excluded}.',
+            ...preview.lines,
+          ].join('\n')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(retrying ? 'إعادة المحاولة' : 'تأكيد الإرسال')),
+          ],
+        ),
+      );
+      if (confirmed != true) throw ApiException('أُلغيت العملية ولم يُرسل طلب جديد.');
+      result = await notice.send(preview);
+    },
   );
+  final outcome = result;
+  if (!saved || outcome == null || !context.mounted) return false;
+  await showDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      scrollable: true,
+      title: Text(outcome.complete ? 'اكتمل الإرسال' : 'لم يكتمل الإرسال'),
+      content: Text(outcome.message),
+      actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('إغلاق'))],
+    ),
+  );
+  return outcome.complete;
 }
 
 /// Add-ons attached to one customer: list, add, remove.

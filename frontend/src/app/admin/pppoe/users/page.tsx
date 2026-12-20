@@ -1,5 +1,6 @@
 'use client';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
+import { readSubscriberBilling } from '@/hooks/useSubscriberBilling';
 import { usePermissions } from '@/hooks/usePermissions';
 import { PERMISSIONS } from '@/lib/permissions';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -13,15 +14,13 @@ import type {
   PppoeOnlineStatusResponse,
   RouterListResponse,
 } from '@/types/api';
-import { Plus, Pencil, Trash2, Users, CheckCircle2, MapPin, Map, MoreVertical, Shield, ShieldOff, Ban, Download, Upload, Search, Filter, X, Eye, EyeOff, RefreshCcw, DollarSign, Loader2, Zap, UserPlus, UserCheck, RefreshCw, Clock, Bell, Send, ArrowUpDown, Printer, FileText, Calendar, CreditCard, Camera, ImageIcon, Info, AlertTriangle, XCircle, Hand, GitCompareArrows, AlertCircle, CheckCheck, ChevronDown, ChevronRight, BookOpen } from 'lucide-react';
+import { Plus, Pencil, Trash2, Users, CheckCircle2, MapPin, MoreVertical, Shield, ShieldOff, Ban, Download, Upload, Search, Filter, X, Eye, RefreshCcw, DollarSign, Loader2, Zap, UserPlus, UserCheck, RefreshCw, Clock, Bell, ArrowUpDown, Printer, FileText, Info, AlertTriangle, XCircle, Hand, GitCompareArrows, AlertCircle, CheckCheck, ChevronDown, ChevronRight, BookOpen } from 'lucide-react';
 import { Pagination } from '@/components/Pagination';
 import MapPicker from '@/components/MapPicker';
-import { CameraPhotoInput } from '@/components/CameraPhotoInput';
-import { CameraViewfinder } from '@/components/CameraViewfinder';
 import UserDetailModal from '@/components/UserDetailModal';
-import { InstallerFilter, InstallerOptions } from '@/components/InstallerFilter';
+import { InstallerFilter } from '@/components/InstallerFilter';
 import { INSTALLER_UNSET_LABEL } from '@/lib/api/installers';
-import { formatWIB, isExpiredWIB as isExpired, endOfDayWIBtoUTC, nowWIB, todayWIBStr } from '@/lib/timezone';
+import { formatWIB, isExpiredWIB as isExpired } from '@/lib/timezone';
 import {
   SimpleModal,
   ModalHeader,
@@ -29,9 +28,7 @@ import {
   ModalDescription,
   ModalBody,
   ModalFooter,
-  ModalInput,
   ModalSelect,
-  ModalTextarea,
   ModalLabel,
   ModalButton,
 } from '@/components/cyberpunk';
@@ -43,9 +40,6 @@ import type {
   Profile,
   Router,
   Area,
-  FileUploadResponse,
-  InvoiceCountsResponse,
-  InvoicePrintData,
   InvoicePrintApiResponse,
   ExportPdfResponse,
   MarkPaidResult,
@@ -54,11 +48,12 @@ import type {
   SyncPreviewResult,
   SyncImportResult,
   ImportResult,
-  SyncAuditDiff,
   SyncAuditResult,
   SyncAuditFixResult,
   BulkUploadResponse,
 } from './types';
+import { SubscriberBatch, type Batch } from './_components/SubscriberBatch';
+import { removeRows, toggleRows, type Selection } from './subscriber-selection';
 import { AddPppoeUserModal } from './_components/AddPppoeUserModal';
 
 export default function PppoeUsersPage() {
@@ -67,18 +62,17 @@ export default function PppoeUsersPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const [loading, setLoading] = useState(true);
+
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<PppoeUser | null>(null);
   const [deleteUserId, setDeleteUserId] = useState<string | null>(null);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleting, setDeleting] = useState(false);
-  const [bulkDeletePassword, setBulkDeletePassword] = useState('');
-  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
-  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [showMapPicker, setShowMapPicker] = useState(false);
   const [modalLatLng, setModalLatLng] = useState<{ lat: string; lng: string } | undefined>();
-  const [selectedUsers, setSelectedUsers] = useState<Set<string>>(new Set());
+  const [selectedUsers, setSelectedUsers] = useState<Selection>(() => new Map());
+  const [batch, setBatch] = useState<Batch | null>(null);
+  const [showNotificationMenu, setShowNotificationMenu] = useState(false);
   const [actionMenuOpen, setActionMenuOpen] = useState<string | null>(null);
   const [actionMenuPos, setActionMenuPos] = useState<{ top: number; right: number } | null>(null);
   const [mapPickerLat, setMapPickerLat] = useState('');
@@ -132,27 +126,6 @@ export default function PppoeUsersPage() {
   // Keep the same confirmation across double taps, timeouts and retries.
   const extensionKey = useRef('');
 
-  // Bulk edit states
-  const [bulkEditModalOpen, setBulkEditModalOpen] = useState(false);
-  const [bulkEditLoading, setBulkEditLoading] = useState(false);
-  const [bulkEditRouter, setBulkEditRouter] = useState<string>('__unchanged__');
-  const [bulkEditBillingDay, setBulkEditBillingDay] = useState<string>('__unchanged__');
-  const [bulkEditAutoIsolation, setBulkEditAutoIsolation] = useState<string>('__unchanged__');
-  const [bulkEditIsolirMode, setBulkEditIsolirMode] = useState<string>('__unchanged__');
-
-  // Broadcast notification states
-  const [isBroadcastDialogOpen, setIsBroadcastDialogOpen] = useState(false);
-  const [notificationType, setNotificationType] = useState<'outage' | 'invoice' | 'payment'>('outage');
-  const [showNotificationMenu, setShowNotificationMenu] = useState(false);
-  const [broadcastData, setBroadcastData] = useState({
-    issueType: 'عطل في الشبكة',
-    description: '',
-    estimatedTime: '',
-    affectedArea: '',
-    status: 'in_progress',
-    notificationMethod: 'both',
-  });
-  const [sendingBroadcast, setSendingBroadcast] = useState(false);
   const [printDialogUser, setPrintDialogUser] = useState<PppoeUser | null>(null);
 
   // ─── React Query data fetching ──────────────────────────────────────
@@ -166,15 +139,16 @@ export default function PppoeUsersPage() {
 
   // Debounce search input (300ms) to avoid request on every keystroke
   useEffect(() => {
+    if (searchQuery === debouncedSearch) return;
     const t = setTimeout(() => {
       setDebouncedSearch(searchQuery);
       setCurrentPage(1); // Reset to first page on new search
     }, 300);
     return () => clearTimeout(t);
-  }, [searchQuery]);
+  }, [searchQuery, debouncedSearch]);
 
   // Reset to first page when filters change
-  useEffect(() => { setCurrentPage(1); }, [filterProfile, filterRouter, filterStatus, filterInstaller]);
+  useEffect(() => { setCurrentPage(1); }, [filterProfile, filterRouter, filterStatus, filterInstaller, filterSession, filterPaymentStatus]);
 
   // Users list - server-side pagination, search, filter, sort
   const serverParams: Record<string, string> = {
@@ -185,14 +159,19 @@ export default function PppoeUsersPage() {
   };
   if (debouncedSearch) serverParams.search = debouncedSearch;
   if (filterProfile) serverParams.profileId = filterProfile;
-  if (filterRouter && filterRouter !== 'global') serverParams.routerId = filterRouter;
+  if (filterRouter) serverParams.routerId = filterRouter;
+  if (filterSession) serverParams.session = filterSession;
+  if (filterPaymentStatus) serverParams.paymentStatus = filterPaymentStatus;
+  const canReadDebt = hasPermission('invoices.view');
+  if (canReadDebt) serverParams.includeDebt = '1';
   if (filterStatus) serverParams.status = filterStatus;
   if (filterInstaller) serverParams.installerId = filterInstaller;
 
   const usersQuery = useApiQuery<PppoeUserListResponse>('/api/pppoe/users', {
     params: serverParams,
-    staleTime: 30000,
-    placeholderData: 'keepPreviousData',
+    enabled: !permLoading && hasPermission('customers.view'),
+    staleTime: 0,
+    refetchInterval: filterSession || filterStatus || filterPaymentStatus === 'isolated' ? 10000 : undefined,
   });
   // API PppoeUser uses pppoe_profiles/nas/pppoe_areas; local PppoeUser uses profile/router/area
   const users = useMemo(() => (usersQuery.data?.users as unknown as PppoeUser[]) || [], [usersQuery.data?.users]);
@@ -208,9 +187,9 @@ export default function PppoeUsersPage() {
   const onlineQuery = useApiQuery<PppoeOnlineStatusResponse>(
     '/api/pppoe/users/online-status',
     {
-      params: { usernames },
+      params: { usernames, routerId: filterRouter },
       refetchInterval: 10000,
-      enabled: users.length > 0,
+      enabled: users.length > 0 && !filterSession && !filterStatus && filterPaymentStatus !== 'isolated',
     },
   );
   const onlineSet = useMemo(
@@ -224,6 +203,8 @@ export default function PppoeUsersPage() {
   // Merge online status AND user status (isolated/active/stop) into users
   // - only updates if there's an actual change to avoid unnecessary re-renders
   const usersWithOnline = useMemo(() => {
+    if (!onlineQuery.data || onlineQuery.isError || onlineQuery.dataUpdatedAt < usersQuery.dataUpdatedAt ||
+        filterSession || filterStatus || filterPaymentStatus === 'isolated') return users;
     let changed = false;
     const next = users.map(u => {
       const isOnline = onlineSet.has(u.username);
@@ -236,7 +217,8 @@ export default function PppoeUsersPage() {
       return u;
     });
     return changed ? next : users;
-  }, [users, onlineSet, statusMap]);
+  }, [users, onlineSet, statusMap, onlineQuery.data, onlineQuery.isError, onlineQuery.dataUpdatedAt,
+    usersQuery.dataUpdatedAt, filterSession, filterStatus, filterPaymentStatus]);
 
   // Profiles - rarely changes, cache for 5 minutes
   const profilesQuery = useApiQuery<PppoeProfileListResponse>('/api/pppoe/profiles', {
@@ -256,26 +238,13 @@ export default function PppoeUsersPage() {
   });
   const areas: Area[] = (areasQuery.data?.areas as unknown as Area[]) || [];
 
-  // Invoice counts for all users - enabled only when users are loaded
-  const userIds = useMemo(() => users.map(u => u.id).join(','), [users]);
-  const invoiceCountsQuery = useApiQuery<InvoiceCountsResponse>(
-    '/api/invoices/counts',
-    {
-      params: { userIds },
-      // Roles without invoices.view (Marketing) would only get a 403.
-      enabled: users.length > 0 && hasPermission('invoices.view'),
-    },
-  );
-  const invoiceCounts: Record<string, number> = invoiceCountsQuery.data?.counts || {};
-
-  // Sync loading state with queries
-  useEffect(() => {
-    if (!usersQuery.isLoading) setLoading(false);
-  }, [usersQuery.isLoading]);
+  const invoiceCounts = usersQuery.data?.invoiceCounts ?? {};
+  const loading = permLoading;
 
   // Helper to invalidate all user-related queries (replaces loadData)
   const invalidateUserData = () => {
-    queryClient.refetchQueries({ queryKey: buildQueryKey('/api/pppoe/users') });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/pppoe/users') });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/pppoe/users/online-status') });
     queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/invoices/counts') });
   };
 
@@ -584,6 +553,7 @@ export default function PppoeUsersPage() {
     setDeleting(true);
     try {
       await pppoeApi.deleteUser(deleteUserId, deletePassword);
+      setSelectedUsers(current => removeRows(current, [deleteUserId]));
       await showSuccess(t('management.userDeleted'));
       invalidateUserData();
     } catch (error: unknown) {
@@ -600,7 +570,7 @@ export default function PppoeUsersPage() {
     try {
       await pppoeApi.updateStatus(userId, newStatus);
       // Optimistic update: update user status in list immediately
-      queryClient.setQueryData(buildQueryKey('/api/pppoe/users'), (old: PppoeUserListResponse | undefined) => {
+      queryClient.setQueryData(buildQueryKey('/api/pppoe/users', serverParams), (old: PppoeUserListResponse | undefined) => {
         if (!old) return old;
         return { ...old, users: (old.users as unknown as PppoeUser[]).map(u => u.id === userId ? { ...u, status: newStatus } : u) };
       });
@@ -618,15 +588,22 @@ export default function PppoeUsersPage() {
   };
 
   const handleMarkAllPaid = async (userId: string, userName: string) => {
-    const confirmed = await showConfirm(
-      t('pppoe.markAllInvoicesPaid').replace('{name}', userName),
-      t('pppoe.confirmPayment')
-    );
-    if (!confirmed) return;
-
     setMarkingPaid(userId);
     try {
-      const result = await pppoeApi.markPaid(userId) as MarkPaidResult;
+      const preview = await readSubscriberBilling(userId);
+      if (!preview.oldestUnpaid || !preview.unpaidCount) {
+        invalidateUserData();
+        await showError('لا توجد فواتير مستحقة لهذا المشترك.');
+        return;
+      }
+      const confirmed = await showConfirm(
+        `${userName} · ${preview.unpaidCount} فاتورة · ${preview.unpaidAmount.toLocaleString('en-US')} ر.ي\nأقدم فاتورة ${preview.oldestUnpaid.invoiceNumber}`,
+        t('pppoe.confirmPayment')
+      );
+      if (!confirmed) return;
+      const result = await pppoeApi.markPaid(userId, {
+        expectedCount: preview.unpaidCount, expectedAmount: preview.unpaidAmount, expectedOldestId: preview.oldestUnpaid.id,
+      }) as MarkPaidResult;
       await showSuccess(
         t('pppoe.invoicesMarkedPaid').replace('{count}', String(result.invoicesCount)).replace('{amount}', String(result.totalAmount?.toLocaleString('en-US'))),
         t('common.success')
@@ -680,18 +657,17 @@ export default function PppoeUsersPage() {
     }
   };
 
-  const handleBulkStatusChange = async (newStatus: string) => {
-    if (selectedUsers.size === 0) return;
-    const confirmed = await showConfirm(t('pppoe.updateConfirmUsers').replace('{count}', String(selectedUsers.size)).replace('{status}', newStatus));
-    if (!confirmed) return;
-    try {
-      await pppoeApi.bulkUpdateStatus(Array.from(selectedUsers), newStatus);
-      await showSuccess(t('pppoe.usersUpdated').replace('{count}', String(selectedUsers.size))); setSelectedUsers(new Set()); invalidateUserData();
-    } catch (error: unknown) { console.error('Bulk error:', error); await showError(error instanceof Error ? error.message : t('common.failed')); }
+  const openBatch = (operation: Batch['operation']) => {
+    if (batch || !selectedUsers.size) return;
+    setShowNotificationMenu(false);
+    setBatch({ operation, rows: Array.from(selectedUsers.values()) });
   };
 
-  const toggleSelectUser = (userId: string) => { const n = new Set(selectedUsers); if (n.has(userId)) { n.delete(userId); } else { n.add(userId); } setSelectedUsers(n); };
-  const toggleSelectAll = () => { if (selectedUsers.size === filteredUsers.length && filteredUsers.length > 0) { setSelectedUsers(new Set()); } else { setSelectedUsers(new Set(filteredUsers.map(u => u.id))); } };
+  const finishBatch = (completed: string[], refresh: boolean) => {
+    setSelectedUsers(current => removeRows(current, completed));
+    setBatch(null);
+    if (refresh) invalidateUserData();
+  };
 
   const handleStopSubscription = async (user: PppoeUser) => {
     const confirmed = await showConfirm(
@@ -702,168 +678,10 @@ export default function PppoeUsersPage() {
     setDeleteUserId(user.id);
   };
 
-  const handleBulkDelete = async () => {
-    if (selectedUsers.size === 0) return;
-    setBulkDeletePassword('');
-    setBulkDeleteModalOpen(true);
-  };
-
-  const confirmBulkDelete = async () => {
-    if (!bulkDeletePassword.trim()) { await showError('يرجى إدخال كلمة مرور المدير العام لتأكيد حذف المشترك.'); return; }
-    setBulkDeleting(true);
-    try {
-      await Promise.all(Array.from(selectedUsers).map(id => pppoeApi.deleteUser(id, bulkDeletePassword)));
-      await showSuccess(t('pppoe.usersDeleted').replace('{count}', String(selectedUsers.size))); setSelectedUsers(new Set()); invalidateUserData();
-      setBulkDeleteModalOpen(false);
-    } catch (error: unknown) { console.error('Bulk delete error:', error); await showError(error instanceof Error ? error.message : t('common.failed')); }
-    finally { setBulkDeleting(false); setBulkDeletePassword(''); }
-  };
-
-  const handleBulkEdit = () => {
-    if (selectedUsers.size === 0) return;
-    setBulkEditRouter('__unchanged__');
-    setBulkEditBillingDay('__unchanged__');
-    setBulkEditAutoIsolation('__unchanged__');
-    setBulkEditModalOpen(true);
-  };
-
-  const confirmBulkEdit = async () => {
-    if (selectedUsers.size === 0) return;
-    const fields: { routerId?: string | null; billingDay?: number; autoIsolationEnabled?: boolean; postpaidIsolirMode?: string } = {};
-    const changes: string[] = [];
-    if (bulkEditRouter !== '__unchanged__') {
-      fields.routerId = bulkEditRouter === '' ? null : bulkEditRouter;
-      changes.push('Router');
-    }
-    if (bulkEditBillingDay !== '__unchanged__') {
-      fields.billingDay = parseInt(bulkEditBillingDay, 10);
-      changes.push('يوم الفوترة');
-    }
-    if (bulkEditAutoIsolation !== '__unchanged__') {
-      fields.autoIsolationEnabled = bulkEditAutoIsolation === 'true';
-      changes.push('العزل التلقائي');
-    }
-    if (bulkEditIsolirMode !== '__unchanged__') {
-      fields.postpaidIsolirMode = bulkEditIsolirMode;
-      changes.push('تاريخ العزل');
-    }
-    if (changes.length === 0) {
-      await showError('اختر حقلًا واحدًا على الأقل لتعديله.');
-      return;
-    }
-    const confirmed = await showConfirm(
-      `تعديل (${changes.join('، ')}) لعدد ${selectedUsers.size} مشترك؟`
-    );
-    if (!confirmed) return;
-    setBulkEditLoading(true);
-    try {
-      const result = await pppoeApi.bulkUpdate(Array.from(selectedUsers), fields);
-      await showSuccess(`تم تحديث ${result.updated} مشترك بنجاح (${changes.join('، ')}).`);
-      setSelectedUsers(new Set());
-      invalidateUserData();
-      setBulkEditModalOpen(false);
-    } catch (error: unknown) {
-      console.error('Bulk edit error:', error);
-      await showError(error instanceof Error ? error.message : t('common.failed'));
-    } finally {
-      setBulkEditLoading(false);
-    }
-  };
-
-  const handleOpenNotificationMenu = (type: 'outage' | 'invoice' | 'payment') => {
-    if (selectedUsers.size === 0) {
-      showError(t('pppoe.selectUserFirst'));
-      return;
-    }
-    setNotificationType(type);
-    setShowNotificationMenu(false);
-    setIsBroadcastDialogOpen(true);
-  };
-
-  const handleSendBroadcast = async () => {
-    // Validation based on notification type and status
-    if (notificationType === 'outage') {
-      if (broadcastData.status === 'resolved') {
-        // For resolved status, only description is required
-        if (!broadcastData.description) {
-          await showError(t('pppoe.fillOutageInfo'));
-          return;
-        }
-      } else {
-        // For in_progress status, all fields are required
-        if (!broadcastData.issueType || !broadcastData.description || !broadcastData.estimatedTime || !broadcastData.affectedArea) {
-          await showError(t('pppoe.fillAllOutageFields'));
-          return;
-        }
-      }
-    }
-
-    const selectedUsersList = users.filter(u => selectedUsers.has(u.id));
-
-    // Confirmation message based on type
-    const methodText = broadcastData.notificationMethod === 'both' ? 'WhatsApp & Email' : broadcastData.notificationMethod === 'whatsapp' ? 'WhatsApp' : 'Email';
-    let confirmMessage = '';
-    if (notificationType === 'outage') {
-      confirmMessage = t('pppoe.sendOutageConfirm').replace('{count}', String(selectedUsersList.length)).replace('{method}', methodText);
-    } else if (notificationType === 'invoice') {
-      confirmMessage = t('pppoe.sendInvoiceConfirm').replace('{count}', String(selectedUsersList.length)).replace('{method}', methodText);
-    } else if (notificationType === 'payment') {
-      confirmMessage = t('pppoe.sendPaymentProofConfirm').replace('{count}', String(selectedUsersList.length)).replace('{method}', methodText);
-    }
-
-    const confirmed = await showConfirm(confirmMessage);
-    if (!confirmed) return;
-
-    setSendingBroadcast(true);
-    try {
-      const data = await pppoeApi.sendNotification({
-        userIds: Array.from(selectedUsers),
-        notificationType: notificationType,
-        issueType: broadcastData.issueType,
-        description: broadcastData.description,
-        estimatedTime: broadcastData.estimatedTime,
-        affectedArea: broadcastData.affectedArea,
-        status: broadcastData.status,
-        notificationMethod: broadcastData.notificationMethod,
-      });
-
-      await showSuccess(data.message || t('common.success'));
-      setIsBroadcastDialogOpen(false);
-      setBroadcastData({
-        issueType: 'عطل في الشبكة',
-        description: '',
-        estimatedTime: '',
-        affectedArea: '',
-        status: 'in_progress',
-        notificationMethod: 'both',
-      });
-      setSelectedUsers(new Set());
-    } catch (error: unknown) {
-      await showError(error instanceof Error ? error.message : t('pppoe.failedSend'));
-    } finally {
-      setSendingBroadcast(false);
-    }
-  };
-
-  const handleExportSelected = async () => {
-    if (selectedUsers.size === 0) return;
-    try {
-      const selectedUsersData = users.filter(u => selectedUsers.has(u.id));
-      const usersWithPasswords = await Promise.all(selectedUsersData.map(async (u) => {
-        try { const data = await pppoeApi.getUser(u.id); return { ...u, password: data.user?.password || '' }; }
-        catch { return { ...u, password: '' }; }
-      }));
-      const csvContent = [['Username', 'Password', 'Name', 'Phone', 'Email', 'Address', 'IP', 'Profile', 'Router', 'Status', 'Expired'].join(','),
-      ...usersWithPasswords.map(u => [u.username, u.password, u.name, u.phone, u.email || '', u.address || '', u.ipAddress || '', u.profile?.name || '-', u.router?.name || 'Global', u.status, u.expiredAt ? formatWIB(u.expiredAt) : ''].join(','))].join('\n');
-      const blob = new Blob([csvContent], { type: 'text/csv' }); const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a'); a.href = url; a.download = `pppoe-users-${new Date().toISOString().split('T')[0]}.csv`;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(url);
-    } catch (error) { console.error('Export error:', error); await showError(t('pppoe.exportFailed')); }
-  };
-
   const handleDownloadTemplate = async (format: 'csv' | 'xlsx' = 'xlsx') => {
     try {
       const res = await fetch(buildUrl(`/api/pppoe/users/bulk?type=template&format=${format}`), { credentials: 'include' });
+      if (!res.ok) throw new Error('تعذّر تصدير نتائج البحث.');
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -888,9 +706,11 @@ export default function PppoeUsersPage() {
       if (filterRouter) params.set('routerId', filterRouter);
       if (filterStatus) params.set('status', filterStatus);
       if (filterPaymentStatus) params.set('paymentStatus', filterPaymentStatus);
+      if (filterSession) params.set('session', filterSession);
       if (filterInstaller) params.set('installerId', filterInstaller);
       if (debouncedSearch) params.set('search', debouncedSearch);
       const res = await fetch(buildUrl(`/api/pppoe/users/export?${params}`), { credentials: 'include' });
+      if (!res.ok) throw new Error('تعذّر تصدير نتائج البحث.');
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href = url; a.download = `PPPoE-Users-${new Date().toISOString().split('T')[0]}.xlsx`;
@@ -906,6 +726,7 @@ export default function PppoeUsersPage() {
       if (filterRouter) params.set('routerId', filterRouter);
       if (filterStatus) params.set('status', filterStatus);
       if (filterPaymentStatus) params.set('paymentStatus', filterPaymentStatus);
+      if (filterSession) params.set('session', filterSession);
       if (filterInstaller) params.set('installerId', filterInstaller);
       if (debouncedSearch) params.set('search', debouncedSearch);
       const data = await apiAdmin<ExportPdfResponse>(`/api/pppoe/users/export?${params}`);
@@ -1147,29 +968,12 @@ export default function PppoeUsersPage() {
     setCurrentPage(1); // Reset to first page on sort change
   };
 
-  // Server-side filtering handles: search, profile, router, status, sort
-  // Client-side filtering handles: session (online/offline), paymentStatus (needs invoice data)
-  // Also handle 'global' router filter (users with no routerId) client-side
-  const filteredUsers = usersWithOnline.filter((user) => {
-    const matchesRouterGlobal = filterRouter !== 'global' || !user.routerId;
-    const matchesSession = filterSession === '' || (filterSession === 'online' ? user.isOnline === true : user.isOnline !== true);
-    const matchesPaymentStatus = filterPaymentStatus === '' ||
-      (filterPaymentStatus === 'unpaid' && (invoiceCounts[user.id] || 0) > 0) ||
-      (filterPaymentStatus === 'paid' && !(invoiceCounts[user.id] > 0)) ||
-      (filterPaymentStatus === 'isolated' && user.status === 'isolated');
-    return matchesRouterGlobal && matchesSession && matchesPaymentStatus;
-  });
-
-  const now = nowWIB();
-  const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  const registrationsThisMonth = usersWithOnline.filter((u) => new Date(u.createdAt) >= startOfMonth).length;
-  const renewalsThisMonth = usersWithOnline.filter((u) => {
-    const updated = new Date(u.updatedAt);
-    const created = new Date(u.createdAt);
-    return updated >= startOfMonth && updated.getTime() !== created.getTime();
-  }).length;
-  const isolatedExpired = summary ? summary.isolated : usersWithOnline.filter((u) => u.status === 'isolated' || (u.expiredAt && isExpired(u.expiredAt))).length;
-  const blockedUsers = summary ? summary.blocked : usersWithOnline.filter((u) => u.status === 'blocked').length;
+  // Membership and counts are computed on the same server-side selection.
+  const filteredUsers = usersWithOnline;
+  const registrationsThisMonth = summary?.registrationsThisMonth ?? 0;
+  const renewalsThisMonth = summary?.renewalsThisMonth ?? 0;
+  const isolatedExpired = summary?.isolated ?? 0;
+  const blockedUsers = summary?.blocked ?? 0;
 
   const canView = hasPermission('customers.view');
   const canExtend = hasPermission('customers.edit') && hasPermission('invoices.edit');
@@ -1181,7 +985,15 @@ export default function PppoeUsersPage() {
       <p className="text-xs text-muted-foreground">{t('pppoe.noPermission')}</p></div>);
   }
 
-  if (loading) {
+  if (!batch && usersQuery.isError) return (
+    <div role="alert" className="ao-card p-6 text-center">
+      <p>تعذّر تحميل سجل المشتركين. تحقّق من الاتصال وصلاحية الشبكة المحددة.</p>
+      <button onClick={() => usersQuery.refetch()} className="mt-3 text-primary">إعادة المحاولة</button>
+      {filterRouter && <button onClick={() => setFilterRouter('')} className="mx-3 text-primary">كل الشبكات المتاحة</button>}
+    </div>
+  );
+
+  if (!batch && loading) {
     return (
       <div className="space-y-6" aria-busy="true">
         <div className="space-y-2"><Skeleton className="h-7 w-52" /><Skeleton className="h-4 w-40" /></div>
@@ -1193,6 +1005,9 @@ export default function PppoeUsersPage() {
     );
   }
 
+  const selectedHere = filteredUsers.filter(user => selectedUsers.has(user.id)).length;
+  const hiddenSelection = selectedUsers.size - selectedHere;
+  const pageChecked = filteredUsers.length > 0 && selectedHere === filteredUsers.length;
   const activeFilterCount = [filterProfile, filterRouter, filterStatus, filterSession, filterPaymentStatus, filterInstaller].filter(Boolean).length;
   const hasAnyFilter = Boolean(searchQuery) || activeFilterCount > 0;
   const statusTone = (st: string) => (st === 'active' ? 'emerald' : st === 'isolated' ? 'amber' : st === 'stop' ? 'slate' : 'red') as 'emerald' | 'amber' | 'slate' | 'red';
@@ -1200,7 +1015,7 @@ export default function PppoeUsersPage() {
   const filterSelectClass = 'h-9 w-full rounded-xl border border-border bg-card px-2.5 text-xs text-foreground transition hover:border-primary/40 focus:border-primary focus:outline-none focus:ring-4 focus:ring-primary/15';
 
   return (
-    <div>
+    <div inert={!!batch}>
       <div className="space-y-5 sm:space-y-6">
         <PageHeader
           icon={<Users />}
@@ -1209,7 +1024,7 @@ export default function PppoeUsersPage() {
           actions={
             <>
               <ActionButton icon={<Download />} onClick={() => handleDownloadTemplate('xlsx')}>{t('pppoe.templateExcel')}</ActionButton>
-              <ActionButton variant="success" icon={<Download />} onClick={handleExportExcel}>Export</ActionButton>
+              <ActionButton variant="success" icon={<Download />} onClick={handleExportExcel}>تصدير نتائج البحث</ActionButton>
               <ActionButton icon={<Upload />} onClick={() => setIsImportDialogOpen(true)}>{t('common.import')}</ActionButton>
               <ActionButton icon={<GitCompareArrows />} onClick={() => { setIsSyncAuditOpen(true); setAuditData(null); setAuditFixResult(null); setAuditSelectedFixes(new Set()); }}>Sync Audit</ActionButton>
               {canCreate && <ActionButton variant="primary" icon={<Plus />} onClick={() => router.push('/admin/pppoe/users/new')}>{t('pppoe.addUser')}</ActionButton>}
@@ -1232,23 +1047,24 @@ export default function PppoeUsersPage() {
           <header className="flex flex-wrap items-center justify-between gap-3 px-4 pt-4 sm:px-5">
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold text-foreground">{t('pppoe.usersList')}</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">{t('table.showing')} {filteredUsers.length} {t('table.of')} {totalCount}</p>
+              <p aria-live="polite" className="mt-0.5 text-xs text-muted-foreground">{t('table.showing')} {filteredUsers.length} {t('table.of')} {totalCount}</p>
+              {onlineQuery.isError && !filterSession && <p role="status" className="text-xs text-warning">تعذّر تحديث الاتصال المباشر. تظهر آخر حالة مسجّلة.</p>}
             </div>
-            {selectedUsers.size > 0 && (
+            {selectedUsers.size > 0 && hasPermission('notifications.manage') && (
               <div className="relative">
                 <ActionButton variant="primary" size="sm" icon={<Bell />} onClick={() => setShowNotificationMenu(!showNotificationMenu)} aria-expanded={showNotificationMenu}>
                   {t('pppoe.sendNotification')}
                   <span className="ml-0.5 rounded-full bg-white/25 px-1.5 text-[11px] tabular-nums">{selectedUsers.size}</span>
                 </ActionButton>
                 {showNotificationMenu && (
-                  <div className="absolute right-0 top-full z-50 mt-1.5 min-w-[200px] overflow-hidden rounded-xl border border-border bg-popover shadow-[var(--ao-shadow-md)]">
-                    <button onClick={() => handleOpenNotificationMenu('outage')} className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-xs hover:bg-muted">
+                  <div className="absolute left-0 top-full z-50 mt-1.5 min-w-[200px] overflow-hidden rounded-xl border border-border bg-popover shadow-[var(--ao-shadow-md)]">
+                    <button onClick={() => openBatch('outage')} className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-xs hover:bg-muted">
                       <Bell className="h-3.5 w-3.5 text-destructive" /><span>{t('pppoe.outageNotification')}</span>
                     </button>
-                    <button onClick={() => handleOpenNotificationMenu('invoice')} className="flex w-full items-center gap-2 border-t border-border px-3 py-2.5 text-left text-xs hover:bg-muted">
+                    <button onClick={() => openBatch('invoice')} className="flex w-full items-center gap-2 border-t border-border px-3 py-2.5 text-left text-xs hover:bg-muted">
                       <DollarSign className="h-3.5 w-3.5 text-warning" /><span>{t('pppoe.sendInvoice')}</span>
                     </button>
-                    <button onClick={() => handleOpenNotificationMenu('payment')} className="flex w-full items-center gap-2 border-t border-border px-3 py-2.5 text-left text-xs hover:bg-muted">
+                    <button onClick={() => openBatch('payment')} className="flex w-full items-center gap-2 border-t border-border px-3 py-2.5 text-left text-xs hover:bg-muted">
                       <CheckCircle2 className="h-3.5 w-3.5 text-success" /><span>{t('pppoe.paymentReceipt')}</span>
                     </button>
                   </div>
@@ -1310,16 +1126,16 @@ export default function PppoeUsersPage() {
                 </label>
                 <select value={filterSession} onChange={(e) => setFilterSession(e.target.value)} className={filterSelectClass}>
                   <option value="">الكل</option>
-                  <option value="online">Online</option>
-                  <option value="offline">Offline</option>
+                  <option value="online">متصل</option>
+                  <option value="offline">غير متصل</option>
                 </select>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">الدفع</label>
                 <select value={filterPaymentStatus} onChange={(e) => setFilterPaymentStatus(e.target.value)} className={filterSelectClass}>
                   <option value="">الكل</option>
-                  <option value="paid">مدفوعة</option>
-                  <option value="unpaid">غير مدفوع</option>
+                  {canReadDebt && <option value="paid">بلا مستحقات</option>}
+                  {canReadDebt && <option value="unpaid">عليه مستحقات</option>}
                   <option value="isolated">معزول</option>
                 </select>
               </div>
@@ -1332,20 +1148,29 @@ export default function PppoeUsersPage() {
 
           {selectedUsers.size > 0 && (
             <div className="mx-4 mt-3 flex flex-wrap items-center gap-1.5 rounded-2xl border border-primary/25 bg-primary/5 p-2 sm:mx-5">
-              <span className="px-1.5 text-xs font-semibold text-primary">{selectedUsers.size} {t('pppoe.selected')}</span>
-              <ActionButton size="sm" variant="success" icon={<Shield />} onClick={() => handleBulkStatusChange('active')}>{t('pppoe.active')}</ActionButton>
-              <ActionButton size="sm" icon={<ShieldOff />} onClick={() => handleBulkStatusChange('isolated')} className="border-amber-500/40 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400">{t('pppoe.isolir')}</ActionButton>
-              <ActionButton size="sm" variant="danger" icon={<Ban />} onClick={() => handleBulkStatusChange('blocked')}>{t('pppoe.block')}</ActionButton>
-              <ActionButton size="sm" icon={<Download />} onClick={handleExportSelected}>{t('common.export')}</ActionButton>
-              <ActionButton size="sm" variant="primary" icon={<Pencil />} onClick={handleBulkEdit}>Edit</ActionButton>
-              <ActionButton size="sm" variant="danger" icon={<Trash2 />} onClick={handleBulkDelete}>{t('common.delete')}</ActionButton>
+              <span className="px-1.5 text-xs font-semibold text-primary" role="status">
+                {selectedUsers.size} {t('pppoe.selected')}{hiddenSelection > 0 && ` · ${hiddenSelection} خارج الصفحة`}
+              </span>
+              {hasPermission('customers.edit') && (
+                <>
+                  <ActionButton size="sm" variant="success" icon={<Shield />} onClick={() => openBatch('active')}>{t('pppoe.active')}</ActionButton>
+                  <ActionButton size="sm" icon={<ShieldOff />} onClick={() => openBatch('isolated')}>{t('pppoe.isolir')}</ActionButton>
+                  <ActionButton size="sm" variant="danger" icon={<Ban />} onClick={() => openBatch('blocked')}>{t('pppoe.block')}</ActionButton>
+                  <ActionButton size="sm" variant="primary" icon={<Pencil />} onClick={() => openBatch('edit')}>تعديل المحددين</ActionButton>
+                </>
+              )}
+              <ActionButton size="sm" icon={<Download />} onClick={() => openBatch('export')}>تصدير المحددين</ActionButton>
+              {hasPermission('customers.delete') && (
+                <ActionButton size="sm" variant="danger" icon={<Trash2 />} onClick={() => openBatch('delete')}>حذف المحددين</ActionButton>
+              )}
+              <ActionButton size="sm" icon={<X />} onClick={() => { setSelectedUsers(new Map()); setShowNotificationMenu(false); }}>إلغاء التحديد</ActionButton>
             </div>
           )}
 
           <div className="mt-3 border-t border-border" />
           {/* Mobile Card View */}
           <div className="block md:hidden divide-y divide-border">
-            {filteredUsers.length === 0 ? (
+            {usersQuery.isPending ? <SkeletonRows rows={5} /> : filteredUsers.length === 0 ? (
               <EmptyState compact icon={users.length === 0 ? <Users /> : <Search />} title={users.length === 0 ? t('pppoe.noUsers') : t('pppoe.noMatch')} />
             ) : (
               filteredUsers.map((user) => (
@@ -1353,7 +1178,7 @@ export default function PppoeUsersPage() {
                   {/* Header: checkbox + username + status badges */}
                   <div className="flex items-start justify-between gap-2 min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
-                      <input type="checkbox" checked={selectedUsers.has(user.id)} onChange={() => toggleSelectUser(user.id)} className="rounded border-gray-300 w-3.5 h-3.5 flex-shrink-0" />
+                      <input type="checkbox" aria-label={`اختيار ${user.name} (${user.username})`} checked={selectedUsers.has(user.id)} onChange={() => setSelectedUsers(current => toggleRows(current, [user]))} className="rounded border-gray-300 w-3.5 h-3.5 flex-shrink-0" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1 flex-wrap">
                           <span className="text-xs font-mono font-medium">{user.username}</span>
@@ -1444,7 +1269,7 @@ export default function PppoeUsersPage() {
                     </button>
                     <button onClick={() => setPrintDialogUser(user)} className="compact-action p-1.5 text-primary hover:bg-primary/10 rounded cursor-pointer flex items-center justify-center focus:outline-none" aria-label="طباعة الفاتورة" title="طباعة الفاتورة"><Printer className="h-3.5 w-3.5 pointer-events-none" /></button>
                     {invoiceCounts[user.id] > 0 ? (
-                      <button onClick={() => handleMarkAllPaid(user.id, user.name)} disabled={markingPaid === user.id} className="compact-action px-2 py-1 text-[11px] font-medium ao-gradient-primary text-white rounded hover:brightness-110 disabled:opacity-50 ml-auto cursor-pointer focus:outline-none">
+                      <button onClick={() => handleMarkAllPaid(user.id, user.name)} disabled={!hasPermission('invoices.edit') || markingPaid === user.id} className="compact-action px-2 py-1 text-[11px] font-medium ao-gradient-primary text-white rounded hover:brightness-110 disabled:opacity-50 ml-auto cursor-pointer focus:outline-none">
                         {markingPaid === user.id ? <Loader2 className="h-3 w-3 animate-spin" /> : t('pppoe.markPaid')}
                       </button>
                     ) : (
@@ -1463,7 +1288,9 @@ export default function PppoeUsersPage() {
             <table className="ao-table w-full">
               <thead>
                 <tr>
-                  <th className="px-2 py-2 text-center w-8"><input type="checkbox" checked={selectedUsers.size === filteredUsers.length && filteredUsers.length > 0} onChange={toggleSelectAll} className="rounded border-gray-300 w-3 h-3" /></th>
+                  <th className="px-2 py-2 text-center w-8"><input type="checkbox" aria-label="تحديد الصفحة الحالية" checked={pageChecked} disabled={!filteredUsers.length}
+                    ref={box => { if (box) box.indeterminate = selectedHere > 0 && !pageChecked; }}
+                    onChange={() => setSelectedUsers(current => toggleRows(current, filteredUsers))} className="rounded border-gray-300 w-3 h-3" /></th>
                   <th className="px-3 py-2 text-left text-[11px] font-semibold text-muted-foreground">رقم الخدمة</th>
                   <th className="px-3 py-2 text-left text-[11px] font-semibold text-muted-foreground cursor-pointer hover:bg-muted" onClick={() => handleSort('name')}>
                     <div className="flex items-center gap-1">بيانات المشترك <ArrowUpDown className="w-3 h-3" /></div>
@@ -1488,12 +1315,12 @@ export default function PppoeUsersPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filteredUsers.length === 0 ? (
+                {usersQuery.isPending ? <tr><td colSpan={12}><SkeletonRows rows={5} /></td></tr> : filteredUsers.length === 0 ? (
                   <tr><td colSpan={12}><EmptyState compact icon={users.length === 0 ? <Users /> : <Search />} title={users.length === 0 ? t('pppoe.noUsers') : t('pppoe.noMatch')} /></td></tr>
                 ) : (
                   filteredUsers.map((user) => (
                     <tr key={user.id} className="hover:bg-muted/50">
-                      <td className="px-2 py-2 text-center"><input type="checkbox" checked={selectedUsers.has(user.id)} onChange={() => toggleSelectUser(user.id)} className="rounded border-gray-300 w-3 h-3" /></td>
+                      <td className="px-2 py-2 text-center"><input type="checkbox" aria-label={`اختيار ${user.name} (${user.username})`} checked={selectedUsers.has(user.id)} onChange={() => setSelectedUsers(current => toggleRows(current, [user]))} className="rounded border-gray-300 w-3 h-3" /></td>
                       {/* ID */}
                       <td className="px-3 py-2 text-[11px] font-mono font-medium text-muted-foreground">{user.customerId || '-'}</td>
                       {/* Data Pelanggan */}
@@ -1924,7 +1751,7 @@ export default function PppoeUsersPage() {
         </SimpleModal>
 
         {/* Edit User Modal */}
-        <UserDetailModal isOpen={isDialogOpen && !!editingUser} onClose={() => { setIsDialogOpen(false); setEditingUser(null); setModalLatLng(undefined); }} user={editingUser} onSave={handleSaveUser} profiles={profiles} routers={routers} areas={areas} currentLatLng={modalLatLng} onLatLngChange={(lat, lng) => { setMapPickerLat(lat); setMapPickerLon(lng); setShowMapPicker(true); }} />
+        <UserDetailModal key={editingUser?.id} isOpen={isDialogOpen && !!editingUser} onClose={() => { setIsDialogOpen(false); setEditingUser(null); setModalLatLng(undefined); }} user={editingUser} onSave={handleSaveUser} profiles={profiles} routers={routers} areas={areas} currentLatLng={modalLatLng} onLatLngChange={(lat, lng) => { setMapPickerLat(lat); setMapPickerLon(lng); setShowMapPicker(true); }} />
 
         {/* Delete Dialog */}
         <SimpleModal isOpen={!!deleteUserId} onClose={() => { setDeleteUserId(null); setDeletePassword(''); }} size="sm">
@@ -1960,117 +1787,9 @@ export default function PppoeUsersPage() {
           </ModalFooter>
         </SimpleModal>
 
-        {/* Bulk Delete Dialog */}
-        <SimpleModal isOpen={bulkDeleteModalOpen} onClose={() => { setBulkDeleteModalOpen(false); setBulkDeletePassword(''); }} size="sm">
-          <ModalBody className="text-center py-6">
-            <div className="w-14 h-14 bg-red-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-500/50">
-              <Trash2 className="w-7 h-7 text-rose-700 dark:text-rose-400" />
-            </div>
-            <h2 className="text-base font-bold text-foreground mb-2">{t('pppoe.deleteUser')}</h2>
-            <p className="text-xs text-muted-foreground mb-4">سيتم حذف {selectedUsers.size} مشترك نهائيًا.</p>
-            <div className="text-left">
-              <label className="block text-xs font-medium text-muted-foreground mb-1">
-                Password Superadmin
-              </label>
-              <input
-                type="password"
-                value={bulkDeletePassword}
-                onChange={(e) => setBulkDeletePassword(e.target.value)}
-                placeholder="أدخل كلمة مرور المدير العام"
-                className="w-full px-3 py-2 text-sm bg-background border border-border rounded dark:bg-card dark:border-border focus:ring-2 focus:ring-destructive/30"
-                autoFocus
-                onKeyDown={(e) => { if (e.key === 'Enter' && !bulkDeleting && bulkDeletePassword.trim()) confirmBulkDelete(); }}
-              />
-              <p className="text-[11px] text-muted-foreground mt-1">
-                لدواعي الأمان، أدخل كلمة مرور المشرف العام لتأكيد الحذف الجماعي للمشتركين.
-              </p>
-            </div>
-          </ModalBody>
-          <ModalFooter className="justify-center">
-            <ModalButton variant="secondary" onClick={() => { setBulkDeleteModalOpen(false); setBulkDeletePassword(''); }}>{t('common.cancel')}</ModalButton>
-            <ModalButton variant="danger" onClick={confirmBulkDelete} disabled={bulkDeleting || !bulkDeletePassword.trim()}>
-              {bulkDeleting ? 'جاري الحذف...' : t('common.delete')}
-            </ModalButton>
-          </ModalFooter>
-        </SimpleModal>
-
-        {/* Bulk Edit Dialog */}
-        <SimpleModal isOpen={bulkEditModalOpen} onClose={() => setBulkEditModalOpen(false)} size="md">
-          <ModalHeader>
-            <ModalTitle className="flex items-center gap-2"><Pencil className="h-4 w-4 text-blue-500" />تعديل المشتركين دفعة واحدة</ModalTitle>
-            <ModalDescription>تعديل الراوتر ويوم الفوترة والعزل التلقائي وتاريخ العزل لعدد {selectedUsers.size} مشترك محدد دفعة واحدة.</ModalDescription>
-          </ModalHeader>
-          <ModalBody className="space-y-4">
-            {/* Router */}
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1">Router / NAS</label>
-              <select
-                value={bulkEditRouter}
-                onChange={(e) => setBulkEditRouter(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-background border border-border rounded dark:bg-card dark:border-border"
-              >
-                <option value="__unchanged__">— بدون تغيير —</option>
-                <option value="">عام (بدون راوتر)</option>
-                {routers.map((r) => (
-                  <option key={r.id} value={r.id} className="dark:bg-card">{r.name} ({r.ipAddress})</option>
-                ))}
-              </select>
-              <p className="text-[11px] text-muted-foreground mt-1">نقل الراوتر يقوم بمزامنة RADIUS تلقائيًا.</p>
-            </div>
-
-            {/* Billing Day */}
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1">يوم الفوترة (تاريخ الاستحقاق)</label>
-              <select
-                value={bulkEditBillingDay}
-                onChange={(e) => setBulkEditBillingDay(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-background border border-border rounded dark:bg-card dark:border-border"
-              >
-                <option value="__unchanged__">— بدون تغيير —</option>
-                {Array.from({ length: 28 }, (_, i) => i + 1).map(day => (
-                  <option key={day} value={day} className="dark:bg-card">يوم {day}</option>
-                ))}
-              </select>
-              <p className="text-[11px] text-muted-foreground mt-1">يوم إصدار الفاتورة الشهرية لمشتركي الدفع الآجل (1–28).</p>
-            </div>
-
-            {/* Auto Isolation */}
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1">الإجراء تاريخ الاستحقاق (العزل التلقائي)</label>
-              <select
-                value={bulkEditAutoIsolation}
-                onChange={(e) => setBulkEditAutoIsolation(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-background border border-border rounded dark:bg-card dark:border-border"
-              >
-                <option value="__unchanged__">— بدون تغيير —</option>
-                <option value="true">نشط (عزل تلقائي عند الاستحقاق)</option>
-                <option value="false">غير نشط (بدون عزل تلقائي)</option>
-              </select>
-              <p className="text-[11px] text-muted-foreground mt-1">عند التفعيل، يُعزل المشترك تلقائيًا عند استحقاق الفاتورة.</p>
-            </div>
-
-            {/* Postpaid isolir date */}
-            <div>
-              <label className="block text-xs font-medium text-muted-foreground mb-1">تاريخ العزل يتبع</label>
-              <select
-                value={bulkEditIsolirMode}
-                onChange={(e) => setBulkEditIsolirMode(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-background border border-border rounded dark:bg-card dark:border-border"
-              >
-                <option value="__unchanged__">— بدون تغيير —</option>
-                <option value="DUE_DATE">نفس تاريخ الفاتورة</option>
-                <option value="PAYMENT_DATE">تلقائيًا حسب تاريخ السداد</option>
-              </select>
-              <p className="text-[11px] text-muted-foreground mt-1">ينطبق فقط على مشتركي الدفع الآجل المحددين.</p>
-            </div>
-          </ModalBody>
-          <ModalFooter>
-            <ModalButton variant="secondary" onClick={() => setBulkEditModalOpen(false)}>{t('common.cancel')}</ModalButton>
-            <ModalButton variant="primary" onClick={confirmBulkEdit} disabled={bulkEditLoading}>
-              {bulkEditLoading ? 'جاري الحفظ...' : 'حفظ التغييرات'}
-            </ModalButton>
-          </ModalFooter>
-        </SimpleModal>
+        {batch && (
+          <SubscriberBatch batch={batch} routers={routers} onFinish={finishBatch} onClose={() => setBatch(null)} />
+        )}
 
         {/* Sync Audit Dialog */}
         <SimpleModal isOpen={isSyncAuditOpen} onClose={() => { setIsSyncAuditOpen(false); setAuditData(null); setAuditFixResult(null); setAuditSelectedFixes(new Set()); }} size="xl">
@@ -2358,75 +2077,6 @@ export default function PppoeUsersPage() {
             <ModalButton variant="secondary" onClick={() => { setIsExtendModalOpen(false); setSelectedUserForExtend(null); setSelectedProfileForExtend(''); }}>{t('common.cancel')}</ModalButton>
             <ModalButton variant="primary" onClick={handleConfirmExtend} disabled={!canExtend || !extensionAmount || extensionProfile?.isActive === false || !!extending}>
               {selectedUserForExtend && extending === selectedUserForExtend.id ? (<><Loader2 className="h-3 w-3 animate-spin mr-1" />{t('pppoe.processing')}</>) : (<><Zap className="h-3 w-3 mr-1" />{t('pppoe.extendNow')}</>)}
-            </ModalButton>
-          </ModalFooter>
-        </SimpleModal>
-
-        {/* Broadcast Notification Modal */}
-        <SimpleModal isOpen={isBroadcastDialogOpen} onClose={() => setIsBroadcastDialogOpen(false)} size="lg">
-          <ModalHeader>
-            <ModalTitle className="flex items-center gap-2"><Bell className="h-4 w-4 text-pink-500" />{t('pppoe.broadcastNotification')} {selectedUsers.size} User</ModalTitle>
-            <ModalDescription>{t('pppoe.broadcastDesc')}</ModalDescription>
-          </ModalHeader>
-          <ModalBody className="space-y-4 max-h-[60vh] overflow-y-auto">
-            {notificationType === 'outage' && (
-              <>
-                <div>
-                  <ModalLabel required>{t('pppoe.statusLabel')}</ModalLabel>
-                  <ModalSelect value={broadcastData.status} onChange={(e) => setBroadcastData({ ...broadcastData, status: e.target.value })}>
-                    <option value="in_progress" className="dark:bg-card">{t('pppoe.outageInProgress')}</option>
-                    <option value="resolved" className="dark:bg-card">{t('pppoe.outageResolved')}</option>
-                  </ModalSelect>
-                </div>
-                {broadcastData.status === 'in_progress' ? (
-                  <>
-                    <div><ModalLabel required>{t('pppoe.issueType')}</ModalLabel><ModalInput type="text" value={broadcastData.issueType} onChange={(e) => setBroadcastData({ ...broadcastData, issueType: e.target.value })} placeholder={t('pppoe.issueTypePlaceholder')} /></div>
-                    <div><ModalLabel required>{t('pppoe.issueDescription')}</ModalLabel><ModalTextarea value={broadcastData.description} onChange={(e) => setBroadcastData({ ...broadcastData, description: e.target.value })} placeholder={t('pppoe.issueDescPlaceholder')} rows={4} /></div>
-                    <div><ModalLabel required>{t('pppoe.estimatedTime')}</ModalLabel><ModalInput type="text" value={broadcastData.estimatedTime} onChange={(e) => setBroadcastData({ ...broadcastData, estimatedTime: e.target.value })} placeholder={t('pppoe.estimatedTimePlaceholder')} /></div>
-                    <div><ModalLabel required>{t('pppoe.affectedArea')}</ModalLabel><ModalInput type="text" value={broadcastData.affectedArea} onChange={(e) => setBroadcastData({ ...broadcastData, affectedArea: e.target.value })} placeholder={t('pppoe.affectedAreaPlaceholder')} /></div>
-                  </>
-                ) : (
-                  <>
-                    <div className="bg-green-500/10 border border-green-500/30 rounded-lg p-3"><p className="text-xs text-green-500">{t('pppoe.repairCompletedInfo').replace('{count}', String(selectedUsers.size))}</p></div>
-                    <div><ModalLabel required>{t('pppoe.information')}</ModalLabel><ModalTextarea value={broadcastData.description} onChange={(e) => setBroadcastData({ ...broadcastData, description: e.target.value })} placeholder={t('pppoe.repairInfoPlaceholder')} rows={4} /></div>
-                  </>
-                )}
-              </>
-            )}
-            {notificationType === 'invoice' && (
-              <>
-                <div className="bg-warn-orange/10 border border-warn-orange/30 rounded-lg p-3"><p className="text-xs text-warn-orange">{t('pppoe.invoiceInfo').replace('{count}', String(selectedUsers.size))}</p></div>
-                <div><ModalLabel>{t('pppoe.additionalMessage')}</ModalLabel><ModalTextarea value={broadcastData.description} onChange={(e) => setBroadcastData({ ...broadcastData, description: e.target.value })} placeholder={t('pppoe.additionalInvoicePlaceholder')} rows={3} /></div>
-              </>
-            )}
-            {notificationType === 'payment' && (
-              <>
-                <div className="bg-green-500/10 border border-green-500/30 rounded-lg p-3"><p className="text-xs text-green-500">{t('pppoe.paymentReceiptInfo').replace('{count}', String(selectedUsers.size))}</p></div>
-                <div><ModalLabel>{t('pppoe.additionalMessage')}</ModalLabel><ModalTextarea value={broadcastData.description} onChange={(e) => setBroadcastData({ ...broadcastData, description: e.target.value })} placeholder={t('pppoe.additionalThankYouPlaceholder')} rows={3} /></div>
-              </>
-            )}
-            <div>
-              <ModalLabel className="flex items-center gap-1"><Bell className="h-3 w-3" />{t('pppoe.sendVia')}</ModalLabel>
-              <div className="space-y-2 mt-2">
-                <label className={`flex items-center gap-2 p-2 border-2 rounded-lg cursor-pointer transition ${broadcastData.notificationMethod === 'whatsapp' ? 'border-[#25D366] bg-[#25D366]/10 ' : 'border-border hover:border-[#25D366]/50'}`}>
-                  <input type="radio" value="whatsapp" checked={broadcastData.notificationMethod === 'whatsapp'} onChange={(e) => setBroadcastData({ ...broadcastData, notificationMethod: e.target.value })} className="w-3.5 h-3.5 accent-[#25D366]" />
-                  <span className="text-xs text-foreground">{t('pppoe.whatsappOnly')}</span>
-                </label>
-                <label className={`flex items-center gap-2 p-2 border-2 rounded-lg cursor-pointer transition ${broadcastData.notificationMethod === 'email' ? 'border-brand-500 bg-brand-500/10 ' : 'border-border hover:border-brand-500/50'}`}>
-                  <input type="radio" value="email" checked={broadcastData.notificationMethod === 'email'} onChange={(e) => setBroadcastData({ ...broadcastData, notificationMethod: e.target.value })} className="w-3.5 h-3.5 accent-brand-500" />
-                  <span className="text-xs text-foreground">{t('pppoe.emailOnly')}</span>
-                </label>
-                <label className={`flex items-center gap-2 p-2 border-2 rounded-lg cursor-pointer transition ${broadcastData.notificationMethod === 'both' ? 'border-violet-500 bg-primary/10 ' : 'border-border hover:border-border'}`}>
-                  <input type="radio" value="both" checked={broadcastData.notificationMethod === 'both'} onChange={(e) => setBroadcastData({ ...broadcastData, notificationMethod: e.target.value })} className="w-3.5 h-3.5 accent-violet-500" />
-                  <span className="text-xs text-foreground">{t('pppoe.whatsappAndEmail')}</span>
-                </label>
-              </div>
-            </div>
-          </ModalBody>
-          <ModalFooter>
-            <ModalButton variant="secondary" onClick={() => setIsBroadcastDialogOpen(false)}>{t('common.cancel')}</ModalButton>
-            <ModalButton variant="primary" onClick={handleSendBroadcast} disabled={sendingBroadcast}>
-              {sendingBroadcast ? (<><Loader2 className="h-3 w-3 animate-spin mr-1" />{t('pppoe.sending')}</>) : (<><Send className="h-3 w-3 mr-1" />{notificationType === 'outage' && t('pppoe.sendNotificationBtn')}{notificationType === 'invoice' && t('pppoe.sendInvoiceBtn')}{notificationType === 'payment' && t('pppoe.sendPaymentReceipt')}</>)}
             </ModalButton>
           </ModalFooter>
         </SimpleModal>

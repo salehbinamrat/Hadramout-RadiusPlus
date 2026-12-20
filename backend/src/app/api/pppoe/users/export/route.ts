@@ -1,11 +1,12 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { generateExcelBuffer, formatDateExport } from '@/lib/utils/export';
-import { requirePermission } from '@/server/middleware/api-auth';
+import { requirePermission, checkPermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { formatWIB } from '@/lib/timezone';
-import { installerLabel, installerUserWhere, parseInstallerFilter } from '@/server/services/installer.service';
+import { filterBySession, subscriberWhere, validSubscriberFilters } from '@/server/services/subscriber-register';
+import { installerLabel } from '@/server/services/installer.service';
 
 export async function GET(req: NextRequest) {
   // Any signed-in admin could export before; now the same permission as the list.
@@ -26,22 +27,21 @@ export async function GET(req: NextRequest) {
   const paymentStatus = searchParams.get('paymentStatus');
   const areaId = searchParams.get('areaId');
   const search = searchParams.get('search')?.trim();
-  const installerFilter = parseInstallerFilter(searchParams.get('installerId'));
+  const session = searchParams.get('session');
+  if (!validSubscriberFilters(session, paymentStatus)) return NextResponse.json({ error: 'مرشّح غير صالح.' }, { status: 400 });
+  if (paymentStatus === 'paid' || paymentStatus === 'unpaid') {
+    const permission = await checkPermission(auth.userId, 'invoices.view');
+    if (!permission.authorized) return permission.response;
+  }
   // P0 security: passwords are excluded by default. Admin must explicitly
   // request includePassword=true for backup exports containing credentials.
   const includePassword = searchParams.get('includePassword') === 'true';
   // PPPoE passwords are credentials for every customer line: Super Admin only.
-  if (includePassword && auth.session.user.role !== 'SUPER_ADMIN') {
+  if (includePassword && (!operatorScope.isGlobal || auth.session.user.role !== 'SUPER_ADMIN')) {
     return NextResponse.json({ error: 'تصدير كلمات مرور المشتركين متاح للمدير العام فقط.' }, { status: 403 });
   }
 
   try {
-    const where: any = {};
-    
-    if (profileId) {
-      where.profileId = profileId;
-    }
-    
     const pppoeScope = buildPppoeScopeWhere(
       operatorScope,
       routerId && routerId !== 'global' && routerId !== 'all' ? routerId : null,
@@ -49,48 +49,19 @@ export async function GET(req: NextRequest) {
     if (!pppoeScope.allowed) {
       return NextResponse.json({ error: 'ليس لديك صلاحية تصدير مشتركي هذه الشبكة.' }, { status: 403 });
     }
-    if (routerId === 'global') {
-      if (!operatorScope.isGlobal) {
-        return NextResponse.json({ error: 'عرض المشتركين غير المسندين لراوتر متاح للمدير العام فقط.' }, { status: 403 });
-      }
-      where.routerId = null;
-    } else {
-      Object.assign(where, pppoeScope.where);
+    if ((routerId === 'global' && !operatorScope.isGlobal) ||
+        (areaId && areaId !== 'all' && operatorScope.allowedAreaId && operatorScope.allowedAreaId !== areaId)) {
+      return NextResponse.json({ error: 'ليس لديك صلاحية تصدير هذه المجموعة.' }, { status: 403 });
     }
-    
-    if (status) {
-      where.status = status;
-    }
-
-    // Same filters as the Data Pelanggan list, so the file matches the screen
-    if (areaId) {
-      if (!operatorScope.isGlobal && operatorScope.allowedAreaId && operatorScope.allowedAreaId !== areaId) {
-        return NextResponse.json({ error: 'ليس لديك صلاحية تصدير مشتركي هذه المنطقة.' }, { status: 403 });
-      }
-      where.areaId = areaId;
-    }
-    if (search) {
-      where.OR = [
-        { username: { contains: search } },
-        { name: { contains: search } },
-        { phone: { contains: search } },
-        { customerId: { contains: search } },
-      ];
-    }
-    Object.assign(where, installerUserWhere(installerFilter));
-
-    // Payment status filter via invoice join
-    if (paymentStatus === 'unpaid') {
-      where.invoices = { some: { status: { in: ['PENDING', 'OVERDUE'] } } };
-    } else if (paymentStatus === 'paid') {
-      where.NOT = { invoices: { some: { status: { in: ['PENDING', 'OVERDUE'] } } } };
-    } else if (paymentStatus === 'isolated') {
-      where.status = 'isolated';
-    }
+    const where = subscriberWhere({
+      scopeWhere: routerId === 'global' ? { routerId: null } : pppoeScope.where,
+      areaId: areaId === 'all' ? null : areaId,
+      profileId, status, search, paymentStatus, installerId: searchParams.get('installerId'),
+    });
 
     // Fetch PPPoE users with relations
     // P0 security: password is only fetched when includePassword=true
-    const users = await prisma.pppoeUser.findMany({
+    const candidates = await prisma.pppoeUser.findMany({
       where,
       select: {
         id: true,
@@ -118,6 +89,8 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { createdAt: 'desc' }
     });
+
+    const users = session ? await filterBySession(candidates, session) : candidates;
 
     if (format === 'pdf') {
       // Generate PDF data for client-side rendering

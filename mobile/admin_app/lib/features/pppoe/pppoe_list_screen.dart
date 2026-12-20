@@ -10,6 +10,7 @@ import '../../core/widgets/state_views.dart';
 import '../../models/pppoe_user.dart';
 import '../../core/crud/crud_list_screen.dart';
 import '../resources/pppoe_resources.dart';
+import '../auth/auth_provider.dart';
 import 'pppoe_bulk.dart';
 import 'pppoe_detail_screen.dart';
 import 'pppoe_provider.dart';
@@ -105,7 +106,8 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
             itemBuilder: (_) => [
               _menuItem('status', Icons.toggle_on_rounded, 'تعديل حالة'),
               _menuItem('edit', Icons.edit_note_rounded, 'تعديل راوتر / فاتورة'),
-              _menuItem('notify', Icons.campaign_rounded, 'إرسال إشعار'),
+              if (context.read<AuthProvider>().user?.can('notifications.manage') == true)
+                _menuItem('notify', Icons.campaign_rounded, 'إرسال إشعار'),
               _menuItem('delete', Icons.delete_outline_rounded, 'حذف'),
             ],
           ),
@@ -203,6 +205,7 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
 
   Widget _buildList(BuildContext context) {
     final p = context.watch<PppoeProvider>();
+    final canBill = context.watch<AuthProvider>().user?.can('invoices.view') == true;
     final twoPane = ListDetailLayout.isTwoPane(context);
 
     return PopScope(
@@ -224,7 +227,14 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
         body: Column(
           children: [
             SearchField(hint: 'بحث في اسم, username, HP, ID مشترك', onChanged: _onSearchChanged),
-            FilterChipRow(options: _filters, selected: p.statusFilter ?? '', onSelected: (v) => p.setStatusFilter(v.isEmpty ? null : v)),
+            FilterChipRow(
+              options: [_filters.first, if (canBill) ('unpaid', 'عليه فواتير'), ..._filters.skip(1)],
+              selected: p.statusFilter ?? '',
+              onSelected: (v) {
+                setState(_selected.clear);
+                p.setStatusFilter(v.isEmpty ? null : v);
+              },
+            ),
             _InstallerFilterBar(value: p.installerFilter, onChanged: p.setInstallerFilter),
             Expanded(
               child: DataStateView(
@@ -247,6 +257,7 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
                     final u = p.users[i];
                     return _UserTile(
                       user: u,
+                      unpaidCount: canBill ? p.invoiceCounts[u.id] : null,
                       selecting: _selected.isNotEmpty,
                       selected: _selected.contains(u.id),
                       onToggle: () => _toggle(u.id),
@@ -265,8 +276,9 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
 }
 
 class _UserTile extends StatelessWidget {
-  const _UserTile({required this.user, required this.selecting, required this.selected, required this.onToggle, this.highlighted = false, this.onOpen});
+  const _UserTile({required this.user, required this.selecting, required this.selected, required this.onToggle, this.highlighted = false, this.onOpen, this.unpaidCount});
   final PppoeUser user;
+  final int? unpaidCount;
   final bool highlighted;
 
   /// Di tablet: tampilkan detail di panel kanan, bukan membuka layar baru.
@@ -283,7 +295,7 @@ class _UserTile extends StatelessWidget {
       tone: statusTone(user.status),
       title: user.name,
       subtitle: '${user.username} · ${user.profileName ?? '-'}',
-      meta: [user.customerId, user.areaName].whereType<String>().join(' · '),
+      meta: [if (unpaidCount != null) 'مستحق $unpaidCount', user.customerId, user.areaName].whereType<String>().join(' · '),
       onLongPress: onToggle,
       leading: selecting ? Checkbox(value: selected, onChanged: (_) => onToggle()) : null,
       onTap: selecting
