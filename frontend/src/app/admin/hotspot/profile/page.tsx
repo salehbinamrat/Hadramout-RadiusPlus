@@ -5,7 +5,7 @@ import HotspotDisplayMode, { type HotspotView } from '@/components/hotspot/Hotsp
 import { useEffect, useState } from "react"
 import { Plus, Loader2, Trash2, Edit, Ticket, RefreshCw, ChevronDown, ChevronRight, UploadCloud, Wifi } from "lucide-react"
 import { useTranslation } from '@/hooks/useTranslation'
-import { showSuccess, showError } from '@/lib/sweetalert'
+import { showSuccess, showError, showConfirm } from '@/lib/sweetalert'
 import { apiAdmin } from '@/lib/api'
 import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks'
 import {
@@ -21,7 +21,24 @@ import {
   ModalButton,
 } from '@/components/cyberpunk'
 
+type Impact = {
+  name: string; updatedAt: string; speed: string; sellingPrice: number; snapshot: string
+  total: number; active: number; waiting: number; sold: number; expired: number
+  paused: number; orders: number; local: number
+}
+async function preview(profile: HotspotProfile) {
+  const impact = await apiAdmin<Impact>('/api/hotspot/profiles/impact?id=' + encodeURIComponent(profile.id))
+  if (!impact.snapshot || impact.updatedAt !== profile.updatedAt)
+    throw new Error('تغيّرت الباقة. حدّث القائمة وأعد فتحها.')
+  return impact
+}
+const counts = (i: Impact) => [
+  'إجمالي الكروت ' + i.total, 'نشط ' + i.active, 'منتظر ' + i.waiting, 'مباع ' + i.sold, 'منتهٍ ' + i.expired,
+  'الموقوف والمعلّق ضمن الإجمالي ' + i.paused, 'طلبات البيع ' + i.orders, 'الراوترات المحلية النشطة ' + i.local,
+].join(' · ')
+
 interface HotspotProfile {
+  updatedAt: string
   id: string
   name: string
   costPrice: number
@@ -49,7 +66,7 @@ export default function HotspotProfilePage() {
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [editingProfile, setEditingProfile] = useState<HotspotProfile | null>(null)
   const [saving, setSaving] = useState(false)
-  const [deleteProfileId, setDeleteProfileId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [showBurst, setShowBurst] = useState(false)
   const [speedMode, setSpeedMode] = useState<'open' | 'limited'>('limited')
   const [syncing, setSyncing] = useState(false)
@@ -268,9 +285,22 @@ export default function HotspotProfilePage() {
         usageDuration: usageDurationMinutes,
       }
 
+      let expectedImpact: string | undefined
+      if (editingProfile) {
+        const impact = await preview(editingProfile)
+        const nextPrice = Number(body.costPrice) + Number(body.resellerFee)
+        const summary = [
+          counts(impact),
+          'السرعة من ' + (impact.speed || 'مفتوحة') + ' إلى ' + (body.speed || 'مفتوحة'),
+          'سعر الإصدار من ' + impact.sellingPrice + ' إلى ' + nextPrice + ' ر.ي',
+          'تُحفظ أسعار الكروت السابقة. قد تؤثر قيود الباقة في الاستخدام التالي للكروت القائمة.',
+        ].join(' • ')
+        if (!await showConfirm(summary, 'مراجعة تعديل باقة ' + impact.name, 'حفظ التعديل')) return
+        expectedImpact = impact.snapshot
+      }
       const result = await apiAdmin<{ syncWarnings?: string[] }>(url, {
         method,
-        body: JSON.stringify(body),
+        body: JSON.stringify({...body, expectedImpact}),
       })
       setIsDialogOpen(false)
       resetForm()
@@ -316,16 +346,25 @@ export default function HotspotProfilePage() {
     }
   }
 
-  const handleDelete = async () => {
-    if (!deleteProfileId) return
+  const handleDelete = async (profile: HotspotProfile) => {
+    if (deleting) return
+    setDeleting(true)
     try {
-      await apiAdmin(`/api/hotspot/profiles?id=${deleteProfileId}`, { method: 'DELETE' })
-      queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/hotspot/profiles') })
+      const impact = await preview(profile)
+      if (impact.total || impact.orders) {
+        await showError(counts(impact) + '. الباقة مرتبطة بكروت أو طلبات بيع. أوقف الإصدار بدل الحذف.')
+        return
+      }
+      if (!await showConfirm(counts(impact) + '. سيُطلب حذف الباقة من الراوترات المحلية النشطة ثم من النظام.',
+        'حذف باقة ' + impact.name + '؟', 'تأكيد الحذف')) return
+      const query = new URLSearchParams({id:profile.id, expectedImpact:impact.snapshot})
+      await apiAdmin('/api/hotspot/profiles?' + query, { method: 'DELETE' })
       await showSuccess(t('hotspot.profileDeletedSuccess'))
     } catch (error: unknown) {
       await showError(t('hotspot.failedPrefix', { error: error instanceof Error ? error.message : String(error) }))
     } finally {
-      setDeleteProfileId(null)
+      queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/hotspot/profiles') })
+      setDeleting(false)
     }
   }
 
@@ -499,7 +538,7 @@ export default function HotspotProfilePage() {
                   <button onClick={() => handleEdit(profile)} className="p-2 text-muted-foreground hover:bg-muted rounded" title="تعديل الباقة">
                     <Edit className="w-4 h-4" />
                   </button>
-                  <button onClick={() => setDeleteProfileId(profile.id)} className="p-2 text-destructive hover:bg-destructive/10 rounded" title="حذف الباقة">
+                  <button disabled={deleting} onClick={() => handleDelete(profile)} className="p-2 text-destructive hover:bg-destructive/10 rounded" title="حذف الباقة">
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
@@ -573,7 +612,7 @@ export default function HotspotProfilePage() {
                             <Edit className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() => setDeleteProfileId(profile.id)}
+                            disabled={deleting} onClick={() => handleDelete(profile)}
                             className="p-1 text-destructive hover:bg-destructive/10 rounded"
                             title="حذف الباقة"
                           >
@@ -815,20 +854,7 @@ export default function HotspotProfilePage() {
           </form>
         </SimpleModal>
 
-        {/* Delete Confirmation */}
-        <SimpleModal isOpen={!!deleteProfileId} onClose={() => setDeleteProfileId(null)} size="sm">
-          <ModalBody className="text-center py-6">
-            <div className="w-14 h-14 bg-red-500/20 rounded-full flex items-center justify-center mx-auto mb-4 border border-red-500/50">
-              <Trash2 className="w-7 h-7 text-rose-700 dark:text-rose-400" />
-            </div>
-            <h2 className="text-base font-bold text-foreground mb-2">{t('hotspot.deleteProfile')}</h2>
-            <p className="text-xs text-muted-foreground">{t('hotspot.confirmDeleteProfile')}</p>
-          </ModalBody>
-          <ModalFooter className="justify-center">
-            <ModalButton variant="secondary" onClick={() => setDeleteProfileId(null)}>{t('common.cancel')}</ModalButton>
-            <ModalButton variant="danger" onClick={handleDelete}>{t('common.delete')}</ModalButton>
-          </ModalFooter>
-        </SimpleModal>
+
       </div>
     </div>
   )

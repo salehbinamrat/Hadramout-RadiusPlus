@@ -54,6 +54,7 @@ mariadb -uroot -e "CREATE DATABASE phase2_print;
   pnpm --filter @salfanet/backend exec prisma migrate deploy
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-pdf.lab.cjs
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-access.lab.cjs
+  pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/profile-impact.lab.cjs
 )
 
 # Run each financial and subscriber scenario against a fresh, separate fixture.

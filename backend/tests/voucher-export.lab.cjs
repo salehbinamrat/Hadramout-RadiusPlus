@@ -151,6 +151,18 @@ async function test() {
     fs.writeFileSync(path.join(process.env.M09_FIXTURES,'voucher.json'), JSON.stringify({pdfData,filters,codes,snapshot,conflictBody}));
     fs.writeFileSync(path.join(process.env.M09_FIXTURES,'voucher.xlsx'), boundBytes);
   }
+  const pausedAt = new Date();
+  await db.hotspotVoucher.update({where:{id:ids[0]},data:{pausedAt,pauseFreeze:true,pauseDeadline:new Date(+pausedAt+3600000)}});
+  const onlyPaused={batchCode,profileId,status:'PAUSED',expectedTotal:'1'};
+  const pausedPdf=await request(onlyPaused);
+  assert.equal(pausedPdf.status,200);
+  const [frozen]=(await pausedPdf.json()).pdfData.rows;
+  assert.equal(frozen[1],codes[0]);
+  assert.match(frozen[4],/معلّق/);
+  const frozenBook=new ExcelJS.Workbook();
+  await frozenBook.xlsx.load(Buffer.from(await (await request(onlyPaused,'excel')).arrayBuffer()));
+  assert.equal(frozenBook.worksheets[0].getRow(2).getCell(8).value,3600);
+  console.log('PASS frozen PDF row and 3600 seconds in Excel.');
   const largeBatch = key+'large';
   for(let i=0;i<10001;i+=1000){
     const data = Array.from({length:Math.min(1000,10001-i)},(_,offset)=>{

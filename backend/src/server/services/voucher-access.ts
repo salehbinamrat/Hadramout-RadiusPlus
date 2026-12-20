@@ -40,16 +40,12 @@ async function changeReject(tx: Tx, v: hotspotVoucher, resume: boolean) {
 }
 
 const openSessions = (username: string) => ({ username, acctstoptime: null });
-async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
-  const token = v.pauseAttempt;
-  if (!token) throw conflict();
+async function disconnectSessions(v: hotspotVoucher, send: Send, current: () => Promise<boolean>) {
   const live = openSessions(v.code);
   const sessions = await prisma.radacct.findMany({ where: live, orderBy: { radacctid: 'asc' }, take: 32,
     select: { radacctid: true, acctuniqueid: true, username: true, nasipaddress: true, acctsessionid: true, framedipaddress: true, acctstarttime: true } });
   let confirmed = 0;
   for (const row of sessions) {
-    // A lease can be reclaimed after process failure. Never start a late send.
-    if (!v.pauseLeaseUntil || v.pauseLeaseUntil.getTime() <= Date.now() + 20000) break;
     if (!row.acctsessionid || row.username !== v.code || (row.acctstarttime && row.acctstarttime < v.createdAt) ||
         /^(hs-sync-|mt-sync-)/.test(row.acctsessionid)) continue;
     const ip = row.nasipaddress;
@@ -63,8 +59,7 @@ async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
     const identity = { ...live, acctsessionid: row.acctsessionid, nasipaddress: ip };
     if (await prisma.radacct.count({ where: identity }) !== 1 ||
         !await prisma.radacct.findFirst({ where: { ...identity, radacctid: row.radacctid, acctuniqueid: row.acctuniqueid } })) continue;
-    if (!await prisma.hotspotVoucher.findFirst({ where: { id: v.id, pauseAttempt: token, pausedAt: { not: null },
-      pauseLeaseUntil: { gt: new Date(Date.now() + 20000) } }, select: { id: true } })) break;
+    if (!await current()) break;
     try {
       const nasSecret = decryptSecret(router.secret);
       if (!nasSecret) continue;
@@ -76,6 +71,39 @@ async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
         data: { acctstoptime: new Date(), acctterminatecause: 'Admin-Reset' } });
     } catch { /* Keep unconfirmed sessions open for a targeted retry. */ }
   }
+  return confirmed;
+}
+
+// Legacy expiry runner: no fallback NAS, database-only success or synthetic stops.
+export async function disconnectExpiredVoucherSessions(send: Send = sendDisconnectRequest) {
+  const names = await prisma.radacct.groupBy({by:['username'], where:{acctstoptime:null}});
+  let disconnected = 0;
+  for (const {username} of names) {
+    const v = await prisma.hotspotVoucher.findUnique({where:{code:username}});
+    if (!v || v.pausedAt || (v.status !== 'EXPIRED' && (!v.expiresAt || v.expiresAt > new Date()))) continue;
+    if (await prisma.pppoeUser.findUnique({where:{username},select:{id:true}})) continue;
+    if (v.status !== 'EXPIRED') {
+      const expired = await prisma.hotspotVoucher.updateMany({
+        where: {id:v.id, updatedAt:v.updatedAt, pausedAt:null, expiresAt:{lte:new Date()}},
+        data: {status:'EXPIRED'},
+      });
+      if (!expired.count) continue;
+    }
+    disconnected += await disconnectSessions(v,send,async()=>Boolean(await prisma.hotspotVoucher.findFirst({
+      where:{id:v.id, code:v.code, routerId:v.routerId, pausedAt:null, status:'EXPIRED'},select:{id:true},
+    })));
+  }
+  return {disconnected};
+}
+
+async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
+  const token = v.pauseAttempt;
+  if (!token) throw conflict();
+  const live = openSessions(v.code);
+  const confirmed = await disconnectSessions(v,send,async()=>Boolean(await prisma.hotspotVoucher.findFirst({
+    where: { id: v.id, pauseAttempt: token, pausedAt: { not: null }, pauseLeaseUntil: { gt: new Date(Date.now() + 25000) } },
+    select: { id: true },
+  })));
   return prisma.$transaction(async tx => {
     const remaining = await tx.radacct.count({ where: live });
     const disconnectState = remaining ? 'pending' : confirmed ? 'confirmed' : 'idle';

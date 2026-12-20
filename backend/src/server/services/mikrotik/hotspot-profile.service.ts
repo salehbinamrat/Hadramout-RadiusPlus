@@ -196,8 +196,10 @@ export async function manageHotspotProfile(
     async function safeWrite(command: string, params?: string[]): Promise<any[]> {
       try {
         const result = await menu(command, params || [])
+        if (action === 'delete' && !Array.isArray(result)) throw new Error('Unconfirmed router query')
         return Array.isArray(result) ? result : []
       } catch (e: any) {
+        if (action === 'delete' && !String(e?.message || '').includes('!empty')) throw e
         if (e?.errno === 'UNKNOWNREPLY' || String(e?.message || '').includes('!empty') || String(e?.message || '').includes('unknown reply')) {
           return []
         }
@@ -233,7 +235,10 @@ export async function manageHotspotProfile(
         return { success: false, action, routerId, routerName: router.name, profileName: params.name,
           message: 'Profile is in use; deleting local users is forbidden' }
       }
+      if (!id) throw new Error('Missing profile ID')
       await menu('/ip/hotspot/user/profile/remove', [`=.id=${id}`])
+      const after = await safeWrite('/ip/hotspot/user/profile/print')
+      if (after.some(p => p.name === params.name)) throw new Error('Unconfirmed profile deletion')
       return {
         success: true,
         action,
@@ -447,12 +452,15 @@ export async function syncAllHotspotProfilesToLocalRouters(): Promise<{
  * Delete a hotspot profile from ALL active local-only routers.
  */
 export async function deleteHotspotProfileFromAllLocalRouters(
-  profileId: string,
+  profileId: string, expectedUpdate?: Date,
 ): Promise<SyncAllResult> {
   const profile = await prisma.hotspotProfile.findUnique({
     where: { id: profileId },
   })
 
+  if (expectedUpdate && profile?.updatedAt.getTime() !== expectedUpdate.getTime()) {
+    throw new Error('Profile changed before router cleanup')
+  }
   if (!profile) {
     return { total: 0, success: 0, failed: 0, results: [] }
   }

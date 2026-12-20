@@ -15,9 +15,10 @@ const execAsync = promisify(exec)
  */
 async function markSessionStopped(sessionId: string, username: string, terminateCause: string = 'Admin-Reset'): Promise<boolean> {
   try {
-    const session = await prisma.radacct.findFirst({
-      where: { acctsessionid: sessionId, acctstoptime: null }
+    const matches = await prisma.radacct.findMany({
+      where: { username, acctsessionid: sessionId, acctstoptime: null }, take: 2,
     })
+    const session = matches.length === 1 ? matches[0] : null
     
     if (!session || !session.acctstarttime) {
       console.log(`[CoA] No active session found for ${username} (${sessionId})`)
@@ -28,8 +29,8 @@ async function markSessionStopped(sessionId: string, username: string, terminate
     const stopTime = nowWIB() // Use WIB timezone matching DB timestamps
     const sessionDuration = Math.floor((stopTime.getTime() - startTime.getTime()) / 1000)
     
-    await prisma.radacct.update({
-      where: { radacctid: session.radacctid },
+    const stopped = await prisma.radacct.updateMany({
+      where: { radacctid: session.radacctid, username, acctsessionid: sessionId, acctstoptime: null },
       data: {
         acctstoptime: stopTime,
         acctterminatecause: terminateCause,
@@ -37,6 +38,7 @@ async function markSessionStopped(sessionId: string, username: string, terminate
       }
     })
     
+    if (!stopped.count) return false
     console.log(`[CoA] ✓ Session ${username} marked as stopped in database (${sessionDuration}s)`)
     return true
   } catch (dbError: any) {
@@ -180,111 +182,8 @@ export async function sendCoADisconnect(
  * This should run periodically (every minute via cron)
  */
 export async function disconnectExpiredSessions() {
-  try {
-    console.log('[CoA] Checking for expired active sessions...')
-    
-    // Get all active sessions from radacct where user has no stop time
-    const activeSessions = await prisma.radacct.findMany({
-      where: {
-        acctstoptime: null,
-      },
-      select: {
-        username: true,
-        nasipaddress: true,
-        acctsessionid: true,
-        framedipaddress: true,
-      },
-    })
-    
-    if (activeSessions.length === 0) {
-      return { disconnected: 0 }
-    }
-    
-    let disconnectedCount = 0
-    const now = nowWIB() // Use WIB to match DB timestamps
-    
-    for (const session of activeSessions) {
-      try {
-        // Check if voucher exists and is expired (by status OR by expiresAt)
-        const voucher = await prisma.hotspotVoucher.findUnique({
-          where: { code: session.username },
-        })
-        
-        // Skip if not a voucher user (might be PPPoE)
-        if (!voucher) {
-          continue
-        }
-        
-        // Check if voucher is expired: either status is EXPIRED or expiresAt has passed
-        const isExpired = voucher.status === 'EXPIRED' || 
-          (voucher.expiresAt && new Date(voucher.expiresAt) < now)
-        
-        if (!isExpired) {
-          continue // Not expired, skip
-        }
-        
-        console.log(`[CoA] Voucher ${session.username} is expired (status: ${voucher.status}, expiresAt: ${voucher.expiresAt})`)
-        
-        // Get NAS - try exact match first, then any NAS with matching secret
-        let nas = await prisma.router.findFirst({
-          where: { nasname: session.nasipaddress },
-        })
-        
-        // If not found by nasipaddress, try to find by looking up radacct's calledstationid
-        // or use the first available NAS (for cases where MikroTik sends local IP)
-        if (!nas) {
-          // Try to find any active NAS router
-          nas = await prisma.router.findFirst({
-            where: { isActive: true },
-            orderBy: { createdAt: 'desc' },
-          })
-          
-          if (!nas) {
-            console.log(`[CoA] No NAS found for ${session.nasipaddress}`)
-            continue
-          }
-          console.log(`[CoA] Using NAS ${nas.nasname} for session from ${session.nasipaddress}`)
-        }
-        
-        // Determine target IP for CoA - use ipAddress (public IP) if different from nasname
-        // This handles cases where radacct has local IP but we need to send CoA to public IP
-        const coaTargetIp = nas.ipAddress && nas.ipAddress !== nas.nasname 
-          ? nas.ipAddress 
-          : nas.nasname
-        
-        const result = await sendCoADisconnect(
-          session.username, 
-          coaTargetIp, 
-          decryptSecret(nas.secret),
-          session.acctsessionid,
-          session.framedipaddress
-        )
-        
-        if (result.success) {
-          disconnectedCount++
-          console.log(`[CoA] Disconnected expired session: ${session.username}`)
-          
-          // Also update voucher status to EXPIRED if not already
-          if (voucher.status !== 'EXPIRED') {
-            await prisma.hotspotVoucher.updateMany({
-              where: { id: voucher.id, updatedAt: voucher.updatedAt, pauseFreeze: false },
-              data: { status: 'EXPIRED' },
-            })
-            console.log(`[CoA] Updated voucher ${session.username} status to EXPIRED`)
-          }
-        }
-      } catch (err: any) {
-        console.error(`[CoA] Error processing session ${session.username}:`, err.message)
-      }
-    }
-    
-    console.log(`[CoA] Disconnected ${disconnectedCount} expired sessions`)
-    
-    return { disconnected: disconnectedCount }
-  } catch (err) {
-    console.error('[CoA] Disconnect error:', err)
-    throw err
-  }
+  const { disconnectExpiredVoucherSessions } = await import('../voucher-access')
+  return disconnectExpiredVoucherSessions()
 }
 
 /**
