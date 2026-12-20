@@ -33,11 +33,13 @@ export async function registerCashSale(db: PrismaClient, agentId: string, vouche
       }
       return {id, price, soldAt:v.soldAt, replayed:true};
     }
-    const commission = await tx.agentSale.findUnique({where:{id:'sale_'+v.id}});
+    const shares = await tx.agentSale.findMany({where:{id:{in:['sale_'+v.id,'parent_'+v.id,'principal_'+v.id]}}});
+    const commission = shares.find(s=>s.id==='sale_'+v.id);
+    const total = shares.reduce((sum,s)=>sum+s.amount,0);
     if (!v.batchCode?.startsWith('AGENT-') || !commission || commission.agentId !== agentId ||
-        commission.voucherCode !== v.code || commission.amount !== fee || v.soldAt ||
+        shares.some(s=>s.voucherCode !== v.code || s.amount < 0) || total !== fee || v.soldAt ||
         !(await availableVouchers(tx,[v])).length) {
-      throw new SaleConflict(409,'البيع متاح للكروت المسبقة الدفع غير المستخدمة فقط.');
+      throw new SaleConflict(409,'البيع متاح للكروت الصادرة غير المستخدمة فقط.');
     }
     const soldAt = new Date();
     const result = await tx.hotspotVoucher.updateMany({

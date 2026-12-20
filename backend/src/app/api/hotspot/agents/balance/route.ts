@@ -21,17 +21,19 @@ export async function POST(request: NextRequest) {
     const parsed = adjustmentSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: 'راجع المبلغ وحدّث التطبيق قبل تعديل الرصيد.' }, { status: 422 });
     const { agentId, amount, type, note } = parsed.data;
-    const { name, previousBalance, newBalance, replayed } = await adjustAgent(prisma, scope, parsed.data);
+    const { receiptId, debt, name, previousBalance, newBalance, replayed } = await adjustAgent(prisma, scope, parsed.data);
     if (!replayed) {
       try {
-        const notificationMessage = type === 'add'
+        const notificationMessage = type === 'repay'
+          ? `استلمت الإدارة ${amount} ر.ي. المتبقي من الدين ${debt} ر.ي. إيصال ${receiptId}`
+          : type === 'add'
           ? `تمت إضافة ${amount.toLocaleString('en-US')} ر.ي إلى رصيدك من الإدارة. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`
           : `تم خصم ${amount.toLocaleString('en-US')} ر.ي من رصيدك من الإدارة. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`;
 
-        const notificationTitle = type === 'add' ? 'تمت إضافة رصيد' : 'تم خصم رصيد';
+        const notificationTitle = type === 'repay' ? 'تحصيل مديونية' : type === 'add' ? 'تمت إضافة رصيد' : 'تم خصم رصيد';
 
         await createAgentNotificationAndPush(agentId, {
-          type: type === 'add' ? 'balance_added' : 'balance_deducted',
+          type: type === 'repay' ? 'debt_payment' : type === 'add' ? 'balance_added' : 'balance_deducted',
           title: notificationTitle,
           message: note ? `${notificationMessage}\n\nملاحظة: ${note}` : notificationMessage,
         });
@@ -41,7 +43,7 @@ export async function POST(request: NextRequest) {
             id: Math.random().toString(36).substring(2, 15),
             type: 'agent_balance_adjustment',
             title: 'تعديل رصيد وكيل',
-            message: `تم ${type === 'add' ? 'إضافة' : 'خصم'} ${amount.toLocaleString('en-US')} ر.ي لرصيد الوكيل ${name}. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`,
+            message: type === 'repay' ? notificationMessage : `تم ${type === 'add' ? 'إضافة' : 'خصم'} ${amount.toLocaleString('en-US')} ر.ي لرصيد الوكيل ${name}. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`,
             link: '/admin/hotspot/agent',
             createdAt: nowWIB(),
           },
@@ -52,7 +54,7 @@ export async function POST(request: NextRequest) {
       }
     }
     return NextResponse.json({
-      success: true, replayed,
+      success: true, replayed, receiptId, debt,
       agent: { id: agentId, name, balance: newBalance, adjustment: { type, amount, previousBalance, newBalance, note } },
     }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {

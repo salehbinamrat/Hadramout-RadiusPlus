@@ -190,6 +190,8 @@ export async function GET(request: NextRequest) {
         name: agent.name,
         phone: agent.phone,
         email: agent.email,
+        creditLimit: agent.creditLimit, creditUsed: agent.creditUsed,
+        availableCredit: agent.creditLimit - agent.creditUsed,
         balance: agent.balance,
         minBalance: agent.minBalance,
         lastLogin: agent.lastLogin,

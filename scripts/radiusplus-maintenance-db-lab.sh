@@ -110,8 +110,15 @@ git merge-base --is-ancestor "$distribution_schema" HEAD
 git archive "$distribution_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
 prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
 check_history distribution
+readonly cash_schema=b7741fad7f18b479f7652cf2acbf354a3150e635
+git merge-base --is-ancestor "$cash_schema" HEAD
+git archive "$cash_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history cash
 prisma migrate deploy
 check_history complete
+[[ $(sql "SELECT COUNT(*) FROM hotspot_profiles WHERE id='lab-profile' AND commissionBps IS NULL") = 1 ]]
+[[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND creditUsed=0 AND creditLimit=0 AND parentShareBps=0") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND canSell=0") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM hotspot_vouchers WHERE id='lab-card' AND soldAt IS NULL") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND balance=400 AND parentAgentId IS NULL
@@ -140,4 +147,4 @@ sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,ac
 [[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
           AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
           AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
-echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 20 migrations, schema parity, retained data and both accounting triggers.'
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 21 migrations, schema parity, retained data and both accounting triggers.'

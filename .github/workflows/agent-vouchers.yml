@@ -24,6 +24,8 @@ jobs:
             lab: print-stock
           - database: phase2_print
             lab: voucher-access
+          - database: phase2_print
+            lab: profile-impact
           - database: phase2_issue
             lab: voucher-issue
           - database: phase3_job

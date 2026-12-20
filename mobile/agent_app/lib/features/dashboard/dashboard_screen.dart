@@ -225,7 +225,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             tile(Icons.payments_outlined, Tone.primary, 'المبيعات', period.sales),
           ],
         ),
-        _row(context, 'العمولة', period.commission, color: context.tone(Tone.success)),
+        _row(context, 'عمولة الكروت قبل التوزيع', period.commission, color: context.tone(Tone.success)),
         if (notice.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: Gap.sm),
@@ -333,6 +333,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 Text('إدارة الكروت والمعاملات والرصيد الخاص بك.', style: TextStyle(fontSize: 12, color: context.colors.onSurfaceVariant)),
                 const SizedBox(height: Gap.md),
                 _hero(context, agent, stats),
+                if (numOf(agent, 'creditLimit') > 0)
+                  ListTile(
+                    leading: const Icon(Icons.credit_score_outlined),
+                    title: Text("المديونية ${formatCurrency(numOf(agent, 'creditUsed'))}"),
+                    subtitle: Text("الائتمان المتاح ${formatCurrency(numOf(agent, 'availableCredit'))} من ${formatCurrency(numOf(agent, 'creditLimit'))}"),
+                  ),
                 const SizedBox(height: Gap.md),
                 const SectionHeader('إجراءات سريعة'),
                 Card(

@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
     const query = parseQuery(new URL(request.url).searchParams, agentQuoteQuerySchema);
     if (query.error) return query.error;
     const agent = await readVoucherAgent(prisma, auth.agentId);
-    const { quote } = await quoteAgentVouchers(prisma, agent, query.data.profileId, query.data.quantity);
+    const { quote } = await quoteAgentVouchers(prisma, agent, query.data.profileId, query.data.quantity, undefined, query.data.payment === 'CREDIT');
     return NextResponse.json({ quote }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     return failure(error);
@@ -93,17 +93,18 @@ export async function POST(request: NextRequest) {
         return { agent, vouchers, quote: accepted, profile: info.profile, replayed: true };
       }
 
-      const { profile, quote } = await quoteAgentVouchers(tx, agent, profileId, quantity, accepted.id);
+      const { profile, quote } = await quoteAgentVouchers(tx, agent, profileId, quantity, accepted.id, !!accepted.credit);
       if (!isDeepStrictEqual(quote, accepted)) {
         throw new AgentQuoteError(409, 'تغيّر الرصيد أو شروط الباقة. راجع العرض الجديد قبل الإصدار.');
       }
-      if (!quote.eligible) throw new AgentQuoteError(409, 'الرصيد بعد الخصم أقل من الحد الأدنى.');
+      if (!quote.eligible) throw new AgentQuoteError(409, quote.credit ? 'تجاوز حد الائتمان.' : 'الرصيد بعد الخصم أقل من الحد الأدنى.');
       const debit = await tx.agent.updateMany({
         where: {
           id: agentId, isActive: true, routerId: agent.routerId, minBalance: quote.minBalance,
-          balance: { equals: quote.balance, gte: quote.totalCost + quote.minBalance },
+          ...(quote.credit ? { creditLimit: quote.credit.limit, creditUsed: quote.credit.used }
+            : {balance: { equals: quote.balance, gte: quote.totalCost + quote.minBalance }}),
         },
-        data: { balance: { decrement: quote.totalCost } },
+        data: quote.credit ? {creditUsed: {increment: quote.totalCost}} : {balance: {decrement: quote.totalCost}},
       });
       if (debit.count !== 1) throw new AgentQuoteError(409, 'تغيّر الرصيد. راجع عرض السعر.');
 
@@ -121,13 +122,16 @@ export async function POST(request: NextRequest) {
           data: {
             id: crypto.randomUUID(), code, profileId, routerId: agent.routerId,
             agentId, batchCode, status: 'WAITING', voucherType, codeType, password,
-            ...snapshotVoucherPrices(profile),
+            ...snapshotVoucherPrices({...profile,resellerFee:quote.resellerFee}),
           },
         });
-        await tx.agentSale.create({ data: {
-          id: 'sale_' + voucher.id, agentId, voucherCode: voucher.code,
-          profileName: profile.name, amount: voucher.snapshotResellerFee!, createdAt: nowWIB(),
-        } });
+        const split = quote.allocation;
+        const common = {voucherCode: voucher.code, profileName: profile.name, createdAt: nowWIB()};
+        await tx.agentSale.createMany({data:[
+          {...common, id:'sale_'+voucher.id, agentId, amount:split?.own ?? quote.resellerFee},
+          ...(split?.parent ? [{...common,id:'parent_'+voucher.id,agentId:agent.parentAgent!.id,amount:split.parent}] : []),
+          ...(split?.principal ? [{...common,id:'principal_'+voucher.id,agentId:agent.parentAgent!.parentAgent!.id,amount:split.principal}] : []),
+        ]});
         await syncVoucherToRadius(voucher.id, undefined, profile.groupProfile || profile.name, undefined, tx);
         vouchers.push(voucher);
       }
@@ -171,7 +175,7 @@ export async function POST(request: NextRequest) {
         await createAgentNotificationAndPush(agentId, {
           type: 'voucher_generated',
           title: 'تم إنشاء الكروت بنجاح',
-          message: `تم إنشاء ${quantity} كرت لباقة ${profile.name}. التكلفة: ${totalCost.toLocaleString('en-US')}. الرصيد المتبقي: ${quote.remaining.toLocaleString('en-US')}`,
+          message: quote.credit ? `إصدار آجل بمبلغ ${totalCost} ر.ي. المديونية ${quote.credit.after} ر.ي.` : `تم إنشاء ${quantity} كرت لباقة ${profile.name}. التكلفة: ${totalCost.toLocaleString('en-US')}. الرصيد المتبقي: ${quote.remaining.toLocaleString('en-US')}`,
         });
 
         // Create notification for admin about agent voucher generation
@@ -188,7 +192,7 @@ export async function POST(request: NextRequest) {
 
         // Check if balance is low (below minimum + 20%)
         const lowBalanceThreshold = agent.minBalance * 1.2;
-        if (quote.remaining < lowBalanceThreshold) {
+        if (!quote.credit && quote.remaining < lowBalanceThreshold) {
           await createAgentNotificationAndPush(agentId, {
             type: 'low_balance',
             title: 'انخفاض الرصيد',
@@ -215,7 +219,7 @@ export async function POST(request: NextRequest) {
         routerName: agent.router.name,
       })),
       batchCode, profile, cost: totalCost, newBalance: quote.remaining,
-      message: `${vouchers.length} كرت. المبلغ المخصوم ${totalCost}`,
+      message: quote.credit ? `إصدار آجل بمبلغ ${totalCost} ر.ي` : `${vouchers.length} كرت. المبلغ المخصوم ${totalCost}`,
     }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     return failure(error);

@@ -148,7 +148,7 @@ class _BatchHistoryState extends State<BatchHistory> {
                       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                       child: ListTile(
                         title: Text("${item['profileName']} · ${item['quantity']} كرت"),
-                        subtitle: Text("$date\nالخصم ${formatCurrency(numOf(item, 'totalCost'))}\nالعمولة ${formatCurrency(numOf(item, 'totalCommission'))}\n${item['batchCode']}"),
+                        subtitle: Text("$date\n${item['payment'] == 'CREDIT' ? 'آجل' : 'الخصم'} ${formatCurrency(numOf(item, 'totalCost'))}\nالعمولة ${formatCurrency(numOf(item, 'totalCommission'))}\n${item['batchCode']}"),
                         trailing: IconButton(
                           tooltip: 'طباعة الكروت المتاحة',
                           icon: const Icon(Icons.print_outlined),

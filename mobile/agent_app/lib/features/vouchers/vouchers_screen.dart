@@ -81,6 +81,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
   num _balance = 0;
   bool _canSell = false;
   bool _selling = false;
+  bool _hasCredit = false;
   bool _canIssue = false;
   bool _canPrint = false;
   int _page = 1;
@@ -144,6 +145,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
         final agent = mapOf(res, 'agent');
         _balance = numOf(agent, 'balance');
         _canSell = agent?['canSell'] == true;
+        _hasCredit = numOf(agent, 'creditLimit') > 0;
         _canIssue = agent?['canIssue'] != false;
         _canPrint = agent?['canPrint'] != false;
         _page = 1;
@@ -202,7 +204,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => _GenerateSheet(profiles: _profiles, agentId: agentId),
+      builder: (_) => _GenerateSheet(hasCredit: _hasCredit, profiles: _profiles, agentId: agentId),
     );
     if (done == true) _load();
   }
@@ -493,8 +495,9 @@ class _VouchersScreenState extends State<VouchersScreen> {
 }
 
 class _GenerateSheet extends StatefulWidget {
-  const _GenerateSheet({required this.profiles, required this.agentId});
+  const _GenerateSheet({required this.hasCredit, required this.profiles, required this.agentId});
   final List<Map<String, dynamic>> profiles;
+  final bool hasCredit;
   final String agentId;
 
   @override
@@ -520,6 +523,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
   final _prefix = TextEditingController();
   final _generation = ApiClient.instance.uploads.generation;
   late final String _scope;
+  bool _deferred = false;
   bool _restoring = true;
   Map<String, dynamic>? _pending;
   bool get _current => mounted && ModalRoute.of(context)?.isCurrent == true && _generation == ApiClient.instance.uploads.generation &&
@@ -609,16 +613,16 @@ class _GenerateSheetState extends State<_GenerateSheet> {
     _quoteTimer = Timer(const Duration(milliseconds: 250), () async {
       try {
         final response = await ApiClient.instance.get('/api/agent/generate-voucher', query: {
-          'profileId': profileId, 'quantity': quantity,
+          'profileId': profileId, 'quantity': quantity, if (_deferred) 'payment': 'CREDIT',
         });
         if (!mounted || revision != _revision) return;
         final current = AgentVoucherQuote.read(
           response, agentId: widget.agentId, profileId: profileId, quantity: quantity,
         );
         setState(() {
-          _quote = current;
+          _quote = current?.deferred == _deferred ? current : null;
           _quoting = false;
-          if (current == null) _error = 'لم يصل عرض السعر المطلوب. حدّث العرض.';
+          if (_quote == null) _error = 'لم يصل عرض السعر المطلوب. حدّث العرض.';
         });
       } on ApiException catch (e) {
         if (!mounted || revision != _revision) return;
@@ -702,6 +706,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
           batchCode: str(receipt, 'batchCode'),
           cost: numOf(receipt, 'cost'),
           newBalance: numOf(receipt, 'newBalance'),
+          deferred: quote.deferred,
           replayed: receipt['replayed'] == true,
         ),
       ));
@@ -740,6 +745,15 @@ class _GenerateSheetState extends State<_GenerateSheet> {
               const Text('إنشاء كروت', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
               const SizedBox(height: 2),
               const Text('راجع عرض السعر والرصيد المتبقي قبل إصدار الكروت.'),
+              if (widget.hasCredit) SwitchListTile(
+                title: const Text('شراء آجل على حسابي'),
+                subtitle: const Text('تُضاف التكلفة إلى المديونية عند الإصدار.'),
+                value: _deferred,
+                onChanged: _busy ? null : (v) => setState(() {
+                  _deferred = v;
+                  _queueQuote();
+                }),
+              ),
               const SizedBox(height: Gap.lg),
               if (widget.profiles.isEmpty)
                 Text('لا توجد باقات كروت متاحة للوكيل حاليًا. تواصل مع الإدارة.', style: TextStyle(color: context.tone(Tone.danger)))
@@ -811,10 +825,17 @@ class _GenerateSheetState extends State<_GenerateSheet> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text("${quote.data['profileName']} × ${quote.data['quantity']}", style: const TextStyle(fontWeight: FontWeight.bold)),
-                    for (final row in const [
+                    if (quote.data['commissionBps'] is int)
+                      Text("نسبة الباقة ${quote.amount('commissionBps') / 100}%"),
+                    Text('حصتك من عمولة الدفعة ${formatCurrency(quote.own * quote.amount('quantity'))}'),
+                    if (quote.deferred) ...[
+                      Text("إصدار آجل · المديونية بعده ${formatCurrency(quote.data['credit']['after'])}"),
+                      Text("السقف ${formatCurrency(quote.data['credit']['limit'])}"),
+                    ],
+                    for (final row in [
                       ('سعر بيع الكرت', 'sellingPrice'), ('تكلفة الكرت', 'costPrice'),
                       ('هامش الكرت', 'margin'), ('عمولة الكرت المسجلة', 'resellerFee'),
-                      ('إجمالي الخصم', 'totalCost'), ('الرصيد الحالي', 'balance'),
+                      (quote.deferred ? 'زيادة المديونية' : 'إجمالي الخصم', 'totalCost'), ('الرصيد الحالي', 'balance'),
                       ('الحد الأدنى للرصيد', 'minBalance'), ('الرصيد بعد الخصم', 'remaining'),
                     ])
                       Padding(
@@ -829,7 +850,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
                         ),
                       ),
                     if (!quote.eligible)
-                      Text("ينقصك ${formatCurrency(quote.amount('deficit'))} للحفاظ على الحد الأدنى.",
+                      Text(quote.deferred ? 'تجاوزت حد الائتمان.' : "ينقصك ${formatCurrency(quote.amount('deficit'))} للحفاظ على الحد الأدنى.",
                           style: TextStyle(color: context.tone(Tone.danger))),
                   ],
                 ),
@@ -842,7 +863,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
             const SizedBox(height: Gap.lg),
             FilledButton(
               onPressed: _busy || quote == null || !quote.eligible ? null : _submit,
-              child: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(_pending == null ? 'إنشاء كروت' : 'إعادة المحاولة بنفس الطلب'),
+              child: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(_pending == null ? (quote?.deferred == true ? 'تأكيد الشراء الآجل' : 'إنشاء كروت') : 'إعادة المحاولة بنفس الطلب'),
             ),
           ],
         ),
@@ -859,6 +880,7 @@ class GeneratedVouchersScreen extends StatelessWidget {
     required this.profileName,
     required this.cost,
     required this.newBalance,
+    this.deferred = false,
     this.replayed = false,
     this.profileInfo = const {},
     this.batchCode,
@@ -867,6 +889,7 @@ class GeneratedVouchersScreen extends StatelessWidget {
   final String profileName;
   final num cost;
   final num newBalance;
+  final bool deferred;
   final bool replayed;
   final Map<String, dynamic> profileInfo;
   final String? batchCode;
@@ -925,7 +948,7 @@ class GeneratedVouchersScreen extends StatelessWidget {
                 _row(context, 'مدة الاستخدام', pick('usageDuration')),
                 _row(context, 'الراوتر', str(first, 'routerName')),
                 const Divider(height: Gap.lg),
-                _row(context, 'المبلغ المخصوم', formatCurrency(cost), bold: true),
+                _row(context, deferred ? 'المبلغ الآجل' : 'المبلغ المخصوم', formatCurrency(cost), bold: true),
                 _row(context, 'الرصيد بعد الإصدار', formatCurrency(newBalance), bold: true),
               ],
             ),

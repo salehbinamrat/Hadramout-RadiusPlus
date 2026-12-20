@@ -57,7 +57,7 @@ export const agentRepository = {
       if (await tx.agent.count({ where: { parentAgentId: id } })) return { count: 0 }
       return tx.agent.deleteMany({
         where: {
-          id, routerId, balance: 0,
+          id, routerId, balance: 0, creditUsed: 0,
           vouchers: { none: {} }, sales: { none: {} }, deposits: { none: {} },
         },
       })

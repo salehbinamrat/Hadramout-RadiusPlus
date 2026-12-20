@@ -42,6 +42,7 @@ interface HotspotProfile {
   id: string
   name: string
   costPrice: number
+  commissionBps: number | null
   resellerFee: number
   sellingPrice: number
   speed: string
@@ -85,8 +86,8 @@ export default function HotspotProfilePage() {
 
   const [formData, setFormData] = useState({
     name: "",
-    costPrice: "",
-    resellerFee: "0",
+    sellingPrice: "",
+    commissionPercent: "0",
     speedDownload: "5",
     speedUpload: "5",
     speedUnit: "Mbps" as "Mbps" | "Kbps",
@@ -136,8 +137,8 @@ export default function HotspotProfilePage() {
   const resetForm = () => {
     setFormData({
       name: "",
-      costPrice: "",
-      resellerFee: "0",
+      sellingPrice: "",
+      commissionPercent: "0",
       speedDownload: "5",
       speedUpload: "5",
       speedUnit: "Mbps",
@@ -216,8 +217,8 @@ export default function HotspotProfilePage() {
 
     setFormData({
       name: profile.name,
-      costPrice: profile.costPrice.toString(),
-      resellerFee: profile.resellerFee.toString(),
+      sellingPrice: profile.sellingPrice.toString(),
+      commissionPercent: profile.commissionBps == null ? '' : String(profile.commissionBps / 100),
       speedDownload,
       speedUpload,
       speedUnit,
@@ -269,8 +270,8 @@ export default function HotspotProfilePage() {
       const body = {
         ...(editingProfile ? { id: editingProfile.id } : {}),
         name: formData.name,
-        costPrice: formData.costPrice,
-        resellerFee: formData.resellerFee,
+        sellingPrice: formData.sellingPrice,
+        commissionPercent: formData.commissionPercent,
         speedMode,
         speed: buildHotspotSpeed(),
         groupProfile: formData.groupProfile,
@@ -288,7 +289,7 @@ export default function HotspotProfilePage() {
       let expectedImpact: string | undefined
       if (editingProfile) {
         const impact = await preview(editingProfile)
-        const nextPrice = Number(body.costPrice) + Number(body.resellerFee)
+        const nextPrice = Number(body.sellingPrice)
         const summary = [
           counts(impact),
           'السرعة من ' + (impact.speed || 'مفتوحة') + ' إلى ' + (body.speed || 'مفتوحة'),
@@ -402,7 +403,8 @@ export default function HotspotProfilePage() {
   const formatCurrency = (amount: number) =>
     `${new Intl.NumberFormat('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(Math.round(Number(amount) || 0))} ر.ي`
 
-  const sellingPrice = parseFloat(formData.costPrice || '0') + parseFloat(formData.resellerFee || '0')
+  const sellingPrice = Number(formData.sellingPrice)
+  const fee = Math.floor(sellingPrice * Math.round(Number(formData.commissionPercent)*100) / 10000)
 
   if (loading) {
     return (
@@ -524,7 +526,7 @@ export default function HotspotProfilePage() {
                   </div>
                   <div>
                     <div className="text-[11px] text-muted-foreground">{t('hotspot.costPrice')}</div>
-                    <div>{formatCurrency(profile.costPrice)}</div>
+                    <div>{formatCurrency(profile.costPrice)} {profile.commissionBps != null && <small> · عمولة {profile.commissionBps / 100}%</small>}</div>
                   </div>
                   <div>
                     <div className="text-[11px] text-muted-foreground">{t('hotspot.sellingPrice')}</div>
@@ -585,7 +587,7 @@ export default function HotspotProfilePage() {
                       <td className="px-3 py-2 text-[11px] text-muted-foreground">{formatDuration(profile.usageDuration, profile.usageDurationUnit)}</td>
                       <td className="px-3 py-2 text-[11px] text-muted-foreground">{formatQuota(profile.usageQuota)}</td>
                       <td className="px-3 py-2 font-mono text-[11px] text-muted-foreground">{profile.speed.trim() || 'مفتوحة'}</td>
-                      <td className="px-3 py-2 text-[11px] text-muted-foreground">{formatCurrency(profile.costPrice)}</td>
+                      <td className="px-3 py-2 text-[11px] text-muted-foreground">{formatCurrency(profile.costPrice)} {profile.commissionBps != null && <small> · عمولة {profile.commissionBps / 100}%</small>}</td>
                       <td className="px-3 py-2">
                         <span className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${profile.isActive
                             ? 'bg-success/10 text-success'
@@ -645,17 +647,17 @@ export default function HotspotProfilePage() {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <ModalLabel required>{t('hotspot.costPrice')}</ModalLabel>
-                      <ModalInput type="number" min={0} value={formData.costPrice} onChange={(e) => setFormData({ ...formData, costPrice: e.target.value })} placeholder="0" required />
+                      <ModalLabel required>{t('hotspot.sellingPrice')}</ModalLabel>
+                      <ModalInput type="number" min={0} step={1} value={formData.sellingPrice} onChange={e=>setFormData({...formData,sellingPrice:e.target.value})} required />
                     </div>
                     <div>
-                      <ModalLabel>{t('hotspot.resellerFee')}</ModalLabel>
-                      <ModalInput type="number" min={0} value={formData.resellerFee} onChange={(e) => setFormData({ ...formData, resellerFee: e.target.value })} placeholder="0" />
+                      <ModalLabel required>عمولة الوكيل من سعر البيع %</ModalLabel>
+                      <ModalInput type="number" min={0} max={100} step={0.01} value={formData.commissionPercent} onChange={e=>setFormData({...formData,commissionPercent:e.target.value})} placeholder="10" required />
                     </div>
                   </div>
                   <div className="bg-green-500/10 p-2 rounded-lg border border-green-500/30">
-                    <div className="text-[11px] text-muted-foreground">{t('hotspot.sellingPrice')}</div>
-                    <div className="text-base font-bold text-green-500">{formatCurrency(sellingPrice)}</div>
+                    {formData.commissionPercent === '' ? <p>العمولة السابقة {formatCurrency(editingProfile?.resellerFee ?? 0)}. حدّد النسبة قبل الحفظ.</p>
+                      : <p>عمولة الكرت {formatCurrency(fee)} · صافي التكلفة {formatCurrency(sellingPrice-fee)}</p>}
                   </div>
                   <div>
                     <ModalLabel>{t('hotspot.groupProfile')}</ModalLabel>

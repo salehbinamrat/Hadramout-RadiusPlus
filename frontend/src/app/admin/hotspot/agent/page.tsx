@@ -43,6 +43,9 @@ interface Agent {
   address: string | null;
   isActive: boolean;
   balance: number;
+  creditLimit: number;
+  creditUsed: number;
+  parentShareBps: number;
   minBalance: number;
   routerId: string | null;
   router: Router | null;
@@ -137,7 +140,7 @@ export default function AgentPage() {
   const [balanceModalOpen, setBalanceModalOpen] = useState(false);
   const [selectedAgentForBalance, setSelectedAgentForBalance] = useState<Agent | null>(null);
   const [balanceAmount, setBalanceAmount] = useState('');
-  const [balanceType, setBalanceType] = useState<'add' | 'subtract'>('add');
+  const [balanceType, setBalanceType] = useState<'add' | 'subtract' | 'repay'>('add');
   const [balanceNote, setBalanceNote] = useState('');
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
@@ -146,7 +149,7 @@ export default function AgentPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const currentMonthName = formatWIB(new Date(), 'MMMM yyyy');
 
-  const defaultPolicy = {parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
+  const defaultPolicy = {creditLimit:'0',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
   const [formData, setFormData] = useState({
     ...defaultPolicy,
     name: '',
@@ -164,6 +167,8 @@ export default function AgentPage() {
       const method = editingAgent ? 'PUT' : 'POST';
       const payload = {
         ...formData, ...(editingAgent && { id: editingAgent.id }),
+        creditLimit:Number(formData.creditLimit),
+        parentShareBps:Math.round(Number(formData.parentShareBps)*100),
         parentAgentId: formData.parentAgentId || null,
         dailyIssueLimit: formData.dailyIssueLimit === '' ? null : Number(formData.dailyIssueLimit),
         monthlyIssueLimit: formData.monthlyIssueLimit === '' ? null : Number(formData.monthlyIssueLimit),
@@ -185,6 +190,8 @@ export default function AgentPage() {
   const handleEdit = (agent: Agent) => {
     setEditingAgent(agent);
     setFormData({
+      creditLimit:String(agent.creditLimit),
+      parentShareBps:String(agent.parentShareBps / 100),
       parentAgentId: agent.parentAgentId || '',
       canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
       dailyIssueLimit: String(agent.dailyIssueLimit ?? ''), monthlyIssueLimit: String(agent.monthlyIssueLimit ?? ''),
@@ -286,21 +293,24 @@ export default function AgentPage() {
       await showError(t('common.invalidAmount'));
       return;
     }
-    const confirmed = await showConfirm(t('hotspot.agentBalanceConfirm', { action: balanceType === 'add' ? t('common.add') : t('common.subtract'), amount: formatCurrency(amount), name: selectedAgentForBalance.name }));
+    const confirmed = await showConfirm(balanceType === 'repay'
+      ? `هل استلمت ${formatCurrency(amount)} من ${selectedAgentForBalance.name} لسداد المديونية؟`
+      : t('hotspot.agentBalanceConfirm', { action: balanceType === 'add' ? t('common.add') : t('common.subtract'), amount: formatCurrency(amount), name: selectedAgentForBalance.name }));
     if (!confirmed) return;
     try {
-      await apiAdmin('/api/hotspot/agents/balance', {
+      const receipt = await apiAdmin<{receiptId:string}>('/api/hotspot/agents/balance', {
         method: 'POST',
         body: JSON.stringify({
           agentId: selectedAgentForBalance.id,
           expectedBalance: selectedAgentForBalance.balance,
+          ...(balanceType === 'repay' && {expectedDebt:selectedAgentForBalance.creditUsed}),
           idempotencyKey: adjustmentKey,
           amount,
           type: balanceType,
           note: balanceNote || null,
         }),
       });
-      await showSuccess(t('agent.balanceUpdated'));
+      await showSuccess(balanceType === 'repay' ? 'إيصال التحصيل ' + receipt.receiptId : t('agent.balanceUpdated'));
       setBalanceModalOpen(false);
       setSelectedAgentForBalance(null);
       setBalanceAmount('');
@@ -590,6 +600,7 @@ export default function AgentPage() {
                         <div className="flex items-center gap-1">
                           <div>
                             <div className="font-semibold text-[11px] text-success">{formatCurrency(agent.balance)}</div>
+                            {agent.creditLimit > 0 && <div className="text-xs">الدين {formatCurrency(agent.creditUsed)} من {formatCurrency(agent.creditLimit)}</div>}
                             {agent.minBalance > 0 && (
                               <div className="text-[11px] text-muted-foreground">Min: {formatCurrency(agent.minBalance)}</div>
                             )}
@@ -703,6 +714,14 @@ export default function AgentPage() {
                     onChange={e => setFormData({...formData,[field]:e.target.value})}/>
                 </div>)}
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div><ModalLabel>سقف الآجل بالريال</ModalLabel>
+                  <ModalInput type="number" min={editingAgent?.creditUsed ?? 0} step={1} value={formData.creditLimit}
+                    onChange={e=>setFormData({...formData,creditLimit:e.target.value})}/></div>
+                {formData.parentAgentId && <div><ModalLabel>حصة الحساب الأعلى من العمولة %</ModalLabel>
+                  <ModalInput type="number" min={0} max={100} step={0.01} value={formData.parentShareBps}
+                    onChange={e=>setFormData({...formData,parentShareBps:e.target.value})}/></div>}
+              </div>
               {editingAgent && (
                 <div>
                   <ModalLabel>{t('common.status')}</ModalLabel>
@@ -747,6 +766,9 @@ export default function AgentPage() {
               <p className="text-lg font-bold text-brand-500">{selectedAgentForBalance && formatCurrency(selectedAgentForBalance.balance)}</p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {selectedAgentForBalance && selectedAgentForBalance.creditUsed > 0 &&
+                <button type="button" className="col-span-full rounded-lg border p-2" aria-pressed={balanceType==='repay'}
+                  onClick={()=>setBalanceType('repay')}>{balanceType==='repay' ? '✓ ' : ''}تحصيل المديونية · {formatCurrency(selectedAgentForBalance.creditUsed)}</button>}
               <button type="button" onClick={() => setBalanceType('add')} className={`px-3 py-2 rounded-lg border-2 text-xs font-medium transition ${balanceType === 'add' ? 'border-green-500 bg-green-500/10 text-green-500 ' : 'border-border hover:border-green-500/50'}`}>
                 <DollarSign className="w-3.5 h-3.5 mx-auto mb-0.5" /> {t('agent.addBalance')}
               </button>
@@ -765,15 +787,15 @@ export default function AgentPage() {
             {balanceAmount && selectedAgentForBalance && !isNaN(parseInt(balanceAmount)) && (
               <div className="bg-muted/50 dark:bg-card rounded-lg p-2 text-xs border border-border">
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">{t('agent.newBalance')}:</span>
-                  <span className="font-bold text-brand-500">{formatCurrency(balanceType === 'add' ? selectedAgentForBalance.balance + parseInt(balanceAmount) : selectedAgentForBalance.balance - parseInt(balanceAmount))}</span>
+                  <span className="text-muted-foreground">{balanceType === 'repay' ? 'الدين المتبقي' : t('agent.newBalance')}:</span>
+                  <span className="font-bold text-brand-500">{formatCurrency(balanceType === 'repay' ? selectedAgentForBalance.creditUsed - Number(balanceAmount) : balanceType === 'add' ? selectedAgentForBalance.balance + parseInt(balanceAmount) : selectedAgentForBalance.balance - parseInt(balanceAmount))}</span>
                 </div>
               </div>
             )}
           </ModalBody>
           <ModalFooter>
             <ModalButton variant="secondary" onClick={() => { setBalanceModalOpen(false); setSelectedAgentForBalance(null); }}>{t('common.cancel')}</ModalButton>
-            <ModalButton variant={balanceType === 'add' ? 'success' : 'danger'} onClick={handleBalanceAdjust}>{balanceType === 'add' ? t('agent.addBalance') : t('agent.subtractBalance')}</ModalButton>
+            <ModalButton variant={balanceType === 'add' ? 'success' : 'danger'} onClick={handleBalanceAdjust}>{balanceType === 'repay' ? 'تأكيد التحصيل' : balanceType === 'add' ? t('agent.addBalance') : t('agent.subtractBalance')}</ModalButton>
           </ModalFooter>
         </SimpleModal>
 

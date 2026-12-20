@@ -141,6 +141,15 @@ test('B05 | agent dashboard uses historical prices and Aden sale times', async t
         assert.equal((await db.agent.findUniqueOrThrow({where:{id:agentId}})).balance,50);
         assert.equal(await db.agentDeposit.count({where:{agentId}}),2);
         assert.equal(await db.activityLog.count({where:{userId:key,action:'AGENT_BALANCE_ADJUSTED'}}),2);
+        await db.agent.update({where:{id:agentId},data:{creditLimit:500,creditUsed:350}});
+        const repay={type:'repay',expectedDebt:350,expectedBalance:50,idempotencyKey:crypto.randomUUID()};
+        await assert.rejects(apply({...repay,amount:351}),{status:409});
+        const paid = await Promise.all([apply(repay),apply(repay)]);
+        assert.equal(paid.filter(r=>!r.replayed).length,1);
+        assert.ok(paid.every(r=>r.debt===150 && r.newBalance===50));
+        await assert.rejects(apply({...repay,expectedDebt:150}),{status:409});
+        assert.equal((await apply({...repay,expectedDebt:150,amount:150,idempotencyKey:crypto.randomUUID()})).debt,0);
+        assert.equal(await db.agentDeposit.count({where:{agentId}}),2);
       } finally {
         await db.agentDeposit.deleteMany({where:{agentId}});
         await db.activityLog.deleteMany({where:{userId:key,action:'AGENT_BALANCE_ADJUSTED'}});

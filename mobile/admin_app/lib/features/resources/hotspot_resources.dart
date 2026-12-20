@@ -60,6 +60,7 @@ CrudConfig hotspotProfilesConfig() {
     final gb = quota != null && quota >= (1 << 30) && quota % (1 << 30) == 0;
     return {
       ...p,
+      'commissionPercent': p['commissionBps'] == null ? null : numOf(p,'commissionBps') / 100,
       'speedDownload': simple.isNotEmpty ? mbps(simple[0]) : null,
       'speedUpload': simple.length > 1 ? mbps(simple[1]) : null,
       'speedBurst': parts.length >= 3 ? speed : null,
@@ -79,6 +80,7 @@ CrudConfig hotspotProfilesConfig() {
     subtitleOf: (p) => '${p['speed'] ?? '-'} · ${validityText(p)}',
     metaOf: (p) => [
       'سعر التكلفة ${formatCurrency(numOf(p, 'costPrice'))}',
+      if (p['commissionBps'] != null) "عمولة ${numOf(p,'commissionBps') / 100}%",
       if (numOf(p, 'resellerFee') > 0) 'عمولة الوكيل ${formatCurrency(numOf(p, 'resellerFee'))}',
       if (p['usageQuota'] != null) 'حجم البيانات ${_bytes(numOf(p, 'usageQuota'))}',
     ].join(' · '),
@@ -109,8 +111,10 @@ CrudConfig hotspotProfilesConfig() {
     fields: (p) => [
       const FieldSpec('name', 'اسم الباقة', required: true, hint: 'مثال: يوم واحد بسرعة 5 Mbps'),
       const FieldSpec.section('السعر'),
-      const FieldSpec('costPrice', 'سعر التكلفة', type: FieldType.integer, required: true, min: 0),
-      const FieldSpec('resellerFee', 'عمولة الوكيل', type: FieldType.integer, initial: 0, min: 0, helper: 'سعر البيع = سعر التكلفة + عمولة الوكيل.'),
+      const FieldSpec('sellingPrice', 'سعر بيع الكرت', type: FieldType.integer, required: true, min: 0),
+      FieldSpec('commissionPercent', 'عمولة الوكيل من سعر البيع %', type: FieldType.decimal,
+        required: true, initial: p == null ? 0 : null, min: 0, max: 100, hint: '10',
+        helper: 'مثال 10% من 1000 ر.ي تساوي 100 ر.ي وصافي التكلفة 900 ر.ي. حتى منزلتين عشريتين.'),
       const FieldSpec.section('السرعة'),
       const FieldSpec('speedDownload', 'سرعة التنزيل (Mbps)', type: FieldType.decimal, initial: 5, required: true),
       const FieldSpec('speedUpload', 'سرعة الرفع (Mbps)', type: FieldType.decimal, initial: 5, required: true),
