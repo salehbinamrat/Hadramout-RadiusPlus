@@ -16,7 +16,7 @@ const headers = { 'Cache-Control': 'private, no-store' };
 
 // Read-only recovery. Never resubmit a charge to discover its outcome.
 export async function GET(request: Request) {
-  const auth = await requireAgentAuth(request);
+  const auth = await requireAgentAuth(request, 'stock');
   if (!auth.authorized) return auth.response;
   const { agentId } = auth;
   const query = new URL(request.url).searchParams;
