@@ -165,6 +165,18 @@ export async function POST(request: NextRequest) {
           scope: { routerId: agent.routerId },
         }),
       } });
+      for (const [recipient, share] of [
+        [agent.parentAgent, quote.allocation?.parent],
+        [agent.parentAgent?.parentAgent, quote.allocation?.principal],
+      ] as const) {
+        if (!recipient || !share) continue;
+        await tx.activityLog.create({ data: {
+          userId:recipient.id, username:recipient.name, userRole:'AGENT', module:'agent',
+          action:'AGENT_COMMISSION_SHARE', description:'حصة من عمولة إصدار تابع',
+          metadata:JSON.stringify({routerId:agent.routerId, creatorId:agent.id, quantity,
+            amount:share*quantity, batchCode, profileName:profile.name}),
+        }});
+      }
       return { agent, vouchers, quote, profile: issuedProfile, replayed: false };
     }, { isolationLevel: 'ReadCommitted', timeout: 30000 });
 

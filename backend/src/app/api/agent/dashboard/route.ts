@@ -1,5 +1,5 @@
 import { distributionAccess, tree } from '@/server/auth/agent-distribution';
-import { agentOperations } from '@/server/services/agent-operations';
+import { agentOperations, agentStatement } from '@/server/services/agent-operations';
 import { agentInventory } from '@/server/auth/agent-inventory';
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
@@ -48,6 +48,15 @@ export async function GET(request: NextRequest) {
     }
 
     const access = distributionAccess(agent);
+    if (searchParams.get('view') === 'statement') {
+      if (!Number.isInteger(page) || !agent.routerId || !access.active ||
+          !await prisma.router.findFirst({where:{id:agent.routerId,isActive:true,authMode:'radius'},select:{id:true}})) {
+        return NextResponse.json({error:'راجع الشبكة أو رقم الصفحة.'},{status:403});
+      }
+      return NextResponse.json(await agentStatement(agentId, agent.routerId, page, searchParams.get('unit')==='month'), {
+        headers:{'Cache-Control':'private, no-store'},
+      });
+    }
     const scope = agentInventory(agentId, agent.routerId);
     const voucherWhere: Prisma.hotspotVoucherWhereInput = { ...scope };
     if (status && status !== 'ALL') {
@@ -199,7 +208,7 @@ export async function GET(request: NextRequest) {
       },
       stats,
       recentOperations: searchParams.get('recent') === '1' && agent.routerId
-        ? (await agentOperations(agentId, { allowed: true, where: {routerId: agent.routerId} }, 1, 5)).operations
+        ? (await agentOperations(agentId, { allowed: true, where: {routerId: agent.routerId} }, 1, 5)).operations.map(({actor,...op})=>op)
         : [],
       profiles: profiles.map((p) => ({ ...p, usageQuota: p.usageQuota?.toString() ?? null, ...parseSpeed(p.speed) })),
       deposits: deposits.map((d) => ({
