@@ -83,6 +83,7 @@ interface MonthDetail {
 }
 
 type Operation = { id: string; actor: string; createdAt: string; count: number } & (
+  | { kind:'access'; voucherId:string; action:'pause'|'resume'|'stop'; revision:number; status:string }
   | { kind: 'sale'; batch: string; price: number; commission: number }
   | { kind: 'print'; paper: string; status: string }
   | { kind:'share'; batch:string; profile:string; commission:number }
@@ -118,6 +119,7 @@ function ExportReport({table}:{table:ReportTable}) {
 function movement(op:Operation) {
   switch (op.kind) {
     case 'adjustment': return op.type==='repay' ? 'تحصيل دين' : op.type==='add' ? 'إضافة رصيد' : 'خصم رصيد';
+    case 'access': return op.action==='pause' ? 'طلب تعليق وتجميد' : op.action==='resume' ? 'طلب استئناف' : 'طلب إيقاف غير مستخدم للمراجعة المالية';
     case 'sale': return 'بيع نقدي';
     case 'issue': return op.deferred ? 'إصدار آجل' : 'إصدار مسبق الدفع';
     case 'share': return 'حصة من إصدار تابع';
@@ -127,11 +129,29 @@ function movement(op:Operation) {
 
 function AgentOperations({ id }: { id: string }) {
   const [page, setPage] = useState(1);
-  const { data, isError, isFetching } = useApiQuery<{ operations: Operation[]; hasMore: boolean }>(
+  const [busy,setBusy]=useState(false);
+  const { data, isError, isFetching, refetch } = useApiQuery<{ operations: Operation[]; hasMore: boolean }>(
     `/api/hotspot/agents/${encodeURIComponent(id)}/history`,
     { params: {view: 'operations', page}, staleTime: 0, refetchInterval: page === 1 ? 30000 : false,
       cacheScope: 'agent-operations-' + id },
   );
+  async function decide(op:Extract<Operation,{kind:'access'}>,reject:boolean) {
+    if (busy || !await showConfirm((reject?'رفض ':'اعتماد ')+movement(op)+'؟'+
+        (!reject && op.action==='stop' ? ' يلزم توثيق التسوية المالية منفصلة. لن يرد رصيد تلقائيًا.' : ''))) return;
+    setBusy(true);
+    try {
+      const result=await apiAdmin<{remaining?:number}>('/api/hotspot/voucher/access',{
+        method:'POST',body:JSON.stringify({id:op.voucherId,requestId:op.id,action:op.action,revision:op.revision,
+          reason:movement(op),reject}),
+      });
+      await showSuccess(result.remaining ? 'مُنع الدخول ويحتاج فصل الجلسة إلى متابعة في إدارة الكروت.' : 'سُجّل القرار.');
+    } catch(e) {
+      await showError(e instanceof Error ? e.message : 'تحقق من حالة الطلب.');
+    } finally {
+      setBusy(false);
+      void refetch();
+    }
+  }
   return <section className="mb-4 space-y-2 text-xs" dir="rtl">
     <h3 className="font-bold">كشف العمليات والعمولات والتحصيل</h3>
     {!!data?.operations.length && <ExportReport key={page} table={{
@@ -146,7 +166,13 @@ function AgentOperations({ id }: { id: string }) {
       data.operations.length === 0 ? <p>لا توجد عمليات مسجّلة في هذه الصفحة.</p> :
       data.operations.map(op => <div key={op.id} className="rounded-lg border border-border p-2">
         <p className="text-muted-foreground">{op.actor} · {formatWIB(new Date(op.createdAt), 'yyyy-MM-dd HH:mm')}</p>
-        {op.kind === 'adjustment' ? <p>{movement(op)} · {op.amount} ر.ي · رصيد {op.balance}
+        {op.kind === 'access' ? <>
+          <p>{movement(op)} · <bdi className="break-all">{op.voucherId}</bdi></p>
+          {op.status==='PENDING' ? <div className="flex gap-4 py-2">
+            <button type="button" disabled={busy} onClick={()=>decide(op,false)}>اعتماد</button>
+            <button type="button" disabled={busy} onClick={()=>decide(op,true)}>رفض</button>
+          </div> : op.status==='APPROVED' ? 'معتمد' : 'مرفوض'}
+        </> : op.kind === 'adjustment' ? <p>{movement(op)} · {op.amount} ر.ي · رصيد {op.balance}
           {op.debt != null && <> · مديونية {op.debt}</>} · <bdi>{op.id}</bdi></p>
           : op.kind === 'share' ? <p>{movement(op)} · {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
           : op.kind === 'sale' ? <p>بيع نقدي · {op.price} ر.ي · العمولة {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>

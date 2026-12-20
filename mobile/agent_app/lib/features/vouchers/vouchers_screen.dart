@@ -38,6 +38,7 @@ Tone _voucherTone(String status) {
   switch (status.toUpperCase()) {
     case 'ACTIVE':
       return Tone.success;
+    case 'PAUSED':
     case 'EXPIRED':
       return Tone.danger;
     case 'SOLD':
@@ -55,6 +56,8 @@ String _voucherLabel(String status) {
       return 'مباع';
     case 'ACTIVE':
       return 'نشط';
+    case 'PAUSED':
+      return 'معلّق';
     case 'EXPIRED':
       return 'منتهي الصلاحية';
     default:
@@ -69,7 +72,8 @@ class _VouchersScreenState extends State<VouchersScreen> {
     ('WAITING', 'قيد الانتظار'),
     ('SOLD', 'مباع'),
     ('ACTIVE', 'نشط'),
-    ('EXPIRED', 'Expired'),
+    ('PAUSED', 'معلّق'),
+    ('EXPIRED', 'منتهٍ'),
   ];
 
   final _scroll = ScrollController();
@@ -237,9 +241,32 @@ class _VouchersScreenState extends State<VouchersScreen> {
     }
   }
 
+  Future<void> _requestAccess(Map<String, dynamic> v, String action) async {
+    final generation = ApiClient.instance.uploads.generation;
+    final accepted = await confirmAction(context, title: 'طلب مراجعة الكرت',
+      message: switch (action) {
+        'stop' => 'إيقاف كرت غير مستخدم للمراجعة المالية؟ لن يعاد الرصيد تلقائيًا.',
+        'resume' => 'طلب استئناف الكرت بالمدة المتبقية؟',
+        _ => 'طلب تعليق الكرت وتجميد المدة المتبقية وفصل الجلسة؟',
+      }, confirmLabel: 'إرسال للإدارة');
+    if (!accepted || !mounted || generation != ApiClient.instance.uploads.generation) return;
+    try {
+      final result = await ApiClient.instance.post('/api/agent/vouchers/access', data: {
+        'voucherId': v['id'], 'revision': v['pauseRevision'], 'action': action,
+      });
+      if (!mounted || generation != ApiClient.instance.uploads.generation) return;
+      showToast(context, result is Map && result['status'] == 'PENDING'
+        ? 'بانتظار موافقة الإدارة.' : 'راجع القرار في كشف العمليات.');
+    } on ApiException catch (e) {
+      if (mounted) showToast(context, e.message);
+    } finally {
+      if (mounted && generation == ApiClient.instance.uploads.generation) await _load();
+    }
+  }
+
   void _detail(Map<String, dynamic> v) {
     final code = str(v, 'code') ?? '-';
-    final status = str(v, 'status') ?? '-';
+    final status = v['pausedAt'] != null ? 'PAUSED' : str(v, 'status') ?? '-';
     final text = voucherShareText([v]);
     showModalBottomSheet(
       context: context,
@@ -259,18 +286,39 @@ class _VouchersScreenState extends State<VouchersScreen> {
               ),
               const SizedBox(height: Gap.md),
               _kv(ctx, 'الباقة', str(v, 'profileName')),
-              _kv(ctx, 'Password', (str(v, 'password') != null && str(v, 'password') != code) ? str(v, 'password') : null),
+              _kv(ctx, 'كلمة المرور', (str(v, 'password') != null && str(v, 'password') != code) ? str(v, 'password') : null),
               _kv(ctx, 'مدة الصلاحية', str(v, 'validity')),
               _kv(ctx, 'السرعة', str(v, 'speed')),
               _kv(ctx, 'الحصة', str(v, 'usageQuota')),
               _kv(ctx, 'سعر البيع', formatCurrency(numOf(v, 'sellingPrice'))),
               _kv(ctx, 'العمولة', formatCurrency(numOf(v, 'resellerFee'))),
-              _kv(ctx, 'Batch', str(v, 'batchCode')),
-              _kv(ctx, 'Router', str(v, 'routerName')),
+              _kv(ctx, 'الدفعة', str(v, 'batchCode')),
+              _kv(ctx, 'الراوتر', str(v, 'routerName')),
               _kv(ctx, 'تاريخ الإنشاء', formatDateTimeOrNull(dateOf(v, 'createdAt')?.toLocal())),
               _kv(ctx, 'أول استخدام', formatDateTimeOrNull(dateOf(v, 'firstLoginAt')?.toLocal())),
-              _kv(ctx, 'منتهي الصلاحية', formatDateTimeOrNull(dateOf(v, 'expiresAt')?.toLocal())),
+              _kv(ctx, 'تاريخ الانتهاء', formatDateTimeOrNull(dateOf(v, 'expiresAt')?.toLocal())),
+              if (v['online'] != null)
+                _kv(ctx, 'الجلسة', v['online'] == true ? 'متصلة' : 'غير متصلة'),
+              if (v['remainingSeconds'] is int)
+                _kv(ctx, v['pauseFreeze'] == true ? 'المدة المجمّدة' : 'المدة المتبقية',
+                  formatDuration(Duration(seconds: v['remainingSeconds'] as int))),
+              if (v['disconnectState'] == 'pending') const Text('لم يتأكد فصل الجلسة بعد.'),
+              if (v['pauseRevision'] != null && status != 'EXPIRED' &&
+                  (status != 'PAUSED' || v['pauseFreeze'] == true))
+                OutlinedButton(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _requestAccess(v, status == 'PAUSED' ? 'resume' : 'pause');
+                  },
+                  child: Text(status == 'PAUSED' ? 'طلب استئناف' : 'طلب تعليق'),
+                ),
+              if (v['pauseRevision'] != null && status == 'WAITING')
+                TextButton(
+                  onPressed: () { Navigator.pop(ctx); _requestAccess(v, 'stop'); },
+                  child: const Text('طلب إيقاف للمراجعة المالية'),
+                ),
               const SizedBox(height: Gap.lg),
+              if (status != 'PAUSED' && status != 'EXPIRED')
               Row(
                 children: [
                   Expanded(
@@ -301,7 +349,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
                   icon: const Icon(Icons.payments_outlined),
                   label: const Text('تسجيل بيع نقدي'),
                 ),
-              if (_canPrint && v['status'] == 'WAITING') ...[
+              if (_canPrint && status == 'WAITING') ...[
                 const SizedBox(height: Gap.sm),
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
@@ -314,6 +362,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
                 ),
               ],
               const SizedBox(height: Gap.sm),
+              if (status != 'PAUSED' && status != 'EXPIRED')
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
                 onPressed: () {
@@ -373,7 +422,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
 
   Widget _card(BuildContext context, Map<String, dynamic> v) {
     final c = context.colors;
-    final status = str(v, 'status') ?? '-';
+    final status = v['pausedAt'] != null ? 'PAUSED' : str(v, 'status') ?? '-';
     final tone = context.tone(_voucherTone(status));
     final batch = str(v, 'batchCode');
     final shortBatch = batch == null ? null : (batch.length > 6 ? batch.substring(batch.length - 6) : batch);

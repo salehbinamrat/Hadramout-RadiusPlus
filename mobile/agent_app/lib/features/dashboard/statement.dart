@@ -9,6 +9,12 @@ String operationTitle(Map<String, dynamic> row) {
   switch (row['kind']) {
     case 'sale':
       return 'بيع نقدي';
+    case 'access':
+      final name = switch (row['action']) {
+        'pause' => 'تعليق', 'resume' => 'استئناف', _ => 'إيقاف للمراجعة',
+      };
+      return "طلب $name · ${switch (row['status']) {
+        'APPROVED' => 'معتمد', 'REJECTED' => 'مرفوض', _ => 'قيد المراجعة'}}";
     case 'share':
       return 'حصة من إصدار تابع';
     case 'adjustment':

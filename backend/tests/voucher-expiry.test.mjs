@@ -6,11 +6,11 @@ import {registerHooks} from 'node:module';
 const services = new URL('../src/server/services/', import.meta.url);
 const doubles = new Set([
   '@/server/db/client', '../db/client', '@/server/auth/tenant-scope', '@/server/crypto/secret-vault',
-  '@/lib/voucher-calendar-validity', '@/lib/voucher-creation-mode', './radius/coa.service', './voucher-deletion',
+  '@/lib/voucher-calendar-validity', '@/lib/voucher-creation-mode', './radius/coa.service', './voucher-deletion', './agent-access-request',
 ]);
 const unsupported = () => { throw Error('Unexpected fixture dependency'); };
 export let prisma;
-export const intersectRouterScope = unsupported, decryptSecret = value => value, sendDisconnectRequest = unsupported,
+export const decideAccessRequest = unsupported, intersectRouterScope = unsupported, decryptSecret = value => value, sendDisconnectRequest = unsupported,
   voucherCalendarDeadlineMs = unsupported, normalizeVoucherCreationMode = unsupported, voucherInputError = unsupported;
 const hooks = registerHooks({
   resolve(name, context, next) {

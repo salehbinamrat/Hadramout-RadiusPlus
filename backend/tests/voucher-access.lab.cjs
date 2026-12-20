@@ -130,6 +130,33 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     assert.equal(change.from.agentId,null);
     assert.equal(change.voucherId,cold);
     assert.equal(change.to.routerId,root);
+    const {requestVoucherAccess}=require('../src/server/services/agent-access-request.ts');
+    const ask=(action,id=cold,revision=2)=>requestVoucherAccess(root,id,action,revision);
+    await assert.rejects(ask('pause',other,0),{code:'CONFLICT'});
+    const pending=await ask('pause');
+    assert.deepEqual(await ask('pause'),pending);
+    assert.equal(pending.status,'PENDING');
+    assert.equal((await card(cold)).pausedAt,null);
+    const decide=(action,revision,requestId,reject=false)=>changeVoucherAccess(scope,{
+      ...request(action,revision,cold),requestId,reject,
+    },send);
+    await assert.rejects(decide('stop',2,pending.id),{code:'CONFLICT'});
+    await db.agent.update({where:{id:root},data:{isActive:false}});
+    await assert.rejects(decide('pause',2,pending.id),{code:'CONFLICT'});
+    await db.agent.update({where:{id:root},data:{isActive:true}});
+    await decide('pause',2,pending.id);
+    assert.equal((await access(cold))['control:Auth-Type'],'Reject');
+    await assert.rejects(decide('pause',2,pending.id),{code:'CONFLICT'});
+    const priorResumes=await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}});
+    assert.equal(priorResumes,2);
+    const resume=await ask('resume',cold,3);
+    await decide('resume',3,resume.id);
+    assert.equal((await access(cold))['control:Auth-Type'],'Accept');
+    assert.equal(await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}}),priorResumes+1);
+    const hold=await ask('stop',cold,4);
+    await decide('stop',4,hold.id,true);
+    assert.equal((await ask('stop',cold,4)).status,'REJECTED');
+    assert.equal((await card(cold)).pausedAt,null);
     await act('stop',0,other);
     assert.equal(+(await card(other)).expiresAt,+deadline);
     await act('resume',1,other);
@@ -154,7 +181,9 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     assert.equal(await live(user),0);
     assert.equal(await live(foreign),1);
     assert.deepEqual(attempts,['s4','s4']);
-    assert.equal(await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}}),3);
+    assert.equal(await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}}),4);
+    assert.equal(await db.activityLog.count({where:{userId:root,action:'ACCESS_APPROVED'}}),2);
+    assert.equal(await db.activityLog.count({where:{userId:root,action:'ACCESS_REJECTED'}}),1);
     console.log('PASS scoped reject, two sessions, partial ACK, pending retry, stale/concurrent resume, freeze, unused credential, independent ban, foreign NAS.');
   } finally {
     for(const model of ['radacct','radcheck']) await db[model].deleteMany({where:{username:{in:names}}});
