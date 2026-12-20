@@ -123,6 +123,22 @@ try{
  // Unknown installed identity is never actionable.
  status={phase:'idle'};offer={...offer,localCommit:'unknown'};
  await button('التحقق من التحديثات').click();await visible('تعذر التحقق من الإصدار المعتمد');await enabled('تحديث الآن',false);assert.equal(posts,1);
+ dropPost=false;offline=false;
+ for(const restore of [false,true]){
+   status={phase:'idle'};
+   offer={...accepted,restored:restore?c:null,approval:{...accepted.approval,schemaPolicy:restore?'unchanged':'airmax-24-to-25',
+     notes:restore?'RESTORE-CODE '+c+'\nعودة':'ترحيل محدد'}};
+   await page.reload();
+   const label=restore?'التراجع إلى الشيفرة المعتمدة':'مراجعة صيانة الأنتينات';
+   await enabled(label,true);
+   await button(label).click();await button('إلغاء').click();
+   await button(label).click();
+   await button(restore?'تأكيد التراجع الموقّع':'تأكيد الصيانة والنسخ الاحتياطي').click();
+   await visible('التحديث جارٍ على الخادم');
+   assert.equal(received.at(-1).action,restore?'restore-code':'expand-antennas');
+   assert.equal(received.at(-1).baseCommit,a);
+   assert.equal(received.at(-1).restoreSource,restore?c:null);
+ }
  assert.deepEqual(errors,[]);
  console.log('PASS: actual Chromium panel: cancel, connection loss, ambiguous POST, reload, invalid completion, confirmed completion, rollback and malformed offer.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

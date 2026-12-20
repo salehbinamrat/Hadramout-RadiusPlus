@@ -2,7 +2,7 @@ import {execFileSync, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {lstatSync, readFileSync} from 'node:fs';
 import {once} from 'node:events';
-import {FULL_SHA, safeReleaseTree, verifyApprovedHistory} from '../backend/src/server/server-update-policy.ts';
+import {antennaExpansion,restoreSource,FULL_SHA, safeReleaseTree, verifyApprovedHistory} from '../backend/src/server/server-update-policy.ts';
 import {routineUpgrade} from '../backend/src/server/update-readiness.ts';
 import {isHadramoutOrigin} from '../backend/src/server/update-source.ts';
 
@@ -47,5 +47,8 @@ export function checkRepository(base,release,onStage) {
   checkVersions(base,release.fromVersion);
   checkVersions(release.commit,release.version);
   onStage('الملفات المحمية أو بنية الشجرة');
-  if(!routineUpgrade(git,base,release.commit) || !safeReleaseTree(git(['ls-tree','-rz',release.commit]))) throw Error();
+  const compatible=release.schemaPolicy==='airmax-24-to-25'?antennaExpansion(git,base,release.commit):
+    release.schemaPolicy==='unchanged'&&routineUpgrade(git,base,release.commit);
+  restoreSource(git,base,release);
+  if(!compatible || !safeReleaseTree(git(['ls-tree','-rz',release.commit]))) throw Error();
 }

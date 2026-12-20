@@ -55,7 +55,7 @@ case "${1:-}" in
     echo "SHA256  $pin"
     ;;
   release)
-    [[ $# = 7 && "$4" = --lab-accepted ]] || usage
+    [[ $# = 7 && ( "$4" = --lab-accepted || "$4" = --airmax-24-to-25-lab-accepted ) ]] || usage
     prepare_paths "$2" "$7"
     notes=$(outside "$6")
     [[ "$notes" != "$keys/"* && -f "$notes" ]] || usage

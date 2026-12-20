@@ -8,7 +8,7 @@ let stage='بصمة التثبيت وقبول المختبر للإيداع ال
 try {
   const [base,flag,commit,pin,notesPath,work]=process.argv.slice(2);
   if(process.argv.length!==8 || !FULL_SHA.test(base) || !FULL_SHA.test(commit) ||
-     flag!=='--lab-accepted' || !SHA256.test(pin) || process.platform!=='linux') throw Error();
+     !['--lab-accepted','--airmax-24-to-25-lab-accepted'].includes(flag) || !SHA256.test(pin) || process.platform!=='linux') throw Error();
   stage='نسخة main النظيفة المطابقة لإيداع المختبر';
   if(git(['remote','get-url','--all','origin'])!==SERVER_ORIGIN ||
      git(['symbolic-ref','--short','HEAD'])!=='main' ||
@@ -21,7 +21,7 @@ try {
   if(!isUpgrade(fromVersion,version) || !notes || notes.length>2000 || notes.includes('\uFFFD') ||
      /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|-----BEGIN .*PRIVATE KEY-----/.test(notes)) throw Error();
   const target={repository:SERVER_REPOSITORY,branch:'main',commit,tree:git(['rev-parse',commit+'^{tree}']),
-    fromVersion,version,platform:process.platform+'-'+process.arch,schemaPolicy:'unchanged',labAccepted:true,
+    fromVersion,version,platform:process.platform+'-'+process.arch,schemaPolicy:flag==='--airmax-24-to-25-lab-accepted'?'airmax-24-to-25':'unchanged',labAccepted:true,
     keyId:pin.slice(0,24),expiresAt:new Date(Date.now()+7*86400000).toISOString(),notes};
   checkRepository(base,target,s=>{stage=s;});
   stage='تطابق إصدارات تطبيقات الجوال الخمسة';
@@ -35,6 +35,7 @@ try {
   writeFileSync(join(work,'unsigned.json'),JSON.stringify(release),opts);
   writeFileSync(join(work,'message'),releaseMessage(release),opts);
   console.log('إصدار للنشر بعد مراجعة المالك',fromVersion,'→',version,target.platform);
+  console.log('SCHEMA POLICY',target.schemaPolicy);
   console.log('BASE',base,'TARGET',commit);
   console.log('ARCHIVE_SHA256',release.archiveSha256,'BYTES',release.archiveSize);
   console.log('PUBLISHER_SHA256',pin,'EXPIRES',target.expiresAt);

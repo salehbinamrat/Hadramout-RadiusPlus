@@ -40,10 +40,14 @@ export function validUpdateOffer(value: unknown): boolean {
     if (typeof s !== 'string' || (s !== 'unknown' && !sha.test(s))) return false;
   }
   if (!v.commits.every(c => c && typeof c === 'object' && typeof c.hash === 'string' && typeof c.subject === 'string')) return false;
-  if (!v.hasUpdate) return v.approval === null;
+  if (!v.hasUpdate) return v.approval === null && v.restored==null;
   if (typeof v.localCommit !== 'string' || !sha.test(v.localCommit) || typeof v.mainCommit !== 'string' || !sha.test(v.mainCommit)) return false;
   if (!v.approval || typeof v.approval !== 'object') return false;
   const a = v.approval as Record<string, unknown>;
+  if(a.schemaPolicy!==undefined && !['unchanged','airmax-24-to-25'].includes(String(a.schemaPolicy)))return false;
+  if(v.restored!=null && (typeof v.restored!=='string'||!sha.test(v.restored)||v.restored===v.localCommit||
+      a.schemaPolicy!=='unchanged'||typeof a.notes!=='string'||!a.notes.startsWith('RESTORE-CODE '+v.restored+'\n')))return false;
+  if(typeof a.notes==='string' && a.notes.startsWith('RESTORE-CODE ') && !v.restored)return false;
   if (a.version !== undefined && (typeof a.expiresAt !== 'string' || !Number.isFinite(Date.parse(a.expiresAt)))) return false;
   return typeof a.commit === 'string' && sha.test(a.commit) && a.commit === v.remoteCommit &&
     a.commit !== v.localCommit && typeof a.archiveSha256 === 'string' && /^[a-f0-9]{64}$/.test(a.archiveSha256);

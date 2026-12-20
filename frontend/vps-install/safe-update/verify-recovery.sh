@@ -11,6 +11,12 @@ finish_recovery() {
     status error rollback rollback ""
     return 1
   fi
+  # The prior app can serve with extra tables. Do not clear the lock or
+  # claim a healthy rollback if a migration was interrupted mid-flight.
+  if [ -e "$PRIVATE/expansion.pending" ]; then
+    status error rollback rollback ""
+    return 1
+  fi
   if ! status error rollback recovered ""; then return 1; fi
   rm -f -- "$PRIVATE/swap.journal" || return 1
   sync -f "$PRIVATE" || return 1

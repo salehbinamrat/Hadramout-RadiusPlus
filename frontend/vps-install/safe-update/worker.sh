@@ -43,6 +43,7 @@ source "$LIB/verify-deployment.sh"
 exec 8>"$PRIVATE/worker.lock"
 flock -n 8 || exit 1
 [ ! -f "$PRIVATE/v24.journal" ] || exit 1
+if [ "${1:-}" != --recover ] && [ -e "$PRIVATE/expansion.pending" ]; then exit 1; fi
 STEP=preflight
 LOCAL=
 STARTED=$(date +%s)
@@ -160,7 +161,6 @@ done
 all_online "${SERVICES[@]}"
 systemctl is-active --quiet freeradius
 health ""
-verify_history "$APP"
 db_kb=$(mariadb --no-defaults --protocol=socket --socket=/run/mysqld/mysqld.sock -uroot -N -B --execute="SELECT COALESCE(CEIL(SUM(data_length+index_length)/1024),0) FROM information_schema.tables WHERE table_schema='$DB'")
 [[ "$db_kb" =~ ^[0-9]+$ ]]
 app_kb=$(du -sk "$APP" | cut -f1)
@@ -175,7 +175,12 @@ as_app git -C "$APP" ls-files --others --exclude-standard -z |
   node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{if(s.split("\0").filter(Boolean).some(p=>!(/^(ecosystem\.config\.js|INSTALLATION_INFO\.txt|VERSION|\.env)$/.test(p)||/^(backend|frontend|public)\/public\/uploads\//.test(p)||/^(public\/uploads|data|logs|backup|backups)\//.test(p))))process.exit(1)})'
 step verify
 approved=$(node --experimental-strip-types --no-warnings "$LIB/verify-approval.mjs" "$TARGET" "$DIGEST")
-read -r tree bytes from_version to_version <<<"$approved"
+read -r tree bytes from_version to_version policy restore_source <<<"$approved"
+case "$policy" in
+  unchanged) verify_history "$APP" ;;
+  airmax-24-to-25) [ "$restore_source" = "-" ] ;;
+  *) false ;;
+esac
 [[ "$bytes" =~ ^[1-9][0-9]{0,8}$ ]] || false
 verify_identity "$APP" "$from_version"
 [[ "$tree" =~ ^[a-f0-9]{40}$ ]]
@@ -198,17 +203,41 @@ as_app git -C "$STAGE" archive --format=tar "$TARGET" |
   node -e 'let n=0;const hash=require("node:crypto").createHash("sha256");
   process.stdin.on("data",b=>{n+=b.length;if(n>Number(process.argv[1]))process.exit(1);hash.update(b)});
   process.stdin.on("end",()=>{if(n!==Number(process.argv[1])||hash.digest("hex")!==process.argv[2])process.exit(1)})' "$bytes" "$DIGEST"
-# No schema or FreeRADIUS configuration change in this conservative updater.
+# A separate signature policy admits only the pinned additive transition.
+transition() {
+  as_app bash -ec 'cd "$1"; shift; exec node --experimental-strip-types --no-warnings "$@"' bash \
+    "$STAGE" "$LIB/verify-approval.mjs" --transition "$LOCAL" "$TARGET" "$policy" "$restore_source"
+}
+if [ "$policy" = airmax-24-to-25 ]; then
+  transition
+else
 as_app git -C "$STAGE" diff --quiet "$LOCAL" "$TARGET" -- backend/prisma frontend/prisma deploy/freeradius backend/freeradius-config deploy/migrations-v24.json deploy/check-migration-history.mjs frontend/vps-install/safe-update backend/src/server/server-update-policy.ts
+  if [ "$restore_source" != "-" ]; then transition; fi
+fi
 as_app git -C "$STAGE" -c core.hooksPath=/dev/null checkout --detach "$TARGET"
 verify_identity "$STAGE" "$to_version"
 as_app bash "$LIB/copy-install-config.sh" prepare "$APP" "$STAGE"
 step stage
 as_app bash -c 'cd "$1" && pnpm install --frozen-lockfile && pnpm --filter @salfanet/shared-types build && pnpm --filter @salfanet/backend exec prisma generate' bash "$STAGE"
 step migration
-verify_history "$STAGE"
-# Compare the live database without applying DDL. Any drift requires independent maintenance.
-as_app bash -c 'cd "$1/backend" && pnpm exec prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code' bash "$STAGE"
+schema_matches() {
+  as_app bash -ec 'cd "$1/backend"; pnpm exec prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code' bash "$1"
+}
+expand=0
+if [ "$policy" = airmax-24-to-25 ]; then
+  # After a failed switch, an intact expansion may already be present.
+  # A partial migration must fail both checks. Never resolve or undo it here.
+  if verify_history "$STAGE" login; then
+    schema_matches "$APP"
+    expand=1
+  else
+    verify_history "$STAGE"
+    schema_matches "$STAGE"
+  fi
+else
+  verify_history "$STAGE"
+  schema_matches "$STAGE"
+fi
 step stage
 as_app env NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT="$TARGET" NEXT_TELEMETRY_DISABLED=1 DATABASE_URL=mysql://build:build@127.0.0.1:1/build \
   bash -c 'cd "$1" && pnpm --filter @salfanet/backend build && pnpm --filter @salfanet/frontend build' bash "$STAGE"
@@ -225,6 +254,9 @@ mv -T "$tmp" "$PRIVATE/swap.journal"
 sync -f "$PRIVATE"
 stop_services "${SERVICES[@]}"
 mkdir -m 700 "$BACKUP"
+if [ "$expand" = 1 ]; then
+  as_app cat "$STAGE/backend/prisma/migrations/20261220013000_airmax_monitoring/migration.sql" >"$BACKUP/airmax.sql"
+fi
 bash "$LIB/db-backup-verify.sh" "$DB" "$BACKUP" "$STATE/restore-$stamp"
 printf 'installed=%s\ntarget=%s\nversion=%s\noperation=%s\nbackup_completed_utc=%s\n' "$LOCAL" "$TARGET" "$from_version" "$OP" "$(date -u +%FT%TZ)" >"$BACKUP/recovery-point"
 cp "$LIB/migrations-v24.json" "$BACKUP/"
@@ -249,6 +281,22 @@ rm -rf -- "$BACKUP/verify-files"
 [ "$(as_app git -C "$APP" rev-parse HEAD)" = "$LOCAL" ]
 as_app bash "$LIB/check-install-tree.sh" "$APP"
 as_app bash "$LIB/copy-install-config.sh" verify "$APP" "$STAGE"
+if [ "$expand" = 1 ]; then
+  step migration
+  transition
+  as_app bash "$LIB/check-install-tree.sh" "$STAGE"
+  verify_history "$STAGE" login
+  schema_matches "$APP"
+  # Only after a verified restore rehearsal. Keep MariaDB and RADIUS online.
+  printf '%s\n' "$TARGET" >"$PRIVATE/expansion.pending"
+  sync -f "$PRIVATE"
+  as_app bash -ec 'cd "$1/backend"; pnpm exec prisma migrate deploy --schema prisma/schema.prisma' bash "$STAGE"
+  verify_history "$STAGE"
+  schema_matches "$STAGE"
+  mv -T "$PRIVATE/expansion.pending" "$BACKUP/expansion.verified"
+  sync -f "$PRIVATE"
+  [ "$(node --experimental-strip-types --no-warnings "$LIB/verify-approval.mjs" "$TARGET" "$DIGEST")" = "$approved" ]
+fi
 step switch
 verify_history "$STAGE"
 verify_identity "$STAGE" "$to_version"
@@ -270,7 +318,7 @@ health "$TARGET"
 verify_history "$APP"
 verify_identity "$APP" "$to_version"
 pm save
-# No database DDL or automatic restore: preserve accounting writes during the update.
+# Never restore an old database on failure. The additive tables are backward compatible.
 # Keep previous directory and verified backups. Success is published only after health.
 status done complete "" "$TARGET"
 rm -f "$PRIVATE/swap.journal"

@@ -33,7 +33,7 @@ export async function POST(req:NextRequest) {
     if(req.headers.get('sec-fetch-site')!=='same-origin')return json({error:'الطلب من مصدر خارجي مرفوض.'},403);
     if(!req.headers.get('content-type')?.split(';')[0].trim().toLowerCase().match(/^application\/json$/))return json({error:'نوع الطلب غير صالح.'},415);
     const body=await req.json().catch(()=>null);
-    if(!body||body.action!=='update'||typeof body.targetCommit!=='string'||!FULL_SHA.test(body.targetCommit)||
+    if(!body||!['update','expand-antennas','restore-code'].includes(body.action)||typeof body.targetCommit!=='string'||!FULL_SHA.test(body.targetCommit)||
        typeof body.archiveSha256!=='string'||!SHA256.test(body.archiveSha256))return json({error:'حدد الإصدار الكامل المعتمد وبصمة الحزمة.'},400);
     if(typeof body.operationId!=='string'||!/^[0-9a-f]{32}$/.test(body.operationId)||body.confirmed!==true)
       return json({error:'تأكيد الطلب ومعرّف العملية مطلوبان.'},400);
@@ -43,6 +43,10 @@ export async function POST(req:NextRequest) {
     const update=await readApprovedUpdate(true);
     if(!update.ready)return json({error:'مشرف التحديث غير مجهز. راجع دليل الترقية الأولى.'},503);
     if(!update.hasUpdate||!matchesApproval(update.approval,body.targetCommit,body.archiveSha256))return json({error:'تغير الإصدار المعتمد أو تعذر التحقق منه. أعد الفحص.'},409);
+    const restored='restored' in update?update.restored:null;
+    const action=restored?'restore-code':update.approval?.schemaPolicy==='airmax-24-to-25'?'expand-antennas':'update';
+    if(body.action!==action || (action!=='update' && (body.baseCommit!==update.localCommit ||
+        (body.restoreSource??null)!==restored))) return json({error:'تغيّر نوع العملية أو مصدرها. راجع العرض من جديد.'},409);
     try {
       // Recheck the live account after network I/O. Only a pseudonymous, fixed-length actor enters the journal.
       let actor='';
