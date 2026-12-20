@@ -1,115 +1,111 @@
 import { NextResponse } from 'next/server';
 import { connect } from 'node:net';
-import { prisma } from '@/server/db/client';
-import { requirePermission } from '@/server/middleware/api-auth';
-import { approvedStarlinkEndpoint, parseTerminal, inventoryQuery, terminalVersion } from '@/lib/network/starlink-inventory';
-
+import { ZodError } from 'zod';
+import { checkPermission, requirePermission } from '@/server/middleware/api-auth';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { approvedStarlinkEndpoint } from '@/lib/network/starlink-inventory';
 import { expectedStarlinkIdentity, readStarlinkDiagnostics, starlinkReadiness, diagnosticTools } from '@/lib/network/starlink-diagnostics';
+import { accept, current, inventory, LinkError, probe, requireLinked, save } from '@/server/services/starlink-links';
 
 export const runtime = 'nodejs';
-const select = { id:true,name:true,site:true,kitNumber:true,endpointKey:true,latitude:true,longitude:true,notes:true,updatedAt:true } as const;
-const headers = {'Cache-Control':'private, no-store'};
-const fail = (error: string,status: number) => NextResponse.json({success:false,error},{status,headers});
-const idValid = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value);
+const headers = { 'Cache-Control': 'private, no-store' };
+const fail = (error: string, status: number) => NextResponse.json({ success: false, error }, { status, headers });
+function failure(error: unknown) {
+  if (error instanceof LinkError) return fail(error.message, error.status);
+  if (error instanceof ZodError) return fail('راجع بيانات الصحن وإصدار السجل والمنفذ.', 400);
+  const code = (error as { code?: string })?.code;
+  if (code === 'P2002') return fail('رقم الجهاز أو معرّف الاتصال أو منفذ الراوتر مسجّل مسبقًا.', 409);
+  if (code === 'P2034' || code === 'P2025' || code === 'P2003') return fail('تغيّر الربط. حدّث القائمة قبل إعادة المحاولة.', 409);
+  return fail('تعذّر إكمال طلب ستارلينك.', 500);
+}
+async function authorize(write: boolean) {
+  const auth = write ? await requirePermission('network.edit') : await requirePermission('network.view');
+  if (!auth.authorized) return auth.response;
+  const scope = await resolveSessionOperatorScope(auth.session);
+  if (scope.isDenied || scope.userId !== auth.userId || (!scope.isGlobal && !scope.allowedRouterIds?.length)) {
+    return fail('لا يوجد راوتر متاح ضمن نطاق الحساب.', 403);
+  }
+  const other = await checkPermission(auth.userId, write ? 'network.view' : 'network.edit');
+  if (write && !other.authorized) return other.response;
+  return { scope, canEdit: other.authorized };
+}
 export async function GET(request: Request) {
-  const auth = await requirePermission('network.view');
-  if (!auth.authorized) return auth.response;
-  const query = inventoryQuery(new URL(request.url).searchParams);
-  if (!query) return fail('تحقق من رقم الصفحة وعبارة البحث.',400);
-  const {where,page,limit,skip} = query;
   try {
-    const readiness = starlinkReadiness();
-    const [[total,rows],tools] = await Promise.all([
-      prisma.$transaction([
-        prisma.starlinkTerminal.count({where}),
-        prisma.starlinkTerminal.findMany({where,select,orderBy:[{name:'asc'},{id:'asc'}],skip,take:limit}),
-      ], {isolationLevel:'RepeatableRead'}),
-      diagnosticTools(),
-    ]);
-    const terminals = rows.map(t=>({...t,...readiness(t.endpointKey)}));
-    return NextResponse.json({success:true,terminals,tools,total,page,pageSize:limit,hasMore:skip + rows.length < total},{headers});
-  } catch { return fail('تعذر تحميل أجهزة ستارلينك.',500); }
-}
-export async function POST(request: Request) {
-  const auth = await requirePermission('network.edit');
-  if (!auth.authorized) return auth.response;
-  let data;
-  try { data = parseTerminal(await request.json()); } catch { return fail('تحقق من بيانات الجهاز والإحداثيات.',400); }
-  try {
-    const terminal = await prisma.starlinkTerminal.create({data,select});
-    return NextResponse.json({success:true,terminal},{status:201});
-  } catch (error) {
-    if ((error as {code?:string}).code === 'P2002') return fail('رقم الجهاز أو معرّف الاتصال مسجل مسبقاً.',409);
-    return fail('تعذر حفظ الجهاز.',500);
-  }
-}
-export async function PUT(request: Request) {
-  const auth = await requirePermission('network.edit');
-  if (!auth.authorized) return auth.response;
-  let id: string; let data; let version;
-  try {
-    const body = await request.json();
-    if (!body || !idValid(body.id)) throw new Error('invalid');
-    id = body.id; const {id: _id,updatedAt,...fields} = body;
-    version = terminalVersion(updatedAt); data = parseTerminal(fields);
-  } catch { return fail('تحقق من بيانات الجهاز والإحداثيات.',400); }
-  try {
-    const terminal = await prisma.starlinkTerminal.update({where:{id,updatedAt:version},data,select});
-    return NextResponse.json({success:true,terminal});
-  } catch (error) {
-    const code = (error as {code?:string}).code;
-    if (code === 'P2002') return fail('رقم الجهاز أو معرّف الاتصال مسجل مسبقاً.',409);
-    if (code === 'P2025' && version) return fail('تغيّر السجل منذ فتحه. حدّث القائمة وافتح السجل من جديد.',409);
-    if (code === 'P2025') return fail('الجهاز غير موجود.',404);
-    return fail('تعذر تعديل الجهاز.',500);
-  }
+    const auth = await authorize(false);
+    if (auth instanceof Response) return auth;
+    const [tools, data] = await Promise.all([diagnosticTools(), inventory(auth.scope, new URL(request.url).searchParams)]);
+    return NextResponse.json({ success: true, ...data, tools, canEdit: auth.canEdit }, { headers });
+  } catch (e) { return failure(e); }
 }
 
-// Manual read-only checks only; both actions share the bounded per-host concurrency.
+async function store(request: Request, updating: boolean) {
+  try {
+    const auth = await authorize(true);
+    if (auth instanceof Response) return auth;
+    const terminal = await save(auth.scope, await request.json().catch(() => null), updating);
+    return NextResponse.json({ success: true, terminal }, { headers, status: updating ? 200 : 201 });
+  } catch (e) { return failure(e); }
+}
+export const POST = (request: Request) => store(request, false);
+export const PUT = (request: Request) => store(request, true);
+
+// Both manual actions use the existing host allowlist and per-host limit.
 const activeProbes = new Set<string>();
+async function checkPort(host: string) {
+  const started = performance.now();
+  const reachable = await new Promise<boolean>(resolve => {
+    const socket = connect({host,port:9200});
+    const finish = (value: boolean) => { socket.destroy(); resolve(value); };
+    socket.setTimeout(2500);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+  });
+  const elapsedMs = Math.max(1, Math.round(performance.now() - started));
+  return {
+    state: reachable ? 'port-reachable' : 'port-unreachable', elapsedMs,
+    // Legacy alias is strictly management port opening time.
+    latencyMs: reachable ? elapsedMs : null, internetQuality: null,
+    health: { scope: 'management-port', severity: reachable ? 'reachable' : 'unreachable',
+      reasons: reachable ? [] : ['تعذّر الاتصال بمنفذ إدارة الصحن.'] },
+  };
+}
+
 export async function PATCH(request: Request) {
-  const auth = await requirePermission('network.edit');
-  if (!auth.authorized) return auth.response;
-  let id: string; let action: 'reachability'|'diagnostics'; let version;
   try {
-    const body = await request.json();
-    if (!idValid(body?.id) || Object.keys(body).some(k=>!['id','action','updatedAt'].includes(k)) ||
-        (body.action!==undefined && body.action!=='reachability' && body.action!=='diagnostics')) throw Error('invalid');
-    id=body.id; action=body.action??'reachability'; version=terminalVersion(body.updatedAt);
-  } catch { return fail('بيانات طلب الفحص غير صالحة.',400); }
-  try {
-    const terminal = await prisma.starlinkTerminal.findUnique({where:{id},select:{endpointKey:true,updatedAt:true}});
-    if (!terminal) return fail('الجهاز غير موجود.',404);
-    if (version && version.getTime()!==terminal.updatedAt.getTime()) return fail('تغيّر سجل الجهاز. حدّث القائمة قبل الفحص.',409);
-    const checked = (result:object) => NextResponse.json({
-      success:true, ...result, updatedAt:terminal.updatedAt, checkedAt:new Date().toISOString(),
-    },{headers});
+    const auth = await authorize(true);
+    if (auth instanceof Response) return auth;
+    const { id, updatedAt, action } = probe.parse(await request.json().catch(() => null));
+    const terminal = await current(auth.scope, id, updatedAt);
+    requireLinked(terminal);
+    const { configuration } = starlinkReadiness();
+    if (['invalid', 'too-large', 'conflict'].includes(configuration.state)) {
+      return fail(configuration.messageAr ?? 'تعذّر اعتماد تهيئة المسارات.', 422);
+    }
     const host = approvedStarlinkEndpoint(terminal.endpointKey);
-    if (!host) return checked({state:'unconfigured'});
-    if (activeProbes.has(host) || activeProbes.size >= 4) return fail('يوجد فحص جارٍ. أعد المحاولة.',429);
+    const expected = expectedStarlinkIdentity(terminal.endpointKey);
+    const response = (result: object) => NextResponse.json({ success: true, id, updatedAt, ...result }, { headers });
+    if (!host) return response({ state: 'unconfigured', checkedAt: new Date() });
+    if (activeProbes.has(host) || activeProbes.size >= 4) return fail('يوجد فحص جارٍ. أعد المحاولة.', 429);
     activeProbes.add(host);
     try {
-      if(action==='diagnostics'){
-        const expected=expectedStarlinkIdentity(terminal.endpointKey);
-        const result=await readStarlinkDiagnostics(host,expected);
-        return checked(result);
+      const result = action === 'diagnostics' ? await readStarlinkDiagnostics(host,expected) : await checkPort(host);
+      // Permissions, client version, database binding and server configuration
+      // can all change while the original call is awaiting a response.
+      const latest = await authorize(true);
+      if (latest instanceof Response) return latest;
+      if (latest.scope.userId !== auth.scope.userId) return fail('تغيّر الحساب أثناء الفحص.', 403);
+      const binding = { host, expected };
+      if ('diagnostics' in result && result.state === 'diagnostics-verified') {
+        const { id: actual, ...diagnostics } = result.diagnostics;
+        if (!expected || actual !== expected) {
+          return response({ state: 'identity-mismatch', ...await accept(latest.scope, terminal, binding) });
+        }
+        const receipt = await accept(latest.scope, terminal, binding, diagnostics);
+        return response({ state: result.state, diagnostics, ...receipt });
       }
-      const probeStart = performance.now();
-      const reachable = await new Promise<boolean>(resolve => {
-        const socket = connect({host,port:9200});
-        const finish = (value:boolean) => { socket.destroy(); resolve(value); };
-        socket.setTimeout(2500);
-        socket.once('connect',()=>finish(true));
-        socket.once('timeout',()=>finish(false));
-        socket.once('error',()=>finish(false));
-      });
-      // A TCP handshake measures management access only. Failure duration is not network latency.
-      const elapsedMs = Math.max(1,Math.round(performance.now()-probeStart));
-      return checked({
-        state:reachable?'port-reachable':'port-unreachable',elapsedMs,latencyMs:reachable?elapsedMs:null,
-        health:{scope:'management-port', severity:reachable?'reachable':'unreachable',
-          reasons:reachable?[]:['تعذّر الاتصال بمنفذ إدارة الصحن.']},
-      });
+      const receipt = await accept(latest.scope, terminal, binding);
+      return response({ ...result, ...receipt });
     } finally { activeProbes.delete(host); }
-  } catch { return fail('تعذر تنفيذ فحص الوصول.',500); }
+  } catch (e) { return failure(e); }
 }

@@ -90,11 +90,15 @@ class _Fixtures implements HttpClientAdapter {
           {'id': 'odp3', 'name': 'ODP tanpa koordinat', 'latitude': 0, 'longitude': 0, 'status': 'active'},
         ]};
       case '/api/network/nodes':
-        return {'success': true, 'data': [{'id': 'jc1', 'type': 'JOINT_CLOSURE', 'code': 'JC-01', 'name': 'JC Simpang', 'latitude': -6.2030, 'longitude': 106.8180, 'status': 'active', 'upstreamId': 'olt1'}]};
+        return {'success': true, 'scopeToken': 'map-test',
+          'pagination': {'page': 1, 'limit': 2000, 'total': 1, 'totalPages': 1, 'hasMore': false},
+          'data': [{'id': 'jc1', 'type': 'JOINT_CLOSURE', 'code': 'JC-01', 'name': 'JC Simpang', 'latitude': -6.2030, 'longitude': 106.8180, 'status': 'active', 'upstreamId': 'olt1'}]};
       case '/api/customers/with-location':
-        return {'success': true, 'data': [
-          {'id': 'u1', 'username': 'pelanggan1', 'name': _long, 'latitude': -6.2075, 'longitude': 106.8240, 'status': 'active', 'pppoe_profiles': 'Fiber 30 Mbps', 'odpName': 'ODP-SKM-01', 'odpCoordinates': {'latitude': -6.2070, 'longitude': 106.8230}},
-          {'id': 'u2', 'username': 'pelanggan2', 'name': 'Siti', 'latitude': -6.2085, 'longitude': 106.8255, 'status': 'isolated', 'pppoe_profiles': 'Fiber 20 Mbps'},
+        return {'success': true, 'scopeToken': 'map-test',
+          'pagination': {'page': 1, 'limit': 2000, 'total': 2, 'totalPages': 1, 'hasMore': false},
+          'data': [
+          {'type': 'CUSTOMER', 'id': 'u1', 'username': 'pelanggan1', 'name': _long, 'latitude': -6.2075, 'longitude': 106.8240, 'status': 'active', 'pppoe_profiles': 'Fiber 30 Mbps', 'odpName': 'ODP-SKM-01', 'odpCoordinates': {'latitude': -6.2070, 'longitude': 106.8230}},
+          {'type': 'CUSTOMER', 'id': 'u2', 'username': 'pelanggan2', 'name': 'Siti', 'latitude': -6.2085, 'longitude': 106.8255, 'status': 'isolated', 'pppoe_profiles': 'Fiber 20 Mbps'},
         ]};
       case '/api/dashboard/stats':
         return {
@@ -225,7 +229,7 @@ void main() {
     'notifications': () => const NotificationsScreen(),
     'tickets': () => const TicketListScreen(),
     'profile': () => const ProfileScreen(),
-    'network-map': () => const NetworkMapScreen(),
+    'network-map': () => const NetworkMapScreen(baseLayer: SizedBox.shrink()),
     'guide-hub': () => const GuideHubScreen(),
   };
   final tabs = {'pelanggan': 'المشتركون', 'jaringan': 'الشبكات', 'home': 'الرئيسية', 'lainnya': 'المزيد'};
@@ -269,6 +273,8 @@ void main() {
     expect(find.text('الفاتورة'), findsWidgets);
     await _searchMenu(tester, 'المدفوعات اليدو');
     expect(find.text('المدفوعات اليدوية'), findsOneWidget);
+    await _searchMenu(tester, 'ستارلي');
+    expect(find.text('ستارلينك'), findsNothing);
     await _searchMenu(tester, 'جرد أجهزة');
     expect(find.text('جرد أجهزة الشبكة'), findsNothing);
     await _searchMenu(tester, 'الراوترات');

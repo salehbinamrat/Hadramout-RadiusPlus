@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { Suspense, useState, useMemo, useEffect, useRef } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { collectMapPages, createMapPages, MapChanged, needsMapReset } from './map-pages';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAdminPermissions } from '@/app/admin/admin-context';
 import dynamic from 'next/dynamic';
@@ -18,15 +20,20 @@ const UnifiedNetworkMap = dynamic(
 );
 
 export default function UnifiedMapPage() {
+  return <Suspense fallback={<p role="status">جارٍ فتح الخريطة…</p>}><MapScope /></Suspense>;
+}
+
+function MapScope() {
   const permissions = useAdminPermissions();
+  const routerId = useSearchParams().get('routerId')?.trim() || '';
   if (!permissions.includes('network.view')) {
     return <p role="status" className="ao-card p-4" dir="rtl">الخريطة تتطلب صلاحية عرض الشبكة في موقعك.</p>;
   }
   const customers = permissions.includes('customers.view');
-  return <ScopedMap key={String(customers)} customers={customers} canReadSettings={permissions.includes('settings.view')} />;
+  return <ScopedMap key={JSON.stringify([routerId, customers])} routerId={routerId} customers={customers} canReadSettings={permissions.includes('settings.view')} />;
 }
 
-function ScopedMap({ customers, canReadSettings }: { customers: boolean; canReadSettings: boolean }) {
+function ScopedMap({ customers, canReadSettings, routerId }: { routerId: string; customers: boolean; canReadSettings: boolean }) {
   const { t } = useTranslation();
 
   const [filters, setFilters] = useState({
@@ -67,52 +74,66 @@ function ScopedMap({ customers, canReadSettings }: { customers: boolean; canRead
     );
   };
 
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [lines, setLines] = useState<'hidden' | 'ready' | 'error'>('hidden');
+  const [state, setState] = useState<'loading' | 'partial' | 'ready' | 'error'>('loading');
+  const [lines, setLines] = useState<'hidden' | 'loading' | 'ready' | 'error'>('hidden');
   const [refresh, setRefresh] = useState(0);
+  const [loaded, setLoaded] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
+  const [message, setMessage] = useState('');
+  const checkpoint = useRef(createMapPages(customers));
   useEffect(() => {
     const request = new AbortController();
     const { signal } = request;
+    const pages = checkpoint.current;
     async function load() {
       setState('loading');
       setLines('hidden');
       setConnections([]);
+      setMessage('');
       try {
-        type Rows = { data: Array<Record<string, unknown>> };
-        const [nodes, subscribers] = await Promise.all([
-          apiAdmin<Rows & { capabilities?: { connections?: boolean } }>('/api/network/nodes?limit=2000', { signal }),
-          customers ? apiAdmin<Rows>('/api/customers/with-location?limit=2000', { signal }) : { data: [] },
-        ]);
+        const result = await collectMapPages(pages, routerId, signal, setLoaded);
         if (signal.aborted) return;
-        const points: MapEntity[] = [
-          ...nodes.data.map(n => ({
-            id: String(n.id), type: String(n.type) as MapEntity['type'], code: String(n.code ?? ''), name: String(n.name ?? ''),
-            latitude: Number(n.latitude), longitude: Number(n.longitude), status: String(n.status ?? ''),
-            address: n.address ? String(n.address) : null,
-            metadata: { ...(n.metadata as Record<string, unknown>), upstreamId: n.upstreamId ?? null },
-          })),
-          ...subscribers.data.map(c => ({
-            id: String(c.id), type: 'CUSTOMER' as const, code: String(c.username ?? ''), name: String(c.name ?? ''),
-            latitude: Number(c.latitude), longitude: Number(c.longitude), status: String(c.status ?? ''),
-            username: c.username ? String(c.username) : undefined,
-            package: c.package_name ? String(c.package_name) : undefined,
-            speed: c.speed ? String(c.speed) : undefined, odpName: c.odpName ? String(c.odpName) : undefined,
-            address: c.address ? String(c.address) : null,
-          })),
-        ];
-        setEntities(points.filter(p => Number.isFinite(p.latitude) && Number.isFinite(p.longitude)));
-        setState('ready');
-        if (nodes.capabilities?.connections === true) {
-          try {
-            const data = await apiAdmin<{ connections: ConnectionLine[] }>('/api/network/connections', { signal });
-            if (!signal.aborted) { setConnections(data.connections); setLines('ready'); }
-          } catch { if (!signal.aborted) setLines('error'); }
+        setEntities(result.points);
+        setTotal(result.total);
+        if (result.failures.length) {
+          setMessage('تعذّر تحميل ' + result.failures.join(' • '));
+          setState(result.points.length ? 'partial' : 'error');
+          return;
         }
-      } catch { if (!signal.aborted) setState('error'); }
+        setState('ready');
+        if (pages.connections) {
+          setLines('loading');
+          try {
+            const data = await apiAdmin<{ connections: ConnectionLine[]; scopeToken: string }>(
+              '/api/network/connections', { signal, cache: 'no-store' },
+            );
+            if (signal.aborted) return;
+            if (data.scopeToken !== pages.scopeToken) throw new MapChanged();
+            if (!Array.isArray(data.connections)) throw new Error();
+            setConnections(data.connections);
+            setLines('ready');
+          } catch (error) {
+            if (needsMapReset(error)) throw error;
+            if (!signal.aborted) setLines('error');
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        request.abort();
+        checkpoint.current = createMapPages(customers);
+        setEntities([]);
+        setSelectedEntity(null);
+        setTotal(null);
+        setLoaded(0);
+        setMessage(error instanceof MapChanged
+          ? 'تغيّر نطاق الخريطة أو لم تتطابق الصفحات. أعد تحميل البيانات من البداية.'
+          : 'تعذّر التحقق من صلاحيات عرض الخريطة.');
+        setState('error');
+      }
     }
     void load();
     return () => request.abort();
-  }, [customers, refresh]);
+  }, [customers, routerId, refresh]);
 
   // ── Statistics ─────────────────────────────────────────────────────────
   const statistics = useMemo(() => {
@@ -148,6 +169,17 @@ function ScopedMap({ customers, canReadSettings }: { customers: boolean; canRead
             {state === 'ready' && lines === 'hidden' && ' خطوط الربط تتطلب صلاحية جميع المواقع.'}
             {lines === 'error' && ' تعذّر تحميل خطوط الربط.'}
           </p>
+          <div role={state === 'error' || state === 'partial' ? 'alert' : 'status'}
+            className="mt-1 flex flex-wrap items-center gap-2 text-xs" dir="rtl">
+            {state === 'loading' && <span>جارٍ تحميل الخريطة… {loaded}</span>}
+            {state === 'ready' && <span>اكتمل تحميل {entities.length} من {total} نقطة</span>}
+            {state === 'partial' && <span className="font-bold">عرض جزئي · {entities.length}{total !== null && ' من ' + total} نقطة</span>}
+            {message && <span>{message}</span>}
+            {(state === 'partial' || state === 'error' || lines === 'error') &&
+              <button className="rounded border border-border px-3 py-2 underline" onClick={() => setRefresh(n => n + 1)}>
+                {lines === 'error' ? 'إعادة تحميل الخطوط' : state === 'partial' ? 'استئناف التحميل' : 'إعادة المحاولة'}
+              </button>}
+          </div>
         </div>
       </div>
 
@@ -182,10 +214,7 @@ function ScopedMap({ customers, canReadSettings }: { customers: boolean; canRead
 
         {/* Map area */}
         <div className="flex-1 relative overflow-hidden">
-          {state === 'loading' ? <p role="status" className="p-5">جارٍ تحميل الخريطة…</p>
-            : state === 'error' ? <div role="alert" className="p-5">تعذّر تحميل بيانات الموقع.
-              <button className="p-3 underline" onClick={() => setRefresh(n => n + 1)}>إعادة المحاولة</button></div>
-            : <UnifiedNetworkMap
+          {state !== 'error' && (state !== 'loading' || entities.length > 0) && <UnifiedNetworkMap
             entities={entities}
             canReadSettings={canReadSettings}
             filters={filters}

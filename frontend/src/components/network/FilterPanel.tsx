@@ -73,8 +73,8 @@ export default function FilterPanel({ filters, onFilterChange, statistics }: Fil
   };
 
   const hasActiveFilters = 
-    filters.types.length < 6 || 
-    filters.status.length < 6 || 
+    filters.types.length < entityTypes.length ||
+    filters.status.length < statusOptions.length ||
     filters.search.length > 0;
 
   return (

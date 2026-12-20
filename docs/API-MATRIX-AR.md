@@ -2,6 +2,8 @@
 
 [الفحص والجدول](FUNCTIONAL-AUDIT-AR.md) · [صفحات الويب](OPTIONS-MATRIX-AR.md) · [نسخة الفحص 970f453](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/970f4535297cb9b0158792abeb4bdf4e58328e89)
 
+في [5C.2](PHASE-05C2-AR.md) يدعم [ستارلينك](../backend/src/app/api/network/starlink/route.ts) البحث والترقيم وربط الطرفية والتحقق من السجل أثناء الفحص. يتتبع عرض الخريطة صفحات [العقد](../backend/src/app/api/network/nodes/route.ts) و[الوصلات](../backend/src/app/api/network/connections/route.ts) و[المشتركين](../backend/src/app/api/customers/with-location/route.ts) ونطاقها.
+
 أضافت [5C.1](PHASE-05C1-AR.md) مسار [جرد الشبكة](../backend/src/app/api/network/inventory/route.ts) بأفعال GET وPOST وPUT وPATCH للويب وتطبيق الإدارة. تتطلب القراءة صلاحية عرض الراوترات وتخضع الكتابة لفحص الإدارة والنطاق. في الجلسات اللحظية افحص حالة كل مصدر، فتعذّر المصدرين يعيد 503.
 
 أضافت 5B.1 مسار [نسخ المصروفات](../backend/src/app/api/keuangan/expenses/repeat/route.ts) بالفعل `POST` للويب وتطبيق الإدارة مع مرجع ثابت لكل بند. أضافت 5B.2 مسار [كشف مشترك](../backend/src/app/api/pppoe/users/%5Bid%5D/billing/route.ts) بالفعل `GET` للويب وتطبيق الإدارة، ومعاينة في [الإشعارات](../backend/src/app/api/pppoe/users/send-notification/route.ts) بالفعل `POST`. الأرقام أدناه تخص نسخة الفحص الأصلية.

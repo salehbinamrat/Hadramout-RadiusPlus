@@ -505,7 +505,7 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ success: true, message: 'Router deleted successfully' });
   } catch (error) {
     if ((error as { code?: string })?.code === 'P2003') {
-      return NextResponse.json({ error: 'للراوتر أجهزة أو سجلات مرتبطة. راجع الارتباطات قبل حذفه.' }, { status: 409 });
+      return NextResponse.json({ error: 'للراوتر أجهزة أو صحون ستارلينك أو سجلات مرتبطة. راجع الارتباطات قبل حذفه.' }, { status: 409 });
     }
     console.error('Delete router error');
     return NextResponse.json({ error: 'Failed to delete router' }, { status: 500 });

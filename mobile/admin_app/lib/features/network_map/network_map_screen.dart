@@ -4,73 +4,78 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:provider/provider.dart';
 
-import '../../core/api/api_client.dart';
-import '../../core/forms/field_spec.dart' show extractList;
+import '../../core/guides/guides.dart';
 import '../../core/location/route_launcher.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/state_views.dart';
-import '../../core/guides/guides.dart';
+import '../auth/auth_provider.dart';
+import 'network_map_data.dart';
 
-/// تعرض ارتباط كل مشترك بالراوتر المسجّل في حسابه.
-class NetworkMapScreen extends StatefulWidget {
-  const NetworkMapScreen({super.key});
+/// Unifies network devices and permitted subscribers on the same map.
+class NetworkMapScreen extends StatelessWidget {
+  const NetworkMapScreen({super.key, this.read, this.baseLayer});
+
+  final MapPageReader? read;
+  final Widget? baseLayer;
 
   @override
-  State<NetworkMapScreen> createState() => _NetworkMapScreenState();
+  Widget build(BuildContext context) {
+    final user = context.watch<AuthProvider>().user;
+    if (user == null || !user.can('network.view')) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('خريطة الشبكة')),
+        body: const Center(child: Text('لا تملك صلاحية عرض الخريطة.')),
+      );
+    }
+    final includeCustomers = user.can('customers.view');
+    return _NetworkMap(
+      key: ValueKey((user, includeCustomers)),
+      includeCustomers: includeCustomers,
+      read: read,
+      baseLayer: baseLayer,
+    );
+  }
 }
 
-enum _Kind { router, customer }
+class _NetworkMap extends StatefulWidget {
+  const _NetworkMap({super.key, required this.includeCustomers, this.read, this.baseLayer});
+  final bool includeCustomers;
+  final MapPageReader? read;
+  final Widget? baseLayer;
 
-const _kindLabel = {
-  _Kind.router: 'الراوتر',
-  _Kind.customer: 'المشترك',
-};
+  @override
+  State<_NetworkMap> createState() => _NetworkMapState();
+}
 
 const _kindIcon = {
-  _Kind.router: Icons.router_rounded,
-  _Kind.customer: Icons.home_rounded,
+  PointKind.router: Icons.router_rounded,
+  PointKind.customer: Icons.home_rounded,
+  PointKind.olt: Icons.dns_rounded,
+  PointKind.odc: Icons.hub_rounded,
+  PointKind.odp: Icons.device_hub_rounded,
+  PointKind.otb: Icons.inventory_2_rounded,
+  PointKind.joint: Icons.cable_rounded,
 };
 
 const _kindTone = {
-  _Kind.router: Tone.danger,
-  _Kind.customer: Tone.primary,
+  PointKind.router: Tone.accent,
+  PointKind.customer: Tone.primary,
+  PointKind.olt: Tone.violet,
+  PointKind.odc: Tone.success,
+  PointKind.odp: Tone.accent,
+  PointKind.otb: Tone.warning,
+  PointKind.joint: Tone.neutral,
 };
 
-class _Point {
-  _Point({required this.id, required this.kind, required this.name, required this.pos, required this.status, required this.rows});
-  final String id;
-  final _Kind kind;
-  final String name;
-  final LatLng pos;
-  final String status;
-
-  final List<(String, String)> rows;
-}
-
-double? _num(dynamic v) {
-  if (v is num) return v.toDouble();
-  if (v is String) return double.tryParse(v);
-  return null;
-}
-
-LatLng? _latLng(Map<String, dynamic> m) {
-  final lat = _num(m['latitude']);
-  final lng = _num(m['longitude']);
-  if (lat == null || lng == null || (lat == 0 && lng == 0)) return null;
-  if (lat.abs() > 90 || lng.abs() > 180) return null;
-  return LatLng(lat, lng);
-}
-
-String _s(dynamic v) => v == null ? '' : v.toString();
-
-class _NetworkMapScreenState extends State<NetworkMapScreen> {
+class _NetworkMapState extends State<_NetworkMap> {
   final _map = MapController();
-  bool _loading = true;
-  final List<String> _errors = [];
-  List<_Point> _points = [];
-  List<(LatLng, LatLng, _Kind)> _lines = [];
-  final Set<_Kind> _shown = {..._Kind.values};
+  bool _loading = false;
+  late NetworkMapData _data;
+  List<NetworkPoint> _points = [];
+  List<(LatLng, LatLng)> _lines = [];
+  final Set<PointKind> _shown = {...PointKind.values};
   bool _showLines = true;
   bool _satellite = false;
   LatLng? _me;
@@ -82,81 +87,44 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
     _load();
   }
 
-  Future<dynamic> _get(String path, String what) async {
-    try {
-      return await ApiClient.instance.get(path);
-    } catch (e) {
-      _errors.add('$what: ${e is ApiException ? e.message : 'تعذر التحميل'}');
-      return null;
-    }
+  @override
+  void dispose() {
+    _map.dispose();
+    super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool resume = false}) async {
+    if (_loading) return;
     setState(() {
       _loading = true;
-      _errors.clear();
+      if (!resume) {
+        _data = NetworkMapData(includeCustomers: widget.includeCustomers, read: widget.read);
+        _points = [];
+        _lines = [];
+      }
     });
-    final res = await Future.wait([
-      _get('/api/customers/with-location?limit=2000', 'المشترك'),
-      _get('/api/network/routers', 'الراوتر'),
-    ]);
+    await _data.resume(active: () => mounted);
     if (!mounted) return;
 
-    final points = <_Point>[];
-    final byId = <String, _Point>{};
-    final lines = <(LatLng, LatLng, _Kind)>[];
-    void add(_Point p) {
-      points.add(p);
-      byId[p.id] = p;
+    // Links may span pages or be returned before the router layer.
+    final byKey = _data.points;
+    final lines = <(LatLng, LatLng)>[];
+    for (final point in byKey.values) {
+      if (point.kind != PointKind.customer || point.routerId.isEmpty) continue;
+      final router = byKey['ROUTER:${point.routerId}'];
+      if (router != null) lines.add((point.pos, router.pos));
     }
-
-    final routers = extractList(res[1], listKey: 'routers');
-    for (final r in routers) {
-      final pos = _latLng(r);
-      if (pos == null) continue;
-      add(_Point(
-        id: 'r:${_s(r['id'])}',
-        kind: _Kind.router,
-        name: _s(r['name']),
-        pos: pos,
-        status: r['isActive'] == false ? 'inactive' : 'active',
-        rows: [
-          if (_s(r['ipAddress']).isNotEmpty) ('IP', _s(r['ipAddress'])),
-          if (_s(r['type']).isNotEmpty) ('النوع', _s(r['type'])),
-        ],
-      ));
-    }
-    final customers = extractList(res[0], listKey: 'data');
-    for (final c in customers) {
-      final pos = _latLng(c);
-      if (pos == null) continue;
-      final p = _Point(
-        id: 'c:${_s(c['id'])}',
-        kind: _Kind.customer,
-        name: _s(c['name']).isEmpty ? _s(c['username']) : _s(c['name']),
-        pos: pos,
-        status: _s(c['status']),
-        rows: [
-          ('اسم المستخدم', _s(c['username'])),
-          ('الباقة', _s(c['pppoe_profiles'])),
-          ('السرعة', _s(c['speed'])),
-          if (_s(c['address']).isNotEmpty) ('العنوان', _s(c['address'])),
-        ],
-      );
-      add(p);
-      final router = byId['r:${_s(c['routerId'])}'];
-      if (router != null) lines.add((pos, router.pos, _Kind.customer));
-    }
-
     setState(() {
-      _points = points;
+      _points = byKey.values.toList(growable: false);
       _lines = lines;
       _loading = false;
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _fitAll());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_loading) _fitAll();
+    });
   }
 
-  List<_Point> get _visible => _points.where((p) => _shown.contains(p.kind)).toList();
+  List<NetworkPoint> get _visible => _points.where((p) => _shown.contains(p.kind)).toList();
 
   void _fitAll() {
     final pts = _visible.map((p) => p.pos).toList();
@@ -194,7 +162,7 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
     }
   }
 
-  Color _statusColor(BuildContext context, _Point p) {
+  Color _statusColor(BuildContext context, NetworkPoint p) {
     switch (p.status.toLowerCase()) {
       case 'active':
       case 'online':
@@ -205,6 +173,7 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
       case 'stop':
       case 'blocked':
       case 'damaged':
+      case 'inactive':
       case 'offline':
         return context.tone(Tone.danger);
       default:
@@ -212,15 +181,22 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
     }
   }
 
-  void _openPoint(_Point p) {
+  void _openPoint(NetworkPoint p) {
+    final openedFor = context.read<AuthProvider>().user;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (ctx) {
+        final user = ctx.watch<AuthProvider>().user;
+        if (user == null || user != openedFor || !user.can('network.view') ||
+            (p.kind == PointKind.customer && !user.can('customers.view'))) {
+          return const SizedBox.shrink();
+        }
         final text = Theme.of(ctx).textTheme;
         final muted = Theme.of(ctx).colorScheme.onSurfaceVariant;
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -234,7 +210,7 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
                   ],
                 ),
                 const SizedBox(height: 4),
-                Text('${_kindLabel[p.kind]} · ${p.status.isEmpty ? '-' : p.status}', style: text.bodySmall?.copyWith(color: muted)),
+                Text('${p.kind.label} · ${p.status.isEmpty ? '-' : p.status}', style: text.bodySmall?.copyWith(color: muted)),
                 const SizedBox(height: 12),
                 for (final (k, v) in p.rows)
                   if (v.trim().isNotEmpty)
@@ -263,7 +239,7 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: () => openRouteTo(context, p.pos.latitude, p.pos.longitude),
+                    onPressed: () => openRouteTo(ctx, p.pos.latitude, p.pos.longitude),
                     icon: const Icon(Icons.directions_rounded),
                     label: const Text('الاتجاهات'),
                   ),
@@ -276,9 +252,9 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
     );
   }
 
-  Widget _marker(BuildContext context, _Point p) {
+  Widget _marker(BuildContext context, NetworkPoint p) {
     final color = _statusColor(context, p);
-    if (p.kind == _Kind.customer) {
+    if (p.kind == PointKind.customer) {
       return GestureDetector(
         onTap: () => _openPoint(p),
         child: Container(
@@ -305,12 +281,48 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
     );
   }
 
+  Widget _statusBar(int visible, ColorScheme scheme) {
+    final partial = !_data.complete;
+    final total = _data.total;
+    final missing = _data.missingCoordinates;
+    final count = total == null ? '${_points.length} نقطة' : '${_points.length} من $total نقطة';
+    final status = [
+      if (partial) 'تحميل جزئي · $count' else count,
+      if (visible != _points.length) 'الظاهر بعد التصفية $visible',
+      if (missing != 0) 'بلا إحداثيات صالحة $missing',
+    ].join(' · ');
+    return Material(
+      color: partial ? scheme.errorContainer : scheme.surface,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  partial ? '$status\n${_data.problem}' : status,
+                  style: TextStyle(color: partial ? scheme.onErrorContainer : scheme.onSurface, fontSize: 13),
+                ),
+              ),
+              if (partial)
+                TextButton(onPressed: () => _load(resume: true), child: const Text('استئناف')),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final visible = _visible;
-    final counts = {for (final k in _Kind.values) k: _points.where((p) => p.kind == k).length};
-    final lineColor = scheme.primary.withValues(alpha: 0.55);
+    final counts = <PointKind, int>{};
+    for (final point in _points) {
+      counts[point.kind] = (counts[point.kind] ?? 0) + 1;
+    }
+    final lineColor = scheme.primary.withValues(alpha: 0.35);
 
     return Scaffold(
       appBar: AppBar(
@@ -322,11 +334,12 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
             icon: Icon(_satellite ? Icons.map_outlined : Icons.satellite_alt_rounded),
             onPressed: () => setState(() => _satellite = !_satellite),
           ),
-          IconButton(
-            tooltip: _showLines ? 'إخفاء ارتباطات المشتركين' : 'إظهار ارتباطات المشتركين',
-            icon: Icon(Icons.cable_rounded, color: _showLines ? null : scheme.onSurfaceVariant.withValues(alpha: 0.5)),
-            onPressed: () => setState(() => _showLines = !_showLines),
-          ),
+          if (widget.includeCustomers)
+            IconButton(
+              tooltip: _showLines ? 'إخفاء ارتباطات المشتركين' : 'إظهار ارتباطات المشتركين',
+              icon: Icon(Icons.cable_rounded, color: _showLines ? null : scheme.onSurfaceVariant.withValues(alpha: 0.5)),
+              onPressed: () => setState(() => _showLines = !_showLines),
+            ),
           IconButton(tooltip: 'إعادة تحميل', icon: const Icon(Icons.refresh_rounded), onPressed: _loading ? null : _load),
         ],
       ),
@@ -335,14 +348,15 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
           FlutterMap(
             mapController: _map,
             options: MapOptions(
-              initialCenter: const LatLng(-2.5, 118),
+              initialCenter: const LatLng(14.54, 49.12),
               initialZoom: 5,
               interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
-              // While a point is being moved, a map tap sets its new position.
             ),
             children: [
               // Same tile sources as the web map.
-              if (_satellite)
+              if (widget.baseLayer != null)
+                widget.baseLayer!
+              else if (_satellite)
                 TileLayer(
                   urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
                   userAgentPackageName: 'id.my.salfa.admin_app',
@@ -354,24 +368,19 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
                   userAgentPackageName: 'id.my.salfa.admin_app',
                   maxNativeZoom: 19,
                 ),
-              if (_showLines)
+              if (_showLines && _lines.isNotEmpty && _shown.contains(PointKind.router) && _shown.contains(PointKind.customer))
                 PolylineLayer(
                   polylines: [
-                    for (final (a, b, kind) in _lines)
-                      if (_shown.contains(kind))
-                        Polyline(
-                          points: [a, b],
-                          strokeWidth: kind == _Kind.customer ? 1.5 : 3,
-                          color: kind == _Kind.customer ? lineColor.withValues(alpha: 0.35) : lineColor,
-                        ),
+                    for (final (a, b) in _lines)
+                      Polyline(points: [a, b], strokeWidth: 1.5, color: lineColor),
                   ],
                 ),
               MarkerLayer(
                 markers: [
-                  for (final p in visible.where((p) => p.kind == _Kind.customer))
-                    Marker(point: p.pos, width: 16, height: 16, child: _marker(context, p)),
-                  for (final p in visible.where((p) => p.kind != _Kind.customer))
-                    Marker(point: p.pos, width: 34, height: 34, child: _marker(context, p)),
+                  for (final p in visible.where((p) => p.kind == PointKind.customer))
+                    Marker(key: ValueKey(p.key), point: p.pos, width: 16, height: 16, child: Builder(builder: (ctx) => _marker(ctx, p))),
+                  for (final p in visible.where((p) => p.kind != PointKind.customer))
+                    Marker(key: ValueKey(p.key), point: p.pos, width: 34, height: 34, child: Builder(builder: (ctx) => _marker(ctx, p))),
                   if (_me != null)
                     Marker(
                       point: _me!,
@@ -401,12 +410,12 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Row(
                 children: [
-                  for (final k in _Kind.values)
+                  for (final k in PointKind.values.where(counts.containsKey))
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: FilterChip(
                         avatar: Icon(_kindIcon[k], size: 16, color: context.tone(_kindTone[k]!)),
-                        label: Text('${_kindLabel[k]} ${counts[k]}'),
+                        label: Text('${k.label} ${counts[k]}'),
                         selected: _shown.contains(k),
                         showCheckmark: false,
                         backgroundColor: scheme.surface,
@@ -424,31 +433,18 @@ class _NetworkMapScreenState extends State<NetworkMapScreen> {
             Positioned.fill(
               child: ColoredBox(
                 color: scheme.surface.withValues(alpha: 0.9),
-                child: _errors.isNotEmpty
-                    ? ErrorView(message: _errors.join('\n'), onRetry: _load)
+                child: _data.problem.isNotEmpty
+                    ? ErrorView(message: _data.problem, onRetry: _load)
                     : const EmptyState(
                         icon: Icons.map_outlined,
                         message: 'لا توجد نقاط على الخريطة',
-                        hint: 'أضف إحداثيات الراوترات والمشتركين لعرضها هنا.',
+                        hint: 'أضف إحداثيات صالحة لعرض المواقع هنا.',
                       ),
-              ),
-            ),
-          if (!_loading && _points.isNotEmpty && _errors.isNotEmpty)
-            Positioned(
-              left: 12,
-              right: 12,
-              bottom: 12,
-              child: Material(
-                color: scheme.errorContainer,
-                borderRadius: BorderRadius.circular(10),
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Text('بعض البيانات لم تظهر:\n${_errors.join('\n')}', style: TextStyle(color: scheme.onErrorContainer, fontSize: 12)),
-                ),
               ),
             ),
         ],
       ),
+      bottomNavigationBar: _loading || _points.isEmpty ? null : _statusBar(visible.length, scheme),
       floatingActionButton: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

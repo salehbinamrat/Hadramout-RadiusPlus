@@ -27,6 +27,7 @@ import '../keuangan/keuangan_screen.dart';
 import '../manual_payments/manual_payment_list_screen.dart';
 import '../notifications/notifications_screen.dart';
 import '../network_hub/network_inventory_screen.dart';
+import '../network_hub/starlink_screen.dart';
 import '../network_map/network_map_screen.dart';
 import '../payment_proofs/payment_proof_list_screen.dart';
 import '../profile/profile_screen.dart';
@@ -137,6 +138,7 @@ class _MoreMenuScreenState extends State<MoreMenuScreen> {
       [
         _Entry(Icons.wifi_tethering_rounded, 'الجلسات النشطة', 'مشتركو PPPoE والهوتسبوت المتصلون الآن', Tone.success, (_) => const SessionListScreen(), group: 'المراقبة'),
         _Entry(Icons.inventory_2_rounded, 'جرد أجهزة الشبكة', 'نقاط الوصول والهوائيات والأجهزة الطرفية', Tone.accent, (_) => const NetworkInventoryScreen(), group: 'المراقبة'),
+        _Entry(Icons.satellite_alt_rounded, 'ستارلينك', 'ربط الصحون والتنبيهات والقراءات الأخيرة', Tone.violet, (_) => const StarlinkScreen(), group: 'المراقبة'),
         _Entry(Icons.router_rounded, 'الراوترات / NAS', 'راوترات MikroTik وإعدادات RADIUS', Tone.primary, _crud(routersConfig), group: 'الراوترات'),
         _Entry(Icons.vpn_lock_rounded, 'VPN Server', 'MikroTik CHR / VPS, L2TP/PPTP/SSTP', Tone.violet, _crud(vpnServersConfig), group: 'الراوترات'),
         _Entry(Icons.vpn_key_rounded, 'VPN Client', 'راوترات NAS عبر VPN (WireGuard/L2TP)', Tone.violet, _crud(vpnClientsConfig), group: 'الراوترات'),
@@ -149,7 +151,7 @@ class _MoreMenuScreenState extends State<MoreMenuScreen> {
       Icons.device_hub_rounded,
       Tone.violet,
       [
-        _Entry(Icons.map_rounded, 'خريطة الشبكة', 'الراوترات والمشتركون على الخريطة', Tone.primary, (_) => const NetworkMapScreen(), group: 'طوبولوجيا الشبكة'),
+        _Entry(Icons.map_rounded, 'خريطة الشبكة', 'أجهزة الشبكة والمشتركون على الخريطة', Tone.primary, (_) => const NetworkMapScreen(), group: 'طوبولوجيا الشبكة'),
         _Entry(Icons.storage_rounded, 'Server', 'خادم الفوترة / VPS على الخريطة', Tone.neutral, _crud(serversConfig), group: 'طوبولوجيا الشبكة'),
       ],
     ),
@@ -442,6 +444,7 @@ const _permissions = <String, String>{
   'خريطة الشبكة': 'network.view',
   'الجلسات النشطة': 'sessions.view',
   'جرد أجهزة الشبكة': 'routers.view',
+  'ستارلينك': 'network.view',
   'الراوترات / NAS': 'routers.view',
   'Server': 'network.view',
   'VPN Server': 'routers.view',
@@ -507,6 +510,7 @@ const _guidePaths = <String, String>{
   'خريطة الشبكة': '/admin/network/unified-map',
   'الجلسات النشطة': '/admin/sessions/pppoe',
   'جرد أجهزة الشبكة': '/admin/network/inventory',
+  'ستارلينك': '/admin/network/starlink',
   'الراوترات / NAS': '/admin/network/routers',
   'VPN Server': '/admin/network/vpn-server',
   'VPN Client': '/admin/network/vpn-client',

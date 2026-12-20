@@ -238,7 +238,7 @@ export default function UnifiedNetworkMap({
   }, [entities, filters]);
 
   const entityById = useMemo(
-    () => new Map(entities.map((e) => [e.id, e])),
+    () => new Map(entities.map((e) => [e.type + ':' + e.id, e])),
     [entities],
   );
 
@@ -278,7 +278,8 @@ export default function UnifiedNetworkMap({
 
   const renderEntityPopup = (entity: MapEntity) => {
     const meta = (entity.metadata ?? {}) as Record<string, unknown>;
-    const upstream = meta.upstreamId ? entityById.get(String(meta.upstreamId)) : undefined;
+    const upstreamType = entity.type === 'ODC' ? 'OLT' : entity.type === 'ODP' ? 'ODC' : null;
+    const upstream = upstreamType && meta.upstreamId ? entityById.get(upstreamType + ':' + meta.upstreamId) : undefined;
     const typeLabel =
       entity.type === 'JOINT_CLOSURE' ? 'Joint Closure' :
       entity.type === 'OTB' ? 'OTB (Distribution)' :
@@ -443,7 +444,7 @@ export default function UnifiedNetworkMap({
       >
         {filteredEntities.map(entity => (
           <Marker
-            key={entity.id}
+            key={entity.type + ':' + entity.id}
             position={[entity.latitude, entity.longitude]}
             icon={createCustomIcon(entity.type, entity.status)}
           >
