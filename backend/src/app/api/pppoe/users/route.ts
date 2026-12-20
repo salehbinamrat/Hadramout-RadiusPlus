@@ -2,7 +2,8 @@ import { yemenMobile } from '@/lib/yemen-phone';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere, canAccessRouter } from '@/server/auth/tenant-scope';
-import { requirePermission } from '@/server/middleware/api-auth';
+import { validSubscriberFilters } from '@/server/services/subscriber-register';
+import { checkPermission, requirePermission } from '@/server/middleware/api-auth';
 import { ok, created, badRequest, unauthorized, notFound, conflict, serverError } from '@/lib/api-response';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@/server/db/client';
@@ -17,16 +18,26 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const operatorScope = await resolveSessionOperatorScope(authCheck.session);
     const requestedRouterId = searchParams.get('routerId');
-    const scope = buildPppoeScopeWhere(operatorScope, requestedRouterId);
+    const unassigned = requestedRouterId === 'global';
+    const scope = buildPppoeScopeWhere(operatorScope, unassigned ? null : requestedRouterId);
     const area = searchParams.get('areaId');
-    if (!scope.allowed || (area && area !== 'all' && operatorScope.allowedAreaId && area !== operatorScope.allowedAreaId)) {
+    if (!scope.allowed || (unassigned && !operatorScope.isGlobal) || (area && area !== 'all' && operatorScope.allowedAreaId && area !== operatorScope.allowedAreaId)) {
       return NextResponse.json({ success: false, error: 'ليس لديك صلاحية الوصول إلى مشتركي هذه الشبكة.' }, { status: 403 });
     }
+    const session = searchParams.get('session');
+    const paymentStatus = searchParams.get('paymentStatus');
+    const includeDebt = searchParams.get('includeDebt') === '1';
+    if (!validSubscriberFilters(session, paymentStatus)) return badRequest('مرشّح الدفع أو الاتصال غير صالح.');
+    if (includeDebt || paymentStatus === 'paid' || paymentStatus === 'unpaid') {
+      const permission = await checkPermission(authCheck.userId, 'invoices.view');
+      if (!permission.authorized) return permission.response;
+    }
     const users = await listPppoeUsers({
+      session, paymentStatus, includeDebt,
       status: searchParams.get('status'),
       search: searchParams.get('search'),
       profileId: searchParams.get('profileId'),
-      scopeWhere: scope.where,
+      scopeWhere: unassigned ? { routerId: null } : scope.where,
       areaId: area === 'all' ? null : area,
       installerId: searchParams.get('installerId'),
       page: searchParams.get('page') ? parseInt(searchParams.get('page')!, 10) : null,

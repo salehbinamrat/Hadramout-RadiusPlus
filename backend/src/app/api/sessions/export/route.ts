@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/server/db/client';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { intersectRouterScope } from '@/server/auth/tenant-scope';
+import { sessionSource } from '@/server/services/radius/session-page';
 import { generateExcelBuffer, formatDuration } from '@/lib/utils/export';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { formatWIB } from '@/lib/timezone';
@@ -20,24 +23,33 @@ export async function GET(req:NextRequest) {
   if(!scope)return error('مرشحات تصدير الجلسات غير صالحة.',400);
   let stage:'routers'|'query'|'normalize'|'pdf'|'excel'='routers';
   try{
-    const routers=await prisma.router.findMany({select:{id:true,name:true,nasname:true,ipAddress:true}});
-    const selected=resolveExportRouter(routers,scope.routerId);
-    if(selected.error)return error(selected.error==='ambiguous'?'عنوان NAS مشترك بين عدة راوترات؛ لا يمكن فصل السجل بدقة.':'الراوتر المحدد غير موجود.',selected.error==='ambiguous'?409:404);
-    const where:Prisma.Sql[]=[Prisma.sql`1=1`];
-    if(scope.mode==='active')where.push(Prisma.sql`r.acctstoptime IS NULL`);
-    if(selected.addresses)where.push(Prisma.sql`r.nasipaddress IN (${Prisma.join(selected.addresses)})`);
-    if(scope.username)where.push(Prisma.sql`LOCATE(${scope.username},r.username)>0`);
-    if(scope.search)where.push(Prisma.sql`(LOCATE(${scope.search},r.username)>0 OR LOCATE(${scope.search},r.framedipaddress)>0 OR LOCATE(${scope.search},r.callingstationid)>0)`);
-    if(scope.start)where.push(Prisma.sql`r.acctstarttime >= ${scope.start}`);
-    if(scope.endExclusive)where.push(Prisma.sql`r.acctstarttime < ${scope.endExclusive}`);
-    // Same service precedence as the current session list. Historical accounts
-    // no longer registered remain visible in the unfiltered accounting export.
-    const pppoe=Prisma.sql`EXISTS (SELECT 1 FROM pppoe_users p WHERE p.username=r.username)`;
-    const hotspot=Prisma.sql`EXISTS (SELECT 1 FROM hotspot_vouchers h WHERE h.code=r.username)`;
-    if(scope.type==='pppoe')where.push(pppoe);
-    if(scope.type==='hotspot')where.push(Prisma.sql`${hotspot} AND NOT ${pppoe}`);
+    const operator = await resolveSessionOperatorScope(auth.session);
+    const routerId = scope.routerId === 'all' ? null : scope.routerId;
+    if (!intersectRouterScope(operator,routerId).allowed) {
+      return error('ليس لديك صلاحية تصدير جلسات هذه الشبكة.',403);
+    }
+    const routers = await prisma.router.findMany({select:{id:true,name:true,nasname:true,ipAddress:true}});
+    // Resolve against all recorded routers so cross-network NAS collisions also fail closed.
+    const selected = resolveExportRouter(routers,routerId);
+    if (selected.error) return error(selected.error==='ambiguous'?'عنوان NAS مشترك بين عدة راوترات؛ لا يمكن فصل السجل بدقة.':'الراوتر المحدد غير موجود.', selected.error==='ambiguous'?409:404);
+    let addresses = selected.addresses;
+    if (!routerId && !operator.isGlobal) {
+      addresses = [];
+      for (const id of operator.allowedRouterIds ?? []) {
+        const resolved = resolveExportRouter(routers,id);
+        if (resolved.error === 'ambiguous') return error('عنوان NAS مشترك بين عدة راوترات؛ لا يمكن فصل السجل بدقة.',409);
+        if (resolved.addresses) addresses.push(...resolved.addresses);
+      }
+    }
+    const source = sessionSource(operator,routerId,addresses,scope.type,scope.search,scope);
     stage='query';
-    const raw=await prisma.$queryRaw<Row[]>(Prisma.sql`SELECT r.username,r.acctsessionid,r.nasipaddress,r.framedipaddress,r.callingstationid,DATE_FORMAT(r.acctstarttime,'%Y-%m-%d %H:%i:%s') AS acctstarttime,DATE_FORMAT(r.acctstoptime,'%Y-%m-%d %H:%i:%s') AS acctstoptime,CAST(r.acctsessiontime AS CHAR) AS acctsessiontime,CAST(r.acctinputoctets AS CHAR) AS acctinputoctets,CAST(r.acctoutputoctets AS CHAR) AS acctoutputoctets,r.acctterminatecause FROM radacct r WHERE ${Prisma.join(where,' AND ')} ORDER BY r.acctstarttime DESC,r.radacctid DESC LIMIT 10001`);
+    const raw = await prisma.$queryRaw<Row[]>(Prisma.sql`
+      SELECT a.username,a.acctsessionid,a.nasipaddress,a.framedipaddress,a.callingstationid,
+        DATE_FORMAT(a.acctstarttime,'%Y-%m-%d %H:%i:%s') AS acctstarttime,
+        DATE_FORMAT(a.acctstoptime,'%Y-%m-%d %H:%i:%s') AS acctstoptime,
+        CAST(a.acctsessiontime AS CHAR) AS acctsessiontime,CAST(a.acctinputoctets AS CHAR) AS acctinputoctets,
+        CAST(a.acctoutputoctets AS CHAR) AS acctoutputoctets,a.acctterminatecause
+      ${source} ORDER BY a.acctstarttime DESC,a.radacctid DESC LIMIT 10001`);
     stage='normalize';
     const rows=raw.map(r=>({...r,acctsessiontime:parseRecordedDuration(r.acctsessiontime),acctinputoctets:parseRecordedBytes(r.acctinputoctets),acctoutputoctets:parseRecordedBytes(r.acctoutputoctets)}));
     if(rows.length>SESSION_EXPORT_LIMIT)return error('يتجاوز التقرير 10,000 سجل. ضيّق نطاق التصدير؛ لم يُنشأ ملف ناقص.',422);
@@ -51,8 +63,8 @@ export async function GET(req:NextRequest) {
       stage='pdf';
       // Existing client PDF font is not Arabic-capable. Keep ASCII PDF labels
       // until the separate Arabic renderer is qualified; Excel is localized.
-      const headers=['No','Username','Router','Recorded start','Recorded stop','Duration','Upload','Download','Total'];
-      return NextResponse.json({pdfData:{title:'Hadramout RADIUS - Accounting records',headers,rows:data.map(d=>[d.no,d.username,d.router,d.startTime,d.stopTime,d.duration,d.upload,d.download,d.total]),summary:[{label:'Recorded sessions',value:String(data.length)},{label:'Upload',value:displayBytes(upload)},{label:'Download',value:displayBytes(download)},{label:'Total',value:displayBytes(addBytes(upload,download))}],generatedAt:formatWIB(new Date(),'dd/MM/yyyy HH:mm')}},{headers:noStore});
+      const headers=['No','Username','Router','Recorded start','Recorded stop','Duration','Upload','Download','Total','Session ID'];
+      return NextResponse.json({pdfData:{title:'Hadramout RADIUS - Accounting records',headers,rows:data.map(d=>[d.no,d.username,d.router,d.startTime,d.stopTime,d.duration,d.upload,d.download,d.total,d.sessionId]),summary:[{label:'Recorded sessions',value:String(data.length)},{label:'Upload',value:displayBytes(upload)},{label:'Download',value:displayBytes(download)},{label:'Total',value:displayBytes(addBytes(upload,download))}],generatedAt:formatWIB(new Date(),'dd/MM/yyyy HH:mm')}},{headers:noStore});
     }
     const columns=[
       {key:'no',header:'م',width:6},{key:'username',header:'اسم المستخدم',width:20},{key:'sessionId',header:'معرف الجلسة',width:25},{key:'router',header:'الراوتر',width:18},{key:'nasIp',header:'عنوان NAS',width:16},{key:'framedIp',header:'عنوان IP',width:16},{key:'macAddress',header:'عنوان MAC',width:18},{key:'startTime',header:'وقت البداية في السجل',width:23},{key:'stopTime',header:'وقت النهاية في السجل',width:23},{key:'duration',header:'المدة',width:12},{key:'upload',header:'الرفع',width:16},{key:'download',header:'التنزيل',width:16},{key:'total',header:'الإجمالي',width:16},{key:'uploadBytes',header:'الرفع (بايت)',width:24},{key:'downloadBytes',header:'التنزيل (بايت)',width:24},{key:'totalBytes',header:'الإجمالي (بايت)',width:24},{key:'terminateCause',header:'سبب الانتهاء',width:22}];

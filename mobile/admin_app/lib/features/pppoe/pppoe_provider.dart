@@ -15,46 +15,73 @@ class PppoeProvider extends ChangeNotifier {
   int page = 1;
   int totalPages = 1;
   int total = 0;
+  int _version = 0;
+  Map<String, int> invoiceCounts = {};
+
+  @override
+  void dispose() {
+    _version++;
+    super.dispose();
+  }
 
   Future<void> load({bool reset = true}) async {
+    if (!reset && (loadingMore || loading || page >= totalPages)) return;
+    final version = ++_version;
+    final requested = reset ? 1 : page + 1;
+    final debt = statusFilter == 'unpaid';
     if (reset) {
       page = 1;
-      loading = true;
-    } else {
-      loadingMore = true;
+      total = 0;
+      totalPages = 1;
+      users = [];
+      invoiceCounts = {};
     }
+    loading = reset;
+    loadingMore = !reset;
     error = null;
     notifyListeners();
     try {
       final res = await ApiClient.instance.get(
         '/api/pppoe/users',
-        query: {'page': page, 'limit': 30, if (search.isNotEmpty) 'search': search, if (statusFilter != null) 'status': statusFilter, if (installerFilter != null) 'installerId': installerFilter},
+        query: {
+          'page': requested, 'limit': 30,
+          if (search.isNotEmpty) 'search': search,
+          if (debt) 'paymentStatus': 'unpaid',
+          if (debt) 'includeDebt': 1,
+          if (statusFilter != null && !debt) 'status': statusFilter,
+          if (installerFilter != null) 'installerId': installerFilter,
+        },
       );
-      if (res is Map<String, dynamic>) {
-        final list = (res['users'] as List? ?? []).map((e) => PppoeUser.fromJson(e as Map<String, dynamic>)).toList();
-        total = res['total'] is num ? (res['total'] as num).toInt() : 0;
-        totalPages = res['totalPages'] is num ? (res['totalPages'] as num).toInt() : 1;
-        if (reset) {
-          users = list;
-        } else {
-          users = [...users, ...list];
+      if (version != _version) return;
+      if (res is! Map || res['users'] is! List || res['success'] == false) throw ApiException('تعذّر تحميل المشتركين.');
+      final list = (res['users'] as List).map((e) => PppoeUser.fromJson(e as Map<String, dynamic>)).toList();
+      if (debt) {
+        final counts = res['invoiceCounts'];
+        if (counts is! Map || list.any((u) => counts[u.id] is! int || counts[u.id] < 1)) {
+          throw ApiException('تعذّر تأكيد مرشّح المديونية من الخادم.');
         }
-        // Show the rows right away; correct the online dots once the
-        // fuller check comes back.
-        _applyOnline(list);
+        invoiceCounts.addAll({for (final u in list) u.id: counts[u.id] as int});
       }
-    } on ApiException catch (e) {
-      error = e.message;
+      total = res['total'] is num ? (res['total'] as num).toInt() : 0;
+      totalPages = res['totalPages'] is num ? (res['totalPages'] as num).toInt() : 1;
+      page = requested;
+      users = [...users, ...list];
+      _applyOnline(list);
+    } catch (e) {
+      if (version == _version) error = e is ApiException ? e.message : 'تعذّر تحميل المشتركين.';
     } finally {
-      loading = false;
-      loadingMore = false;
-      notifyListeners();
+      if (version == _version) {
+        loading = false;
+        loadingMore = false;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> _applyOnline(List<PppoeUser> subset) async {
+    final version = _version;
     final online = await fetchOnlineUsernames(subset.where((u) => u.status != 'stop').map((u) => u.username));
-    if (online == null) return;
+    if (online == null || version != _version) return;
     for (final u in subset) {
       u.isOnline = u.status != 'stop' && online.contains(u.username);
     }
@@ -66,8 +93,6 @@ class PppoeProvider extends ChangeNotifier {
   Future<void> refreshOnline() => _applyOnline(users);
 
   Future<void> loadMore() async {
-    if (loadingMore || page >= totalPages) return;
-    page += 1;
     await load(reset: false);
   }
 

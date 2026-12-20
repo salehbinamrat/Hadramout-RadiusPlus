@@ -1,10 +1,11 @@
-import { yemenPhoneVariants } from '@/lib/yemen-phone';
+import { filterBySession, subscriberWhere, unpaid, type SubscriberFilters } from './subscriber-register';
+import { parseAdenMonthRange } from '@/server/finance/aden-period';
 /**
  * PPPoE User service â€” business logic extracted from route handlers.
  * All DB mutations, RADIUS sync, notifications and activity logging live here.
  */
 
-import { installerIdForTechnician, installerUserWhere, parseInstallerFilter, validateInstallerId } from '@/server/services/installer.service';
+import { installerIdForTechnician, validateInstallerId } from '@/server/services/installer.service';
 import { prisma } from '@/server/db/client';
 import { logActivity } from '@/server/services/activity-log.service';
 import { shouldCreatePppSecret, getMikrotikProfileName } from '@/server/services/mikrotik/ppp-secret.service';
@@ -132,15 +133,8 @@ export interface UpdatePppoeUserInput {
 
 // â”€â”€â”€ List â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-export interface ListPppoeUsersParams {
-  scopeWhere: Record<string, unknown>;
-  status?: string | null;
-  search?: string | null;
-  profileId?: string | null;
-  routerId?: string | null;
-  areaId?: string | null;
-  /** '' | 'all' | 'none' | installer id — see installer.service */
-  installerId?: string | null;
+export interface ListPppoeUsersParams extends SubscriberFilters {
+  includeDebt?: boolean;
   page?: number | null;
   limit?: number | null;
   sortBy?: string | null;
@@ -148,39 +142,7 @@ export interface ListPppoeUsersParams {
 }
 
 export async function listPppoeUsers(params: ListPppoeUsersParams) {
-  const whereClause: Record<string, unknown> = { AND: [params.scopeWhere] };
-  if (params.status) {
-    whereClause.status = params.status;
-  } else {
-    // Exclude 'stop', 'pending_approval', and 'rejected' from default listing
-    whereClause.status = { notIn: ['stop', 'pending_approval', 'rejected'] };
-  }
-
-  // Server-side search: username, name, phone, customerId
-  if (params.search) {
-    const q = params.search.trim();
-    if (q) {
-      whereClause.OR = [
-        { username: { contains: q } },
-        { name: { contains: q } },
-        { phone: { contains: q } },
-        ...(yemenPhoneVariants(q).length ? [{ phone: { in: yemenPhoneVariants(q) } }] : []),
-        { customerId: { contains: q } },
-      ];
-    }
-  }
-
-  // Server-side filters
-  if (params.profileId) {
-    whereClause.profileId = params.profileId;
-  }
-  if (params.routerId) {
-    whereClause.routerId = params.routerId;
-  }
-  if (params.areaId) {
-    whereClause.areaId = params.areaId;
-  }
-  Object.assign(whereClause, installerUserWhere(parseInstallerFilter(params.installerId)));
+  const whereClause = subscriberWhere(params);
 
   // Pagination
   const page = Math.min(1000000, Math.max(1, Math.trunc(params.page || 1)));
@@ -201,10 +163,24 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
   const sortField = params.sortBy && Object.hasOwn(sortMap, params.sortBy) ? sortMap[params.sortBy] : 'createdAt';
   const sortDir = params.sortOrder === 'asc' ? 'asc' : 'desc';
 
-  const [users, total, statusGroups] = await Promise.all([
+  const orderBy = [{ [sortField]: sortDir }, { id: sortDir }] as const;
+  const operator = { AND: [params.scopeWhere], ...(params.areaId ? { areaId: params.areaId } : {}),
+    status: { notIn: ['pending_approval', 'rejected'] } };
+  const now = new Date();
+  const period = parseAdenMonthRange(null, now);
+  if (!period.valid) throw new Error(period.error);
+  const thisMonth = { gte: period.startUtc, lte: now };
+
+  const sessionMatches = params.session ? await filterBySession(await prisma.pppoeUser.findMany({
+    where: whereClause,
+    select: { id: true, username: true, status: true, router: { select: { id: true } } },
+    orderBy: [...orderBy],
+  }), params.session) : null;
+  const [users, total, statusGroups, registrationsThisMonth, renewalsThisMonth] = await Promise.all([
     prisma.pppoeUser.findMany({
-      where: whereClause,
+      where: sessionMatches ? { ...whereClause, id: { in: sessionMatches.slice(skip, skip + limit).map(row => row.id) } } : whereClause,
       include: {
+        ...(params.includeDebt ? { _count: { select: { invoices: { where: unpaid } } } } : {}),
         profile: true,
         router: { select: { id: true, name: true, ipAddress: true, nasname: true, shortname: true, authMode: true } },
         area: true,
@@ -213,28 +189,35 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
         registeredByTechnician: { select: { id: true, name: true } },
         installer: { select: { id: true, name: true, isActive: true } },
       },
-      orderBy: [{ [sortField]: sortDir }, { id: sortDir }],
-      skip,
+      orderBy: [...orderBy],
+      skip: sessionMatches ? 0 : skip,
       take: limit,
     }),
-    prisma.pppoeUser.count({ where: whereClause }),
+    sessionMatches ? sessionMatches.length : prisma.pppoeUser.count({ where: whereClause }),
     // الإجماليات مستقلة عن البحث والصفحة، وملتزمة بنطاق الموظف.
     prisma.pppoeUser.groupBy({
       by: ['status'],
-      where: { AND: [params.scopeWhere], status: { notIn: ['pending_approval', 'rejected'] } },
+      where: operator,
       _count: { _all: true },
     }),
+    prisma.pppoeUser.count({ where: { ...operator, createdAt: thisMonth } }),
+    prisma.invoice.count({ where: { user: operator, status: 'PAID', invoiceType: 'RENEWAL', paidAt: thisMonth } }),
   ]);
 
   // Same online rule as the online-status endpoint and the detail view
   // (radius/online-status.service). Stopped users can't be online, so they
   // are left out of the MikroTik polling.
-  const onlineSet = await resolveOnlineUsernames(users.filter(u => u.status !== 'stop'));
-
-  const mappedUsers = users.map(user => ({ ...user, isOnline: onlineSet.has(user.username) }));
+  const onlineSet = sessionMatches ? null : await resolveOnlineUsernames(users.filter(u => u.status !== 'stop'));
+  const invoiceCounts: Record<string, number> = {};
+  const mappedUsers = users.map(({ _count, ...user }) => {
+    if (_count?.invoices) invoiceCounts[user.id] = _count.invoices;
+    return { ...user, isOnline: onlineSet ? onlineSet.has(user.username) : params.session === 'online' };
+  });
 
   const countOf = (st: string) => statusGroups.find(g => g.status === st)?._count._all ?? 0;
   const summary = {
+    registrationsThisMonth,
+    renewalsThisMonth,
     active: countOf('active'),
     isolated: countOf('isolated'),
     blocked: countOf('blocked'),
@@ -244,6 +227,7 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
 
   return {
     users: mappedUsers,
+    ...(params.includeDebt ? { invoiceCounts } : {}),
     summary,
     count: mappedUsers.length,
     total,
@@ -255,12 +239,12 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
 
 // â”€â”€â”€ Get one â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-export async function getPppoeUserById(id: string) {
-  const user = await prisma.pppoeUser.findUnique({
-    where: { id },
+export async function getPppoeUserById(id: string, scopeWhere: Record<string, unknown>) {
+  const user = await prisma.pppoeUser.findFirst({
+    where: { id, AND: [scopeWhere] },
     include: {
       profile: true,
-      router: true,
+      router: { select: { id: true, name: true, nasname: true, ipAddress: true, shortname: true, authMode: true } },
       area: { select: { id: true, name: true } },
       installer: { select: { id: true, name: true, isActive: true } },
     },

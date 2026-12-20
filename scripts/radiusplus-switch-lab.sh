@@ -45,15 +45,20 @@ SQL
   pnpm --filter @salfanet/backend exec tsx tests/payment-concurrency-db.test.ts
 )
 
-# Run each financial scenario against a fresh, separate fixture.
-for scenario in b01 b02 b03 b04 b05; do
-  mariadb -uroot -e "CREATE DATABASE phase5b_${scenario};
-    GRANT ALL PRIVILEGES ON phase5b_${scenario}.* TO 'fixture'@'127.0.0.1';"
+# Run each financial and subscriber scenario against a fresh, separate fixture.
+for scenario in b01 b02 b03 b04 b05 b07 b08 b09 subscriber_payment; do
+  name="phase5b_$scenario"
+  if [[ $scenario == subscriber_payment ]]; then name=radiusplus_subscriber_payment_lab; fi
+  mariadb -uroot -e "CREATE DATABASE ${name};
+    GRANT ALL PRIVILEGES ON ${name}.* TO 'fixture'@'127.0.0.1';"
   (
-    export DATABASE_URL="${DATABASE_URL%/*}/phase5b_${scenario}" V24_DISPOSABLE_DB=yes
+    export DATABASE_URL="${DATABASE_URL%/*}/$name" V24_DISPOSABLE_DB=yes
     export TEST_DATABASE_URL="$DATABASE_URL"
     pnpm --filter @salfanet/backend exec prisma migrate deploy
-    bash scripts/phase5b-finance-lab.sh "$scenario"
+    case "$scenario" in
+      b0[1-5]) bash scripts/phase5b-finance-lab.sh "$scenario" ;;
+      *) bash scripts/phase5b-subscribers-lab.sh "$scenario" ;;
+    esac
   )
 done
 

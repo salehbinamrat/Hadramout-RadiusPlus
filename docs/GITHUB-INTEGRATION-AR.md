@@ -13,6 +13,7 @@
 | [المرحلة الرابعة](PHASE-04-AR.md) | الواجهات وبحث الفني والفواتير وعقود التطبيقات الخمسة والرسوم البيانية | [م20–م24 بالصور](PHASE-04-AR.md) · [خريطة الاستدعاءات](PHASE-04-INDIRECT-AR.md) |
 | [المرحلة 5A](PHASE-05A-AR.md) | تأهيل الخادم والتشخيص المحلي والاستعادة دون إتلاف المصدر | [نتائج Debian 12 و13](https://github.com/salehbinamrat/Hadramout-RadiusPlus/actions/workflows/phase5a.yml) |
 | [المرحلة 5B.1](PHASE-05B1-AR.md) | الشحن والتحصيل والمصروفات والأسعار ومبيعات الوكيل | [حالات الفحص](../scripts/phase5b-finance-lab.sh) · [تقرير الفروق](../backend/scripts/review-legacy-topups.ts) |
+| [المرحلة 5B.2](PHASE-05B2-AR.md) | التحديد والإشعارات ومديونية المشترك وتصدير الجلسات | [الاختبار](PHASE-05B2-LAB-AR.md) · [القياسات](PHASE-05B2-METRICS.csv) |
 
 ## نتيجة المرحلة الرابعة
 

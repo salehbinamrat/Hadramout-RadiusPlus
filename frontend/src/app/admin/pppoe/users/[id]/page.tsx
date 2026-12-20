@@ -1,7 +1,11 @@
 'use client';
 
 import { yemenMobile } from '@/lib/yemen-phone';
-import { useEffect, useState, use } from 'react';
+import { useRef, useState, use } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useSubscriberBilling } from '@/hooks/useSubscriberBilling';
+import { usePermissions } from '@/hooks/usePermissions';
+import { showConfirm, showError } from '@/lib/sweetalert';
 import { useRouter } from 'next/navigation';
 import { formatWIB } from '@/lib/timezone';
 import { apiAdmin } from '@/lib/api';
@@ -37,7 +41,7 @@ interface PppoeUserDetail {
 }
 
 interface ActiveSession {
-  radacctid: number;
+  radacctid: string;
   acctstarttime: string;
   framedipaddress: string;
   nasipaddress: string;
@@ -45,17 +49,6 @@ interface ActiveSession {
   acctinputoctets: number;
   acctoutputoctets: number;
   acctsessiontime: number;
-}
-
-interface Invoice {
-  id: string;
-  invoiceNumber: string;
-  amount: number;
-  status: string;
-  dueDate: string;
-  createdAt: string;
-  paymentLink: string | null;
-  paymentToken: string | null;
 }
 
 interface SessionRecord {
@@ -86,38 +79,44 @@ function formatDuration(seconds: number) {
 
 export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
+  return <SubscriberDetail key={id} id={id} />;
+}
+
+function SubscriberDetail({ id }: { id: string }) {
   const router = useRouter();
-  const [user, setUser]                     = useState<PppoeUserDetail | null>(null);
-  const [activeSession, setActiveSession]   = useState<ActiveSession | null>(null);
-  const [invoices, setInvoices]             = useState<Invoice[]>([]);
-  const [sessions, setSessions]             = useState<SessionRecord[]>([]);
-  const [loading, setLoading]               = useState(true);
+  const { hasPermission, loading: checkingPermission } = usePermissions();
+  const canReadDebt = hasPermission('invoices.view');
+  const endpoint = `/api/pppoe/users/${encodeURIComponent(id)}`;
+  const profile = useQuery({
+    queryKey: [endpoint],
+    queryFn: ({ signal }) => apiAdmin<{ user: PppoeUserDetail; activeSession: ActiveSession | null }>(endpoint, { signal }),
+    retry: false, gcTime: 0,
+  });
+  const user = profile.data?.user;
+  const activeSession = profile.data?.activeSession;
+  const billing = useSubscriberBilling(id, !!user && canReadDebt);
+  const history = useQuery({
+    queryKey: [endpoint, 'sessions'],
+    queryFn: ({ signal }) => apiAdmin<{ data: SessionRecord[] }>(`${endpoint}/activity?type=sessions&limit=10`, { signal }),
+    enabled: !!user, retry: false, gcTime: 0,
+  });
+  const bill = !billing.isError && canReadDebt ? billing.data : undefined;
+  const invoices = bill?.invoices ?? [];
+  const oldest = bill?.oldestUnpaid;
+  const sessions = history.isError ? [] : history.data?.data ?? [];
+  const reminder = useRef<{ invoiceId: string; requestId: string } | null>(null);
   const [copiedId, setCopiedId]             = useState<string | null>(null);
   const [changingStatus, setChangingStatus] = useState(false);
   const [showPassword, setShowPassword]     = useState(false);
   const [showSessions, setShowSessions]     = useState(false);
   const [sendingWA, setSendingWA]           = useState(false);
-  const [waResult, setWaResult]             = useState<string | null>(null);
+  const [waResult, setWaResult]             = useState<{ ok: boolean; message: string } | null>(null);
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { fetchData(); }, [id]);
-
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const [userData, invoicesData, sessionsData] = await Promise.all([
-        apiAdmin<{ user?: PppoeUserDetail; activeSession?: ActiveSession }>(`/api/pppoe/users/${id}`),
-        apiAdmin<{ invoices?: Invoice[] }>(`/api/invoices?userId=${id}&limit=20`),
-        apiAdmin<{ sessions?: SessionRecord[] }>(`/api/pppoe/users/${id}/activity?type=sessions&limit=10`),
-      ]);
-      if (userData.user)          setUser(userData.user);
-      if (userData.activeSession) setActiveSession(userData.activeSession);
-      if (invoicesData.invoices)  setInvoices(invoicesData.invoices);
-      if (sessionsData.sessions)  setSessions(sessionsData.sessions);
-    } catch (e: unknown) {
-      console.error(e);
-    } finally {
-      setLoading(false);
+  const fetchData = () => {
+    void profile.refetch();
+    if (user) {
+      if (canReadDebt) void billing.refetch();
+      void history.refetch();
     }
   };
 
@@ -129,27 +128,39 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
         method: 'PUT',
         body: JSON.stringify({ userId: user.id, status: newStatus }),
       });
-      setUser({ ...user, status: newStatus });
+      await profile.refetch();
+    } catch (e) {
+      await showError(e instanceof Error ? e.message : 'تعذّر تغيير الحالة.');
     } finally {
       setChangingStatus(false);
     }
   };
 
   const sendWANotification = async () => {
-    if (!user) return;
+    if (!user || !oldest || sendingWA) return;
     setSendingWA(true);
     setWaResult(null);
     try {
-      const _data = await apiAdmin('/api/pppoe/users/send-notification', {
-        method: 'POST',
-        body: JSON.stringify({ userIds: [user.id], notificationType: 'invoice', notificationMethod: 'whatsapp' }),
-      });
-      setWaResult('تم إرسال إشعار واتساب بنجاح!');
-    } catch (e: unknown) {
-      setWaResult((e instanceof Error ? e.message : String(e)) || 'تعذر إرسال WA');
+      if (!(await showConfirm(`إرسال تذكير إلى ${user.name} بالفاتورة ${oldest.invoiceNumber}؟`, 'تأكيد الإرسال'))) return;
+      if (reminder.current?.invoiceId !== oldest.id) {
+        reminder.current = { invoiceId: oldest.id, requestId: crypto.randomUUID() };
+      }
+      const result = await apiAdmin<{ success: boolean; message: string; details: { success: number; failed: number; partial: number } }>(
+        '/api/pppoe/users/send-notification', {
+          method: 'POST',
+          body: JSON.stringify({
+            userIds: [user.id], notificationType: 'invoice', notificationMethod: 'whatsapp',
+            invoiceIds: { [user.id]: oldest.id }, requestId: reminder.current.requestId,
+          }),
+        },
+      );
+      const ok = result.success && result.details?.success === 1 && !result.details.failed && !result.details.partial;
+      setWaResult({ ok, message: ok ? 'تم إرسال التذكير.' : result.message || 'تعذّر تأكيد الإرسال.' });
+      reminder.current = null;
+    } catch (e) {
+      setWaResult({ ok: false, message: e instanceof Error ? e.message : 'تعذّر تأكيد الإرسال.' });
     } finally {
       setSendingWA(false);
-      setTimeout(() => setWaResult(null), 4000);
     }
   };
 
@@ -185,7 +196,7 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
     }
   };
 
-  if (loading) {
+  if (profile.isPending) {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
         <RefreshCw className="w-8 h-8 animate-spin text-primary" />
@@ -193,11 +204,12 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
     );
   }
 
-  if (!user) {
+  if (!user || profile.isError) {
     return (
       <div className="max-w-2xl mx-auto p-6 text-center">
         <AlertTriangle className="w-12 h-12 mx-auto mb-3 text-destructive" />
-        <p className="text-muted-foreground">User غير موجود.</p>
+        <p role="alert" className="text-muted-foreground">تعذّر عرض المشترك. تحقّق من الاتصال والصلاحية.</p>
+        <button onClick={fetchData} className="mx-3 text-primary">إعادة المحاولة</button>
         <button onClick={() => router.back()} className="mt-4 px-4 py-2 bg-primary/10 border border-primary/30 rounded text-sm text-primary hover:bg-primary/20">
           رجوع
         </button>
@@ -205,7 +217,6 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
     );
   }
 
-  const unpaidInvoices = invoices.filter(i => ['PENDING', 'OVERDUE'].includes(i.status));
   const isExpired = user.expiredAt ? new Date(user.expiredAt) < new Date() : false;
 
   return (
@@ -422,14 +433,14 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
         {/* Quick Actions */}
         <div className="px-4 py-3 border-t border-border/50 flex items-center gap-2 flex-wrap bg-muted/10">
           <span className="text-xs text-muted-foreground">إجراءات سريعة:</span>
-          {user.phone && (
+          {oldest && user.phone && hasPermission('notifications.manage') && (
             <button
               onClick={sendWANotification}
-              disabled={sendingWA}
+              disabled={sendingWA || billing.isFetching}
               className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-green-500/10 border border-green-500/30 rounded text-green-600 dark:text-green-400 hover:bg-green-500/20 transition disabled:opacity-50"
             >
               {sendingWA ? <RefreshCw className="w-3 h-3 animate-spin" /> : <SendHorizonal className="w-3 h-3" />}
-              إرسال إشعار واتساب
+              تذكير واتساب بالفاتورة {oldest.invoiceNumber}
             </button>
           )}
           {yemenMobile(user.phone) && (
@@ -460,8 +471,8 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
             بوابة الدفع
           </a>
           {waResult && (
-            <span className={`text-[11px] px-2 py-1 rounded ${(waResult.includes('berhasil') || waResult.includes('بنجاح')) ? 'text-success bg-success/10' : 'text-destructive bg-destructive/10'}`}>
-              {waResult}
+            <span className={`text-[11px] px-2 py-1 rounded ${waResult.ok ? 'text-success bg-success/10' : 'text-destructive bg-destructive/10'}`}>
+              {waResult.message}
             </span>
           )}
         </div>
@@ -536,18 +547,26 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
           <div className="flex items-center gap-2">
             <FileText className="w-4 h-4 text-primary" />
             <span className="font-semibold text-sm text-foreground">سجل الفواتير</span>
-            {unpaidInvoices.length > 0 && (
+            {oldest && (
               <span className="px-2 py-0.5 bg-destructive/15 text-destructive text-[11px] font-bold rounded-full">
-                {unpaidInvoices.length} غير مدفوعة
+                {bill?.unpaidCount} غير مدفوعة
               </span>
             )}
           </div>
-          <span className="text-xs text-muted-foreground">الإجمالي {invoices.length}</span>
+          {bill && <span className="text-xs text-muted-foreground">أحدث {invoices.length} من {bill.total}</span>}
         </div>
-        {invoices.length === 0 ? (
+        {checkingPermission || (canReadDebt && billing.isPending) ? (
+          <p className="p-4 text-sm" role="status">جارٍ تحميل الفواتير…</p>
+        ) : !canReadDebt ? (
+          <p className="p-4 text-sm">لا تملك صلاحية عرض الفواتير.</p>
+        ) : billing.isError ? (
+          <p className="p-4 text-sm text-destructive" role="alert">تعذّر تحميل الفواتير. لم يتم التحقق من المديونية.
+            <button className="mx-2 text-primary" onClick={() => billing.refetch()}>إعادة تحميل الفواتير</button>
+          </p>
+        ) : invoices.length === 0 ? (
           <div className="p-4 sm:p-8 text-center text-muted-foreground text-sm">
             <FileText className="w-8 h-8 mx-auto mb-2 opacity-30" />
-            لا يوجد invoice
+            لا توجد فواتير
           </div>
         ) : (
           <div className="divide-y divide-border">
@@ -593,15 +612,15 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
             })}
           </div>
         )}
-        {unpaidInvoices.length > 0 && (
+        {oldest && (
           <div className="px-4 py-3 bg-destructive/5 border-t border-destructive/20 flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2 text-sm text-destructive">
               <AlertTriangle className="w-4 h-4" />
-              <span>إجمالي غير المدفوع: <strong>{formatCurrency(unpaidInvoices.reduce((s, i) => s + Number(i.amount), 0))}</strong></span>
+              <span>إجمالي المستحقات <strong>{formatCurrency(bill?.unpaidAmount ?? 0)}</strong> · أقدم فاتورة {oldest.invoiceNumber}</span>
             </div>
-            {(unpaidInvoices[0]?.paymentToken || unpaidInvoices[0]?.paymentLink) && (
+            {(oldest.paymentToken || oldest.paymentLink) && (
               <a
-                href={unpaidInvoices[0].paymentToken ? `/pay/${unpaidInvoices[0].paymentToken}` : unpaidInvoices[0].paymentLink!}
+                href={oldest.paymentToken ? `/pay/${oldest.paymentToken}` : oldest.paymentLink!}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center gap-1.5 px-3 py-1.5 ao-gradient-primary text-white text-xs font-semibold rounded hover:brightness-110 transition-colors">
@@ -614,6 +633,10 @@ export default function PppoeUserDetailPage({ params }: { params: Promise<{ id: 
       </div>
 
       {/* ── Session History ──────────────────────────────────────────────── */}
+      {history.isPending && <p className="text-sm" role="status">جارٍ تحميل سجل الجلسات…</p>}
+      {history.isError && <p role="alert" className="text-sm text-destructive">تعذّر تحميل سجل الجلسات.
+        <button className="mx-2 text-primary" onClick={() => history.refetch()}>إعادة تحميل الجلسات</button>
+      </p>}
       {sessions.length > 0 && (
         <div className="bg-card border border-border rounded-xl overflow-hidden">
           <button

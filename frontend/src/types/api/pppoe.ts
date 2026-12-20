@@ -66,7 +66,8 @@ export interface PppoeUser {
 
 export interface PppoeUserListResponse {
   users: PppoeUser[];
-  summary?: { active: number; isolated: number; blocked: number; stop: number; total: number };
+  summary?: { active: number; isolated: number; blocked: number; stop: number; total: number; registrationsThisMonth: number; renewalsThisMonth: number };
+  invoiceCounts?: Record<string, number>;
   count: number;
   total: number;
   page: number;

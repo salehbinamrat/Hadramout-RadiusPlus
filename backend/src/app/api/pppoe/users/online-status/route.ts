@@ -1,4 +1,6 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { ok, serverError } from '@/lib/api-response';
 import { prisma } from '@/server/db/client';
@@ -30,50 +32,27 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const usernamesParam = searchParams.get('usernames');
 
-    // Build where clause — exclude 'stop' users from online check (they should never be online)
-    // but still return their status in statusMap
-    const onlineWhereClause: Record<string, unknown> = { status: { not: 'stop' } };
-    const statusWhereClause: Record<string, unknown> = {};
-    if (usernamesParam) {
-      const usernames = usernamesParam.split(',').map(u => u.trim()).filter(Boolean);
-      if (usernames.length > 0) {
-        onlineWhereClause.username = { in: usernames };
-        statusWhereClause.username = { in: usernames };
-      }
+    const routerId = searchParams.get('routerId');
+    const operator = await resolveSessionOperatorScope(authCheck.session);
+    const scope = buildPppoeScopeWhere(operator, routerId === 'global' ? null : routerId);
+    if (!scope.allowed || (routerId === 'global' && !operator.isGlobal)) {
+      return NextResponse.json({ error: 'ليست لديك صلاحية عرض هذه الشبكة.' }, { status: 403 });
     }
-
-    // 1. Get all relevant users for online check + status map
-    const [onlineUsers, statusUsers] = await Promise.all([
-      prisma.pppoeUser.findMany({
-        where: onlineWhereClause,
-        select: { username: true, router: { select: { id: true, authMode: true } } },
-      }),
-      prisma.pppoeUser.findMany({
-        where: statusWhereClause,
-        select: { username: true, status: true },
-      }),
-    ]);
-
-    // Build status map: { username: status }
-    const statusMap: Record<string, string> = {};
-    for (const u of statusUsers) {
-      statusMap[u.username] = u.status;
-    }
-
-    const onlineUsernames = onlineUsers.map(u => u.username);
-
-    if (onlineUsernames.length === 0) {
-      return ok({ online: [], onlineCount: 0, total: statusUsers.length, statusMap, timestamp: new Date().toISOString() });
-    }
-
-    // 2. Shared rule: radacct first, then live MikroTik for the rest.
-    const onlineSet = await resolveOnlineUsernames(onlineUsers);
-
-    const online = [...onlineSet];
+    const usernames = usernamesParam?.split(',').map(name => name.trim()).filter(Boolean);
+    const users = await prisma.pppoeUser.findMany({
+      where: {
+        AND: [scope.where],
+        ...(routerId === 'global' ? { routerId: null } : {}),
+        ...(usernames ? { username: { in: usernames } } : {}),
+      },
+      select: { username: true, status: true, router: { select: { id: true, authMode: true } } },
+    });
+    const statusMap = Object.fromEntries(users.map(row => [row.username, row.status]));
+    const online = [...await resolveOnlineUsernames(users.filter(row => row.status !== 'stop'))];
     return ok({
       online,
       onlineCount: online.length,
-      total: statusUsers.length,
+      total: users.length,
       statusMap,
       timestamp: new Date().toISOString(),
     });
