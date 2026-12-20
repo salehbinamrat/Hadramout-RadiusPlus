@@ -112,6 +112,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Prepare isolated test certificate
+        if: ${{ needs.config.outputs.publish != 'true' }}
+        env:
+          PREVIEW_APK: 'true'
+        run: bash mobile/scripts/preview-signing.sh "${{ matrix.app_dir }}"
+
       - name: Prepare release keystore
         if: ${{ needs.config.outputs.publish == 'true' }}
         env:
@@ -174,12 +180,17 @@ jobs:
       - name: Build release APK
         working-directory: ${{ matrix.app_dir }}
         env:
+          PREVIEW_APK: ${{ needs.config.outputs.publish != 'true' }}
           API_BASE_URL: ${{ needs.config.outputs.server_url }}
         # Gradle's own distribution is downloaded from GitHub releases; when
         # that returns 5xx the build fails for no code reason, so retry.
         run: |
+          split=(--split-per-abi)
+          if [[ "$PREVIEW_APK" == true && "${{ matrix.artifact }}" == salfanet-agent ]]; then
+            split=()
+          fi
           for attempt in 1 2 3 4 5 6; do
-            if flutter build apk --release --split-per-abi --android-skip-build-dependency-validation --dart-define="API_BASE_URL=$API_BASE_URL"; then
+            if flutter build apk --release "${split[@]}" --android-skip-build-dependency-validation --dart-define="API_BASE_URL=$API_BASE_URL"; then
               exit 0
             fi
             echo "Build attempt $attempt failed; retrying in 150s"
@@ -187,7 +198,17 @@ jobs:
           done
           exit 1
 
+      - name: Collect universal agent preview
+        if: ${{ needs.config.outputs.publish != 'true' && matrix.artifact == 'salfanet-agent' }}
+        run: |
+          cp mobile/agent_app/build/app/outputs/flutter-apk/app-release.apk salfanet-agent-universal-preview.apk
+          unzip -Z1 salfanet-agent-universal-preview.apk > "$RUNNER_TEMP/files.txt"
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            grep -Fx "lib/$abi/libapp.so" "$RUNNER_TEMP/files.txt"
+          done
+
       - name: Rename APK
+        if: ${{ needs.config.outputs.publish == 'true' || matrix.artifact != 'salfanet-agent' }}
         run: |
           for abi in armeabi-v7a arm64-v8a x86_64; do
             cp "${{ matrix.app_dir }}/build/app/outputs/flutter-apk/app-$abi-release.apk" "${{ matrix.artifact }}-$abi.apk"
@@ -197,6 +218,7 @@ jobs:
       # version from pubspec and each ABI's file. flutter's --split-per-abi
       # adds 1000 x the ABI index to the version code (v7a 1, arm64 2, x86_64 4).
       - name: Write update manifest
+        if: ${{ needs.config.outputs.publish == 'true' }}
         env:
           APP_DIR: ${{ matrix.app_dir }}
           ARTIFACT: ${{ matrix.artifact }}
@@ -215,23 +237,30 @@ jobs:
           '
           cat "$ARTIFACT-manifest.json"
 
-      - name: Verify release signatures
-        if: ${{ needs.config.outputs.publish == 'true' }}
+      - name: Verify every APK before upload
         run: |
           set -euo pipefail
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           test -n "$signer"
+          aapt="$(dirname "$signer")/aapt"
           expected=$(cat "$RUNNER_TEMP/release-cert.sha256")
           for apk in ${{ matrix.artifact }}-*.apk; do
             actual=$("$signer" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
             test "$actual" = "$expected"
+            if [[ "${{ needs.config.outputs.publish }}" != true ]]; then
+              "$aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+              grep -E "^package: name='id[.]my[.]salfa[.][a-z_]+[.]preview'" "$RUNNER_TEMP/badging.txt"
+            fi
           done
       - name: Hash build artifacts
-        run: sha256sum ${{ matrix.artifact }}-*.apk ${{ matrix.artifact }}-manifest.json > ${{ matrix.artifact }}-SHA256SUMS.txt
+        run: |
+          shopt -s nullglob
+          sha256sum ${{ matrix.artifact }}-*.apk ${{ matrix.artifact }}-manifest*.json > ${{ matrix.artifact }}-SHA256SUMS.txt
+          sha256sum -c ${{ matrix.artifact }}-SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ needs.config.outputs.publish == 'true' && matrix.artifact || format('{0}-preview', matrix.artifact) }}
           path: |
             ${{ matrix.artifact }}-*.apk
             ${{ matrix.artifact }}-manifest.json
