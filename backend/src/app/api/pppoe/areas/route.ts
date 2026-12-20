@@ -168,7 +168,7 @@ export async function DELETE(request: NextRequest) {
       where: { id },
       include: {
         _count: {
-          select: { users: true },
+          select: { users: true, networkDevices: true },
         },
       },
     });
@@ -177,6 +177,9 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Area غير موجود' }, { status: 404 });
     }
 
+    if (area._count.networkDevices > 0) {
+      return NextResponse.json({ error: 'انقل الأجهزة المرتبطة من جرد الشبكة قبل حذف المنطقة.' }, { status: 409 });
+    }
     if (area._count.users > 0) {
       return NextResponse.json(
         { error: `لا يمكن حذف المنطقة "${area.name}" لأنها لا تزال تضم ${area._count.users} مشترك` },
@@ -203,6 +206,9 @@ export async function DELETE(request: NextRequest) {
     await invalidateKey(CACHE_KEYS.areas);
     return NextResponse.json({ success: true, message: 'تم حذف المنطقة بنجاح' });
   } catch (error) {
+    if ((error as {code?: string})?.code === 'P2003') {
+      return NextResponse.json({ error: 'انقل السجلات المرتبطة بالمنطقة قبل حذفها.' }, { status: 409 });
+    }
     console.error('Delete area error:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }

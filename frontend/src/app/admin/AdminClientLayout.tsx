@@ -205,6 +205,7 @@ const menuGroups: MenuGroup[] = [
         // The router group is visible when any of its individually permissioned entries is visible.
         children: [
           { titleKey: 'nav.routerNas', href: '/admin/network/routers', requiredPermission: 'routers.view' },
+          { titleKey: 'nav.networkInventory', href: '/admin/network/inventory', requiredPermission: 'routers.view' },
           { titleKey: 'nav.vpnServer', href: '/admin/network/vpn-server', requiredPermission: 'vpn.view' },
           { titleKey: 'nav.vpnClient', href: '/admin/network/vpn-client', requiredPermission: 'vpn.view' },
         ],

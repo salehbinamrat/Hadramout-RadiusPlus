@@ -5,9 +5,9 @@ import { requireAnyPermission, requirePermission } from '@/server/middleware/api
 import { hasPermission, isSuperAdmin } from '@/server/auth/permissions';
 import crypto from 'crypto';
 import os from 'os';
-const RouterOSAPI = require('node-routeros').RouterOSAPI;
+import { createRouterFields, updateRouterFields, changedRouterFields, verifyRouterApi } from '@/server/services/router-settings';
 import { prisma } from '@/server/db/client';
-import { decryptSecretSafe, encryptSecretIfConfigured } from '@/server/crypto/secret-vault';
+import { encryptSecretIfConfigured } from '@/server/crypto/secret-vault';
 import { cacheAside, invalidateKey, CACHE_KEYS, CACHE_TTL } from '@/server/cache/redis';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { canAccessRouter } from '@/server/auth/tenant-scope';
@@ -105,6 +105,7 @@ export async function GET() {
     // Redact router credentials (RADIUS secret & MikroTik API password) from list responses (Order 02 — P0)
     const routersWithServerIp = scopedRouters.map(({ secret, password, ...router }) => ({
       ...router,
+      community: undefined,
       hasSecret: Boolean(secret),
       hasPassword: Boolean(password),
       radiusServerIp: radiusServerIp,
@@ -134,13 +135,13 @@ export async function GET() {
 
     return NextResponse.json({ routers: routersWithServerIp, vpnClients: scopedVpnClients, radiusServerIp });
   } catch (error) {
-    console.error('Load routers error:', error);
+    console.error('Load routers error');
     return NextResponse.json({ error: 'Failed to load routers' }, { status: 500 });
   }
 }
 
 function sanitizeRouterResponse<T extends Record<string, any>>(router: T) {
-  const { secret, password, ...safe } = router;
+  const { secret, password, community, ...safe } = router;
   return {
     ...safe,
     hasSecret: Boolean(secret),
@@ -158,27 +159,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'إضافة راوتر NAS جديد متاحة للمدير العام فقط.' }, { status: 403 });
   }
   try {
-    const body = await request.json();
-    const { name, ipAddress, nasIpAddress, username, password, port, secret, latitude, longitude, vpnClientId, type, authMode } = body;
-
-    // Basic validation
-    if (!name || !ipAddress) {
-      return NextResponse.json(
-        { error: 'Name and IP address are required' },
-        { status: 400 }
-      );
+    const parsed = createRouterFields.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return NextResponse.json({ error: 'راجع بيانات الجهاز والعنوان والمنفذ والإحداثيات.' }, { status: 400 });
+    const { name, ipAddress, nasIpAddress, username, password, port, secret, latitude, longitude,
+      vpnClientId, type = 'mikrotik', authMode, description } = parsed.data;
+    const isMikrotik = type === 'mikrotik';
+    if (isMikrotik && (!username || !password?.trim())) {
+      return NextResponse.json({ error: 'اسم المستخدم وكلمة المرور مطلوبان لراوتر MikroTik.' }, { status: 400 });
     }
-
-    // For mikrotik type, require username and password
-    const isMikrotik = type !== 'gateway' && type !== 'other';
-    if (isMikrotik && (!username || !password)) {
-      return NextResponse.json(
-        { error: 'Username and password are required for MikroTik routers' },
-        { status: 400 }
-      );
-    }
-
-    const portInt = parseInt(port) || 8728;
+    const portInt = isMikrotik ? port ?? 8728 : 8728;
 
     // Auto-generate secret if not provided; reject hardcoded default secret123
     const trimmedSecret = typeof secret === 'string' ? secret.trim() : '';
@@ -191,12 +180,12 @@ export async function POST(request: NextRequest) {
     const finalSecret = trimmedSecret || crypto.randomBytes(16).toString('hex');
 
     // Generate shortname from name (remove spaces, lowercase)
-    const shortname = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const shortname = name.toLowerCase().replace(/[^a-z0-9]/g, '') || crypto.randomUUID().slice(0, 12);
     
     // nasname = IP yang digunakan FreeRADIUS untuk autentikasi (IP publik/VPN source)
     // ipAddress = IP untuk koneksi API MikroTik
     // Jika nasIpAddress tidak diisi, gunakan ipAddress sebagai default
-    const nasname = nasIpAddress || ipAddress;
+    const nasname = nasIpAddress || parsed.data.nasname || ipAddress;
 
     // Check if router with same nasname+port+secret already exists
     const existingRouter = await prisma.router.findFirst({
@@ -217,29 +206,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Test connection to MikroTik (skip for gateway/other type AND skip when vpnClientId is set)
-    if (isMikrotik && !vpnClientId) {
-      try {
-        const conn = new RouterOSAPI({
-          host: ipAddress,
-          user: username,
-          password: password,
-          port: portInt,
-          timeout: 5,
-          tls: false,
-        });
-
-        await conn.connect();
-      
-        const _identity = await conn.write('/system/identity/print');
-        
-        conn.close();
-      } catch (apiError: any) {
-        return NextResponse.json(
-          { error: `Failed to connect to router: ${apiError.message}` },
-          { status: 400 }
-        );
-      }
+    const storedPassword = isMikrotik ? encryptSecretIfConfigured(password ?? null) : null;
+    const testApi = isMikrotik && !vpnClientId;
+    if (testApi && !(await verifyRouterApi({ ipAddress, username: username ?? null, password: storedPassword, port: portInt }))) {
+      return NextResponse.json({ error: 'تعذّر التحقق من اتصال MikroTik وهويته.' }, { status: 400 });
     }
 
     const router = await prisma.router.create({
@@ -248,17 +218,17 @@ export async function POST(request: NextRequest) {
         name,
         nasname,           // IP untuk FreeRADIUS client (IP publik/VPN)
         shortname,
-        type: type || 'mikrotik',
-        authMode: authMode || 'radius',
+        type,
+        authMode: isMikrotik ? authMode || 'radius' : 'radius',
         ipAddress,         // IP untuk koneksi API MikroTik
-        username: username || null,
-        password: encryptSecretIfConfigured(password || null),
+        username: isMikrotik ? username || null : null,
+        password: storedPassword,
         port: portInt,
         secret: finalSecret,
         ports: 1812, // RADIUS auth port
-        description: type === 'gateway' ? `Gateway - ${name}` : `MikroTik Router - ${name}`,
-        latitude: latitude ? parseFloat(latitude) : null,
-        longitude: longitude ? parseFloat(longitude) : null,
+        description: description || null,
+        latitude: latitude ?? null,
+        longitude: longitude ?? null,
         vpnClientId: vpnClientId || null,
         isActive: true,
       },
@@ -286,7 +256,7 @@ export async function POST(request: NextRequest) {
         },
       });
     } catch (logError) {
-      console.error('Activity log error:', logError);
+      console.error('Activity log error');
     }
 
     await invalidateKey(CACHE_KEYS.routers);
@@ -294,10 +264,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       router: sanitizeRouterResponse(router),
-      message: type === 'gateway' ? 'Gateway added successfully' : 'Router added and connection test successful',
+      apiVerified: testApi,
+      message: testApi ? 'تم تسجيل الراوتر والتحقق من الاتصال.' : 'تم تسجيل الجهاز.',
     });
   } catch (error) {
-    console.error('Add router error:', error);
+    console.error('Add router error');
     return NextResponse.json({ error: 'Failed to add router' }, { status: 500 });
   }
 }
@@ -312,12 +283,9 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ error: 'ليس لديك صلاحية تعديل الراوترات.' }, { status: 403 });
   }
   try {
-    const body = await request.json();
-    const { id, name, type, authMode, ipAddress, nasIpAddress, nasname: nasnameFromBody, username, password, port, secret, isActive, latitude, longitude, vpnClientId } = body;
-
-    if (!id) {
-      return NextResponse.json({ error: 'Router ID is required' }, { status: 400 });
-    }
+    const parsed = updateRouterFields.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return NextResponse.json({ error: 'راجع بيانات الجهاز والعنوان والمنفذ والإحداثيات.' }, { status: 400 });
+    const { id, secret, expectedUpdatedAt } = parsed.data;
     if (!canAccessRouter(operatorScope, id)) {
       return NextResponse.json({ error: 'ليس لديك صلاحية تعديل هذا الراوتر.' }, { status: 403 });
     }
@@ -328,66 +296,32 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    // Generate shortname from name if name is provided
-    const shortname = name ? name.toLowerCase().replace(/[^a-z0-9]/g, '') : undefined;
-    
-    // nasname = IP untuk FreeRADIUS (IP publik/VPN)
-    const nasname = nasIpAddress || nasnameFromBody || ipAddress || undefined;
-
-    // Determine router type
     const currentRouter = await prisma.router.findUnique({ where: { id } });
-    if (!currentRouter) {
-      return NextResponse.json({ error: 'Router not found' }, { status: 404 });
+    if (!currentRouter) return NextResponse.json({ error: 'لم يُعثر على الراوتر.' }, { status: 404 });
+    if (expectedUpdatedAt && Date.parse(expectedUpdatedAt) !== currentRouter.updatedAt.getTime()) {
+      return NextResponse.json({ error: 'تغيّرت بيانات الراوتر. حدّث القائمة قبل الحفظ.' }, { status: 409 });
     }
-    const effectiveType = type || currentRouter.type;
-    const isMikrotik = effectiveType !== 'gateway' && effectiveType !== 'other';
-
-    // Test connection only for MikroTik routers with changed credentials
-    const effectiveVpnClientId = vpnClientId !== undefined ? vpnClientId : currentRouter.vpnClientId
-    if (isMikrotik && !effectiveVpnClientId && (username || password || port)) {
-      try {
-        const conn = new RouterOSAPI({
-          host: ipAddress || currentRouter.ipAddress,
-          user: username || currentRouter.username || '',
-          password: decryptSecretSafe(password || currentRouter.password || ''),
-          port: port || currentRouter.port || 8728,
-          timeout: 5,
-          tls: false,
-        });
-
-        await conn.connect();
-        conn.close();
-      } catch (connError: any) {
-        return NextResponse.json(
-          { 
-            error: 'Failed to connect with new credentials', 
-            details: connError.message 
-          },
-          { status: 400 }
-        );
+    const data = changedRouterFields(currentRouter, parsed.data);
+    if (!Object.keys(data).length) {
+      return NextResponse.json({ success: true, router: sanitizeRouterResponse(currentRouter), changed: false });
+    }
+    const settings = { ...currentRouter, ...data };
+    const isMikrotik = settings.type === 'mikrotik';
+    const connectionChanged = ['type', 'ipAddress', 'username', 'password', 'port', 'vpnClientId'].some(key => key in data);
+    if (isMikrotik && connectionChanged) {
+      if (!settings.username || !settings.password) {
+        return NextResponse.json({ error: 'أدخل بيانات اتصال MikroTik لإتمام التغيير.' }, { status: 400 });
+      }
+      if (!settings.vpnClientId && !(await verifyRouterApi(settings))) {
+        return NextResponse.json({ error: 'تعذّر التحقق من الاتصال بعد التغيير. لم يُحفظ التعديل.' }, { status: 400 });
       }
     }
 
     const router = await prisma.router.update({
-      where: { id },
-      data: {
-        ...(name && { name }),
-        ...(shortname && { shortname }),
-        ...(type && { type }),
-        ...(authMode && { authMode }),
-        ...(nasname && { nasname }),
-        ...(ipAddress && { ipAddress }),
-        ...(username !== undefined && { username: username || null }),
-        ...(password !== undefined && { password: encryptSecretIfConfigured(password || null) }),
-        ...(port && { port: parseInt(port.toString()) }),
-        ...(secret && { secret }),
-        ...(isActive !== undefined && { isActive }),
-        ...(latitude !== undefined && { latitude: latitude ? parseFloat(latitude) : null }),
-        ...(longitude !== undefined && { longitude: longitude ? parseFloat(longitude) : null }),
-        ...(vpnClientId !== undefined && { vpnClientId: vpnClientId || null }),
-        // server: NULL - untuk FreeRADIUS virtual_server name
-      },
+      where: { id, updatedAt: currentRouter.updatedAt },
+      data,
     });
+    const { name, ipAddress, nasname: nasIpAddress, authMode, isActive, vpnClientId } = data;
 
     // Detect authMode change for MikroTik routers — trigger bulk sync of existing customers
     const authModeChanged = isMikrotik && authMode && currentRouter.authMode && authMode !== currentRouter.authMode;
@@ -451,13 +385,15 @@ export async function PUT(request: NextRequest) {
           console.log(`[ROUTER_UPDATE] authMode local→radius: enqueued ${users.length} sync_mikrotik_create (disabled) + coa_disconnect tasks for router ${id}`);
         }
       } catch (migrateError) {
-        console.error('[ROUTER_UPDATE] authMode migration sync error:', migrateError);
+        console.error('[ROUTER_UPDATE] authMode migration sync error');
         // Non-fatal — DB update already succeeded, sync can be retried via migrate-local-auth endpoint
       }
     }
 
-    // Restart FreeRADIUS to reload NAS table
-    await reloadFreeRadius();
+    // Display-only changes never require a RADIUS restart or router connection.
+    if (['nasname', 'secret', 'isActive', 'type', 'authMode'].some(key => key in data)) {
+      await reloadFreeRadius();
+    }
 
     // Log activity
     try {
@@ -484,7 +420,7 @@ export async function PUT(request: NextRequest) {
         },
       });
     } catch (logError) {
-      console.error('Activity log error:', logError);
+      console.error('Activity log error');
     }
 
     // Return updated router with vpnClient included for frontend RADIUS script refresh
@@ -500,7 +436,10 @@ export async function PUT(request: NextRequest) {
       authModeMigration: migrationSummary,
     });
   } catch (error) {
-    console.error('Update router error:', error);
+    if ((error as { code?: string })?.code === 'P2025') {
+      return NextResponse.json({ error: 'تغيّرت بيانات الراوتر. حدّث القائمة قبل الحفظ.' }, { status: 409 });
+    }
+    console.error('Update router error');
     return NextResponse.json({ error: 'Failed to update router' }, { status: 500 });
   }
 }
@@ -559,13 +498,16 @@ export async function DELETE(request: NextRequest) {
         },
       });
     } catch (logError) {
-      console.error('Activity log error:', logError);
+      console.error('Activity log error');
     }
 
     await invalidateKey(CACHE_KEYS.routers);
     return NextResponse.json({ success: true, message: 'Router deleted successfully' });
   } catch (error) {
-    console.error('Delete router error:', error);
+    if ((error as { code?: string })?.code === 'P2003') {
+      return NextResponse.json({ error: 'للراوتر أجهزة أو سجلات مرتبطة. راجع الارتباطات قبل حذفه.' }, { status: 409 });
+    }
+    console.error('Delete router error');
     return NextResponse.json({ error: 'Failed to delete router' }, { status: 500 });
   }
 }

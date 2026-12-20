@@ -269,6 +269,8 @@ void main() {
     expect(find.text('الفاتورة'), findsWidgets);
     await _searchMenu(tester, 'المدفوعات اليدو');
     expect(find.text('المدفوعات اليدوية'), findsOneWidget);
+    await _searchMenu(tester, 'جرد أجهزة');
+    expect(find.text('جرد أجهزة الشبكة'), findsNothing);
     await _searchMenu(tester, 'الراوترات');
     expect(find.text('الراوترات / NAS'), findsNothing);
     await _searchMenu(tester, 'الموظفون');

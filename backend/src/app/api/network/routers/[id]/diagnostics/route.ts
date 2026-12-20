@@ -5,6 +5,7 @@ import { prisma } from '@/server/db/client';
 import { evaluateNasDiagnostics, type ProbeOutcome } from '@/lib/nas-diagnostics';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { canAccessRouter } from '@/server/auth/tenant-scope';
+import { inspectRouterOs, unavailableInspection } from '@/server/services/mikrotik/router-inspection';
 import { decryptSecret } from '@/server/crypto/secret-vault';
 import { isRadclientAvailable } from '@/server/services/radius/coa.service';
 import { redactSensitiveSecrets, resolveBlastRadiusPolicy } from '@/lib/radius-security-policy';
@@ -23,18 +24,12 @@ import { redactSensitiveSecrets, resolveBlastRadiusPolicy } from '@/lib/radius-s
  * NEVER modifies any setting on production MikroTik routers or FreeRADIUS.
  */
 
-const READ_ONLY_ROUTEROS_COMMANDS = [
-  '/system/identity/print',
-  '/radius/print',
-  '/radius/incoming/print',
-  '/ip/hotspot/profile/print',
-] as const;
-
 export interface DiagnosticCheckItem {
   id: string;
   titleAr: string;
   status: 'pass' | 'warn' | 'fail' | 'untested';
   detailAr: string;
+  readingState?: 'success' | 'failed' | 'unsupported';
 }
 
 function probeTcpPort(host: string, port: number, timeoutMs = 3000): Promise<ProbeOutcome> {
@@ -63,84 +58,10 @@ function probeTcpPort(host: string, port: number, timeoutMs = 3000): Promise<Pro
       finish({ ok: false, latencyMs: null, checkedAt, error: err.message });
     });
 
-    socket.connect(port, host);
-  });
-}
-
-async function runReadOnlyRouterOsInspection(router: {
-  host: string;
-  port: number;
-  username: string;
-  password: string;
-}): Promise<{
-  ok: boolean;
-  identity: string | null;
-  radiusEntriesCount: number;
-  incomingCoaEnabled: boolean | null;
-  incomingCoaPort: number | null;
-  hotspotRadiusProfilesCount: number;
-  error: string | null;
-}> {
-  let api: any = null;
-  try {
-    const { RouterOSAPI } = await import('node-routeros');
-    api = new RouterOSAPI({
-      host: router.host,
-      port: router.port,
-      user: router.username,
-      password: router.password,
-      timeout: 5,
-    });
-    api.on('error', () => {});
-    await api.connect();
-
-    // Strictly execute only allowlisted read-only /print commands
-    const [identityRes, radiusRes, incomingRes, hsProfilesRes] = await Promise.all([
-      api.write(READ_ONLY_ROUTEROS_COMMANDS[0]).catch(() => []),
-      api.write(READ_ONLY_ROUTEROS_COMMANDS[1]).catch(() => []),
-      api.write(READ_ONLY_ROUTEROS_COMMANDS[2]).catch(() => []),
-      api.write(READ_ONLY_ROUTEROS_COMMANDS[3]).catch(() => []),
-    ]);
-
-    const identity = Array.isArray(identityRes) && identityRes[0]?.name ? String(identityRes[0].name) : null;
-    const radiusEntries = Array.isArray(radiusRes) ? radiusRes : [];
-    const incoming = Array.isArray(incomingRes) && incomingRes[0] ? incomingRes[0] : null;
-    const hsProfiles = Array.isArray(hsProfilesRes) ? hsProfilesRes : [];
-
-    const incomingCoaEnabled = incoming
-      ? String(incoming.accept ?? '').toLowerCase() === 'true' || String(incoming.accept ?? '') === 'yes'
-      : null;
-    const incomingCoaPort = incoming?.port ? Number(incoming.port) : null;
-    const hotspotRadiusProfilesCount = hsProfiles.filter(
-      (p: any) => String(p['use-radius'] ?? '').toLowerCase() === 'true' || String(p['use-radius'] ?? '') === 'yes',
-    ).length;
-
-    return {
-      ok: true,
-      identity,
-      radiusEntriesCount: radiusEntries.length,
-      incomingCoaEnabled,
-      incomingCoaPort: Number.isFinite(incomingCoaPort) ? incomingCoaPort : null,
-      hotspotRadiusProfilesCount,
-      error: null,
-    };
-  } catch (err: any) {
-    return {
-      ok: false,
-      identity: null,
-      radiusEntriesCount: 0,
-      incomingCoaEnabled: null,
-      incomingCoaPort: null,
-      hotspotRadiusProfilesCount: 0,
-      error: redactSensitiveSecrets(err?.message || 'تعذر قراءة إعدادات RouterOS', [router.password]),
-    };
-  } finally {
-    try {
-      await api?.close?.();
-    } catch {
-      // ignore close errors
+    try { socket.connect(port, host); } catch {
+      finish({ ok: false, latencyMs: null, checkedAt, error: 'بيانات اتصال المنفذ غير صالحة.' });
     }
-  }
+  });
 }
 
 export async function GET(
@@ -163,6 +84,7 @@ export async function GET(
     select: {
       id: true,
       name: true,
+      type: true,
       nasname: true,
       ipAddress: true,
       port: true,
@@ -170,8 +92,6 @@ export async function GET(
       password: true,
       secret: true,
       authMode: true,
-      isActive: true,
-      vpnClientId: true,
     },
   });
 
@@ -183,67 +103,67 @@ export async function GET(
   const apiPort = router.port || 8728;
   const staleCutoff = new Date(Date.now() - 6 * 60 * 60 * 1000);
 
-  const [apiProbe, lastAcct, activeSessionsCount, staleSessionsCount, radclientReady] = await Promise.all([
-    host
-      ? probeTcpPort(host, apiPort, 3000)
-      : Promise.resolve<ProbeOutcome>({
-          ok: false,
-          latencyMs: null,
-          checkedAt: new Date().toISOString(),
-          error: 'عنوان IP للراوتر غير مضبوط',
-        }),
-    prisma.radacct.findFirst({
-      where: { nasipaddress: router.nasname },
-      orderBy: { acctupdatetime: 'desc' },
-      select: { acctupdatetime: true, acctstarttime: true },
+  const supported = router.type === 'mikrotik';
+  const nas = { nasipaddress: router.nasname };
+  const [apiProbe, history, activeSessionsCount, staleSessionsCount, radclientReady] = await Promise.all([
+    supported && host ? probeTcpPort(host, apiPort) : Promise.resolve<ProbeOutcome>({
+      ok: false, latencyMs: null, checkedAt: new Date().toISOString(),
+      error: supported ? 'عنوان IP للراوتر غير مضبوط.' : 'الجهاز لا يدعم MikroTik API.',
     }),
+    // Start and Stop can be more recent than the latest interim update.
+    prisma.radacct.aggregate({
+      where: nas, _max: { acctupdatetime: true, acctstarttime: true, acctstoptime: true },
+    }).catch(() => null),
+    prisma.radacct.count({ where: { ...nas, acctstoptime: null } }).catch(() => null),
     prisma.radacct.count({
-      where: { nasipaddress: router.nasname, acctstoptime: null },
-    }),
-    prisma.radacct.count({
-      where: {
-        nasipaddress: router.nasname,
-        acctstoptime: null,
-        acctupdatetime: { lt: staleCutoff },
-      },
-    }),
-    isRadclientAvailable(),
+      where: { ...nas, acctstoptime: null, OR: [
+        { acctupdatetime: { lt: staleCutoff } },
+        { acctupdatetime: null, acctstarttime: { lt: staleCutoff } },
+      ] },
+    }).catch(() => null),
+    isRadclientAvailable().catch(() => null),
   ]);
-
-  const lastAccountingPacketAt = lastAcct?.acctupdatetime || lastAcct?.acctstarttime || null;
-  const decryptedSecret = router.secret ? decryptSecret(router.secret) : '';
+  const lastAccountingPacketAt = history
+    ? Object.values(history._max).reduce<Date | null>((last, stamp) => stamp && (!last || stamp > last) ? stamp : last, null)
+    : null;
+  const accountingIncomplete = !history || activeSessionsCount == null || staleSessionsCount == null;
+  let decryptedSecret = '', decryptedPassword = '';
+  try { decryptedSecret = router.secret ? decryptSecret(router.secret) : ''; } catch { /* unavailable */ }
+  if (deep && supported && apiProbe.ok && router.password) {
+    try { decryptedPassword = decryptSecret(router.password); } catch { /* unavailable */ }
+  }
   const hasValidSecret = decryptedSecret.trim().length >= 6 && decryptedSecret !== 'secret123';
-  const decryptedPassword = router.password ? decryptSecret(router.password) : '';
   const knownSecrets = [decryptedSecret, decryptedPassword];
   const blastPolicy = resolveBlastRadiusPolicy();
 
-  let routerOsInspection: Awaited<ReturnType<typeof runReadOnlyRouterOsInspection>> | null = null;
-  if (deep && apiProbe.ok && host && router.username && router.password) {
-    routerOsInspection = await runReadOnlyRouterOsInspection({
-      host,
-      port: apiPort,
-      username: router.username,
-      password: decryptedPassword,
-    });
-  }
+  const routerOsInspection = !deep ? null
+    : !supported ? unavailableInspection('هذا النوع لا يدعم RouterOS.', 'unsupported')
+    : !apiProbe.ok ? unavailableInspection('تعذّر الوصول إلى منفذ الإدارة.')
+    : !router.username || !decryptedPassword ? unavailableInspection('بيانات الدخول إلى RouterOS غير متاحة.')
+    : await inspectRouterOs({ host, port: apiPort, username: router.username, password: decryptedPassword }, knownSecrets);
 
   const snapshot = evaluateNasDiagnostics({
     routerId: router.id,
     routerName: router.name,
     authMode: router.authMode,
-    apiProbe,
+    apiProbe: supported ? apiProbe : null,
     // RADIUS Auth requires explicit radtest execution; never inferred from API TCP success
     radiusAuthProbe: null,
     lastAccountingPacketAt,
   });
 
+  const stale = snapshot.radiusAccounting.state === 'degraded';
+  const packetTime = lastAccountingPacketAt?.toLocaleString('ar-YE-u-nu-latn', { timeZone: 'Asia/Aden' });
+  const incoming = routerOsInspection?.incomingCoaEnabled;
+  const coaPort = routerOsInspection?.incomingCoaPort;
+  const coaConfigured = radclientReady && incoming === true && coaPort != null;
   const checks: DiagnosticCheckItem[] = [
     {
       id: 'api_tcp',
       titleAr: 'الاتصال الشبكي بمنفذ MikroTik API',
-      status: apiProbe.ok ? 'pass' : 'fail',
+      status: !supported ? 'untested' : apiProbe.ok ? 'pass' : 'fail',
       detailAr: apiProbe.ok
-        ? `المنفذ ${apiPort} قابل للوصول بزمن استجابة ${apiProbe.latencyMs ?? 0} مللي ثانية (${router.vpnClientId ? 'عبر VPN' : 'شبكة محلية LAN'}).`
+        ? `استجاب المنفذ ${apiPort} في ${apiProbe.latencyMs === 0 ? 'أقل من 1' : apiProbe.latencyMs} ملّي ثانية.`
         : redactSensitiveSecrets(apiProbe.error, knownSecrets) || `تعذر الوصول إلى المنفذ ${apiPort}.`,
     },
     {
@@ -254,28 +174,33 @@ export async function GET(
         router.authMode !== 'radius'
           ? 'الراوتر مضبوط على الوضع المحلي وليس RADIUS المركزي.'
           : hasValidSecret
-            ? `عميل NAS (${router.nasname}) مسجل بسر مشترك مخصص ومشفر.`
+            ? `يوجد سر مخصّص في سجل NAS (${router.nasname}). لم تُختبر المطابقة على الجهاز.`
             : 'السر المشترك غير مضبوط أو يستخدم القيمة الافتراضية الضعيفة؛ يُنصح بتحديثه يدويًا.',
     },
     {
       id: 'accounting_health',
       titleAr: 'سلامة حزم المحاسبة والجلسات النشطة',
-      status: lastAccountingPacketAt ? (staleSessionsCount > 0 ? 'warn' : 'pass') : 'untested',
-      detailAr: lastAccountingPacketAt
-        ? `آخر حزمة محاسبة: ${lastAccountingPacketAt.toISOString()} — الجلسات المفتوحة: ${activeSessionsCount}${staleSessionsCount > 0 ? ` (منها ${staleSessionsCount} جلسة عالقة لأكثر من 6 ساعات)` : ''}.`
-        : 'لم تصل حزم محاسبة مسجلة من هذا الراوتر بعد.',
+      status: accountingIncomplete ? 'fail' : !lastAccountingPacketAt ? 'untested'
+        : stale || staleSessionsCount > 0 ? 'warn' : 'pass',
+      detailAr: [
+        !history ? 'تعذّرت قراءة سجل المحاسبة.'
+          : packetTime ? `آخر حزمة مسجّلة في ${packetTime} بتوقيت عدن.` : 'لا توجد حزم محاسبة مسجّلة.',
+        stale ? 'وقت الحزمة خارج نافذة آخر 30 دقيقة.' : '',
+        activeSessionsCount == null ? 'تعذّر عدّ الجلسات المفتوحة.' : `الجلسات المفتوحة ${activeSessionsCount}.`,
+        staleSessionsCount == null ? 'تعذّر عدّ الجلسات العالقة.' :
+          staleSessionsCount ? `منها ${staleSessionsCount} بلا تحديث لأكثر من ست ساعات.` : '',
+      ].filter(Boolean).join(' '),
     },
     {
       id: 'coa_readiness',
-      titleAr: 'جاهزية أوامر الفصل الفوري (CoA / Disconnect)',
-      status: radclientReady ? (routerOsInspection?.incomingCoaEnabled === false ? 'warn' : 'pass') : 'fail',
-      detailAr: !radclientReady
-        ? 'أداة radclient غير متوفرة على الخادم؛ يرجى تثبيت حزمة freeradius-utils.'
-        : routerOsInspection?.incomingCoaEnabled === false
-          ? 'أداة radclient جاهزة، لكن ميزة RADIUS Incoming (CoA) معطلة في إعدادات MikroTik.'
-          : routerOsInspection?.incomingCoaEnabled === true
-            ? `جاهز بالكامل: radclient متوفر ومنفذ CoA (${routerOsInspection.incomingCoaPort ?? 3799}) مفعّل في MikroTik.`
-            : 'أداة radclient جاهزة على الخادم (يمكن تشغيل الفحص العميق للقراءة فقط للتحقق من منفذ 3799 على MikroTik).',
+      titleAr: 'إعدادات الفصل الفوري (CoA / Disconnect)',
+      status: !radclientReady ? 'fail' : coaConfigured ? 'pass' : incoming == null ? 'untested' : 'warn',
+      detailAr: radclientReady == null ? 'تعذّر التحقق من أداة radclient.'
+        : !radclientReady ? 'أداة radclient غير متوفرة على الخادم.'
+        : incoming === false ? 'الاستقبال معطّل على الجهاز.'
+        : incoming == null ? 'أداة radclient متوفرة. لم يتأكد استقبال الأوامر على الجهاز.'
+        : !coaPort ? 'الاستقبال مفعّل دون رقم منفذ مؤكّد.'
+        : `الاستقبال مفعّل على المنفذ ${coaPort}. لم يُرسل أمر فصل.`,
     },
     {
       id: 'blastradius_policy',
@@ -285,20 +210,28 @@ export async function GET(
     },
   ];
 
+  let summary = !supported ? 'هذا الجهاز لا يدعم تشخيص RouterOS.'
+    : apiProbe.ok ? 'منفذ الإدارة قابل للوصول. لم تُختبر مصادقة API.'
+    : 'تعذّر الاتصال بمنفذ الإدارة.';
   if (routerOsInspection) {
+    summary = routerOsInspection.error || 'نجحت قراءات RouterOS الأربع.';
     checks.push({
-      id: 'routeros_readonly',
-      titleAr: 'فحص إعدادات MikroTik (للقراءة فقط دون أي تعديل)',
-      status: routerOsInspection.ok
-        ? routerOsInspection.radiusEntriesCount > 0 && routerOsInspection.hotspotRadiusProfilesCount > 0
-          ? 'pass'
-          : 'warn'
-        : 'fail',
-      detailAr: routerOsInspection.ok
-        ? `الهوية: ${routerOsInspection.identity || router.name} — مدخلات RADIUS: ${routerOsInspection.radiusEntriesCount} — ملفات هوتسبوت مفعلة بـ RADIUS: ${routerOsInspection.hotspotRadiusProfilesCount}.`
-        : redactSensitiveSecrets(routerOsInspection.error, knownSecrets) || 'تعذر القراءة من MikroTik API.',
+      id: 'routeros_readonly', titleAr: 'قراءات RouterOS',
+      status: routerOsInspection.ok ? 'pass' : routerOsInspection.completed ? 'warn'
+        : routerOsInspection.state === 'unsupported' ? 'untested' : 'fail',
+      detailAr: summary,
     });
+    const readings = routerOsInspection.readings.map((reading): DiagnosticCheckItem => {
+      return {
+        id: 'routeros_' + reading.id, readingState: reading.state, titleAr: reading.titleAr, detailAr: reading.detailAr,
+        status: reading.state === 'success' ? 'pass' : reading.state === 'unsupported' ? 'untested' : 'fail',
+      };
+    });
+    checks.unshift(...readings);
   }
+  if (accountingIncomplete) summary += ' بيانات المحاسبة غير مكتملة.';
+  else if (stale) summary += ' بيانات المحاسبة خارج نافذة الحداثة.';
+  summary += ' لم تُختبر مصادقة RADIUS أو عملية الفصل.';
 
   return NextResponse.json({
     success: true,
@@ -306,33 +239,29 @@ export async function GET(
       ...snapshot,
       readOnly: true,
       noProductionMutation: true,
+      checkedAt: new Date().toISOString(),
       api: {
         ...snapshot.api,
-        state: routerOsInspection?.ok ? 'connected' : apiProbe.ok ? 'untested' : 'disconnected',
-        tcpReachable: apiProbe.ok,
+        state: !supported ? 'untested' : !apiProbe.ok ? 'disconnected' : !deep ? 'untested'
+          : routerOsInspection?.ok ? 'connected' : 'degraded',
+        tcpReachable: supported ? apiProbe.ok : null,
+        error: routerOsInspection?.error ?? snapshot.api.error,
         lastSuccessAt: routerOsInspection?.ok ? new Date().toISOString() : null,
-        authenticationVerified: Boolean(routerOsInspection?.ok),
+        authenticationVerified: Boolean(routerOsInspection?.authenticated),
       },
       radiusAccounting: {
-        ...snapshot.radiusAccounting,
-        evidence: 'stored-packet-history',
-        activeSessionsCount,
-        staleSessionsCount,
+        ...snapshot.radiusAccounting, evidence: 'stored-packet-history',
+        state: !history ? 'untested' : accountingIncomplete ? 'degraded' : snapshot.radiusAccounting.state,
+        error: accountingIncomplete ? 'تعذّرت قراءة بعض بيانات المحاسبة.' : snapshot.radiusAccounting.error,
+        activeSessionsCount, staleSessionsCount,
       },
       coa: {
-        state: radclientReady ? 'ready' : 'unavailable',
+        state: !radclientReady ? 'unavailable' : coaConfigured ? 'configured' : incoming === false ? 'disabled' : 'untested',
         radclientAvailable: radclientReady,
-        incomingCoaEnabled: routerOsInspection?.incomingCoaEnabled ?? null,
-        incomingCoaPort: routerOsInspection?.incomingCoaPort ?? null,
-        error: radclientReady ? null : 'أداة radclient غير مثبتة على الخادم',
+        incomingCoaEnabled: incoming ?? null, incomingCoaPort: coaPort ?? null,
+        error: radclientReady ? null : 'تعذّر تأكيد توفر radclient على الخادم.',
       },
-      routerOsInspection,
-      checks,
-      overallSummaryAr: apiProbe.ok
-        ? routerOsInspection?.ok
-          ? 'تم الفحص التشخيصي الكامل للقراءة فقط دون إجراء أي تغيير على الراوتر.'
-          : 'منفذ API قابل للوصول فقط؛ لم تُختبر مصادقة API أو RADIUS أو CoA.'
-        : 'تعذر الوصول إلى منفذ API؛ لم تُختبر مصادقة RADIUS أو CoA.',
+      routerOsInspection, checks, overallSummaryAr: summary,
     },
-  });
+  }, { headers: { 'Cache-Control': 'private, no-store' } });
 }

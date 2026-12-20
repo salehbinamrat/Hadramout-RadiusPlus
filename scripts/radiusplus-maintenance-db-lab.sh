@@ -64,9 +64,18 @@ sql "INSERT INTO transaction_categories (id, name, type, updatedAt)
        VALUES ('lab-category','DEPOSIT_REQUEST','INCOME',UTC_TIMESTAMP(3));
      INSERT INTO transactions (id,categoryId,type,amount,description,reference,notes,updatedAt)
        VALUES ('txn-lab','lab-category','INCOME',10000,'historical','TOPUP-lab-1','{}',UTC_TIMESTAMP(3))"
+readonly billing_schema=ff0cf02c8efa1523a7a1cd3206b7429ebfd4ee51
+git merge-base --is-ancestor "$billing_schema" HEAD
+git archive "$billing_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history phase05b
+[[ $(sql "SELECT COUNT(*) FROM topup_requests") = 0 ]]
+sql "INSERT INTO topup_requests (id,pppoeUsername,requestedBy,amount,paymentMethod)
+     VALUES ('sample-request','lab','lab',10000,'CASH')"
 prisma migrate deploy
 check_history complete
-[[ $(sql "SELECT COUNT(*) FROM topup_requests") = 0 ]]
+[[ $(sql "SELECT COUNT(*) FROM network_devices") = 0 ]]
+[[ $(sql "SELECT COUNT(*) FROM topup_requests WHERE id='sample-request' AND status='PENDING' AND amount=10000") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM transactions WHERE id='txn-lab' AND amount=10000 AND notes='{}' AND reference='TOPUP-lab-1'") = 1 ]]
 prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
 [[ $(sql "SELECT COUNT(*) FROM radreply WHERE username='maintenance_lab' AND attribute='Reply-Message' AND value='retained'") = 1 ]]
@@ -80,4 +89,4 @@ sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,ac
 [[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
           AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
           AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
-echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 13 migrations, schema parity, retained data and both accounting triggers.'
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 14 migrations, schema parity, retained data and both accounting triggers.'

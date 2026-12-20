@@ -1,7 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { backupLabel, type BackupReport } from '@/lib/health-backup';
+import { useApiQuery } from '@/lib/api/hooks';
 import { Activity, ShieldCheck, ShieldAlert, Radio, HardDrive, AlertTriangle } from 'lucide-react';
 
 type OverallState = 'healthy' | 'degraded' | 'critical' | 'unknown' | 'down';
@@ -12,11 +13,11 @@ interface HealthCenterPayload {
   scope?: { isGlobal?: boolean; role?: string };
   summary?: {
     overallStatus?: 'healthy' | 'degraded' | 'critical';
-    activeSessionsTotal?: number;
+    activeSessionsTotal?: number | null;
   };
   services?: {
-    freeradius?: { status?: string; activeSessionsTotal?: number };
-    backup?: { status?: string; encrypted?: boolean; dedicatedKeyConfigured?: boolean };
+    freeradius?: { status?: string; activeSessionsTotal?: number | null };
+    backup?: BackupReport | null;
   };
   resources?: {
     disk?: { usedPercent?: number } | null;
@@ -24,76 +25,25 @@ interface HealthCenterPayload {
 }
 
 export default function LiveOpsStatusBar({ enabled }: { enabled: boolean }) {
-  const [data, setData] = useState<HealthCenterPayload | null>(null);
-  const [fetchState, setFetchState] = useState<'loading' | 'ok' | 'error'>('loading');
+  return enabled ? <HealthStatus /> : null;
+}
 
-  useEffect(() => {
-    if (!enabled) return;
-    let active = true;
-
-    const load = async () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      try {
-        const res = await fetch('/api/admin/system/health-center', {
-          credentials: 'include',
-          cache: 'no-store',
-        });
-        if (!active) return;
-        if (!res.ok) {
-          setFetchState('error');
-          return;
-        }
-        const json = (await res.json()) as HealthCenterPayload;
-        if (active && json?.success) {
-          setData(json);
-          setFetchState('ok');
-        } else if (active) {
-          setFetchState('error');
-        }
-      } catch {
-        if (active) setFetchState('error');
-      }
-    };
-
-    const onVisibility = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        void load();
-      }
-    };
-
-    void load();
-    const timer = setInterval(() => void load(), 60_000);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibility);
-    }
-    return () => {
-      active = false;
-      clearInterval(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibility);
-      }
-    };
-  }, [enabled]);
-
-  if (!enabled) return null;
-  if (fetchState === 'loading' && !data) return null;
-
-  // Never default missing or failed health telemetry to 'healthy' (Order 10 — P1)
-  const overall: OverallState =
-    fetchState === 'error'
-      ? data
-        ? 'degraded'
-        : 'down'
-      : data?.summary?.overallStatus ?? 'unknown';
+function HealthStatus() {
+  // Share the page query. A denied refresh must also remove privileged
+  // values here, rather than showing an older poll for another minute.
+  const health = useApiQuery<HealthCenterPayload>('/api/admin/system/health-center', {
+    staleTime: 0, refetchInterval: 60_000,
+    queryOptions: { retry: false, gcTime: 0, refetchOnWindowFocus: true, refetchOnMount: 'always' },
+  });
+  if (!health.isFetchedAfterMount) return null;
+  const data = !health.error && health.data?.success ? health.data : null;
+  const overall: OverallState = data ? data.summary?.overallStatus ?? 'unknown' : 'down';
 
   const radiusStatus = data?.services?.freeradius?.status ?? 'unknown';
-  const activeSessions =
-    data?.services?.freeradius?.activeSessionsTotal ??
-    data?.summary?.activeSessionsTotal ??
-    null;
-  const isGlobal = Boolean(data?.scope?.isGlobal);
-  const backupEncrypted = Boolean(data?.services?.backup?.encrypted);
-  const backupStatus = data?.services?.backup?.status ?? null;
+  const radiusSessions = data?.services?.freeradius?.activeSessionsTotal;
+  const activeSessions = radiusSessions === undefined ? data?.summary?.activeSessionsTotal ?? null : radiusSessions;
+  const isGlobal = data?.scope?.isGlobal === true;
+  const backup = data?.services?.backup;
   const diskPct = data?.resources?.disk?.usedPercent;
 
   const overallBadge =
@@ -111,9 +61,7 @@ export default function LiveOpsStatusBar({ enabled }: { enabled: boolean }) {
       : overall === 'critical'
         ? 'حالة حرجة'
         : overall === 'degraded'
-          ? fetchState === 'error'
-            ? 'بيانات قديمة (فشل التحديث)'
-            : 'يتطلب مراجعة'
+          ? 'يتطلب مراجعة'
           : overall === 'healthy'
             ? 'النظام مستقر'
             : 'حالة غير معروفة';
@@ -154,20 +102,16 @@ export default function LiveOpsStatusBar({ enabled }: { enabled: boolean }) {
             {activeSessions !== null && <span className="hidden sm:inline">جلسة نشطة</span>}
           </span>
 
-          {isGlobal && backupStatus !== null && (
+          {isGlobal && (
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              {backupEncrypted && backupStatus === 'success' ? (
+              {backup?.state === 'available' && backup.filename && backup.encrypted && backup.status === 'success' ? (
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
               ) : (
                 <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
               )}
               <span>النسخ الاحتياطي:</span>
               <strong className="text-foreground">
-                {backupStatus === 'success'
-                  ? backupEncrypted
-                    ? 'مشفر ومؤمّن'
-                    : 'ناجح'
-                  : 'بحاجة لفحص'}
+                {backupLabel(backup)}
               </strong>
             </span>
           )}

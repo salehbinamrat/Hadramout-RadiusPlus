@@ -14,26 +14,15 @@ import { pppoeApi } from '@/lib/api/pppoe';
 import { useApiQuery, useApiMutation, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
 import { NumberInput } from '@/components/ui/number-input';
 import MapPicker from '@/components/MapPicker';
+import { ProbeBadge, ProbeDetails, useRouterStatus } from './router-status';
+import { routerForm, routerPayload, type RouterSettings } from './router-form';
+import { usePermissions } from '@/hooks/usePermissions';
 
-interface Router {
-  id: string
-  name: string
-  nasname: string
+interface Router extends RouterSettings {
   shortname: string
-  type: string
-  authMode: string
-  ipAddress: string
-  username?: string
-  password?: string
-  port: number
-  secret: string
   ports: number
-  server?: string
-  community?: string
-  description?: string
-  vpnClientId?: string
-  latitude?: number | null
-  longitude?: number | null
+  hasSecret?: boolean
+  hasPassword?: boolean
   vpnClient?: {
     id: string
     name: string
@@ -43,22 +32,13 @@ interface Router {
   createdAt: string
 }
 
-interface RouterStatus {
-  online: boolean
-  identity?: string
-  uptime?: string
-}
-
 interface VpnClient {
   id: string
   name: string
   vpnIp: string
   isRadiusServer: boolean
   apiUsername?: string | null
-  apiPassword?: string | null
-  nasSecret?: string | null
   resolvedUsername?: string | null
-  resolvedPassword?: string | null
 }
 
 interface RoutersListResponse {
@@ -75,10 +55,6 @@ interface ScriptConfig {
   radiusSecret: string;
 }
 
-interface RoutersStatusResponse {
-  statusMap: Record<string, RouterStatus>
-}
-
 interface RouterSaveResponse {
   router?: { id: string }
 }
@@ -91,6 +67,7 @@ interface RadiusSetupResponse {
 }
 
 export default function RouterPage() {
+  const { hasPermission } = usePermissions()
   const { t } = useTranslation()
   const { addToast } = useToast();
   const queryClient = useQueryClient()
@@ -98,28 +75,10 @@ export default function RouterPage() {
   const routers = routersQuery.data?.routers || []
   const vpnClients = routersQuery.data?.vpnClients || []
   const loading = routersQuery.isLoading
-  const [statusMap, setStatusMap] = useState<Record<string, RouterStatus>>({})
+  const probes = useRouterStatus(routersQuery.data?.routers)
   const [showModal, setShowModal] = useState(false)
   const [editingRouter, setEditingRouter] = useState<Router | null>(null)
-  const [formData, setFormData] = useState({
-    name: '',
-    nasname: '',
-    shortname: '',
-    type: 'mikrotik',
-    authMode: 'radius',
-    ipAddress: '',
-    username: '',
-    password: '',
-    port: '8728',
-    secret: '',
-    ports: '1812',
-    server: '',
-    community: '',
-    description: '',
-    vpnClientId: '',
-    latitude: '',
-    longitude: '',
-  })
+  const [formData, setFormData] = useState(() => routerForm())
   const [showMapPicker, setShowMapPicker] = useState(false)
   const [useVpnClient, setUseVpnClient] = useState(false)
   const [testResult, setTestResult] = useState<{
@@ -128,6 +87,7 @@ export default function RouterPage() {
     identity?: string
   } | null>(null)
   const [testing, setTesting] = useState(false)
+  const [showConnections, setShowConnections] = useState(false)
   const [diagnosticRouter, setDiagnosticRouter] = useState<{ id: string; name: string; nasname: string } | null>(null)
   const [creating, setCreating] = useState(false)
   const [settingUpRadius, setSettingUpRadius] = useState<string | null>(null)
@@ -148,58 +108,22 @@ export default function RouterPage() {
     invalidateQueries: [buildQueryKey('/api/network/routers')],
   })
 
-  // Generate random RADIUS secret (16 chars alphanumeric)
-  const generateSecret = () => {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-    let secret = ''
-    for (let i = 0; i < 16; i++) {
-      secret += chars.charAt(Math.floor(Math.random() * chars.length))
-    }
-    return secret
-  }
-
+  // A successful test only applies to the connection that was tested.
   useEffect(() => {
-    if (routersQuery.data?.routers && routersQuery.data.routers.length > 0) {
-      checkRoutersStatus(routersQuery.data.routers.map((r) => r.id))
-    }
-  }, [routersQuery.data])
-
-  const checkRoutersStatus = async (routerIds: string[]) => {
-    try {
-      const data = await apiAdmin<RoutersStatusResponse>('/api/network/routers/status', {
-        method: 'POST',
-        body: JSON.stringify({ routerIds }),
-      })
-      setStatusMap(data.statusMap || {})
-    } catch (error: unknown) {
-      console.error('Check status error:', error)
-    }
-  }
+    setTestResult(null)
+  }, [formData.type, formData.ipAddress, formData.port, formData.username, formData.password, formData.vpnClientId])
 
   const handleVpnClientChange = (vpnClientId: string) => {
-    if (vpnClientId) {
-      const vpnClient = vpnClients.find(v => v.id === vpnClientId)
-      if (vpnClient) {
-        setFormData(prev => ({
-          ...prev,
-          vpnClientId,
-          ipAddress: vpnClient.vpnIp,
-          nasname: vpnClient.vpnIp,
-          // Auto-fill API credentials from VPN client
-          username: vpnClient.resolvedUsername || prev.username,
-          password: vpnClient.resolvedPassword || prev.password,
-          // Auto-fill RADIUS secret from NAS entry linked to this VPN client
-          secret: vpnClient.nasSecret || prev.secret || generateSecret(),
-        }))
-      }
-    } else {
-      // VPN client dihapus - kosongkan IP agar user isi manual
-      setFormData(prev => ({ ...prev, vpnClientId: '', ipAddress: '', nasname: '' }))
-    }
+    const client = vpnClients.find(v => v.id === vpnClientId)
+    setFormData(prev => ({
+      ...prev, vpnClientId,
+      ipAddress: client?.vpnIp ?? prev.ipAddress,
+      username: editingRouter ? prev.username : client?.resolvedUsername || prev.username,
+    }))
   }
 
   const handleTestConnection = async () => {
-    const isGateway = formData.type === 'gateway' || formData.name.toLowerCase().includes('gateway')
+    const isGateway = formData.type === 'gateway'
 
     if (!isGateway && (!formData.ipAddress || !formData.username || !formData.password)) {
       showError(t('network.fillIpUsernamePassword'))
@@ -231,26 +155,11 @@ export default function RouterPage() {
         return
       }
 
-      // Jika menggunakan VPN client, lakukan ping test terlebih dahulu
-      // API test mungkin gagal jika MikroTik belum mengizinkan koneksi API dari VPN
-      if (formData.vpnClientId) {
-        const pingResult = await apiAdmin<{ success: boolean; message: string; identity?: string; usedPort?: number; diagnosis?: string }>('/api/network/routers/test-gateway', {
-          method: 'POST',
-          body: JSON.stringify({ ipAddress: formData.ipAddress }),
-        })
-        if (!pingResult.success) {
-          setTestResult({ success: false, message: `اتصال VPN غير متصل: ${pingResult.message}` })
-          showError(`اتصال VPN غير متصل بـ ${formData.ipAddress}`)
-          return
-        }
-        // Ping berhasil - lanjut test API, tapi error API tidak memblokir simpan
-      }
-
       const result = await apiAdmin<{ success: boolean; message: string; identity?: string; usedPort?: number; diagnosis?: string }>('/api/network/routers/test', {
         method: 'POST',
         body: JSON.stringify({
-          ipAddress: formData.ipAddress,
-          username: formData.username,
+          ipAddress: formData.ipAddress.trim(),
+          username: formData.username.trim(),
           password: formData.password,
           port: parseInt(formData.port) || 8728,
         }),
@@ -260,12 +169,6 @@ export default function RouterPage() {
         setTestResult(result)
         const portInfo = ` (port ${result.usedPort})`
         showSuccess(t('network.connectionSuccessfulTo').replace('{identity}', result.identity ?? '') + portInfo)
-      } else if (formData.vpnClientId) {
-        // VPN client: ping sudah berhasil, API gagal = MikroTik firewall memblokir
-        const apiPort = parseInt(formData.port) || 8728
-        const firewallCmd = `/ip firewall filter add chain=input src-address=172.16.212.1 protocol=tcp dst-port=${apiPort} action=accept place-before=0 comment="Allow VPS API"`
-        setTestResult({ success: true, message: result.message, identity: 'VPN (ping OK, API pending)' })
-        showSuccess(`اتصال VPN ناجح ✓\n\nمنفذ API رقم ${apiPort} محجوب بواسطة جدار MikroTik الناري. نفّذ هذا الأمر في طرفية MikroTik:\n\n${firewallCmd}`)
       } else {
         setTestResult(result)
         const diagMsg = result.diagnosis === 'port_refused'
@@ -288,7 +191,7 @@ export default function RouterPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    if (!editingRouter && !testResult?.success) {
+    if (!editingRouter && formData.type === 'mikrotik' && !formData.vpnClientId && !testResult?.success) {
       showError(t('network.testConnectionFirst'))
       return
     }
@@ -296,20 +199,15 @@ export default function RouterPage() {
     setCreating(true)
 
     try {
-      const body = editingRouter ? { ...formData, id: editingRouter.id } : formData
+      const body = routerPayload(formData, editingRouter)
       const mutation = editingRouter ? updateMutation : createMutation
 
-      const data = await mutation.mutateAsync(body)
+      await mutation.mutateAsync(body)
 
       showSuccess(editingRouter ? t('network.routerUpdated') : t('network.routerCreated'))
       setShowModal(false)
       setEditingRouter(null)
       resetForm()
-      // Auto-tampilkan RADIUS script yang sudah di-update
-      const savedRouterId = data.router?.id || (editingRouter?.id)
-      if (savedRouterId) {
-        handleSetupRadius(savedRouterId)
-      }
     } catch (error: unknown) {
       showError((error instanceof Error ? error.message : String(error)) || t('network.failedSaveRouter'))
     } finally {
@@ -318,27 +216,14 @@ export default function RouterPage() {
   }
 
   const resetForm = () => {
-    setFormData({
-      name: '', nasname: '', shortname: '', type: 'mikrotik', authMode: 'radius',
-      ipAddress: '', username: '', password: '',
-      port: '8728', secret: generateSecret(), ports: '1812', server: '', community: '', description: '', vpnClientId: '', latitude: '', longitude: '',
-    })
+    setFormData(routerForm())
     setTestResult(null)
     setUseVpnClient(false)
   }
 
   const handleEdit = (routerData: Router) => {
     setEditingRouter(routerData)
-    setFormData({
-      name: routerData.name, nasname: routerData.nasname, shortname: routerData.shortname, type: routerData.type,
-      authMode: routerData.authMode || 'radius',
-      ipAddress: routerData.ipAddress, username: routerData.username || '', password: routerData.password || '',
-      port: routerData.port.toString(), secret: routerData.secret,
-      ports: routerData.ports.toString(), server: routerData.server || '', community: routerData.community || '',
-      description: routerData.description || '', vpnClientId: routerData.vpnClientId || '',
-      latitude: routerData.latitude != null ? String(routerData.latitude) : '',
-      longitude: routerData.longitude != null ? String(routerData.longitude) : '',
-    })
+    setFormData(routerForm(routerData))
     setUseVpnClient(!!routerData.vpnClientId)
     setTestResult(null)
     setShowModal(true)
@@ -424,9 +309,15 @@ export default function RouterPage() {
 
   // Stats
   const totalRouters = routers.length;
-  const onlineRouters = Object.values(statusMap).filter(s => s.online).length;
   const mikrotikRouters = routers.filter(r => r.type === 'mikrotik').length;
   const vpnRouters = routers.filter(r => r.vpnClientId).length;
+
+  if (routersQuery.isError) {
+    return <div role="alert" className="p-6">
+      تعذّر تحميل قائمة الراوترات.
+      <button type="button" className="mx-3 text-primary underline" onClick={() => routersQuery.refetch()}>إعادة المحاولة</button>
+    </div>
+  }
 
   if (loading) {
     return (
@@ -565,11 +456,17 @@ export default function RouterPage() {
             </div>
           </div>
 
+          {probes.available && (
+            <button className="inline-flex items-center gap-2 text-sm font-bold text-primary disabled:opacity-60"
+              type="button" onClick={probes.refresh} disabled={probes.pending}>
+              <RefreshCw className="size-4" /> تحديث قراءة الراوترات
+            </button>
+          )}
           {/* Stats Cards */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             <StatCard title={t('common.totalRouters')} value={totalRouters} icon={<Server />} tone="blue" />
 
-            <StatCard title={t('network.online')} value={onlineRouters} icon={<Wifi />} tone="emerald" />
+            <StatCard title="قراءات MikroTik المكتملة" value={probes.total} icon={<Wifi />} tone="emerald" />
 
             <StatCard title="MikroTik" value={mikrotikRouters} icon={<Activity />} tone="violet" />
 
@@ -597,7 +494,7 @@ export default function RouterPage() {
           ) : (
             <div className="grid gap-6">
               {routers.map((routerData) => {
-                const status = statusMap[routerData.id]
+                const status = probes.view(routerData)
                 return (
                   <div
                     key={routerData.id}
@@ -611,17 +508,9 @@ export default function RouterPage() {
                             <Server className="w-7 h-7 text-brand-500" />
                           </div>
                           <div>
-                            <div className="flex items-center gap-3">
+                            <div className="flex flex-wrap items-center gap-3">
                               <h3 className="text-xl font-bold text-foreground group-hover:text-brand-500 transition-colors">{routerData.name}</h3>
-                              {status?.online ? (
-                                <span className="px-3 py-1 text-xs font-bold rounded-lg bg-green-500/20 border border-green-500/40 text-green-600 dark:text-green-400 ">
-                                  {t('network.online')}
-                                </span>
-                              ) : (
-                                <span className="px-3 py-1 text-xs font-bold rounded-lg bg-red-500/20 border border-red-500/40 text-red-600 dark:text-red-400">
-                                  {t('network.offline')}
-                                </span>
-                              )}
+                              <ProbeBadge {...status} />
                               {routerData.vpnClient && (
                                 <span className="px-3 py-1 text-xs font-bold rounded-lg bg-primary/10 border border-border text-primary">
                                   via VPN: {routerData.vpnClient.name}
@@ -663,6 +552,7 @@ export default function RouterPage() {
                           <button
                             onClick={() => setDiagnosticRouter({ id: routerData.id, name: routerData.name, nasname: routerData.nasname })}
                             className="p-2.5 bg-[#800020]/10 border border-[#800020]/30 text-[#800020] dark:text-rose-300 rounded-xl hover:bg-[#800020]/20 transition"
+                            aria-label={`تشخيص الراوتر ${routerData.name}`}
                             title="معالج تشخيص الراوتر وRADIUS (للقراءة فقط)"
                           >
                             <ShieldCheck className="w-5 h-5" />
@@ -687,6 +577,12 @@ export default function RouterPage() {
 
                     {/* Router Details */}
                     <div className="p-6">
+                      {hasPermission('routers.view') && (
+                        <a className="mb-4 inline-block text-sm text-brand-500 underline"
+                          href={`/admin/network/inventory?routerId=${encodeURIComponent(routerData.id)}`}>
+                          جرد الأجهزة المرتبطة
+                        </a>
+                      )}
                       <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
                         <div>
                           <p className="text-[13px] font-medium text-muted-foreground mb-1">{t('network.nasName')}</p>
@@ -722,36 +618,11 @@ export default function RouterPage() {
                         </div>
                         <div>
                           <p className="text-[13px] font-medium text-muted-foreground mb-1">{t('network.radiusSecret')}</p>
-                          <div className="flex items-center gap-2">
-                            <code className="font-mono text-sm text-foreground">{'*'.repeat(8)}</code>
-                            <button
-                              onClick={() => copyToClipboard(routerData.secret, 'RADIUS Secret')}
-                              className="text-muted-foreground/40 hover:text-brand-500 transition-colors"
-                             aria-label="نسخ">
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          <span className="text-sm">{routerData.hasSecret ? 'محفوظ' : 'غير متوفر'}</span>
                         </div>
                       </div>
 
-                      {/* Status Info */}
-                      {status && (status.identity || status.uptime) && (
-                        <div className="mt-4 pt-4 border-t border-border grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          {status.identity && (
-                            <div>
-                              <p className="text-[13px] font-medium text-muted-foreground mb-1">{t('network.routerIdentityLabel')}</p>
-                              <p className="font-mono text-sm text-foreground">{status.identity}</p>
-                            </div>
-                          )}
-                          {status.uptime && (
-                            <div>
-                              <p className="text-[13px] font-medium text-muted-foreground mb-1">{t('network.uptimeLabel')}</p>
-                              <p className="font-mono text-sm text-foreground">{status.uptime}</p>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
+                      <ProbeDetails {...status} />
                       {routerData.description && (
                         <p className="text-xs sm:text-sm text-muted-foreground mt-4">{routerData.description}</p>
                       )}
@@ -762,6 +633,22 @@ export default function RouterPage() {
             </div>
           )}
         </div>
+
+        {routers.length > 0 && (
+          <div className="mt-4 space-y-3">
+            <button type="button" aria-expanded={showConnections}
+              onClick={() => setShowConnections(value => !value)}
+              className="rounded-xl border border-border bg-card px-4 py-2 text-sm font-semibold text-foreground hover:bg-accent">
+              {showConnections ? 'إخفاء حالة الاتصالات' : 'فحص اتصالات RADIUS لكل الراوترات'}
+            </button>
+            {showConnections && <RadiusConnectionStatusPanel />}
+          </div>
+        )}
+
+        {diagnosticRouter && createPortal(
+          <RouterDiagnosticModal key={diagnosticRouter.id} router={diagnosticRouter} onClose={() => setDiagnosticRouter(null)} />,
+          document.body,
+        )}
 
         {/* Add/Edit Modal */}
         {showModal && (
@@ -776,13 +663,14 @@ export default function RouterPage() {
                 </h2>
               </div>
 
-              <form onSubmit={handleSubmit} className="space-y-4">
+              <form onSubmit={handleSubmit}>
+                <fieldset className="min-w-0 space-y-4" disabled={testing || creating}>
                 {/* Router Name */}
                 <div>
                   <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.routerName')} *</label>
                   <input
                     type="text"
-                    value={formData.name}
+                    name="name" value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     className="w-full px-4 py-3 bg-card border border-border rounded-[10px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
                     placeholder={t('network.mainRouterPlaceholder')}
@@ -790,12 +678,18 @@ export default function RouterPage() {
                   />
                 </div>
 
+                <label className="block text-sm font-medium">
+                  الوصف
+                  <input className="mt-1.5 w-full rounded-[10px] border border-border bg-card px-4 py-3"
+                    name="description" value={formData.description} maxLength={191}
+                    onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
+                </label>
                 {/* Router Type */}
                 <div>
                   <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.routerType')} *</label>
                   <select
-                    value={formData.type}
-                    onChange={(e) => setFormData({ ...formData, type: e.target.value })}
+                    name="type" value={formData.type}
+                    onChange={(e) => setFormData({ ...formData, type: e.target.value, password: '' })}
                     className="w-full px-4 py-3 bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
                     required
                   >
@@ -869,8 +763,8 @@ export default function RouterPage() {
                   <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.ipAddress')} *</label>
                   <input
                     type="text"
-                    value={formData.ipAddress}
-                    onChange={(e) => setFormData({ ...formData, ipAddress: e.target.value, nasname: e.target.value })}
+                    name="ipAddress" value={formData.ipAddress}
+                    onChange={(e) => setFormData({ ...formData, ipAddress: e.target.value })}
                     className="w-full px-4 py-3 bg-card border border-border rounded-[10px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:ring-4 focus:ring-primary/15 transition disabled:opacity-50 hover:border-primary/40"
                     placeholder="192.168.88.1"
                     required
@@ -915,7 +809,7 @@ export default function RouterPage() {
                       step="any"
                       min={-90}
                       max={90}
-                      value={formData.latitude}
+                      name="latitude" value={formData.latitude}
                       onChange={(e) => setFormData({ ...formData, latitude: e.target.value })}
                       className="w-full px-4 py-3 bg-card border border-border rounded-[10px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
                       placeholder="خط العرض، مثال: 16.0596"
@@ -925,7 +819,7 @@ export default function RouterPage() {
                       step="any"
                       min={-180}
                       max={180}
-                      value={formData.longitude}
+                      name="longitude" value={formData.longitude}
                       onChange={(e) => setFormData({ ...formData, longitude: e.target.value })}
                       className="w-full px-4 py-3 bg-card border border-border rounded-[10px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
                       placeholder="خط الطول، مثال: 48.9994"
@@ -940,7 +834,7 @@ export default function RouterPage() {
                   <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.apiPort')}</label>
                   <NumberInput
                     type="number"
-                    value={formData.port}
+                    min={1} max={65535} required name="port" value={formData.port}
                     onChange={(e) => setFormData({ ...formData, port: e.target.value })}
                     className="w-full px-4 py-3 bg-card border border-border rounded-[10px] text-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
                     placeholder="8728"
@@ -955,58 +849,50 @@ export default function RouterPage() {
                       <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.username')} *</label>
                       <input
                         type="text"
-                        value={formData.username}
+                        name="username" autoComplete="off" value={formData.username}
                         onChange={(e) => setFormData({ ...formData, username: e.target.value })}
                         className="w-full px-4 py-3 bg-card border border-border rounded-[10px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
                         placeholder="admin"
-                        required
+                        required={!editingRouter || editingRouter.type !== 'mikrotik'}
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.password')} *</label>
+                      <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.password')}{!editingRouter && ' *'}</label>
                       <input
                         type="password"
-                        value={formData.password}
+                        name="password" autoComplete="new-password" value={formData.password}
                         onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                         className="w-full px-4 py-3 bg-card border border-border rounded-[10px] text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:ring-4 focus:ring-primary/15 transition hover:border-primary/40"
-                        placeholder="********"
-                        required={!editingRouter}
+                        placeholder={editingRouter ? 'اتركها فارغة للاحتفاظ بكلمة المرور' : '••••••••'}
+                        required={!editingRouter || (editingRouter.type !== 'mikrotik' && !editingRouter.hasPassword)}
                       />
                     </div>
                   </div>
                 )}
 
-                {/* RADIUS Secret - auto-generated */}
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.radiusSecret')} (Auto-generated)</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={formData.secret}
-                      readOnly
-                      className="flex-1 px-4 py-3 bg-card border border-border rounded-[10px] text-foreground font-mono text-sm focus:border-primary focus:ring-4 focus:ring-primary/15 transition cursor-not-allowed opacity-80 hover:border-primary/40"
-                      placeholder="Auto-generated"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setFormData({ ...formData, secret: generateSecret() })}
-                      className="px-4 py-3 bg-primary/10 border border-border text-primary rounded-xl hover:bg-primary/10 transition font-medium whitespace-nowrap truncate overflow-hidden"
-                      title="Generate new secret"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-1.5">يُنشأ المفتاح السري تلقائيًا؛ انسخه إلى MikroTik عند إعداد RADIUS.</p>
-                </div>
-
-                {/* Test Connection - only for MikroTik */}
-                {!editingRouter && formData.type === 'mikrotik' && (
+                <label className="block text-sm font-medium">
+                  عنوان NAS لمصدر حزم RADIUS
+                  <input name="nasIpAddress" value={formData.nasIpAddress} dir="ltr"
+                    onChange={(e) => setFormData({ ...formData, nasIpAddress: e.target.value })}
+                    placeholder={editingRouter ? 'احتفظ بالعنوان المحفوظ' : 'عنوان الاتصال عند تركه فارغًا'}
+                    className="mt-1.5 w-full rounded-[10px] border border-border bg-card px-4 py-3" />
+                </label>
+                <label className="block text-sm font-medium">
+                  {t('network.radiusSecret')}
+                  <input type="password" name="secret" autoComplete="new-password" value={formData.secret}
+                    onChange={(e) => setFormData({ ...formData, secret: e.target.value })}
+                    className="mt-1.5 w-full rounded-[10px] border border-border bg-card px-4 py-3"
+                    placeholder={editingRouter ? 'اتركه فارغًا للاحتفاظ بالمفتاح الحالي' : 'يولّده الخادم إذا تركته فارغًا'} />
+                </label>
+                {!editingRouter && formData.type !== 'other' && (
                   <div className="p-4 bg-primary/10 border border-border rounded-xl">
                     <div className="flex items-center justify-between mb-3 min-w-0">
-                      <span className="text-sm font-medium text-foreground">{t('network.testConnection')}</span>
+                      <span className="text-sm font-medium text-foreground">{t('network.testConnection')}
+                        {(formData.type === 'gateway' || formData.vpnClientId) && ' (اختياري)'}
+                      </span>
                       <button
                         type="button"
-                        onClick={handleTestConnection}
+                        aria-label="اختبار اتصال الجهاز" onClick={handleTestConnection}
                         disabled={testing}
                         className="flex items-center gap-2 px-4 py-2 bg-brand-500 text-black font-bold rounded-lg transition disabled:opacity-50 text-sm"
                       >
@@ -1047,13 +933,10 @@ export default function RouterPage() {
                     {creating ? t('common.saving') : (editingRouter ? t('network.updateRouter') : t('network.addRouter'))}
                   </button>
                 </div>
+                </fieldset>
               </form>
             </div>
-          
-      <div className="mt-4"><RadiusConnectionStatusPanel /></div>
-
-      <RouterDiagnosticModal router={diagnosticRouter} onClose={() => setDiagnosticRouter(null)} />
-    </div>
+          </div>
         )}
       </main>
 
