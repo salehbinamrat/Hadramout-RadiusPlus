@@ -185,6 +185,40 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
       assert.equal(data.newBalance,300);
       assert.deepEqual(await state(),[300,510,510,510,510,2]);
     });
+    await t.test('independent agents can issue concurrently without crossing balances or receipts',async()=>{
+      await setAgent({balance:1700,minBalance:0});
+      const secondId=key+'second';
+      const secondApi={};
+      const secondDeps={...stubs,
+        '@/server/middleware/agent-auth':{requireAgentAuth:()=>({authorized:true,agentId:secondId})},
+      };
+      new Function('exports','require',js)(secondApi,k=>secondDeps[k] ?? require(k));
+      await db.agent.create({data:{id:secondId,name:secondId,phone:secondId,routerId,balance:250}});
+      try {
+        const url='http://localhost/api/agent/generate-voucher?profileId='+profileId+'&quantity=1';
+        const secondQuote=(await (await secondApi.GET(new Request(url))).json()).quote;
+        const firstQuote=(await (await get(1)).json()).quote;
+        const secondPost=()=>secondApi.POST({json:async()=>({
+          agentId:secondId,profileId,quantity:1,quote:secondQuote,codeLength:18,prefix:key,
+        })});
+        assert.equal((await send(secondQuote,{agentId:secondId,quantity:1})).status,409);
+        const [first,second,again]=await Promise.all([send(firstQuote,{quantity:1}),secondPost(),secondPost()]);
+        assert.deepEqual([first.status,second.status,again.status],[200,200,200]);
+        const [a,b,c]=await Promise.all([first.json(),second.json(),again.json()]);
+        assert.notEqual(a.vouchers[0].code,b.vouchers[0].code);
+        assert.equal(b.vouchers[0].id,c.vouchers[0].id);
+        assert.equal(b.vouchers[0].agentId,secondId);
+        assert.equal(a.newBalance,1450);
+        assert.equal(b.newBalance,0);
+        assert.equal(await db.agentSale.count({where:{agentId:secondId}}),1);
+        assert.equal((await batches('?batchCode='+b.batchCode)).status,404);
+      } finally {
+        await db.hotspotVoucher.deleteMany({where:{agentId:secondId}});
+        await db.agentSale.deleteMany({where:{agentId:secondId}});
+        await db.activityLog.deleteMany({where:{userId:secondId}});
+        await db.agent.deleteMany({where:{id:secondId}});
+      }
+    });
   } finally {
     await db.radgroupreply.deleteMany({where:{groupname:{startsWith:'hotspot-'+key+'-'+key}}});
     await db.radcheck.deleteMany({where:{username:{startsWith:key}}});

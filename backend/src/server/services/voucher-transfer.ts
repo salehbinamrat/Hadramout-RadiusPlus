@@ -17,7 +17,7 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
   return prisma.$transaction(async tx => {
     const where = { id: { in: ids }, ...scope, status: 'WAITING' as const, pausedAt: null,
       OR: [{expiresAt:null},{expiresAt:{gt:new Date()}}] };
-    const stock = await tx.hotspotVoucher.findMany({ where, select: { ...attributes, snapshotSellingPrice:true }, orderBy: {id:'asc'} });
+    const stock = await tx.hotspotVoucher.findMany({ where, select: { ...attributes, profile: { select: {name:true, isActive:true, agentAccess:true} }, snapshotSellingPrice:true }, orderBy: {id:'asc'} });
     if (stock.length !== ids.length || (await unlinkedRows(tx, stock)).length !== stock.length)
       throw invalid('النقل متاح للمخزون غير المستخدم وغير المباع داخل نطاقك فقط.');
     const names = stock.map(v=>v.code);
@@ -31,10 +31,15 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
       throw invalid('حدّد راوتر RADIUS نشطًا.');
     const agentIds = [...new Set(stock.map(v=>nextAgent === undefined ? v.agentId : nextAgent).filter((id): id is string=>!!id))];
     const agents = await tx.agent.findMany({where:{id:{in:agentIds},isActive:true},select:{id:true,routerId:true}});
+    const activeNetworks = agentIds.length ? new Set((await tx.router.findMany({
+      where:{id:{in:agents.flatMap(a=>a.routerId ? [a.routerId] : [])},isActive:true,authMode:'radius'},select:{id:true},
+    })).map(r=>r.id)) : new Set<string>();
     for (const v of stock) {
       const agent = nextAgent === undefined ? v.agentId : nextAgent;
       const router = nextRouter === undefined ? v.routerId : nextRouter;
-      if (agent && (!agents.some(a=>a.id===agent && a.routerId===router) || (target && !target.agentAccess)))
+      const profile = target ?? v.profile;
+      if (agent && (!router || !activeNetworks.has(router) || !agents.some(a=>a.id===agent && a.routerId===router) ||
+          !profile.isActive || !profile.agentAccess))
         throw invalid('ارتباط الوكيل لا يطابق الشبكة أو صلاحيات الباقة.');
     }
     const moving = target ? stock.filter(v=>v.profileId!==target.id) : [];
@@ -65,6 +70,22 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
     }
     const result = await tx.hotspotVoucher.updateMany({where,data:changes as Prisma.hotspotVoucherUncheckedUpdateManyInput});
     if (result.count!==stock.length) throw invalid('لم يكتمل النقل. أُلغي التعديل.');
+    const transfers = stock.flatMap(v => {
+      const agentId = nextAgent === undefined ? v.agentId : nextAgent;
+      const routerId = nextRouter === undefined ? v.routerId : nextRouter;
+      const profileId = target?.id ?? v.profileId;
+      if (agentId === v.agentId && routerId === v.routerId && profileId === v.profileId) return [];
+      return [{
+        id: crypto.randomUUID(), userId: actor, username: actor, module: 'voucher',
+        action: 'VOUCHER_STOCK_TRANSFER', description: 'تغيير تخصيص كرت غير مستخدم',
+        metadata: JSON.stringify({
+          voucherId: v.id, batchCode: v.batchCode,
+          from: { agentId: v.agentId, routerId: v.routerId, profileId: v.profileId },
+          to: { agentId, routerId, profileId },
+        }),
+      }];
+    });
+    if (transfers.length) await tx.activityLog.createMany({ data: transfers });
     if (moving.length) {
       for (const b of issues.filter(b=>moving.some(v=>v.batchCode===b.batchCode))) {
         const prior = await tx.voucherIssueBatch.findUniqueOrThrow({where:{batchCode:b.batchCode}});
