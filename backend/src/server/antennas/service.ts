@@ -171,7 +171,7 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
             { networkDevices: { some: { routerId: { in: a.scope.allowedRouterIds ?? [] } } } },
           ],
         }
-  const [nodes, total, networks, locations, beat, alerts, active, log] = await Promise.all([
+  const [nodes, total, networks, locations, beat, backlog, alerts, active, log] = await Promise.all([
     which
       ? []
       : db.antennaNode.findMany({
@@ -185,6 +185,11 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
     db.router.findMany({ where: { ...routers, isActive: true }, select: names, orderBy: { name: 'asc' } }),
     db.pppoeArea.findMany({ where: { ...areas, isActive: true }, select: names, orderBy: { name: 'asc' } }),
     db.appFlag.findUnique({ where: { key: 'antennas.heartbeat' } }),
+    which ? null : db.antennaNode.aggregate({
+      where: { AND: [where, { state: { notIn: ['BLOCKED', 'ARCHIVED'] }, nextCheck: { lt: new Date() },
+        OR: [{leaseUntil:null},{leaseUntil:{lt:new Date()}}] }] },
+      _count: { _all: true }, _min: { nextCheck: true },
+    }),
     db.antennaEvent.findMany({
       where: {
         node: { ...where, ...(which ? { id: which } : {}) },
@@ -239,6 +244,10 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
     log,
     grants: a.grants,
     heartbeat: beat?.value ?? null,
+    backlog: backlog && {
+      count: backlog._count._all,
+      seconds: backlog._min.nextCheck ? Math.max(0, Math.floor((Date.now() - +backlog._min.nextCheck)/1000)) : 0,
+    },
   }
   if (!which) {
     const [issues, report] = await Promise.all([

@@ -202,6 +202,12 @@ function Console() {
           <small>{time(p?.heartbeat)}</small>
         </div>
       </header>
+      {p?.backlog && p.backlog.count > 0 && (
+        <div role={p.backlog.seconds >= 60 ? 'alert' : 'status'}>
+          في انتظار القياس {p.backlog.count} جهاز. أقدم موعد متأخر {p.backlog.seconds} ثانية.
+          {p.backlog.seconds >= 60 && ' راجع حمل الخادم وفترات المراقبة قبل إضافة أجهزة أخرى.'}
+        </div>
+      )}
       {p && nav(sections)}
       {error && (
         <div role="alert">

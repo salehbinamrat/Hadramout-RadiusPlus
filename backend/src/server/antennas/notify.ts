@@ -83,44 +83,52 @@ export async function dispatch(
     admin: string
   }>
   if (!Array.isArray(receivers) || !receivers.length) return
-  const queue = await db.antennaEvent.findMany({
+  // The first page determines which incidents to process. Continue across
+  // ties and page boundaries within the same ten-second aggregation window.
+  // Unrelated incidents remain unclaimed until a subsequent dispatch.
+  const cutoff = +now - 10000
+  const page = (until: number, after?: { at: Date; id: string }) => db.antennaEvent.findMany({
     where: {
       kind: { in: ['ALERT', 'RECOVERY', 'CHANGE'] },
       resolved: null,
       notified: null,
-      at: { lte: new Date(+now - 10000) },
+      at: { lte: new Date(until) },
       OR: [{ context: { equals: Prisma.DbNull } }, { context: { path: '$.due', lte: +now } }],
+      ...(after && { AND: [{ OR: [
+        { at: { gt: after.at } }, { at: after.at, id: { gt: after.id } },
+      ] }] }),
     },
     take: 100,
     orderBy: [{ at: 'asc' }, { id: 'asc' }],
     // Keep the encrypted vault, station list and telemetry out of the push queue.
-    include: {
+    select: {
+      id: true, nodeId: true, at: true, kind: true, code: true, context: true,
       node: {
         select: {
-          routerId: true,
-          areaId: true,
-          config: true,
-          state: true,
-          name: true,
-          maintenanceFrom: true,
-          maintenanceTo: true,
+          routerId: true, areaId: true, config: true, state: true,
+          name: true, maintenanceFrom: true, maintenanceTo: true,
         },
       },
     },
   })
+  let queue = await page(cutoff)
+  if (!queue.length) return
   const groups = new Map<string, typeof queue>()
-  for (const e of queue) {
-    const c = config.parse(e.node.config)
-    const key = JSON.stringify([
-      e.node.routerId,
-      e.node.areaId,
-      c.site,
-      c.tower,
-      c.sector || e.nodeId,
-      e.kind,
-      e.code,
-    ])
-    groups.set(key, [...(groups.get(key) ?? []), e])
+  const until = Math.min(cutoff, +queue[queue.length - 1].at + 10000)
+  let firstPage = true
+  while (queue.length) {
+    for (const e of queue) {
+      const c = config.parse(e.node.config)
+      const key = JSON.stringify([e.node.routerId, e.node.areaId, c.site, c.tower,
+        c.sector || e.nodeId, e.kind, e.code])
+      const group = groups.get(key)
+      if (group) {
+        if (+e.at - +group[0].at <= 10000) group.push(e)
+      } else if (firstPage) groups.set(key, [e])
+    }
+    if (queue.length < 100) break
+    firstPage = false
+    queue = await page(until, queue[queue.length - 1])
   }
   for (const group of groups.values()) {
     const first = group[0],
@@ -192,6 +200,7 @@ export async function dispatch(
         },
         data: { context: json(state) },
       })
+      if (!claim.count && event === first) break
       if (claim.count && state.lease) jobs.push({ event, state, pending })
     }
     const save = async (job: Job, next: Delivery, done = false) => {
@@ -215,11 +224,14 @@ export async function dispatch(
       if (result.sent > 0) {
         for (const job of batch) {
           job.pending.delete(id)
-          await save(job, { ...job.state, sent: [...(job.state.sent ?? []), id] })
+          const next = { ...job.state, sent: [...(job.state.sent ?? []), id] }
+          if (!job.pending.size) delete next.lease
+          await save(job, next, !job.pending.size)
         }
       }
     }
     for (const job of jobs) {
+      if (!job.state.lease) continue
       const next = { ...job.state }
       delete next.lease
       if (!job.pending.size) {
@@ -240,5 +252,23 @@ export async function dispatch(
           },
         })
     }
+  }
+}
+
+// Serialize group discovery across worker processes. Per-event leases still
+// guard retries after worker restarts. Do not hold SQL locks during Web Push.
+export async function dispatchCycle(db: Db, permitted: Parameters<typeof dispatch>[1], push: Sender) {
+  const key = 'antennas.delivery'
+  const now = Date.now()
+  const value = String(now + 120000) + ':' + randomUUID()
+  await db.appFlag.createMany({ data: [{ key, value: '0' }], skipDuplicates: true })
+  const acquired = await db.appFlag.updateMany({
+    where: { key, value: { lt: String(now) } }, data: { value },
+  })
+  if (!acquired.count) return
+  try {
+    await dispatch(db, permitted, push)
+  } finally {
+    await db.appFlag.updateMany({ where: { key, value }, data: { value: '0' } })
   }
 }

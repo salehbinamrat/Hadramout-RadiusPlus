@@ -100,6 +100,7 @@ export type Panel = {
   networks: Ref[]
   overview: Point[]
   limited: boolean
+  backlog?: {count: number; seconds: number} | null
   heartbeat: string
   diagnostics?: Array<{ at: number; finding: string; evidence: string; confidence: string; action: string }>
   active: number

@@ -233,6 +233,7 @@ test('group sector notifications once, enforce active user + network + area + pe
     id: node.id,
     nodeId: node.id,
     kind: 'ALERT',
+    at: new Date(now - 20000),
     code: 'UNREACHABLE',
     notified: null,
   }))

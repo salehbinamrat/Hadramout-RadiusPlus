@@ -3,7 +3,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { prisma } from './src/server/db/client'
 import { enabled } from './src/server/antennas/policy'
 import { tick, prune } from './src/server/antennas/worker'
-import { dispatch, receive } from './src/server/antennas/notify'
+import { dispatchCycle, receive } from './src/server/antennas/notify'
 
 async function run() {
   if (!enabled() || !process.env.ANTENNA_MANAGEMENT_NETWORKS) throw Error('DISABLED')
@@ -24,7 +24,7 @@ async function run() {
         await prisma.appFlag.upsert({ where: { key }, create: { key, value }, update: { value } })
         heartbeat = Date.now() + 10000
         // A slow push endpoint must not hold the collection loop or stack jobs.
-        notifying ??= dispatch(
+        notifying ??= dispatchCycle(
           prisma,
           async (id) => {
             const { getUserPermissions } = await import('./src/server/auth/permissions')
@@ -44,8 +44,12 @@ async function run() {
         await prune(prisma)
         clean = Date.now() + 60000
       }
-      const work = await tick(prisma, Number(process.env.ANTENNA_CONCURRENCY) || 4)
-      await wait(work ? 50 : 500)
+      const requested = Number(process.env.ANTENNA_CONCURRENCY)
+      const limit = Number.isInteger(requested) && requested > 0 ? Math.min(8, requested) : 4
+      const work = await tick(prisma, limit)
+      // Drain a full backlog without an extra sleep per batch. A partial
+      // batch retains a short pause and an idle worker backs off.
+      if (work < limit) await wait(work ? 50 : 500)
     } catch {
       console.warn('[antennas] work deferred')
       await wait(5000)
