@@ -13,19 +13,39 @@ const fixtures = {
   '@/components/MapPicker': 'export default ()=>null',
   '@/components/CameraPhotoInput': 'export const CameraPhotoInput=()=>null',
   '@/components/CameraViewfinder': 'export const CameraViewfinder=()=>null',
-  '@/components/UserDetailModal': 'export default ()=>null',
   './_components/AddPppoeUserModal': 'export const AddPppoeUserModal=()=>null',
 };
 const bundle = await build({
   stdin: { loader: 'tsx', resolveDir: root, contents: `
     import {createRoot} from 'react-dom/client';
     import {QueryClient,QueryClientProvider} from '@tanstack/react-query';
+    import Editor from './src/components/UserDetailModal';
     import List from './src/app/admin/pppoe/users/page';
     import Detail from './src/app/admin/pppoe/users/[id]/page';
     const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
     const root=createRoot(document.getElementById('root'));
+    window.edit=(id,allowed=true)=>{
+      window.saved=null;
+      const user={id,username:'test',name:'test',phone:'123',status:'active'};
+      root.render(<QueryClientProvider client={client}>
+        <Editor key={id} canReadDocuments={allowed} isOpen user={user} onSave={async data=>{window.saved=data}}
+          profiles={[]} routers={[]} onClose={()=>{}} />
+      </QueryClientProvider>);
+    };
+    window.queryData=()=>client.getQueriesData({});
+    const fetch=window.fetch.bind(window);
+    window.passwordCache=[];
+    window.fetch=(url,options)=>{
+      if(String(url).endsWith('/password')) window.passwordCache.push(options?.cache);
+      return fetch(url,options);
+    };
+    window.copied=[];
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{
+      if(window.denyClipboard) throw Error('do-not-echo');
+      window.copied.push(value);
+    }}});
     window.render=(id,actor='operator-a')=>{
-      window.session={status:'authenticated',data:{user:{id:actor,role:'COLLECTOR'}}};
+      window.session={status:'authenticated',data:{user:{id:actor,role:actor==='admin' ? 'SUPER_ADMIN' : 'COLLECTOR'}}};
       root.render(<QueryClientProvider client={client}>
         {id ? <Detail params={Promise.resolve({id})} /> : <List />}
       </QueryClientProvider>);
@@ -51,6 +71,9 @@ try {
   const list = '/api/pppoe/users';
   let failBilling = true, actor = 'operator-a';
   const polls = [], releaseList = Promise.withResolvers(), releaseDetail = Promise.withResolvers();
+  const blockedPassword = Promise.withResolvers(), passwordCalls = [];
+  const documentCalls = [];
+  let passwordMode = 'ok';
   let finishSlow;
   const pending = new Promise(resolve => { finishSlow = resolve; });
   await page.route('**/*', async route => {
@@ -85,6 +108,25 @@ try {
         summary: { total: 100, active: 100, registrationsThisMonth: 50, renewalsThisMonth: 1 },
       } });
     }
+    if (params.has('includeDocuments') && !pathname.startsWith(list + '/document-')) {
+      rejected.push('unexpected document access: ' + pathname);
+    }
+    if (pathname.startsWith(list + '/document-')) {
+      const id = pathname.split('/').at(-1);
+      documentCalls.push([id, params.get('includeDocuments')]);
+      const user = { id, idCardNumber: '123', idCardPhoto: null, installationPhotos: [] };
+      if (id === 'document-missing') delete user.idCardNumber;
+      if (id === 'document-wrong') user.id = 'other';
+      return route.fulfill({json:{user}});
+    }
+    if (pathname === list + '/fast/password') {
+      passwordCalls.push(actor);
+      if (passwordMode === 'forbidden') return route.fulfill({status:403,json:{error:'do-not-echo'}});
+      if (passwordMode === 'invalid') return route.fulfill({json:{password:null}});
+      if (passwordMode === 'slow') await blockedPassword.promise;
+      return route.fulfill({json:{password:'fixture-secret-' + passwordCalls.length}});
+    }
+    if (pathname === list + '/other') return route.fulfill({json:{user: customer('other')}});
     if (pathname === list + '/fast') {
       if (actor === 'operator-b') await releaseDetail.promise;
       const user = { ...customer('fast'), isOnline: actor === 'operator-a' };
@@ -160,6 +202,96 @@ try {
   await denied;
   await page.getByRole('alert').waitFor();
   assert.doesNotMatch(await page.locator('body').innerText(), /branch-b|OLD-001/);
+  const reveal = page.getByRole('button', {name:'إظهار كلمة المرور'});
+  const copy = page.getByRole('button', {name:'نسخ كلمة المرور'});
+  const assertNoSecret = async () => {
+    assert.doesNotMatch(await page.locator('body').innerHTML(), /fixture-secret-|do-not-echo/);
+    assert.doesNotMatch(await page.evaluate(() => JSON.stringify([window.queryData(),localStorage,sessionStorage])), /fixture-secret-/);
+  };
+  await page.evaluate(() => window.render('fast','operator-a'));
+  await page.getByText('subscriber-fast', {exact:true}).waitFor();
+  assert.equal(await reveal.count(), 0);
+  assert.equal(await copy.count(), 0);
+  await page.evaluate(() => window.render('fast','admin'));
+  await reveal.waitFor();
+  assert.deepEqual(passwordCalls, []);
+  await page.clock.install();
+  await reveal.click();
+  await page.getByText('fixture-secret-1').waitFor();
+  await copy.click();
+  await page.getByText('نُسخت كلمة المرور إلى الحافظة.').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.copied), ['fixture-secret-2']);
+  await assertNoSecret();
+  await reveal.click();
+  await page.getByText('fixture-secret-3').waitFor();
+  passwordMode = 'forbidden';
+  await copy.click();
+  await page.getByText(/تعذّر جلب كلمة المرور/).waitFor();
+  await assertNoSecret();
+  passwordMode = 'invalid';
+  await reveal.click();
+  await page.getByText(/تعذّر جلب كلمة المرور/).waitFor();
+  await assertNoSecret();
+  passwordMode = 'ok';
+  for (const event of ['blur','beforeprint','pagehide','timeout','hide']) {
+    await reveal.click();
+    await page.getByText(/^fixture-secret-/).waitFor();
+    if (event === 'timeout') await page.clock.fastForward(16000);
+    else if (event === 'hide') await page.getByRole('button',{name:'إخفاء كلمة المرور'}).click();
+    else await page.evaluate(event => window.dispatchEvent(new Event(event)), event);
+    await reveal.waitFor();
+    await assertNoSecret();
+  }
+  await page.evaluate(() => { window.denyClipboard = true; });
+  await copy.click();
+  await page.getByText(/تعذّر النسخ إلى الحافظة/).waitFor();
+  await assertNoSecret();
+  await page.evaluate(() => { window.denyClipboard = false; });
+  await reveal.click();
+  await page.getByText(/^fixture-secret-/).waitFor();
+  await page.evaluate(() => window.render('other','admin'));
+  await page.getByText('subscriber-other', {exact:true}).waitFor();
+  await assertNoSecret();
+  await page.evaluate(() => window.render('fast','admin'));
+  await page.getByText('subscriber-fast', {exact:true}).waitFor();
+  passwordMode = 'slow';
+  const slowPassword = waitForGet(list + '/fast/password');
+  await copy.click();
+  await slowPassword;
+  await page.evaluate(() => window.render('fast','operator-b'));
+  await page.getByText('branch-b', {exact:true}).waitFor();
+  blockedPassword.resolve();
+  await (await slowPassword).response();
+  await assertNoSecret();
+  assert.deepEqual(await page.evaluate(() => window.copied), ['fixture-secret-2']);
+  assert.deepEqual(passwordCalls, Array(13).fill('admin'));
+  assert.deepEqual(await page.evaluate(() => window.passwordCache), passwordCalls.map(()=>'no-store'));
+  console.log('PASS explicit, uncached reveal and independent copy, invalid/denied responses, blur, print, navigation, timeout, pending copy during account switch.');
+  const saveEditor = async () => {
+    await page.locator('#user-detail-form').dispatchEvent('submit');
+    const saved = await page.evaluate(() => window.saved);
+    for (const key of ['idCardPhoto','installationPhotos','password']) assert.equal(key in saved, false);
+    return saved;
+  };
+  await page.evaluate(() => window.edit('document-ok'));
+  const identity = page.getByPlaceholder('رقم الهوية');
+  await identity.waitFor();
+  assert.equal(await identity.inputValue(), '123');
+  assert.equal('idCardNumber' in await saveEditor(), false);
+  await identity.fill('456');
+  assert.equal((await saveEditor()).idCardNumber, '456');
+  for (const id of ['document-missing','document-wrong']) {
+    await page.evaluate(id => window.edit(id), id);
+    await page.getByText(/تعذّر تحميل الوثائق/).waitFor();
+    assert.equal(await identity.count(), 0);
+    assert.equal('idCardNumber' in await saveEditor(), false);
+  }
+  await page.evaluate(() => window.edit('document-denied', false));
+  await page.getByText(/تعذّر تحميل الوثائق/).waitFor({state:'detached'});
+  assert.equal(await identity.count(), 0);
+  assert.equal('idCardNumber' in await saveEditor(), false);
+  assert.deepEqual(documentCalls, ['document-ok','document-missing','document-wrong'].map(id=>[id,'1']));
+  console.log('PASS editor preserves unavailable, unmodified and mismatched documents and omits empty credential changes.');
   assert.deepEqual(errors, []);
   assert.deepEqual(rejected, []);
   console.log('PASS slow A → fast B, filters before paging, failed billing retained profile and sessions, retry exposed oldest debt behind 20 paid bills. No writes.');

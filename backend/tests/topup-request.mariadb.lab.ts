@@ -1,6 +1,7 @@
 // Run from backend with a disposable local database after migration:
 // V24_DISPOSABLE_DB=yes TEST_DATABASE_URL="$DATABASE_URL" pnpm exec vitest run --config tests/topup-request.lab.config.ts
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, afterAll, beforeAll, expect, test, vi } from 'vitest';
@@ -260,6 +261,48 @@ test('parallel transfer retries keep one proof and one alert; conflicting payloa
   expect((await totals()).requests).toEqual(['PENDING']);
   expect(await readdir(uploads)).toHaveLength(before + 1);
   expect(notifyAdmins).toHaveBeenCalledTimes(1);
+});
+
+test('committed proofs skip encoding, including prior fingerprints and only pending unkeyed receipts', async () => {
+  const key = crypto.randomUUID();
+  const bytes = new Uint8Array(await sharp({
+    create: { width: 4, height: 4, channels: 3, background: 'red' },
+  }).png().toBuffer());
+  const fields = { paymentMethod: 'TRANSFER', note: ' bank ', proof: new File([bytes], 'original.png') };
+  const renamed = { ...fields, note: 'bank', proof: new File([bytes], 'other.png', { type: 'image/png' }) };
+  const before = (await readdir(uploads)).length;
+  vi.mocked(notifyAdmins).mockClear();
+  const encode = vi.spyOn(sharp.prototype, 'toBuffer');
+  try {
+    const { transaction: { id } } = await accepted(submission(key, fields));
+    const digest = (input: string | Uint8Array) => createHash('sha256').update(input).digest('hex');
+    expect(await db.topupRequest.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      requestKey: digest(JSON.stringify([uid, key])),
+      requestHash: digest(JSON.stringify([10000, 'TRANSFER', 'bank', digest(bytes)])),
+    });
+    expect(await accepted(submission(key, renamed))).toMatchObject({ replayed: true, transaction: { id } });
+    expect((await review(id)).status).toBe(200);
+    expect(await accepted(submission(key, renamed)))
+      .toMatchObject({ replayed: true, transaction: { id, status: 'SUCCESS' } });
+    expect(encode).toHaveBeenCalledTimes(1);
+
+    const legacy = await accepted(submission(undefined, fields));
+    expect(legacy.replayed).toBe(false);
+    expect(await accepted(submission(undefined, renamed)))
+      .toMatchObject({ replayed: true, transaction: { id: legacy.transaction.id } });
+    expect(encode).toHaveBeenCalledTimes(2);
+    expect((await review(legacy.transaction.id, reject)).status).toBe(200);
+    const next = await accepted(submission(undefined, fields));
+    expect(next.replayed).toBe(false);
+    expect(next.transaction.id).not.toBe(legacy.transaction.id);
+    expect(encode).toHaveBeenCalledTimes(3);
+    expect(await readdir(uploads)).toHaveLength(before + 3);
+    expect(notifyAdmins).toHaveBeenCalledTimes(3);
+    expect(await totals()).toEqual({ balance: 10000, payments: 10000, ledger: 10000,
+      requests: ['FAILED', 'PENDING', 'SUCCESS'] });
+  } finally {
+    encode.mockRestore();
+  }
 });
 
 test('malformed or ambiguous keys fail before creating a request', async () => {

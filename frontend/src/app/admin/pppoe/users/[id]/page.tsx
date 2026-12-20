@@ -3,6 +3,7 @@
 import { yemenMobile } from '@/lib/yemen-phone';
 import { useRef, useState, use } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { SubscriberPassword } from './SubscriberPassword';
 import { SubscriberInvoiceDialog } from './SubscriberInvoiceDialog';
 import { canInvoiceSubscriber } from './subscriber-invoice';
 import { useSubscriberBilling } from '@/hooks/useSubscriberBilling';
@@ -14,7 +15,7 @@ import { apiAdmin } from '@/lib/api';
 import {
   ArrowLeft, User, Wifi, WifiOff, Shield, ShieldOff, Ban, CheckCircle2,
   Phone, Mail, MapPin, Calendar, CreditCard, Copy, ExternalLink, RefreshCw,
-  AlertTriangle, FileText, Clock, Zap, Check, Activity, Eye, EyeOff,
+  AlertTriangle, FileText, Clock, Zap, Check, Activity,
   Hash, MessageCircle, Download, Upload, Timer, Server,
   ChevronDown, ChevronUp, SendHorizonal, Laptop,
 } from 'lucide-react';
@@ -23,7 +24,6 @@ interface PppoeUserDetail {
   id: string;
   username: string;
   name: string;
-  password: string;
   phone: string;
   email: string | null;
   address: string | null;
@@ -112,7 +112,6 @@ function SubscriberDetail({ id, access }: { id: string; access: ReturnType<typeo
   const reminder = useRef<{ invoiceId: string; requestId: string } | null>(null);
   const [copiedId, setCopiedId]             = useState<string | null>(null);
   const [changingStatus, setChangingStatus] = useState(false);
-  const [showPassword, setShowPassword]     = useState(false);
   const [showSessions, setShowSessions]     = useState(false);
   const [sendingWA, setSendingWA]           = useState(false);
   const [waResult, setWaResult]             = useState<{ ok: boolean; message: string } | null>(null);
@@ -387,22 +386,9 @@ function SubscriberDetail({ id, access }: { id: string; access: ReturnType<typeo
               <div className="text-foreground">{user.subscriptionType}</div>
             </div>
           </div>
-          {/* Password */}
-          <div className="flex items-start gap-2">
-            <Shield className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
-            <div>
-              <div className="text-[11px] text-muted-foreground">Password PPPoE</div>
-              <div className="flex items-center gap-2">
-                <span className="text-foreground font-mono text-sm">{showPassword ? user.password : '••••••••'}</span>
-                <button onClick={() => setShowPassword(!showPassword)} className="text-muted-foreground hover:text-foreground transition-colors">
-                  {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-                <button onClick={() => copyLink(user.password, 'pwd')} className="text-muted-foreground hover:text-foreground transition-colors">
-                  {copiedId === 'pwd' ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-          </div>
+          {access.isSuperAdmin && (
+            <SubscriberPassword key={JSON.stringify([cacheScope, user.id, user.username, user.updatedAt])} id={id} />
+          )}
           {user.comment && (
             <div className="flex items-start gap-2 col-span-2 md:col-span-3">
               <MessageCircle className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />

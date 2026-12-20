@@ -667,14 +667,14 @@ CrudConfig databaseBackupsConfig() {
           ctx,
           title: 'استعادة قاعدة البيانات؟',
           message: 'سيتم استبدال جميع البيانات الحالية بمحتوى النسخة الاحتياطية. لا يمكن التراجع عن هذا الإجراء.',
-          confirmLabel: 'اختر file',
+          confirmLabel: 'اختر نسخة SQL أو GZ أو ENC',
           destructive: true,
         );
         if (!ok || !ctx.mounted) return false;
-        final res = await pickAndUpload(ctx, '/api/backup/restore', extensions: ['sql', 'gz', 'zip']);
+        final res = await pickAndUpload(ctx, '/api/backup/restore', backupFormat: BackupFormat.database);
         if (res != null && ctx.mounted) showToast(ctx, _msg(res) ?? 'تمت استعادة قاعدة البيانات.');
         return res != null;
-      }, kind: ActionKind.danger),
+      }, kind: ActionKind.danger, anyPermission: const ['settings.edit']),
       CrudAction('Backup via Telegram', Icons.telegram, (ctx, _) async {
         await SettingsFormScreen.open(ctx, _telegramBackupSettings());
         return false;

@@ -1761,7 +1761,9 @@ function SubscriberList({ access }: { access: ReturnType<typeof usePermissions> 
         </SimpleModal>
 
         {/* Edit User Modal */}
-        <UserDetailModal key={editingUser?.id} cacheScope={cacheScope} isOpen={isDialogOpen && !!editingUser} onClose={() => { setIsDialogOpen(false); setEditingUser(null); setModalLatLng(undefined); }} user={editingUser} onSave={handleSaveUser} profiles={profiles} routers={routers} areas={areas} currentLatLng={modalLatLng} onLatLngChange={(lat, lng) => { setMapPickerLat(lat); setMapPickerLon(lng); setShowMapPicker(true); }} />
+        <UserDetailModal key={editingUser?.id} cacheScope={cacheScope}
+          canReadDocuments={canRead && (access.isSuperAdmin || hasPermission('customers.edit'))}
+          isOpen={isDialogOpen && !!editingUser} onClose={() => { setIsDialogOpen(false); setEditingUser(null); setModalLatLng(undefined); }} user={editingUser} onSave={handleSaveUser} profiles={profiles} routers={routers} areas={areas} currentLatLng={modalLatLng} onLatLngChange={(lat, lng) => { setMapPickerLat(lat); setMapPickerLon(lng); setShowMapPicker(true); }} />
 
         {/* Delete Dialog */}
         <SimpleModal isOpen={!!deleteUserId} onClose={() => { setDeleteUserId(null); setDeletePassword(''); }} size="sm">
@@ -1909,15 +1911,11 @@ function SubscriberList({ access }: { access: ReturnType<typeof usePermissions> 
                             <span className="text-xs font-mono font-medium text-foreground">{diff.username}</span>
                             <span className="text-[11px] px-1.5 py-0.5 bg-muted text-muted-foreground rounded">{diff.type.replace(/_/g, ' ')}</span>
                           </div>
-                          <p className="text-[11px] text-muted-foreground mt-1">{diff.message}</p>
+                          <p className="text-[11px] text-muted-foreground mt-1">
+                            {diff.type === 'password_mismatch' ? 'كلمتا المرور في النظام والراوتر غير متطابقتين.' : diff.message}
+                          </p>
                           {diff.type === 'missing_in_db' && (
                             <p className="text-[11px] mt-1 text-amber-600">{diff.deletable ? 'أُنشئ بواسطة النظام. حدده يدويًا إذا رغبت في حذفه.' : 'لم يُنشأ بواسطة النظام ولا يمكن حذفه من هنا.'}</p>
-                          )}
-                          {(diff.db.password || diff.mikrotik.password) && diff.type === 'password_mismatch' && (
-                            <div className="text-[11px] mt-1 flex gap-3">
-                              <span className="text-foreground">DB: <code className="bg-muted px-1 rounded">{diff.db.password}</code></span>
-                              <span className="text-foreground">MT: <code className="bg-muted px-1 rounded">{diff.mikrotik.password}</code></span>
-                            </div>
                           )}
                           {(diff.db.profile || diff.mikrotik.profile) && diff.type === 'profile_mismatch' && (
                             <div className="text-[11px] mt-1 flex gap-3">

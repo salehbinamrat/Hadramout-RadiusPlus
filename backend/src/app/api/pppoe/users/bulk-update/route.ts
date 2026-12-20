@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { applyPostpaidIsolirMode, isIsolirMode, syncDueDateIsolir } from '@/server/services/billing/postpaid-isolir.service';
-import { prisma } from '@/server/db/client';
 import { managePppSecret } from '@/server/services/mikrotik/ppp-secret.service';
-import { disconnectMultiplePPPoEUsers } from '@/server/services/radius/coa-handler.service';
+import { BulkScopeError, preparePppoeBulk, validBulkIds } from '@/server/services/pppoe-bulk-scope';
 
 /**
  * PUT /api/pppoe/users/bulk-update
@@ -20,10 +19,10 @@ export async function PUT(request: Request) {
   try {
     const authCheck = await requirePermission('customers.edit');
     if (!authCheck.authorized) return authCheck.response;
-    const body = await request.json();
+    const body = await request.json().catch(() => null) ?? {};
     const { userIds, routerId, billingDay, autoIsolationEnabled, postpaidIsolirMode } = body;
 
-    if (!userIds || !Array.isArray(userIds) || userIds.length === 0) {
+    if (!validBulkIds(userIds)) {
       return NextResponse.json(
         { error: 'Missing or invalid userIds' },
         { status: 400 }
@@ -54,31 +53,13 @@ export async function PUT(request: Request) {
       }
     }
 
-    if (hasRouterChange && routerId) {
-      const router = await prisma.router.findUnique({ where: { id: routerId } });
-      if (!router) {
-        return NextResponse.json(
-          { error: 'Router not found' },
-          { status: 404 }
-        );
-      }
+    if (hasRouterChange && routerId !== null &&
+        (typeof routerId !== 'string' || !routerId || routerId.trim() !== routerId ||
+          routerId.length > 191 || ['global', 'all'].includes(routerId))) {
+      return NextResponse.json({ error: 'Invalid routerId' }, { status: 400 });
     }
-
-    // Fetch affected users (with current router info for RADIUS sync)
-    const users = await prisma.pppoeUser.findMany({
-      where: { id: { in: userIds } },
-      include: {
-        profile: true,
-        router: { select: { id: true, authMode: true } },
-      },
-    });
-
-    if (users.length === 0) {
-      return NextResponse.json(
-        { error: 'No users found' },
-        { status: 404 }
-      );
-    }
+    const batch = await preparePppoeBulk(authCheck.session, userIds, { routerId });
+    const { users, destination } = batch;
 
     // Build update data — only include provided fields
     const updateData: Record<string, unknown> = {};
@@ -92,17 +73,8 @@ export async function PUT(request: Request) {
       updateData.autoIsolationEnabled = !!autoIsolationEnabled;
     }
 
-    if (Object.keys(updateData).length > 0) {
-      await prisma.pppoeUser.updateMany({
-        where: { id: { in: userIds } },
-        data: updateData,
-      });
-    }
-    if (hasIsolirModeChange) await applyPostpaidIsolirMode(postpaidIsolirMode, { id: { in: userIds } });
-    if (hasBillingDayChange) await syncDueDateIsolir({ id: { in: userIds } });
-
-    // If router changed, sync RADIUS and MikroTik for affected users
-    if (hasRouterChange) {
+    await batch.commit(updateData, async tx => {
+      if (!hasRouterChange) return;
       for (const user of users) {
         const newRouterId = routerId || null;
         const oldNasIdentifier = user.routerId || null;
@@ -111,45 +83,53 @@ export async function PUT(request: Request) {
         // Only sync if router actually changed
         if (oldNasIdentifier === newNasIdentifier) continue;
 
-        await prisma.$executeRaw`
-          DELETE FROM radcheck WHERE username = ${user.username} AND (${oldNasIdentifier} IS NULL OR nas_identifier = ${oldNasIdentifier})
+        await tx.$executeRaw`
+          DELETE FROM radcheck WHERE username = ${user.username} AND nas_identifier <=> ${oldNasIdentifier}
         `;
-        await prisma.$executeRaw`
-          DELETE FROM radusergroup WHERE username = ${user.username} AND (${oldNasIdentifier} IS NULL OR nas_identifier = ${oldNasIdentifier})
+        await tx.$executeRaw`
+          DELETE FROM radusergroup WHERE username = ${user.username} AND nas_identifier <=> ${oldNasIdentifier}
         `;
-        await prisma.$executeRaw`
-          DELETE FROM radreply WHERE username = ${user.username} AND (${oldNasIdentifier} IS NULL OR nas_identifier = ${oldNasIdentifier})
+        await tx.$executeRaw`
+          DELETE FROM radreply WHERE username = ${user.username} AND nas_identifier <=> ${oldNasIdentifier}
         `;
 
         // Re-create RADIUS entries on new NAS (only if user is active or isolated)
         if (user.status === 'active' || user.status === 'isolated') {
           const groupName = user.status === 'isolated' ? 'isolir' : (user.profile?.groupName || null);
 
-          await prisma.$executeRaw`
+          await tx.$executeRaw`
             INSERT INTO radcheck (username, attribute, op, value, nas_identifier)
             VALUES (${user.username}, 'Cleartext-Password', ':=', ${user.password}, ${newNasIdentifier})
             ON DUPLICATE KEY UPDATE value = ${user.password}
           `;
           if (groupName) {
-            await prisma.$executeRaw`
+            await tx.$executeRaw`
               INSERT INTO radusergroup (username, groupname, priority, nas_identifier)
               VALUES (${user.username}, ${groupName}, 1, ${newNasIdentifier})
             `;
           }
           if (user.ipAddress) {
-            await prisma.$executeRaw`
+            await tx.$executeRaw`
               INSERT INTO radreply (username, attribute, op, value, nas_identifier)
               VALUES (${user.username}, 'Framed-IP-Address', ':=', ${user.ipAddress}, ${newNasIdentifier})
               ON DUPLICATE KEY UPDATE value = ${user.ipAddress}
             `;
           }
         }
+      }
+    });
+    if (hasIsolirModeChange) await applyPostpaidIsolirMode(postpaidIsolirMode, batch.where);
+    if (hasBillingDayChange) await syncDueDateIsolir(batch.where);
 
+    if (hasRouterChange) {
+      for (const user of users) {
+        const newRouterId = destination?.id ?? null;
+        if (user.routerId === newRouterId) continue;
         // Manage PPP secret on old router (disable) and new router (enable)
         const connType = user.connectionType || 'PPPOE';
         if (connType === 'HOTSPOT') {
           // Disable on old router
-          if (user.router?.id) {
+          if (user.router?.authMode === 'local') {
             try {
               const { manageHotspotUser } = await import('@/server/services/mikrotik/arp-hotspot.service');
               await manageHotspotUser(user.router.id, 'update', {
@@ -158,12 +138,12 @@ export async function PUT(request: Request) {
                 disabled: true,
                 comment: `Salfanet-${user.id.slice(0, 8)}`,
               });
-            } catch (e: any) {
-              console.error(`[BULK_UPDATE] hotspot disable old router failed for "${user.username}":`, e?.message || e);
+            } catch {
+              console.error('[PPPoE bulk] Device operation failed');
             }
           }
           // Enable on new router
-          if (newRouterId) {
+          if (newRouterId && destination?.authMode === 'local') {
             try {
               const { manageHotspotUser } = await import('@/server/services/mikrotik/arp-hotspot.service');
               await manageHotspotUser(newRouterId, 'update', {
@@ -172,51 +152,46 @@ export async function PUT(request: Request) {
                 disabled: user.status === 'blocked' || user.status === 'stop',
                 comment: `Salfanet-${user.id.slice(0, 8)}`,
               });
-            } catch (e: any) {
-              console.error(`[BULK_UPDATE] hotspot enable new router failed for "${user.username}":`, e?.message || e);
+            } catch {
+              console.error('[PPPoE bulk] Device operation failed');
             }
           }
         } else {
           // PPPoE secret
           // Disable on old router
-          if (user.router?.id && user.router.authMode === 'LOCAL') {
+          if (user.router?.id && user.router.authMode === 'local') {
             try {
               await managePppSecret(user.router.id, 'disable', {
                 username: user.username,
                 password: user.password,
                 comment: `Salfanet-${user.id.slice(0, 8)}`,
               });
-            } catch (e: any) {
-              console.error(`[BULK_UPDATE] ppp secret disable old router failed for "${user.username}":`, e?.message || e);
+            } catch {
+              console.error('[PPPoE bulk] Device operation failed');
             }
           }
           // Enable on new router
-          if (newRouterId) {
+          if (newRouterId && destination?.authMode === 'local') {
             try {
-              const newRouter = await prisma.router.findUnique({ where: { id: newRouterId }, select: { authMode: true } });
-              if (newRouter?.authMode === 'LOCAL') {
-                const profile = user.status === 'isolated' ? 'isolir' : (user.profile?.groupName || undefined);
-                const action = user.status === 'blocked' || user.status === 'stop' ? 'disable' : 'enable';
-                await managePppSecret(newRouterId, action, {
-                  username: user.username,
-                  password: user.password,
-                  profile,
-                  comment: `Salfanet-${user.id.slice(0, 8)}`,
-                });
-              }
-            } catch (e: any) {
-              console.error(`[BULK_UPDATE] ppp secret enable new router failed for "${user.username}":`, e?.message || e);
+              const profile = user.status === 'isolated' ? 'isolir' : (user.profile?.groupName || undefined);
+              const action = user.status === 'blocked' || user.status === 'stop' ? 'disable' : 'enable';
+              await managePppSecret(newRouterId, action, {
+                username: user.username,
+                password: user.password,
+                profile,
+                comment: `Salfanet-${user.id.slice(0, 8)}`,
+              });
+            } catch {
+              console.error('[PPPoE bulk] Device operation failed');
             }
           }
         }
       }
 
-      const usernames = users.map(u => u.username);
       try {
-        const coaResult = await disconnectMultiplePPPoEUsers(usernames);
-        console.log(`[Bulk Update] CoA disconnect result:`, coaResult);
-      } catch (e) {
-        console.error(`[Bulk Update] CoA disconnect failed:`, e);
+        await batch.disconnect();
+      } catch {
+        console.error('[PPPoE bulk] Device operation failed');
       }
     }
 
@@ -232,7 +207,10 @@ export async function PUT(request: Request) {
       fields: updatedFields,
     });
   } catch (error) {
-    console.error('Bulk update error:', error);
+    if (error instanceof BulkScopeError) {
+      return NextResponse.json({ error: 'Subscriber selection unavailable' }, { status: error.status });
+    }
+    console.error('[PPPoE bulk] Update failed');
     return NextResponse.json(
       { error: 'Failed to update users' },
       { status: 500 }

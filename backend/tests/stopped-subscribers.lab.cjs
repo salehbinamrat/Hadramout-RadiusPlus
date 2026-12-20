@@ -28,6 +28,8 @@ test('M20 | stopped subscribers, financial references and scope', async t => {
     '@/server/services/activity-log.service': { logActivity: noop },
     '@/server/services/mikrotik/ppp-secret.service': {},
     '@/server/services/radius/online-status.service': {},
+    '@/server/services/radius/coa.service': { sendDisconnectRequest: async () => { throw Error('Unexpected NAS call'); } },
+    '@/server/services/radius/verified-disconnect': { disconnectSessions: t.mock.fn(async () => 0) },
     '@/server/services/radius/coa-handler.service': { disconnectPPPoEUser: async () => { throw Error('offline'); } },
     '@/server/services/notifications/dispatcher.service': { NotificationService: { notifyUserStatusChange: noop } },
     '@/server/cache/redis': { CACHE_KEYS: {}, invalidateKey: noop },
@@ -43,6 +45,7 @@ test('M20 | stopped subscribers, financial references and scope', async t => {
     new Function('exports','require',js)(handlers, key => stubs[key] ?? require(key));
     return handlers;
   }
+  stubs['./subscriber-register'] = stubs['@/server/services/subscriber-register'] = load('server/services/subscriber-register');
   stubs['@/server/services/pppoe.service'] = load('server/services/pppoe.service');
   stubs['@/server/services/pppoe-restore.service'] = load('server/services/pppoe-restore.service');
   const { DELETE } = load('app/api/pppoe/users/route');
@@ -104,7 +107,14 @@ test('M20 | stopped subscribers, financial references and scope', async t => {
       assert.deepEqual((await (await repair.GET()).json()).data.map(x=>x.id), [allowed]);
       const skipped = await (await repair.POST({json:async()=>({userIds:[middle]})})).json();
       assert.equal(skipped.results[0].restored,false);
-      assert.equal((await activate(allowed)).status,200);
+      await db.radcheck.create({data:{username:allowed,attribute:'Auth-Type',value:'Reject',nas_identifier:'unrelated'}});
+      const activation = await activate(allowed);
+      assert.equal(activation.status,200);
+      const response = await activation.json();
+      assert.deepEqual(Object.keys(response.user).sort(),['id','status','updatedAt','username']);
+      assert.equal(response.coa.success,false);
+      assert.equal(stubs['@/server/services/radius/verified-disconnect'].disconnectSessions.mock.callCount(),0);
+      assert.equal(await db.radcheck.count({where:{username:allowed,nas_identifier:'unrelated',attribute:'Auth-Type'}}),1);
       assert.equal((await db.pppoeUser.findUniqueOrThrow({where:{id:allowed}})).status,'active');
       assert.equal((await db.pppoeUser.findUniqueOrThrow({where:{id:middle}})).status,'stop');
     });

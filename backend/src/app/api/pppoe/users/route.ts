@@ -1,8 +1,8 @@
 import { yemenMobile } from '@/lib/yemen-phone';
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
-import { buildPppoeScopeWhere, canAccessRouter } from '@/server/auth/tenant-scope';
-import { allowFleetStatus, validSubscriberFilters } from '@/server/services/subscriber-register';
+import { buildPppoeScopeWhere, canAccessPppoeRecord } from '@/server/auth/tenant-scope';
+import { validSubscriberBody, allowFleetStatus, validSubscriberFilters } from '@/server/services/subscriber-register';
 import { checkPermission, requirePermission } from '@/server/middleware/api-auth';
 import { ok, created, badRequest, unauthorized, notFound, conflict, serverError } from '@/lib/api-response';
 import bcrypt from 'bcryptjs';
@@ -60,7 +60,8 @@ export async function POST(request: NextRequest) {
   const session = authCheck.session;
 
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!validSubscriberBody(body)) return badRequest('بيانات المشترك غير صالحة.');
     if (body.phone) {
       const digits = yemenMobile(body.phone);
       if (!digits) return badRequest('رقم الجوال اليمني غير صحيح');
@@ -71,7 +72,7 @@ export async function POST(request: NextRequest) {
       return badRequest('Missing required field: profileId');
     }
     const operatorScope = await resolveSessionOperatorScope(session);
-    if (body.routerId && !canAccessRouter(operatorScope, String(body.routerId))) {
+    if (!canAccessPppoeRecord(operatorScope, body)) {
       return NextResponse.json({ success: false, error: 'ليس لديك صلاحية إضافة مشتركين على هذه الشبكة.' }, { status: 403 });
     }
     if (!noPppoeAccount && (!body.username || !body.password)) {
@@ -87,14 +88,15 @@ export async function POST(request: NextRequest) {
       return badRequest('إحداثيات موقع المشترك (GPS) مطلوبة.');
     }
 
-    const result = await createPppoeUser(body, session, request);
+    const result = await createPppoeUser(body, session, request, operatorScope);
     return created({ success: true, ...result });
   } catch (error: unknown) {
     const err = error as { code?: string; message?: string };
     if (err.code === 'DUPLICATE_USERNAME') return conflict(err.message!);
     if (err.code === 'NOT_FOUND') return notFound(err.message);
     if (err.code === 'VALIDATION') return badRequest(err.message!);
-    console.error('Create PPPoE user error:', error);
+    if (err.code === 'FORBIDDEN') return NextResponse.json({ error: 'خارج نطاق الصلاحية.' }, { status: 403 });
+    console.error('Create PPPoE user failed');
     return serverError();
   }
 }
@@ -106,7 +108,8 @@ export async function PUT(request: NextRequest) {
   const session = authCheck.session;
 
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!validSubscriberBody(body)) return badRequest('بيانات المشترك غير صالحة.');
     if (body.phone) {
       const digits = yemenMobile(body.phone);
       if (!digits) return badRequest('رقم الجوال اليمني غير صحيح');
@@ -121,7 +124,9 @@ export async function PUT(request: NextRequest) {
     if (err.code === 'NOT_FOUND') return notFound(err.message);
     if (err.code === 'DUPLICATE_USERNAME') return conflict(err.message!);
     if (err.code === 'VALIDATION') return badRequest(err.message!);
-    console.error('Update PPPoE user error:', error);
+    if (err.code === 'FORBIDDEN') return NextResponse.json({ error: 'خارج نطاق الصلاحية.' }, { status: 403 });
+    if (err.code === 'P2025' || err.code === 'P2034' || err.code === 'EXTERNAL_TASK_BUSY') return conflict('تغيّرت بيانات المشترك. حدّث القائمة.');
+    console.error('Update PPPoE user failed');
     return serverError();
   }
 }

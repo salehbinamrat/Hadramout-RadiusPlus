@@ -156,13 +156,15 @@ describe('Phase 4 — PPPoE Workflow & External Side Effect Hardening', () => {
   });
 
   describe('updatePppoeUser — DB transaction + outbox enqueue', () => {
+    const content = readFile('server/services/pppoe.service.ts');
+    const start = content.indexOf('export async function updatePppoeUser(');
+    const end = content.indexOf('export async function deletePppoeUser(', start);
+    const updateSection = content.slice(start, end);
     it('must use $transaction for RADIUS sync + outbox', () => {
-      const content = readFile('server/services/pppoe.service.ts');
-      // Find the update RADIUS section — search for the transaction block
-      // that contains enqueueTask and is in the update flow
-      const updateStart = content.indexOf('RADIUS sync + DB update');
-      const updateEnd = content.indexOf('RADIUS re-sync error', updateStart);
-      const updateSection = content.substring(updateStart, updateEnd);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      expect(updateSection).toMatch(/prisma\.\$transaction\([\s\S]*tx\.pppoeUser\.update\([\s\S]*tx\.radcheck\.create\([\s\S]*enqueueTask\(tx,/);
+      expect(updateSection).not.toContain('catch (syncError)');
       expect(updateSection).toContain('$transaction');
       expect(updateSection).toContain('enqueueTask');
       expect(updateSection).toContain('reload_radius');
@@ -170,10 +172,6 @@ describe('Phase 4 — PPPoE Workflow & External Side Effect Hardening', () => {
     });
 
     it('must NOT use fire-and-forget managePppSecret().then().catch() in update', () => {
-      const content = readFile('server/services/pppoe.service.ts');
-      const updateStart = content.indexOf('RADIUS sync + DB update');
-      const updateEnd = content.indexOf('RADIUS re-sync error', updateStart);
-      const updateSection = content.substring(updateStart, updateEnd);
       expect(updateSection).not.toMatch(/managePppSecret\([^)]+\)\.then\(/);
     });
   });

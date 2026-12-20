@@ -1,6 +1,5 @@
 /// Mirrors rows from GET /api/pppoe/users (listPppoeUsers) and the `user`
-/// object from GET /api/pppoe/users/:id (getPppoeUserById). Carries the
-/// same field set the web panel's customer detail shows.
+/// object from GET /api/pppoe/users/:id. Never retain account credentials.
 class PppoeUser {
   PppoeUser({
     required this.id,
@@ -10,7 +9,6 @@ class PppoeUser {
     required this.status,
     required this.isOnline,
     this.customerId,
-    this.password,
     this.email,
     this.address,
     this.expiredAt,
@@ -45,7 +43,6 @@ class PppoeUser {
   /// after the initial load (see features/pppoe/online_status.dart).
   bool isOnline;
   final String? customerId;
-  final String? password;
   final String? email;
   final String? address;
   final DateTime? expiredAt;
@@ -94,7 +91,6 @@ class PppoeUser {
       status: (json['status'] ?? 'active').toString(),
       isOnline: json['isOnline'] == true,
       customerId: _s(json['customerId']),
-      password: _s(json['password']),
       email: _s(json['email']),
       address: _s(json['address']),
       expiredAt: _d(json['expiredAt']),

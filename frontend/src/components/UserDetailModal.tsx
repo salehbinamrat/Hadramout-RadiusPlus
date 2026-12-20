@@ -39,9 +39,6 @@ interface User {
   autoIsolationEnabled?: boolean;
   macAddress?: string | null;
   comment?: string | null;
-  idCardNumber?: string | null;
-  idCardPhoto?: string | null;
-  installationPhotos?: string[] | null;
   createdAt?: string | null;
   discount?: number | null;
   discountNote?: string | null;
@@ -75,7 +72,14 @@ interface AuthLog {
   success: boolean;
 }
 
+interface SubscriberDocuments {
+  idCardNumber: string;
+  idCardPhoto: string;
+  installationPhotos: string[];
+}
+
 interface UserDetailModalProps {
+  canReadDocuments?: boolean;
   cacheScope?: string;
   isOpen: boolean;
   onClose: () => void;
@@ -89,6 +93,7 @@ interface UserDetailModalProps {
 }
 
 export default function UserDetailModal({
+  canReadDocuments = false,
   cacheScope,
   isOpen,
   onClose,
@@ -107,6 +112,32 @@ export default function UserDetailModal({
   const role = session?.user?.role;
   const subject = cacheScope ?? JSON.stringify([operatorId, role, session?.expires]);
   const globalHistory = !!operatorId && role === 'SUPER_ADMIN';
+  const readDocuments = isOpen && !!user && !!operatorId && canReadDocuments;
+  const documents = useQuery({
+    queryKey: ['/api/pppoe/users', user?.id, 'documents', subject],
+    enabled: readDocuments,
+    queryFn: async ({ signal }): Promise<SubscriberDocuments> => {
+      const id = user!.id;
+      const { user: detail } = await apiAdmin<{ user: { id: string; idCardNumber?: unknown;
+        idCardPhoto?: unknown; installationPhotos?: unknown } }>(
+        `/api/pppoe/users/${encodeURIComponent(id)}?includeDocuments=1`, { signal, cache: 'no-store' });
+      const { idCardNumber, idCardPhoto, installationPhotos } = detail;
+      // An omitted field means access was withheld. Never interpret that as an empty record.
+      if (detail.id !== id || (idCardNumber !== null && typeof idCardNumber !== 'string') ||
+          (idCardPhoto !== null && typeof idCardPhoto !== 'string') ||
+          (installationPhotos !== null && (!Array.isArray(installationPhotos) ||
+            !installationPhotos.every(value => typeof value === 'string')))) throw new Error('Documents unavailable');
+      return { idCardNumber: idCardNumber ?? '', idCardPhoto: idCardPhoto ?? '', installationPhotos: installationPhotos ?? [] };
+    },
+    retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
+  const [documentEdits, setDocumentEdits] = useState<Partial<SubscriberDocuments>>({});
+  const docs = readDocuments && !documents.isError && documents.data
+    ? { ...documents.data, ...documentEdits } : null;
+  const appendPhoto = (url: string) => {
+    if (!docs) return;
+    setDocumentEdits(prev => ({ ...prev, installationPhotos: [...(prev.installationPhotos ?? docs.installationPhotos), url] }));
+  };
   const billing = useSubscriberBilling(user?.id ?? '', isOpen && !!operatorId && activeTab === 'invoices', subject);
   const invoices = billing.data?.invoices ?? [];
   const activity = useQuery({
@@ -152,9 +183,6 @@ export default function UserDetailModal({
     subscriptionType: 'PREPAID' as 'PREPAID' | 'POSTPAID',
     macAddress: '',
     comment: '',
-    idCardNumber: '',
-    idCardPhoto: '',
-    installationPhotos: [] as string[],
     autoIsolationEnabled: true,
     registeredAt: '',
     discount: 0,
@@ -185,9 +213,6 @@ export default function UserDetailModal({
         postpaidIsolirMode: user.postpaidIsolirMode ?? 'DUE_DATE',
         macAddress: user.macAddress || '',
         comment: user.comment || '',
-        idCardNumber: user.idCardNumber || '',
-        idCardPhoto: user.idCardPhoto || '',
-        installationPhotos: user.installationPhotos || [],
         autoIsolationEnabled: user.autoIsolationEnabled !== false,
         registeredAt: user.createdAt ? formatWIB(user.createdAt, 'yyyy-MM-dd') : '',
         discount: user.discount || 0,
@@ -213,6 +238,8 @@ export default function UserDetailModal({
     e.preventDefault();
     // For PPPoE, don't send ipAddress (IP comes from pool)
     const submitData: Record<string, unknown> = { ...formData, id: user?.id };
+    // Do not replace missing or unchanged documents on an unrelated edit.
+    if (docs) Object.assign(submitData, documentEdits);
     if (submitData.connectionType === 'PPPOE') {
       submitData.ipAddress = '';
     }
@@ -236,7 +263,7 @@ export default function UserDetailModal({
     try {
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
-      if (result.success && result.url) { setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, result.url!] })); }
+      if (result.success && result.url) { appendPhoto(result.url); }
       else { await showError(result.error || 'فشل رفع صورة التركيب'); }
     } catch { await showError('فشل رفع صورة التركيب'); }
     finally { setUploadingInstallation(false); }
@@ -248,7 +275,7 @@ export default function UserDetailModal({
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
       if (result.success && result.url) {
-        setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, result.url!] }));
+        appendPhoto(result.url);
         if (navigator.geolocation) {
           navigator.geolocation.getCurrentPosition((p) => {
             setFormData(prev => ({ ...prev, latitude: p.coords.latitude.toFixed(6), longitude: p.coords.longitude.toFixed(6) }));
@@ -332,7 +359,7 @@ export default function UserDetailModal({
               { id: 'invoices', label: t('userModal.invoices') },
               { id: 'addons', label: 'Add-ons' },
               { id: 'promise', label: 'وعد بالسداد' },
-              { id: 'photos', label: 'الصور' },
+              ...(docs ? [{ id: 'photos', label: 'الصور' }] : []),
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -679,7 +706,12 @@ export default function UserDetailModal({
                 </div>
               </section>
 
-              {/* ── Dokumen ── */}
+              {readDocuments && !docs && (
+                <p role="status" className="py-4 text-sm text-muted-foreground">
+                  {documents.isPending ? 'جارٍ تحميل الوثائق…' : 'تعذّر تحميل الوثائق. يمكنك حفظ بقية البيانات دون تغيير الوثائق.'}
+                </p>
+              )}
+              {docs && (
               <section className={sectionCls}>
                 <div className={sectionHeadCls}>
                   <h3 className={sectionTitleCls}>الوثائق</h3>
@@ -694,8 +726,8 @@ export default function UserDetailModal({
                     <label className={labelCls}>رقم الهوية الوطنية</label>
                     <input
                       type="text"
-                      value={formData.idCardNumber}
-                      onChange={(e) => setFormData({ ...formData, idCardNumber: e.target.value })}
+                      value={docs.idCardNumber}
+                      onChange={(e) => setDocumentEdits({ ...documentEdits, idCardNumber: e.target.value })}
                       placeholder="رقم الهوية"
                       maxLength={20}
                       className={`${inputCls} font-mono`}
@@ -704,15 +736,15 @@ export default function UserDetailModal({
                   <div>
                     <label className={labelCls}>صورة الهوية</label>
                     <CameraPhotoInput
-                      photoUrl={formData.idCardPhoto}
-                      onRemove={() => setFormData({ ...formData, idCardPhoto: '' })}
+                      photoUrl={docs.idCardPhoto}
+                      onRemove={() => setDocumentEdits({ ...documentEdits, idCardPhoto: '' })}
                       uploading={uploadingIdCard}
                       onUploadFile={async (file) => {
                         setUploadingIdCard(true);
                         try {
                           const fd = new FormData(); fd.append('file', file); fd.append('type', 'idCard');
                           const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
-                          if (result.success && result.url) { setFormData(prev => ({ ...prev, idCardPhoto: result.url! })); return result.url; }
+                          if (result.success && result.url) { setDocumentEdits(prev => ({ ...prev, idCardPhoto: result.url! })); return result.url; }
                           await showError(result.error || 'فشل رفع صورة الهوية'); return null;
                         } catch { await showError('فشل رفع صورة الهوية'); return null; }
                         finally { setUploadingIdCard(false); }
@@ -744,13 +776,13 @@ export default function UserDetailModal({
                   )}
                   <p className={hintCls}>يمكن رفع أكثر من صورة بحد أقصى 5 ميجابايت لكل صورة. تحفظ الكاميرا إحداثيات GPS تلقائيًا.</p>
                 </div>
-                {formData.installationPhotos.length > 0 && (
+                {docs.installationPhotos.length > 0 && (
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                    {formData.installationPhotos.map((photo, index) => (
+                    {docs.installationPhotos.map((photo, index) => (
                       <div key={index} className="relative group aspect-square">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={photo} alt={`تركيب ${index + 1}`} className="w-full h-full object-cover rounded-md border border-border" loading="lazy" />
-                        <button type="button" aria-label="حذف الصورة" onClick={() => setFormData(prev => ({ ...prev, installationPhotos: prev.installationPhotos.filter((_, i) => i !== index) }))} className="absolute -top-1.5 -right-1.5 bg-card text-muted-foreground hover:text-red-600 border border-border shadow-sm rounded-full w-5 h-5 flex items-center justify-center transition-colors">
+                        <button type="button" aria-label="حذف الصورة" onClick={() => setDocumentEdits(prev => ({ ...prev, installationPhotos: (prev.installationPhotos ?? docs.installationPhotos).filter((_, i) => i !== index) }))} className="absolute -top-1.5 -right-1.5 bg-card text-muted-foreground hover:text-red-600 border border-border shadow-sm rounded-full w-5 h-5 flex items-center justify-center transition-colors">
                           <X className="w-3 h-3" />
                         </button>
                       </div>
@@ -760,6 +792,7 @@ export default function UserDetailModal({
               </div>
                 </div>
               </section>
+              )}
 
               {/* ── Pendaftaran ── */}
               <section className={sectionCls}>
@@ -967,23 +1000,24 @@ export default function UserDetailModal({
             <PaymentPromiseTab userId={user.id} userStatus={user.status} />
           )}
 
-          {activeTab === 'photos' && (
+          {activeTab === 'photos' && !docs && <p role="status">الوثائق غير متاحة.</p>}
+          {activeTab === 'photos' && docs && (
             <div className="space-y-6">
               {/* KTP Section */}
               <div className="border border-border rounded-xl p-4 space-y-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <p className="text-sm font-semibold text-foreground shrink-0 flex items-center gap-1.5"><IdCard className="w-4 h-4 text-brand-500 shrink-0" />صورة الهوية</p>
-                  {formData.idCardNumber && (
+                  {docs.idCardNumber && (
                     <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground font-mono bg-muted px-2 py-0.5 rounded">
-                      رقم الهوية: {formData.idCardNumber}
+                      رقم الهوية: {docs.idCardNumber}
                     </span>
                   )}
                 </div>
-                {formData.idCardPhoto ? (
-                  <div className="relative group cursor-pointer" onClick={() => setLightboxUrl(formData.idCardPhoto)}>
+                {docs.idCardPhoto ? (
+                  <div className="relative group cursor-pointer" onClick={() => setLightboxUrl(docs.idCardPhoto)}>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={formData.idCardPhoto}
+                      src={docs.idCardPhoto}
                       alt="صورة الهوية"
                       className="w-full max-h-64 object-contain rounded-lg border border-border bg-black/5 dark:bg-black/30"
                       onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
@@ -1007,15 +1041,15 @@ export default function UserDetailModal({
               <div className="border border-border rounded-xl p-4 space-y-3">
                 <div className="flex items-center gap-2">
                   <p className="text-sm font-semibold text-foreground flex items-center gap-1.5"><Wrench className="w-4 h-4 text-brand-500 shrink-0" />صور التركيب</p>
-                  {formData.installationPhotos.length > 0 && (
+                  {docs.installationPhotos.length > 0 && (
                     <span className="ml-auto text-xs bg-primary/10 text-primary px-2 py-0.5 rounded-full">
-                      {formData.installationPhotos.length} صورة
+                      {docs.installationPhotos.length} صورة
                     </span>
                   )}
                 </div>
-                {formData.installationPhotos.length > 0 ? (
+                {docs.installationPhotos.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {formData.installationPhotos.map((photo, index) => (
+                    {docs.installationPhotos.map((photo, index) => (
                       <div
                         key={index}
                         className="relative group cursor-pointer"
@@ -1055,7 +1089,7 @@ export default function UserDetailModal({
           )}
 
           {/* Lightbox */}
-          {lightboxUrl && (
+          {docs && lightboxUrl && (
             <div
               className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm p-4"
               onClick={() => setLightboxUrl(null)}

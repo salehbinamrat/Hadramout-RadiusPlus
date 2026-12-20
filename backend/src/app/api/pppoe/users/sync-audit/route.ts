@@ -1,15 +1,14 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere, canAccessPppoeRecord, canAccessRouter } from '@/server/auth/tenant-scope';
+import { existingSyncUsers, readSyncAccounts, syncForbidden, syncJson, syncRouter } from '../_sync';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
-import { RouterOSAPI } from 'node-routeros';
 import { getMikrotikProfileName, managePppSecret } from '@/server/services/mikrotik/ppp-secret.service';
 import { decryptSecret } from '@/server/crypto/secret-vault';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
-
-/** Comment Salfanet puts on the PPP secrets it creates. Secrets without it are never deleted from here. */
-const SALFANET_COMMENT_PREFIX = 'Salfanet-';
 
 interface MtSecret {
   '.id': string;
@@ -18,7 +17,6 @@ interface MtSecret {
   service: string;
   profile: string;
   disabled: string;
-  comment?: string;
   'remote-address'?: string;
 }
 
@@ -27,15 +25,13 @@ interface DiffEntry {
   routerId: string;
   routerName: string;
   type: 'missing_in_mikrotik' | 'missing_in_db' | 'password_mismatch' | 'profile_mismatch' | 'status_mismatch';
-  /** missing_in_db only: true when Salfanet made this secret, so it may be deleted from the audit. */
+  /** Orphan accounts have no verified local owner, even with a legacy comment. */
   deletable?: boolean;
   db: {
-    password?: string;
     profile?: string;
     status?: string;
   };
   mikrotik: {
-    password?: string;
     profile?: string;
     disabled?: string;
   };
@@ -59,31 +55,6 @@ interface SyncAuditResponse {
   error?: string;
 }
 
-async function fetchMikrotikSecrets(router: { id: string; name: string; nasname: string; ipAddress: string | null; username: string | null; password: string | null; port: number | null }): Promise<MtSecret[]> {
-  const host = router.ipAddress || router.nasname;
-  const apiPort = router.port || 8728;
-  let api: any;
-  try {
-    api = new RouterOSAPI({
-      host,
-      port: apiPort,
-      user: router.username || '',
-      password: decryptSecret(router.password || ''),
-      timeout: 15,
-    });
-    await Promise.race([
-      api.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000),
-      ),
-    ]);
-    const secrets = (await api.write('/ppp/secret/print')) as MtSecret[];
-    return secrets;
-  } finally {
-    try { if (api) await api.close(); } catch { /* ignore */ }
-  }
-}
-
 /**
  * GET /api/pppoe/users/sync-audit?routerId=xxx
  * Compare PPPoE users in DB vs PPP secrets in MikroTik.
@@ -97,33 +68,22 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const routerId = searchParams.get('routerId');
 
-    if (!routerId) {
-      return NextResponse.json({ success: false, error: 'Router ID is required' }, { status: 400 });
+    if (typeof routerId !== 'string' || !routerId.trim()) {
+      return syncJson({ success: false, error: 'Router ID is required' }, { status: 400 });
     }
 
-    const router = await prisma.router.findUnique({
-      where: { id: routerId },
-      select: {
-        id: true, name: true, nasname: true, ipAddress: true,
-        username: true, password: true, port: true, authMode: true,
-        isActive: true, type: true,
-      },
-    });
-
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    if (!canAccessRouter(scope, routerId)) return syncForbidden();
+    const filter = buildPppoeScopeWhere(scope, routerId);
+    if (!filter.allowed) return syncForbidden();
+    const router = await syncRouter(scope, routerId);
     if (!router) {
-      return NextResponse.json({ success: false, error: 'Router not found' }, { status: 404 });
-    }
-
-    if (!router.isActive || router.type !== 'mikrotik') {
-      return NextResponse.json({ success: false, error: 'Router is not active or not MikroTik type' }, { status: 400 });
-    }
-
-    if (!router.username || !router.password) {
-      return NextResponse.json({ success: false, error: 'Router missing API credentials' }, { status: 400 });
+      return syncJson({ success: false, error: 'Router unavailable' }, { status: 404 });
     }
 
     const dbUsers = await prisma.pppoeUser.findMany({
       where: {
+        ...filter.where,
         routerId: router.id,
         status: { in: ['active', 'isolated'] },
       },
@@ -136,15 +96,19 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    let mtSecrets: MtSecret[] = [];
-    let fetchError: string | undefined;
+    let mtSecrets: MtSecret[];
     try {
-      mtSecrets = await fetchMikrotikSecrets(router);
-    } catch (e: any) {
-      fetchError = e?.message || 'Failed to connect to MikroTik';
+      mtSecrets = await readSyncAccounts<MtSecret>(
+        router, decryptSecret(router.password || ''), 'name,password,profile,disabled',
+      );
+    } catch {
+      // A failed read must not turn every subscriber into a proposed creation.
+      return syncJson({ success: false, error: 'Failed to read MikroTik accounts' }, { status: 502 });
     }
 
     const dbMap = new Map(dbUsers.map(u => [u.username, u]));
+    // An unregistered device account cannot be attributed to a branch.
+    if (scope.allowedAreaId) mtSecrets = mtSecrets.filter(s => dbMap.has(s.name));
     const mtMap = new Map(mtSecrets.map(s => [s.name, s]));
 
     const differences: DiffEntry[] = [];
@@ -160,7 +124,6 @@ export async function GET(request: NextRequest) {
           routerName: router.name,
           type: 'missing_in_mikrotik',
           db: {
-            password: dbUser.password,
             profile: dbUser.profile?.groupName || dbUser.profile?.name || '',
             status: dbUser.status,
           },
@@ -178,8 +141,8 @@ export async function GET(request: NextRequest) {
           routerId: router.id,
           routerName: router.name,
           type: 'password_mismatch',
-          db: { password: dbUser.password },
-          mikrotik: { password: mtPassword },
+          db: {},
+          mikrotik: {},
           message: `تختلف كلمة المرور المسجلة في النظام عن إعدادات MikroTik`,
         });
       }
@@ -242,25 +205,24 @@ export async function GET(request: NextRequest) {
 
     // A secret is "not in the database" only when no customer has that username at all, on any
     // router and in any status. Stopped and blocked customers keep a disabled secret on purpose.
-    const knownNames = new Set<string>();
-    const candidateNames = mtSecrets.filter((x) => !dbMap.has(x.name)).map((x) => x.name);
-    for (let i = 0; i < candidateNames.length; i += 500) {
-      const rows = await prisma.pppoeUser.findMany({ where: { username: { in: candidateNames.slice(i, i + 500) } }, select: { username: true } });
-      for (const r of rows) knownNames.add(r.username);
+    const candidateNames = mtSecrets.filter(x => !dbMap.has(x.name)).map(x => x.name);
+    const knownNames = await existingSyncUsers(candidateNames);
+    if (!scope.isGlobal) {
+      mtSecrets = mtSecrets.filter(s => !knownNames.has(s.name.toLowerCase()) ||
+        knownNames.get(s.name.toLowerCase()) === router.id);
     }
 
     // Check MikroTik secrets not in DB
     for (const mtSecret of mtSecrets) {
-      if (!dbMap.has(mtSecret.name) && !knownNames.has(mtSecret.name)) {
+      if (!dbMap.has(mtSecret.name) && !knownNames.has(mtSecret.name.toLowerCase())) {
         differences.push({
           username: mtSecret.name,
           routerId: router.id,
           routerName: router.name,
           type: 'missing_in_db',
-          deletable: String(mtSecret.comment || '').startsWith(SALFANET_COMMENT_PREFIX),
+          deletable: false,
           db: {},
           mikrotik: {
-            password: mtSecret.password,
             profile: mtSecret.profile,
             disabled: mtSecret.disabled,
           },
@@ -292,14 +254,9 @@ export async function GET(request: NextRequest) {
       differences,
     };
 
-    if (fetchError) {
-      response.error = fetchError;
-    }
-
-    return NextResponse.json(response);
-  } catch (error: any) {
-    console.error('Sync audit error:', error);
-    return NextResponse.json({ success: false, error: error.message || 'Failed sync audit' }, { status: 500 });
+    return syncJson(response);
+  } catch {
+    return syncJson({ success: false, error: 'Failed sync audit' }, { status: 500 });
   }
 }
 
@@ -319,130 +276,89 @@ export async function POST(request: NextRequest) {
       routerId: string;
       fixes: Array<{ username: string; action: string }>;
       dryRun?: boolean;
-      confirmDelete?: boolean;
     };
     const dryRun = (body as { dryRun?: boolean }).dryRun === true;
-    const confirmDelete = (body as { confirmDelete?: boolean }).confirmDelete === true;
 
-    if (!routerId) {
-      return NextResponse.json({ success: false, error: 'Router ID is required' }, { status: 400 });
+    if (typeof routerId !== 'string' || !routerId.trim()) {
+      return syncJson({ success: false, error: 'Router ID is required' }, { status: 400 });
     }
 
-    if (!Array.isArray(fixes) || fixes.length === 0) {
-      return NextResponse.json({ success: false, error: 'Fixes array is required' }, { status: 400 });
+    const actions = ['create_secret', 'update_password', 'update_profile', 'update_status', 'delete_secret', 'full_sync'];
+    if (!Array.isArray(fixes) || !fixes.length || fixes.some(fix =>
+      typeof fix?.username !== 'string' || !fix.username.trim() || !actions.includes(fix.action))) {
+      return syncJson({ success: false, error: 'Fixes array is required' }, { status: 400 });
     }
 
-    const router = await prisma.router.findUnique({
-      where: { id: routerId },
-      select: { id: true, name: true, authMode: true },
-    });
-
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    if (!canAccessRouter(scope, routerId)) return syncForbidden();
+    const filter = buildPppoeScopeWhere(scope, routerId);
+    if (!filter.allowed) return syncForbidden();
+    if (scope.allowedAreaId && fixes.some(fix => fix.action === 'delete_secret')) return syncForbidden();
+    const router = await syncRouter(scope, routerId);
     if (!router) {
-      return NextResponse.json({ success: false, error: 'Router not found' }, { status: 404 });
+      return syncJson({ success: false, error: 'Router unavailable' }, { status: 404 });
     }
 
     const results: Array<{ username: string; action: string; success: boolean; message: string }> = [];
 
     for (const fix of fixes) {
       try {
-        const user = await prisma.pppoeUser.findUnique({
-          where: { username: fix.username },
-          select: {
-            id: true, username: true, password: true, status: true,
-            profileId: true, routerId: true,
-            profile: { select: { id: true, groupName: true, name: true, mikrotikProfileName: true } },
-          },
-        });
-
         if (fix.action === 'delete_secret') {
-          // Deleting is the one irreversible fix, so it has to be asked for explicitly, and it is
-          // re-checked here instead of trusting the list the page was showing.
-          if (!confirmDelete && !dryRun) {
-            results.push({ username: fix.username, action: fix.action, success: false, message: 'يجب تأكيد عملية الحذف (confirmDelete)' });
-            continue;
-          }
-          const stillKnown = await prisma.pppoeUser.findFirst({ where: { username: fix.username }, select: { status: true } });
-          if (stillKnown) {
-            results.push({ username: fix.username, action: fix.action, success: false, message: `تم التخطي: المشترك موجود في قاعدة البيانات (الحالة: ${stillKnown.status})` });
-            continue;
-          }
-          if (dryRun) {
-            results.push({ username: fix.username, action: fix.action, success: true, message: 'سيتم حذفه عند التنفيذ الفعلي (فقط إذا بدأ التعليق بـ ' + SALFANET_COMMENT_PREFIX + ')' });
-            continue;
-          }
-          const r = await managePppSecret(routerId, 'delete', { username: fix.username, requireCommentPrefix: SALFANET_COMMENT_PREFIX });
-          results.push({ username: fix.username, action: fix.action, success: r.success, message: r.message });
+          // An orphan cannot satisfy the central local-account ownership guard.
+          results.push({ username: fix.username, action: fix.action, success: false, message: 'تعذر إثبات ملكية الحساب للحذف' });
           continue;
         }
 
+        const user = await prisma.pppoeUser.findFirst({
+          where: { ...filter.where, routerId, username: fix.username },
+          select: {
+            id: true, updatedAt: true, username: true, password: !dryRun && fix.action !== 'update_profile', status: true,
+            profileId: true, routerId: true, areaId: true,
+          },
+        });
+        if (!user || user.routerId !== routerId || user.username !== fix.username || !canAccessPppoeRecord(scope, user)) {
+          results.push({ username: fix.username, action: fix.action, success: false, message: 'User unavailable' });
+          continue;
+        }
         if (dryRun) {
           results.push({ username: fix.username, action: fix.action, success: true, message: 'فحص تجريبي: لم يتم إجراء أي تعديل' });
           continue;
         }
 
-        if (!user) {
-          results.push({ username: fix.username, action: fix.action, success: false, message: 'User not found in DB' });
-          continue;
-        }
-
-        const mtProfile = user.profile ? await getMikrotikProfileName(user.profile.id) : null;
+        const mtProfile = user.profileId && fix.action !== 'update_password' ? await getMikrotikProfileName(user.profileId) : null;
         const isIsolated = user.status === 'isolated' || user.status === 'blocked' || user.status === 'stop';
 
-        if (fix.action === 'create_secret') {
-          const r = await managePppSecret(routerId, 'create', {
-            username: user.username,
-            password: user.password,
-            profile: mtProfile || undefined,
-            disabled: isIsolated,
-          });
-          results.push({ username: fix.username, action: fix.action, success: r.success, message: r.message });
-        } else if (fix.action === 'update_password') {
-          const r = await managePppSecret(routerId, 'update', {
-            username: user.username,
-            password: user.password,
-          });
-          results.push({ username: fix.username, action: fix.action, success: r.success, message: r.message });
-        } else if (fix.action === 'update_profile') {
-          const r = await managePppSecret(routerId, 'update', {
-            username: user.username,
-            profile: mtProfile || undefined,
-          });
-          results.push({ username: fix.username, action: fix.action, success: r.success, message: r.message });
-        } else if (fix.action === 'update_status') {
-          const r = await managePppSecret(routerId, isIsolated ? 'disable' : 'enable', {
-            username: user.username,
-            password: user.password,
-            profile: mtProfile || undefined,
-          });
-          results.push({ username: fix.username, action: fix.action, success: r.success, message: r.message });
-        } else if (fix.action === 'full_sync') {
-          // Full sync: update password, profile, and status
-          const r = await managePppSecret(routerId, 'create', {
-            username: user.username,
-            password: user.password,
-            profile: mtProfile || undefined,
-            disabled: isIsolated,
-          });
-          results.push({ username: fix.username, action: fix.action, success: r.success, message: r.message });
-        } else {
-          results.push({ username: fix.username, action: fix.action, success: false, message: `Unknown action: ${fix.action}` });
-        }
-      } catch (e: any) {
-        results.push({ username: fix.username, action: fix.action, success: false, message: e?.message || 'Unknown error' });
+        const account = {
+          username: user.username,
+          expected: { id: user.id, updatedAt: user.updatedAt, host: router.ipAddress || router.nasname, port: router.port },
+        };
+        const profile = mtProfile || undefined;
+        const result = fix.action === 'update_password'
+          ? await managePppSecret(routerId, 'update', { ...account, password: user.password })
+          : fix.action === 'update_profile'
+            ? await managePppSecret(routerId, 'update', { ...account, profile })
+            : fix.action === 'update_status'
+              ? await managePppSecret(routerId, isIsolated ? 'disable' : 'enable', { ...account, password: user.password, profile })
+              : await managePppSecret(routerId, 'create', { ...account, password: user.password, profile, disabled: isIsolated });
+        results.push({
+          username: fix.username, action: fix.action, success: result.success,
+          message: result.success ? 'تمت المزامنة' : 'تعذرت المزامنة',
+        });
+      } catch {
+        results.push({ username: fix.username, action: fix.action, success: false, message: 'تعذرت المزامنة' });
       }
     }
 
     const successCount = results.filter(r => r.success).length;
     const failedCount = results.filter(r => !r.success).length;
 
-    return NextResponse.json({
+    return syncJson({
       success: true,
       message: `اكتملت المزامنة. ناجح: ${successCount}, فشل: ${failedCount}`,
       results,
       stats: { success: successCount, failed: failedCount, total: results.length },
     });
-  } catch (error: any) {
-    console.error('Sync audit fix error:', error);
-    return NextResponse.json({ success: false, error: error.message || 'Failed to fix sync' }, { status: 500 });
+  } catch {
+    return syncJson({ success: false, error: 'Failed to fix sync' }, { status: 500 });
   }
 }

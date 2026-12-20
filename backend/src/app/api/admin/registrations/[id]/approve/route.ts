@@ -86,10 +86,11 @@ export async function POST(
       : generateUsername(registration.name, registration.phone);
     const password = (customPassword && customPassword.trim())
       ? customPassword.trim()
-      : username;
+      : crypto.randomBytes(12).toString('hex');
 
     const existingUser = await prisma.pppoeUser.findUnique({
       where: { username },
+      select: { id: true },
     });
 
     if (existingUser) {
@@ -148,6 +149,7 @@ export async function POST(
     }
 
     const pppoeUser = await prisma.pppoeUser.create({
+      select: { id: true, username: true, status: true },
       data: {
         id: crypto.randomUUID(),
         username,
@@ -335,7 +337,6 @@ export async function POST(
       pppoeUser: {
         id: pppoeUser.id,
         username: pppoeUser.username,
-        password: pppoeUser.password,
         status: pppoeUser.status,
         subscriptionType: subscriptionType,
       },
@@ -350,9 +351,10 @@ export async function POST(
         bundledNextCycle: quote.bundledNextCycle,
         expiredAt: quote.expiredAt,
       },
-    });
-  } catch (error: any) {
-    console.error('Approve registration error:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    // Provider and ORM errors can include raw account data.
+    console.error('Approve registration failed');
     return NextResponse.json(
       { error: 'Failed to approve registration' },
       { status: 500 }

@@ -22,6 +22,8 @@ export interface PppSecretParams {
   comment?: string
   /** For 'delete': only remove a secret whose comment starts with this (e.g. 'Salfanet-'). Anything else is left alone. */
   requireCommentPrefix?: string
+  /** When a scoped sync selected a row, reject changes to its owner, revision or endpoint. */
+  expected?: { id: string; updatedAt: Date; host: string; port: number }
 }
 
 export type PppSecretAction = 'create' | 'update' | 'delete' | 'enable' | 'disable' | 'rename'
@@ -81,8 +83,17 @@ export async function managePppSecret(
   const [radiusCheck, voucherCheck, localUser] = await Promise.all([
     prisma.radcheck.findFirst({ where: { username: params.username }, select: { id: true } }),
     prisma.hotspotVoucher.findUnique({ where: { code: params.username }, select: { id: true } }),
-    prisma.pppoeUser.findUnique({ where: { username: params.username }, select: { id: true, routerId: true, syncedToRadius: true, connectionType: true } }),
+    prisma.pppoeUser.findUnique({ where: { username: params.username }, select: { id: true, updatedAt: true, routerId: true, approvalStatus: true, syncedToRadius: true, connectionType: true } }),
   ])
+  if (localUser?.approvalStatus && localUser.approvalStatus !== 'approved') {
+    return { success: false, action, username: params.username, message: 'Registration not approved' }
+  }
+  const expected = params.expected
+  if (expected && (!localUser || localUser.id !== expected.id ||
+      localUser.updatedAt.getTime() !== expected.updatedAt.getTime() ||
+      (router.ipAddress || router.nasname) !== expected.host || router.port !== expected.port)) {
+    return { success: false, action, username: params.username, message: 'Sync target changed' }
+  }
   const isRadiusAccount = Boolean(radiusCheck || voucherCheck || localUser?.syncedToRadius || params.accountAuthType === 'radius')
   const explicitlyLocal = localUser?.routerId === routerId && localUser.syncedToRadius === false &&
     localUser.connectionType === 'PPPOE'
@@ -93,7 +104,7 @@ export async function managePppSecret(
     isRadiusManaged: isRadiusAccount,
   })
   if (!guard.allowed) {
-    console.warn(`[PPP_SECRET_GUARD] ${guard.reason}`)
+    console.warn('[PPP_SECRET_GUARD] Local write rejected')
     return {
       success: false,
       action,
@@ -109,6 +120,7 @@ export async function managePppSecret(
   const host = router.ipAddress || router.nasname
   const apiPort = router.port || 8728
   let api: any
+  let timer: ReturnType<typeof setTimeout> | undefined
 
   try {
     api = new RouterOSAPI({
@@ -118,16 +130,17 @@ export async function managePppSecret(
       password: await resolveRouterPassword(router.password),
       timeout: 15,
     })
+    api.on('error', () => console.error('[PPP_SECRET] Router connection failed'))
     // Hard timeout for connect — node-routeros timeout only applies to read/write
     await Promise.race([
       api.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000)
-      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Connection timeout')), 20000)
+      }),
     ])
 
     const menu = api.write.bind(api)
-    const allSecrets = (await menu('/ppp/secret/print')) as Array<any>
+    const allSecrets = (await menu('/ppp/secret/print', ['=.proplist=.id,name,comment'])) as Array<any>
     const existing = allSecrets.find((s) => s.name === params.username)
     if (allSecrets.filter(s => s.name === params.username).length > 1 || (existing && existing.comment !== ownerMarker)) {
       return { success: false, action, username: params.username, message: 'Local account collision or unverified ownership' }
@@ -222,11 +235,11 @@ export async function managePppSecret(
       }
     }
     return { success: false, action, username: params.username, message: `Unknown action: ${action}` }
-  } catch (e: any) {
-    const msg = e?.message || String(e)
-    console.error(`[PPP_SECRET] ${action} for "${params.username}" on router ${router.name}:`, msg)
-    return { success: false, action, username: params.username, message: msg }
+  } catch {
+    console.error('[PPP_SECRET] Router operation failed')
+    return { success: false, action, username: params.username, message: 'Router operation failed' }
   } finally {
+    clearTimeout(timer)
     try { if (api) await api.close() } catch { /* ignore */ }
   }
 }
@@ -274,8 +287,8 @@ export async function kickPppoeSession(routerId: string, username: string): Prom
             try {
               await api.write('/ppp/active/remove', [`=.id=${id}`])
               kicked++
-            } catch (e) {
-              console.error(`[KICK] Failed to remove session ${id} for ${username}:`, e)
+            } catch {
+              console.error('[KICK] Failed to remove session')
             }
           }
         }
@@ -286,8 +299,8 @@ export async function kickPppoeSession(routerId: string, username: string): Prom
       ),
     ])
     return result
-  } catch (e: any) {
-    console.error(`[KICK] Failed for ${username} on router ${router.name}:`, e?.message || e)
+  } catch {
+    console.error('[KICK] Router operation failed')
     return 0
   } finally {
     try { if (api) await api.close() } catch { /* ignore */ }
@@ -319,14 +332,14 @@ export async function listPppSecrets(routerId: string): Promise<Array<{ name: st
         setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000)
       ),
     ])
-    const secrets = (await api.write('/ppp/secret/print')) as Array<any>
+    const secrets = (await api.write('/ppp/secret/print', ['=.proplist=name,disabled,profile'])) as Array<any>
     return secrets.map((s) => ({
       name: s.name,
       disabled: s.disabled || 'no',
       profile: s.profile || '',
     }))
-  } catch (e: any) {
-    console.error(`[PPP_SECRET] listPppSecrets for router ${router.name}:`, e?.message || e)
+  } catch {
+    console.error('[PPP_SECRET] Failed to list router accounts')
     return []
   } finally {
     try { if (api) await api.close() } catch { /* ignore */ }
@@ -367,7 +380,7 @@ export async function listPppActive(routerId: string, expected?: { host: string;
     // every ~10s once online-status started polling this router on a tight
     // interval. Attaching a listener here is what makes it just an error,
     // not a process-ending event.
-    api.on('error', (e: any) => console.error(`[PPP_ACTIVE] RouterOSAPI socket error for ${host}:`, e?.message || e))
+    api.on('error', () => console.error('[PPP_ACTIVE] Router connection failed'))
     await Promise.race([
       api.connect(),
       new Promise<never>((_, reject) =>
@@ -381,12 +394,12 @@ export async function listPppActive(routerId: string, expected?: { host: string;
       if (name) usernames.add(name)
     }
     return usernames
-  } catch (e: any) {
-    console.error(`[PPP_ACTIVE] listPppActive for router ${router.name}:`, e?.message || e)
+  } catch {
+    console.error('[PPP_ACTIVE] Failed to list active sessions')
     // CRITICAL: Re-throw so callers know the API failed.
     // Returning an empty Set would make the cron job think the router
     // has no active sessions and incorrectly close them as stale.
-    throw e
+    throw new Error('Failed to list active sessions')
   } finally {
     try { if (api) await api.close() } catch { /* ignore */ }
   }

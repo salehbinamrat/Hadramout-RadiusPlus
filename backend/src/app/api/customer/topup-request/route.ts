@@ -13,17 +13,27 @@ function digest(input: string | Uint8Array) {
   return createHash('sha256').update(input).digest('hex');
 }
 
-async function decodeProof(proof: File) {
+async function decodeProof(bytes: Uint8Array) {
   try {
-    const bytes = new Uint8Array(await proof.arrayBuffer());
     const image = sharp(bytes, { limitInputPixels: 32_000_000 });
     const { format } = await image.metadata();
     if (!['jpeg', 'png', 'webp'].includes(format)) return null;
-    // Bind retries to the source bytes, independent of filename, multipart encoding and JPEG version.
-    return { hash: digest(bytes), jpeg: await image.rotate().jpeg({ quality: 92 }).toBuffer() };
+    return await image.rotate().jpeg({ quality: 92 }).toBuffer();
   } catch {
     return null;
   }
+}
+
+// Share only work still running in this process, never a receipt or a decision.
+// A transaction and its own session check are still required for every caller.
+const encoding = new Map<string, Promise<Buffer | null>>();
+function encodeOnce(userId: string, requestHash: string, bytes: Uint8Array) {
+  const id = JSON.stringify([userId, requestHash]);
+  const pending = encoding.get(id);
+  if (pending) return pending;
+  const job = decodeProof(bytes).finally(() => encoding.delete(id));
+  encoding.set(id, job);
+  return job;
 }
 
 const failure = (error: string, status: number) => NextResponse.json({ error }, { status });
@@ -50,17 +60,33 @@ export async function POST(request: NextRequest) {
     const data = parseTopupForm(form);
     if (data.error !== undefined) return failure(data.error, 400);
     const { amount, paymentMethod, note, proof } = data;
-    const image = proof ? await decodeProof(proof) : null;
-    if (proof && !image) return failure('أرفق صورة JPG أو PNG أو WEBP صالحة.', 400);
+    // Preserve the stored fingerprint across upgrades, regardless of the
+    // multipart boundary, filename or Sharp version.
+    const bytes = proof ? await proof.arrayBuffer().then(b => new Uint8Array(b)).catch(() => null) : null;
+    if (proof && !bytes) return failure('تعذّرت قراءة صورة الإثبات.', 400);
     const requestKey = key.id ? digest(JSON.stringify([session.userId, key.id])) : null;
-    const requestHash = digest(JSON.stringify([amount, paymentMethod, note, image?.hash ?? null]));
+    const requestHash = digest(JSON.stringify([amount, paymentMethod, note, bytes ? digest(bytes) : null]));
 
-    const result = await prisma.$transaction(async tx => {
+    // This lookup is a hint only. Never return data from it or insert a
+    // transfer without a validated proof if a pending match has disappeared.
+    const knownProof = bytes && await prisma.topupRequest.findFirst({
+      where: { pppoeUserId: session.userId, requestKey, requestHash, proofPath: { not: null },
+        ...(!requestKey && { status: 'PENDING' as const }) },
+      select: { id: true },
+    });
+    const submit = (jpeg: Buffer | null) => prisma.$transaction(async tx => {
       // Serialize submissions from this customer only. Plain reads below do not
       // take a second row lock in the reverse order of the approval transaction.
       const [user] = await tx.$queryRaw<{ id: string; name: string; username: string; balance: number }[]>
         `SELECT id, name, username, balance FROM pppoe_users WHERE id = ${session.userId} FOR UPDATE`;
       if (!user || user.id !== session.userId) return failure('المشترك غير موجود.', 404);
+      // The upload or a concurrent decision may have taken time. A revoked
+      // or reassigned token must not obtain a receipt or post a transfer.
+      const current = await tx.customerSession.findFirst({
+        where: { token, userId: user.id, verified: true, expiresAt: { gt: new Date() } },
+        select: { token: true, userId: true },
+      });
+      if (!current || current.token !== token || current.userId !== user.id) return failure('أعد تسجيل الدخول.', 401);
       // A key survives approval and rejection. For legacy clients we can only
       // coalesce identical, still-pending unkeyed forms, never infer a new intent.
       const existing = requestKey
@@ -79,22 +105,32 @@ export async function POST(request: NextRequest) {
         }
         return { row: existing, replayed: true };
       }
-      const filename = image ? `topup-${randomUUID()}.jpg` : null;
+      if (proof && !jpeg) return null;
+      const filename = jpeg ? `topup-${randomUUID()}.jpg` : null;
       const row = await tx.topupRequest.create({
         data: { id: rowId, pppoeUserId: user.id, pppoeUsername: user.username, requestedBy: user.name,
           amount, paymentMethod, note, requestKey, requestHash,
           proofPath: filename ? `/uploads/topup-proofs/${filename}` : null },
       });
-      if (image && filename) {
+      if (jpeg && filename) {
         const path = join(getUploadDir('topup-proofs'), filename);
         const file = await open(path, 'wx');
         written = path;
-        try { await file.writeFile(image.jpeg); }
+        try { await file.writeFile(jpeg); }
         finally { await file.close(); }
       }
       return { row, replayed: false };
     }, { isolationLevel: 'ReadCommitted', timeout: 15000 });
 
+    let result = knownProof ? await submit(null) : null;
+    if (!result) {
+      // An unkeyed match can be decided between the hint and the row lock.
+      // Decode outside that lock and recheck for races in the write transaction.
+      const jpeg = bytes ? await encodeOnce(session.userId, requestHash, bytes) : null;
+      if (bytes && !jpeg) return failure('أرفق صورة JPG أو PNG أو WEBP صالحة.', 400);
+      result = await submit(jpeg);
+      if (!result) throw new Error('Proof missing during submission');
+    }
     if (result instanceof Response) return result;
     const { row, replayed } = result;
     if (!replayed) await notifyAdmins({

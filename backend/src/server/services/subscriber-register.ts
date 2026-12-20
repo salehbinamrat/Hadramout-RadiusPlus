@@ -58,3 +58,44 @@ export async function filterBySession<T extends OnlineCheckUser & { status: stri
   }
   return matches;
 }
+
+// Opt in to new columns deliberately. Authentication secrets, device tokens,
+// referral keys and document URLs must never travel with the register.
+export const subscriberFields = {
+  id: true, username: true, customerId: true, pppoeCustomerId: true, name: true,
+  phone: true, email: true, address: true, latitude: true, longitude: true,
+  profileId: true, routerId: true, areaId: true, status: true, approvalStatus: true,
+  ipAddress: true, macAddress: true, comment: true, connectionType: true,
+  createdAt: true, updatedAt: true, expiredAt: true, installDate: true,
+  syncedToRadius: true, lastSyncAt: true, subscriptionType: true, lastPaymentDate: true,
+  snapshotMonthlyPrice: true, billingDay: true, autoIsolationEnabled: true,
+  postpaidIsolirMode: true, balance: true, autoRenewal: true, followRoad: true,
+  odp: true, discount: true, discountNote: true, registeredByTechnicianId: true, installerId: true,
+} as const satisfies Prisma.pppoeUserSelect;
+
+export const subscriberReceipt = {
+  id: true, username: true, customerId: true, name: true, status: true, approvalStatus: true,
+  profileId: true, routerId: true, areaId: true, autoRenewal: true, syncedToRadius: true, updatedAt: true,
+} as const satisfies Prisma.pppoeUserSelect;
+
+/** Reject Prisma input operations in fields intended for scalar form values. */
+export function validSubscriberBody(body: unknown): boolean {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const fields = body as Record<string, unknown>;
+  for (const key of ['id', 'username', 'password', 'profileId', 'areaId', 'routerId', 'installerId',
+    'pppoeCustomerId', 'registeredByTechnicianId', 'name', 'phone', 'email', 'address', 'ipAddress',
+    'macAddress', 'comment', 'status', 'subscriptionType', 'postpaidIsolirMode', 'idCardNumber',
+    'idCardPhoto', 'discountNote', 'connectionType', 'expiredAt', 'registeredAt', 'installDate', 'odp']) {
+    if (fields[key] != null && typeof fields[key] !== 'string') return false;
+  }
+  for (const key of ['autoRenewal', 'autoIsolationEnabled', 'followRoad', 'forceSyncMikrotik',
+    'createPppSecret', 'noPppoeAccount', 'pendingApproval']) {
+    if (fields[key] !== undefined && typeof fields[key] !== 'boolean') return false;
+  }
+  for (const key of ['billingDay', 'discount', 'latitude', 'longitude', 'installationFee']) {
+    if (fields[key] != null && !['number', 'string'].includes(typeof fields[key])) return false;
+  }
+  if (fields.status && !['active', 'isolated', 'blocked', 'stop'].includes(String(fields.status))) return false;
+  const photos = fields.installationPhotos;
+  return photos == null || (Array.isArray(photos) && photos.every(item => typeof item === 'string'));
+}

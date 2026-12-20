@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/crud/lookups.dart';
@@ -10,6 +11,8 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
 import '../../core/guides/guides.dart';
+import '../auth/auth_provider.dart';
+import 'pppoe_user_form.dart' show confirmCustomerDeletion;
 
 final _api = ApiClient.instance;
 
@@ -50,24 +53,25 @@ Future<bool> bulkEdit(BuildContext context, List<String> ids) => openForm(
 );
 
 Future<bool> bulkDelete(BuildContext context, List<String> ids) async {
-  final password = await askReason(context, title: 'حذف ${ids.length} المشترك?', label: 'كلمة مرور حسابك (المدير العام)', confirmLabel: 'حذف');
+  if (ids.isEmpty || ids.length > 500 || ids.toSet().length != ids.length) {
+    showToast(context, 'اختر من مشترك واحد إلى 500 مشترك دون تكرار.');
+    return false;
+  }
+  final password = await confirmCustomerDeletion(
+    context,
+    'عدد المشتركين المحددين ${ids.length}. سيُحذف نهائيًا فقط من توقفت خدمتهم، مع حسابات RADIUS والجلسات والسجلات.',
+  );
   if (password == null || !context.mounted) return false;
-  var failed = 0;
-  String? lastError;
-  final ok = await runAction(context, () async {
-    for (final id in ids) {
-      try {
-        await _api.delete('/api/pppoe/users', query: {'id': id}, data: {'confirmPassword': password});
-      } on ApiException catch (e) {
-        failed++;
-        lastError = e.message;
-        if (e.statusCode == 401 || e.statusCode == 403) rethrow;
-      }
+  // The batch route rechecks stopped status, even for a selection of one.
+  return runAction(context, () async {
+    final res = await _api.delete('/api/pppoe/users', data: {'userIds': ids, 'confirmPassword': password});
+    final deleted = res is Map ? res['deleted'] : null;
+    final failed = res is Map ? res['failed'] : null;
+    if (res is! Map || res['success'] != true || deleted is! int || failed is! int || deleted < 0 || failed < 0 || deleted + failed != ids.length) {
+      throw ApiException('تعذّر تأكيد نتيجة الحذف. حدّث القائمة قبل المتابعة.');
     }
+    if (context.mounted) showToast(context, 'حُذف $deleted من أصل ${ids.length}. لم يُحذف $failed.');
   });
-  if (!context.mounted) return ok;
-  showToast(context, failed == 0 ? 'تم حذف ${ids.length} مشترك.' : 'تم حذف ${ids.length - failed}، فشل $failed: $lastError');
-  return ok;
 }
 
 /// Toolbar tools of the web customer list (sync, migrate, audit, import,
@@ -93,7 +97,7 @@ class PppoeTools {
     submitLabel: 'ترحيل',
     fields: [
       const FieldSpec.note(
-        'ستتم مزامنة جميع مشتركي هذا الراوتر مع RADIUS وتعطيل PPP Secret المحلي وقطع الجلسات لإعادة الدخول عبر RADIUS. تأكد من إعداد RADIUS على الراوتر.',
+        'ستتم مزامنة الحسابات المؤهلة وإعادة مصادقة الجلسات المؤكدة. لن تتغير حسابات MikroTik المحلية. تحقّق من إعداد الراوتر لمصادقة RADIUS قبل المتابعة.',
       ),
       FieldSpec('routerId', 'Router', type: FieldType.select, required: true, loadOptions: Lookups.routers),
     ],
@@ -284,19 +288,20 @@ class _AuditResultScreenState extends State<_AuditResultScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final canEdit = context.watch<AuthProvider>().user?.can('customers.edit') == true;
     return Scaffold(
       appBar: AppBar(
         title: Text('نتائج المراجعة (${_diffs.length})'),
         actions: [
           const GuideAction(),
-          if (_diffs.isNotEmpty)
+          if (canEdit && _diffs.isNotEmpty)
             TextButton(
               onPressed: () => setState(() => _selected.length == _diffs.length ? _selected.clear() : _selected.addAll(List.generate(_diffs.length, (i) => i))),
               child: Text(_selected.length == _diffs.length ? 'إلغاء التحديد' : 'تحديد الكل'),
             ),
         ],
       ),
-      bottomNavigationBar: _selected.isEmpty ? null : _FixBar(count: _selected.length, busy: _fixing, onFix: _fix),
+      bottomNavigationBar: !canEdit || _selected.isEmpty ? null : _FixBar(count: _selected.length, busy: _fixing, onFix: _fix),
       body: _diffs.isEmpty
           ? Center(
               child: Text('بيانات النظام وMikroTik متطابقة بالفعل.', style: TextStyle(color: context.colors.onSurfaceVariant)),
@@ -313,9 +318,9 @@ class _AuditResultScreenState extends State<_AuditResultScreen> {
                   tone: d['type'] == 'missing_in_db' ? Tone.danger : Tone.warning,
                   title: str(d, 'username') ?? '-',
                   subtitle: label?.$1 ?? str(d, 'type'),
-                  meta: str(d, 'message'),
-                  trailing: Checkbox(value: _selected.contains(i), onChanged: (on) => setState(() => on == true ? _selected.add(i) : _selected.remove(i))),
-                  onTap: () => setState(() => _selected.contains(i) ? _selected.remove(i) : _selected.add(i)),
+                  meta: d['type'] == 'password_mismatch' ? null : str(d, 'message'),
+                  trailing: !canEdit ? null : Checkbox(value: _selected.contains(i), onChanged: (on) => setState(() => on == true ? _selected.add(i) : _selected.remove(i))),
+                  onTap: !canEdit ? null : () => setState(() => _selected.contains(i) ? _selected.remove(i) : _selected.add(i)),
                 );
               },
             ),

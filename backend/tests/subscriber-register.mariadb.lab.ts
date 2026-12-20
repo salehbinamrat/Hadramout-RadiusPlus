@@ -5,28 +5,39 @@
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { prisma as db } from '@/server/db/client';
-import { GET as list } from '@/app/api/pppoe/users/route';
+import { GET as list, PUT as edit, POST as create } from '@/app/api/pppoe/users/route';
 import { GET as countInvoices } from '@/app/api/invoices/counts/route';
 import { GET as online } from '@/app/api/pppoe/users/online-status/route';
-import { GET as detail } from '@/app/api/pppoe/users/[id]/route';
+import { GET as detail, PUT as editOne } from '@/app/api/pppoe/users/[id]/route';
 import { GET as activity } from '@/app/api/pppoe/users/[id]/activity/route';
 import { GET as billing } from '@/app/api/pppoe/users/[id]/billing/route';
 import { GET as exportUsers } from '@/app/api/pppoe/users/export/route';
+import { GET as reveal } from '@/app/api/pppoe/users/[id]/password/route';
+import { GET as csv, POST as importCsv } from '@/app/api/pppoe/users/bulk/route';
+import { GET as pending, POST as decide } from '@/app/api/pppoe/approvals/route';
 import { parseAdenMonthRange } from '@/server/finance/aden-period';
 
-const counters = vi.hoisted(() => ({ sql: 0, invoices: true }));
+const counters = vi.hoisted(() => ({ sql: 0, invoices: true, view: true, edit: true, afterRead: null as null | (() => Promise<void>) }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/server/db/client', async () => {
   const { PrismaClient } = await import('@prisma/client');
   const prisma = new PrismaClient({ log: [{ emit: 'event', level: 'query' }] });
   prisma.$on('query', () => { counters.sql++; });
-  return { prisma };
+  return { prisma: prisma.$extends({ query: { pppoeUser: {
+    async findFirst({ args, query }) {
+      const result = await query(args);
+      const change = counters.afterRead;
+      counters.afterRead = null;
+      if (change) await change();
+      return result;
+    },
+  } } }) };
 });
 vi.mock('@/server/middleware/api-auth', () => ({
-  requirePermission: (key: string) => key === 'invoices.view' && !counters.invoices
+  requirePermission: (key: string) => (key === 'invoices.view' && !counters.invoices) || (key === 'customers.view' && !counters.view) || (key === 'customers.edit' && !counters.edit)
     ? { authorized: false, response: new Response(null, { status: 403 }) }
-    : { authorized: true, userId: admin, session: { user: { id: admin } } },
-  checkPermission: () => counters.invoices
+    : { authorized: true, userId: admin, session: { user: { id: admin, role: 'SUPER_ADMIN' } } },
+  checkPermission: (_id: string, key: string) => (key === 'customers.edit' ? counters.edit : key === 'invoices.view' && counters.invoices)
     ? { authorized: true } : { authorized: false, response: new Response(null, { status: 403 }) },
 }));
 const polls: string[] = [];
@@ -36,11 +47,11 @@ async function readRouter(routerId: string) {
   return new Set(live.get(routerId) ?? (routerId === id(1) ? [id(51)] : []));
 }
 vi.mock('@/server/services/mikrotik/ppp-secret.service', () => ({
-  listPppActive: readRouter,
+  listPppActive: readRouter, shouldCreatePppSecret: () => ({ shouldCreate: false, disabled: true }),
   batchListPppActive: async (ids: string[]) => new Set((await Promise.all(ids.map(readRouter))).flatMap(names => [...names])),
 }));
 vi.mock('@/server/services/activity-log.service', () => ({ logActivity: vi.fn() }));
-vi.mock('@/server/cache/redis', () => ({}));
+vi.mock('@/server/cache/redis', () => ({ CACHE_KEYS: { profiles: 'test' }, invalidateKey: vi.fn() }));
 
 const admin = crypto.randomUUID();
 const tag = crypto.randomUUID();
@@ -366,4 +377,220 @@ test('restricted paging uses bounded queries for 99 assigned subscribers across 
       peakSampleMiB: +Math.max(...heap).toFixed(2) }));
     expect(Math.max(...sql)).toBeLessThanOrEqual(14);
   } finally { await restoreGlobal(); }
+});
+
+const mutate = (body: unknown, method = 'PUT') => new NextRequest(url, {
+  method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+});
+const file = (q = '') => csv(request('/bulk?type=export' + q));
+const doc = { idCardNumber: 'doc-number', idCardPhoto: 'doc-photo', installationPhotos: ['installation'] };
+const privateFields = ['password', 'fcmTokens', 'referralCode', ...Object.keys(doc)];
+
+test('register and ordinary responses omit credentials, tokens and documents even for administrators', async () => {
+  await db.pppoeUser.update({ where: { id: id(7) }, data: { ...doc, fcmTokens: 'push-token' } });
+  const row = (await rows('&search=' + id(7))).users[0];
+  expect(row.id).toBe(id(7));
+  for (const key of privateFields) expect(row).not.toHaveProperty(key);
+  const one = () => detail(request('/' + id(7) + '?includeDocuments=1'), reqId(7));
+  const ordinary = (await (await detail(request(''), reqId(7))).json()).user;
+  for (const key of privateFields) expect(ordinary).not.toHaveProperty(key);
+  const global = (await (await one()).json()).user;
+  expect(global).toMatchObject(doc);
+  expect(global).not.toHaveProperty('password');
+  try {
+    await asCollector(1);
+    counters.edit = false;
+    const viewer = (await (await one()).json()).user;
+    for (const key of privateFields) expect(viewer).not.toHaveProperty(key);
+    counters.edit = true;
+    expect((await (await one()).json()).user).toMatchObject(doc);
+    expect((await detail(request(''), reqId(81))).status).toBe(404);
+  } finally { counters.edit = true; await restoreGlobal(); }
+});
+
+test('CSV, PDF and workbook exports share credential and invoice permission boundaries', async () => {
+  try {
+    await asCollector(1);
+    expect((await file('&includePassword=true')).status).toBe(403);
+    for (const format of ['pdf', 'excel']) {
+      expect((await exportUsers(request('/export?format=' + format + '&includePassword=true'))).status).toBe(403);
+    }
+    counters.invoices = false;
+    for (const filter of ['paid', 'unpaid']) expect((await file('&paymentStatus=' + filter)).status).toBe(403);
+    expect((await file('&paymentStatus=other')).status).toBe(400);
+    expect((await file('&routerId=global')).status).toBe(403);
+    const regular = await file();
+    expect(regular.headers.get('Cache-Control')).toMatch(/no-store/);
+    const body = await regular.text();
+    expect(body).toContain(id(7));
+    expect(body).not.toContain(id(81));
+    expect(body).not.toContain('fixture');
+    await restoreGlobal();
+    expect(await (await file('&includePassword=true')).text()).toContain('fixture');
+    expect(await (await exportUsers(request('/export?format=pdf&includePassword=true'))).text()).toContain('fixture');
+  } finally { counters.invoices = true; await restoreGlobal(); }
+});
+
+test('both PUTs enforce current and target scope, reject nested writes, and preserve omitted documents', async () => {
+  try {
+    await asCollector(1);
+    await db.pppoeArea.create({ data: { id: tag, name: tag } });
+    await db.adminUser.update({ where: { id: admin }, data: { areaId: tag } });
+    await db.pppoeUser.update({ where: { id: id(7) }, data: { areaId: tag, ...doc } });
+    const put = (n: number, patch: object) => editOne(mutate(patch), reqId(n));
+    expect((await edit(mutate({ id: id(81), comment: 'outside' }))).status).toBe(404);
+    expect((await put(8, { comment: 'outside' })).status).toBe(404);
+    expect((await put(7, { id: id(8) })).status).toBe(400);
+    expect((await put(7, { password: { set: 'invalid' } })).status).toBe(400);
+    expect((await edit(mutate({ id: id(7), routerId: { set: id(2) } }))).status).toBe(400);
+    for (const patch of [{ routerId: id(2) }, { routerId: null }, { areaId: '' }, { areaId: null }]) {
+      expect((await put(7, patch)).status).toBe(403);
+      expect((await edit(mutate({ id: id(7), ...patch }))).status).toBe(403);
+    }
+    expect((await create(mutate({ profileId: 'x', routerId: id(1) }, 'POST'))).status).toBe(403);
+    const saved = await put(7, { comment: 'edited' });
+    expect(saved.status).toBe(200);
+    const receipt = (await saved.json()).user;
+    for (const key of privateFields) expect(receipt).not.toHaveProperty(key);
+    expect(await db.pppoeUser.findUnique({ where: { id: id(7) } })).toMatchObject({
+      ...doc, comment: 'edited', password: 'fixture', areaId: tag, routerId: id(1),
+    });
+    expect(await db.pppoeUser.count({ where: { comment: 'outside' } })).toBe(0);
+  } finally {
+    await restoreGlobal();
+    await db.pppoeUser.update({ where: { id: id(7) }, data: { areaId: null } });
+    await db.pppoeArea.deleteMany({ where: { id: tag } });
+  }
+});
+
+test('pending registrations and both approval actions respect the current branch', async () => {
+  try {
+    await asCollector(1);
+    await db.pppoeUser.updateMany({ where: { id: { in: [id(7), id(81)] } }, data: { approvalStatus: 'pending' } });
+    counters.edit = false;
+    const users = (await (await pending(request(''))).json()).users;
+    expect(users.map((u: { id: string }) => u.id)).toEqual([id(7)]);
+    for (const key of privateFields) expect(users[0]).not.toHaveProperty(key);
+    counters.edit = true;
+    for (const action of ['approve', 'reject']) {
+      expect((await decide(mutate({ userId: id(81), action, reason: 'fixture' }, 'POST'))).status).toBe(404);
+    }
+    const reject = () => decide(mutate({ userId: id(7), action: 'reject', reason: 'fixture' }, 'POST'));
+    const decisions = await Promise.all([reject(), reject()]);
+    expect(decisions.map(r => r.status).sort()).toEqual([200, 409]);
+    const receipt = (await decisions.find(r => r.ok)!.json()).user;
+    expect(receipt.approvalStatus).toBe('rejected');
+    for (const key of privateFields) expect(receipt).not.toHaveProperty(key);
+  } finally { counters.edit = true; await restoreGlobal(); }
+});
+
+test('explicit reveal requires current active global role and view permission, and audits only the identifier', async () => {
+  const read = (n = 8) => reveal(request('/' + id(n) + '/password'), reqId(n));
+  try {
+    const reply = await read();
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await reply.json()).toEqual({ password: 'fixture' });
+    expect((await read(150)).status).toBe(404);
+    counters.view = false;
+    for (const access of [read(), list(request('')), detail(request(''), reqId(8)), file(), exportUsers(request('/export')), pending(request(''))]) {
+      expect((await access).status).toBe(403);
+    }
+    counters.view = true;
+    await asCollector(1);
+    expect((await read()).status).toBe(403);
+    await restoreGlobal();
+    await db.adminUser.update({ where: { id: admin }, data: { isActive: false } });
+    expect((await read()).status).toBe(403);
+    expect((await file('&includePassword=true')).status).toBe(403);
+    expect((await edit(mutate({ id: id(8), comment: 'inactive' }))).status).toBe(403);
+    const audit = await db.activityLog.findMany({ where: { userId: admin, action: 'VIEW_PPPOE_PASSWORD' } });
+    expect(audit).toHaveLength(1);
+    expect(JSON.parse(audit[0].metadata!)).toEqual({ subscriberId: id(8) });
+    expect(JSON.stringify(audit)).not.toContain('fixture');
+  } finally {
+    counters.view = true;
+    await db.adminUser.update({ where: { id: admin }, data: { isActive: true } });
+    await restoreGlobal();
+    await db.activityLog.deleteMany({ where: { userId: admin } });
+  }
+});
+
+test('subscriber and operator moves during an edit are rechecked at commit', async () => {
+  const userId = id(13);
+  const save = () => editOne(mutate({ comment: 'stale' }), reqId(13));
+  try {
+    await asCollector(1);
+    counters.afterRead = () => asCollector(2);
+    expect((await save()).status).toBe(403);
+    await asCollector(1);
+    counters.afterRead = async () => {
+      await db.pppoeUser.update({ where: { id: userId }, data: { routerId: id(2) } });
+    };
+    expect((await save()).status).toBe(409);
+    expect(await db.pppoeUser.findUnique({ where: { id: userId } })).toMatchObject({ routerId: id(2), comment: null });
+  } finally {
+    counters.afterRead = null;
+    await restoreGlobal();
+    await db.pppoeUser.update({ where: { id: userId }, data: { routerId: id(1) } });
+  }
+});
+
+test('a busy outbox rolls back the subscriber and RADIUS together, a retry preserves other NAS records', async () => {
+  const username = id(14);
+  const where = { entityType: 'pppoe_user', entityId: username };
+  const change = () => edit(mutate({ id: username, password: 'replacement' }));
+  try {
+    await asCollector(1);
+    await db.radcheck.createMany({ data: [id(1), id(2), null].map(nas_identifier => ({
+      username, attribute: 'Cleartext-Password', op: ':=', value: 'old', nas_identifier,
+    })) });
+    const taskId = 'pppoe_user:' + username + ':reload_radius';
+    await db.externalTask.create({ data: {
+      ...where, id: taskId, operation: 'reload_radius', status: 'PROCESSING', payload: {},
+    } });
+    expect((await change()).status).toBe(409);
+    expect((await db.pppoeUser.findUniqueOrThrow({ where: { id: username } })).password).toBe('fixture');
+    expect(await db.radcheck.count({ where: { username, value: 'old' } })).toBe(3);
+    await db.externalTask.update({ where: { id: taskId }, data: { status: 'SUCCESS' } });
+    const result = await change();
+    expect(result.status).toBe(200);
+    expect(await result.text()).not.toContain('replacement');
+    expect(await db.radcheck.count({ where: { username, value: 'old' } })).toBe(2);
+    expect(await db.radcheck.count({ where: { username, nas_identifier: id(1), value: 'replacement' } })).toBe(1);
+    expect(await db.externalTask.count({ where: { ...where, status: 'PENDING', operation: 'reload_radius' } })).toBe(1);
+  } finally {
+    await db.externalTask.deleteMany({ where });
+    await db.radcheck.deleteMany({ where: { username } });
+    await db.radusergroup.deleteMany({ where: { username } });
+    await restoreGlobal();
+  }
+});
+
+test('CSV imports keep the old password when omitted and cannot move, unblock or approve an account', async () => {
+  const phone = '7' + '3'.repeat(8);
+  const send = (records: string[]) => {
+    const file = new FormData();
+    file.set('file', new File([['username,name,phone,password,router,status', ...records].join('\n')], 'fixture.csv', { type: 'text/csv' }));
+    return importCsv(new NextRequest(url + '/bulk', { method: 'POST', body: file }));
+  };
+  const record = (n: number, router = 1, state = 'active') => [id(n), 'Imported', phone, '', id(router), state].join(',');
+  try {
+    await asCollector(1, 2);
+    await db.pppoeUser.update({ where: { id: id(18) }, data: { status: 'stop' } });
+    await db.pppoeUser.update({ where: { id: id(7) }, data: { approvalStatus: "pending" } });
+    expect((await send([])).status).toBe(400);
+    expect((await send(Array(1001).fill(record(20)))).status).toBe(400);
+    const response = await send([record(17, 2), record(18), record(7), record(19, 1, 'blocked'), record(20)]);
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.results).toMatchObject({ updated: 1, failed: 4 });
+    expect(JSON.stringify(data)).not.toContain('fixture');
+    expect(await db.pppoeUser.count({ where: { name: 'Imported' } })).toBe(1);
+    expect(await db.pppoeUser.findUnique({ where: { id: id(20) } })).toMatchObject({ name: 'Imported', password: 'fixture' });
+    expect(await db.radcheck.count({ where: { username: id(20), nas_identifier: id(1), value: 'fixture' } })).toBe(1);
+  } finally {
+    await db.radcheck.deleteMany({ where: { username: { startsWith: tag } } });
+    await restoreGlobal();
+  }
 });

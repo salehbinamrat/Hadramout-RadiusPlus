@@ -1,7 +1,9 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+﻿import type { NextRequest } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { canAccessRouter, type OperatorScope } from '@/server/auth/tenant-scope';
+import { existingSyncUsers, readSyncAccounts, syncForbidden, syncJson, syncRouter, type SyncRouter } from '../_sync';
 import { requirePermission, requireAnyPermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
-import { RouterOSAPI } from 'node-routeros';
 import { generateUniqueReferralCode } from '@/server/services/referral.service';
 import { reloadFreeRadius } from '@/server/services/radius/freeradius.service';
 import { nowWIB } from '@/lib/timezone';
@@ -12,7 +14,7 @@ async function generateCustomerId(): Promise<string> {
   const prefix = (co as any)?.customerIdPrefix?.trim() || '';
   while (true) {
     const candidate = prefix + (Math.floor(10000000 + Math.random() * 90000000)).toString();
-    const exists = await prisma.pppoeUser.findUnique({ where: { customerId: candidate } });
+    const exists = await prisma.pppoeUser.findUnique({ where: { customerId: candidate }, select: { id: true } });
     if (!exists) return candidate;
   }
 }
@@ -52,6 +54,19 @@ interface SyncResult {
   }>;
 }
 
+async function readSecrets(
+  scope: OperatorScope, router: SyncRouter, importing: boolean, selected?: Set<string>,
+) {
+  const fields = 'name,profile,service,remote-address,disabled' + (importing ? ',password,caller-id,comment' : '');
+  const secrets = await readSyncAccounts<MikrotikPPPoESecret>(router, decryptSecret(router.password || ''), fields);
+  const candidates = secrets.filter(s => typeof s.name === 'string' && s.name.trim() &&
+    (!selected || selected.has(s.name)) && (!s.service || s.service === 'pppoe' || s.service === 'any'));
+  const owners = await existingSyncUsers(candidates.map(s => s.name));
+  const visible = candidates.filter(s => scope.isGlobal || !owners.has(s.name.toLowerCase()) ||
+    owners.get(s.name.toLowerCase()) === router.id);
+  return { secrets: visible, owners };
+}
+
 // GET - Preview PPPoE secrets from MikroTik (without importing)
 export async function GET(request: NextRequest) {
   try {
@@ -62,46 +77,23 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const routerId = searchParams.get('routerId');
 
-    if (!routerId) {
-      return NextResponse.json({ 
-        success: false, 
-        error: 'Router ID is required' 
+    if (typeof routerId !== 'string' || !routerId.trim()) {
+      return syncJson({
+        success: false,
+        error: 'Router ID is required'
       }, { status: 400 });
     }
 
-    const router = await prisma.router.findUnique({
-      where: { id: routerId },
-    });
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    // Unregistered router accounts have no branch evidence.
+    if (scope.allowedAreaId || !canAccessRouter(scope, routerId)) return syncForbidden();
+    const router = await syncRouter(scope, routerId);
+    if (!router) return syncJson({ success: false, error: 'Router unavailable' }, { status: 404 });
 
-    if (!router) {
-      return NextResponse.json({ 
-        success: false, 
-        error: 'Router not found' 
-      }, { status: 404 });
-    }
+    const { secrets, owners } = await readSecrets(scope, router, false);
+    const existing = secrets.filter(s => owners.has(s.name.toLowerCase())).length;
 
-    // Connect to MikroTik — use API port (8728)
-    const apiHost = router.ipAddress || router.nasname;
-    const apiPort = router.port || 8728;
-
-    let api: any;
-    api = new RouterOSAPI({ host: apiHost, port: apiPort, user: router.username || '', password: decryptSecret(router.password || ''), timeout: 10 });
-    await api.connect();
-
-    const secrets = await api.write('/ppp/secret/print') as MikrotikPPPoESecret[];
-
-    await api.close();
-
-    const existingUsers = await prisma.pppoeUser.findMany({
-      select: { username: true },
-    });
-    const existingUsernames = new Set(existingUsers.map(u => u.username));
-
-    // Categorize secrets
-    const newSecrets = secrets.filter(s => !existingUsernames.has(s.name));
-    const existingSecrets = secrets.filter(s => existingUsernames.has(s.name));
-
-    return NextResponse.json({
+    return syncJson({
       success: true,
       router: {
         id: router.id,
@@ -110,25 +102,22 @@ export async function GET(request: NextRequest) {
       },
       data: {
         total: secrets.length,
-        new: newSecrets.length,
-        existing: existingSecrets.length,
+        new: secrets.length - existing,
+        existing,
         secrets: secrets.map(s => ({
           username: s.name,
           profile: s.profile,
           service: s.service,
           remoteAddress: s['remote-address'] || null,
-          callerId: s['caller-id'] || null,
-          comment: s.comment || null,
-          disabled: s.disabled === 'true',
-          isNew: !existingUsernames.has(s.name),
+          disabled: s.disabled === 'true' || s.disabled === 'yes',
+          isNew: !owners.has(s.name.toLowerCase()),
         })),
       },
     });
-  } catch (error: any) {
-    console.error('Preview MikroTik PPPoE secrets error:', error);
-    return NextResponse.json({ 
-      success: false, 
-      error: error.message || 'Failed to fetch PPPoE secrets from MikroTik'
+  } catch {
+    return syncJson({
+      success: false,
+      error: 'Failed to fetch PPPoE secrets from MikroTik'
     }, { status: 500 });
   }
 }
@@ -139,70 +128,53 @@ export async function POST(request: NextRequest) {
     const authCheck = await requirePermission('customers.edit');
     if (!authCheck.authorized) return authCheck.response;
     const body = await request.json();
-    const { 
-      routerId, 
-      profileId, 
+    const {
+      routerId,
+      profileId,
       selectedUsernames, // Optional: only import selected users
       syncToRadius = true,
     } = body;
 
-    if (!routerId) {
-      return NextResponse.json({ 
-        success: false, 
-        error: 'Router ID is required' 
+    if (typeof routerId !== 'string' || !routerId.trim()) {
+      return syncJson({
+        success: false,
+        error: 'Router ID is required'
       }, { status: 400 });
     }
 
-    if (!profileId) {
-      return NextResponse.json({ 
-        success: false, 
-        error: 'Profile ID is required for mapping' 
+    if (typeof profileId !== 'string' || !profileId.trim()) {
+      return syncJson({
+        success: false,
+        error: 'Profile ID is required for mapping'
       }, { status: 400 });
     }
 
-    const router = await prisma.router.findUnique({
-      where: { id: routerId },
-    });
-
-    if (!router) {
-      return NextResponse.json({ 
-        success: false, 
-        error: 'Router not found' 
-      }, { status: 404 });
+    if (typeof syncToRadius !== 'boolean' || (selectedUsernames !== undefined &&
+        (!Array.isArray(selectedUsernames) || !selectedUsernames.length ||
+        selectedUsernames.some(name => typeof name !== 'string' || !name.trim())))) {
+      return syncJson({ success: false, error: 'Invalid import selection' }, { status: 400 });
     }
+
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    // Unregistered router accounts have no branch evidence.
+    if (scope.allowedAreaId || !canAccessRouter(scope, routerId)) return syncForbidden();
+    const router = await syncRouter(scope, routerId);
+    if (!router) return syncJson({ success: false, error: 'Router unavailable' }, { status: 404 });
 
     const profile = await prisma.pppoeProfile.findUnique({
       where: { id: profileId },
+      select: { name: true, groupName: true, price: true, validityUnit: true, validityValue: true },
     });
 
     if (!profile) {
-      return NextResponse.json({ 
-        success: false, 
-        error: 'Profile not found' 
+      return syncJson({
+        success: false,
+        error: 'Profile not found'
       }, { status: 404 });
     }
 
-    // Connect to MikroTik — use API port (8728)
-    const apiHost2 = router.ipAddress || router.nasname;
-    const apiPort2 = router.port || 8728;
-
-    let api: any;
-    api = new RouterOSAPI({ host: apiHost2, port: apiPort2, user: router.username || '', password: decryptSecret(router.password || ''), timeout: 10 });
-    await api.connect();
-
-    const secrets = await api.write('/ppp/secret/print') as MikrotikPPPoESecret[];
-
-    await api.close();
-
-    // Filter by selected usernames if provided
-    const secretsToImport = selectedUsernames?.length > 0
-      ? secrets.filter(s => selectedUsernames.includes(s.name))
-      : secrets;
-
-    const existingUsers = await prisma.pppoeUser.findMany({
-      select: { username: true },
-    });
-    const existingUsernames = new Set(existingUsers.map(u => u.username));
+    const selected = selectedUsernames === undefined ? undefined : new Set<string>(selectedUsernames);
+    const { secrets: secretsToImport, owners } = await readSecrets(scope, router, true, selected);
 
     const result: SyncResult = {
       success: true,
@@ -228,10 +200,11 @@ export async function POST(request: NextRequest) {
       return now;
     };
 
+    let radiusSynced = 0;
     // Process each secret
     for (const secret of secretsToImport) {
       // Skip if user already exists
-      if (existingUsernames.has(secret.name)) {
+      if (owners.has(secret.name.toLowerCase())) {
         result.skipped.push({
           username: secret.name,
           reason: 'Already exists in database',
@@ -241,7 +214,7 @@ export async function POST(request: NextRequest) {
       }
 
       // Skip disabled users
-      if (secret.disabled === 'true') {
+      if (secret.disabled === 'true' || secret.disabled === 'yes') {
         result.skipped.push({
           username: secret.name,
           reason: 'Disabled in MikroTik',
@@ -251,11 +224,13 @@ export async function POST(request: NextRequest) {
       }
 
       try {
+        if (typeof secret.password !== 'string' || !secret.password) throw new Error('Missing account credential');
         const userId = crypto.randomUUID();
         const expiredAt = calculateExpiry();
         const customerId = await generateCustomerId();
 
-        await prisma.pppoeUser.create({
+        const imported = await prisma.pppoeUser.create({
+          select: { id: true, updatedAt: true },
           data: {
             id: userId,
             username: secret.name,
@@ -283,57 +258,32 @@ export async function POST(request: NextRequest) {
         // Sync to RADIUS if enabled
         if (syncToRadius) {
           try {
-            // nas_identifier = routerId for multi-tenant isolation
-            // (NULL = global user, can auth from any NAS)
-            const nasIdentifier = routerId || null;
-
-            // Delete old entries for this username + nas_identifier (avoid duplicates on re-import)
-            await prisma.radcheck.deleteMany({ where: { username: secret.name, nas_identifier: nasIdentifier } });
-            await prisma.radusergroup.deleteMany({ where: { username: secret.name, nas_identifier: nasIdentifier } });
-            await prisma.radreply.deleteMany({ where: { username: secret.name, nas_identifier: nasIdentifier } });
-
-            // Add to radcheck (Cleartext-Password) — with nas_identifier
-            await prisma.radcheck.create({
-              data: {
-                username: secret.name,
-                attribute: 'Cleartext-Password',
-                op: ':=',
-                value: secret.password,
-                nas_identifier: nasIdentifier,
-              },
-            });
-
-            // Add to radusergroup — with nas_identifier
-            await prisma.radusergroup.create({
-              data: {
-                username: secret.name,
-                groupname: profile.groupName,
-                priority: 0,
-                nas_identifier: nasIdentifier,
-              },
-            });
-
-            // NOTE: NAS-IP-Address NOT stored in radcheck (breaks auth in VPN/NAT setups)
-
-            // Add Framed-IP-Address if user has static IP — with nas_identifier
-            if (secret['remote-address']) {
-              await prisma.radreply.create({
-                data: {
-                  username: secret.name,
-                  attribute: 'Framed-IP-Address',
-                  op: ':=',
-                  value: secret['remote-address'],
-                  nas_identifier: nasIdentifier,
-                },
+            // Keep the original import on a failed sync, but never leave partially rewritten credentials.
+            await prisma.$transaction(async tx => {
+              const claimed = await tx.pppoeUser.updateMany({
+                where: { id: imported.id, updatedAt: imported.updatedAt, routerId, username: secret.name },
+                data: { syncedToRadius: true, lastSyncAt: new Date() },
               });
-            }
-
-            await prisma.pppoeUser.update({
-              where: { id: userId },
-              data: { syncedToRadius: true, lastSyncAt: new Date() },
+              if (claimed.count !== 1) throw new Error('Import target changed');
+              const identity = { username: secret.name, nas_identifier: routerId };
+              await tx.radcheck.deleteMany({ where: { ...identity, attribute: 'Cleartext-Password' } });
+              await tx.radusergroup.deleteMany({ where: identity });
+              await tx.radreply.deleteMany({ where: { ...identity, attribute: 'Framed-IP-Address' } });
+              await tx.radcheck.create({
+                data: { ...identity, attribute: 'Cleartext-Password', op: ':=', value: secret.password },
+              });
+              await tx.radusergroup.create({
+                data: { ...identity, groupname: profile.groupName, priority: 0 },
+              });
+              if (secret['remote-address']) {
+                await tx.radreply.create({
+                  data: { ...identity, attribute: 'Framed-IP-Address', op: ':=', value: secret['remote-address'] },
+                });
+              }
             });
-          } catch (radiusError: any) {
-            console.error(`Failed to sync ${secret.name} to RADIUS:`, radiusError);
+            radiusSynced++;
+          } catch {
+            result.errors.push({ username: secret.name, error: 'Imported, but RADIUS sync failed' });
             // Continue without failing - user is created but not synced
           }
         }
@@ -343,11 +293,10 @@ export async function POST(request: NextRequest) {
           profile: profile.name,
         });
         result.stats.imported++;
-      } catch (error: any) {
-        console.error(`Failed to import ${secret.name}:`, error);
+      } catch {
         result.errors.push({
           username: secret.name,
-          error: error.message || 'Unknown error',
+          error: 'Failed to import account',
         });
         result.stats.failed++;
       }
@@ -356,20 +305,19 @@ export async function POST(request: NextRequest) {
     result.message = `Sync completed. Imported: ${result.stats.imported}, Skipped: ${result.stats.skipped}, Failed: ${result.stats.failed}`;
 
     // Reload FreeRADIUS if any users were synced to RADIUS
-    if (syncToRadius && result.stats.imported > 0) {
+    if (radiusSynced > 0) {
       try {
         await reloadFreeRadius();
-      } catch (e) {
-        console.warn('FreeRADIUS reload failed after MikroTik import:', e);
+      } catch {
+        console.warn('FreeRADIUS reload failed after MikroTik import');
       }
     }
 
-    return NextResponse.json(result);
-  } catch (error: any) {
-    console.error('Sync MikroTik PPPoE secrets error:', error);
-    return NextResponse.json({ 
-      success: false, 
-      error: error.message || 'Failed to sync PPPoE secrets from MikroTik'
+    return syncJson(result);
+  } catch {
+    return syncJson({
+      success: false,
+      error: 'Failed to sync PPPoE secrets from MikroTik'
     }, { status: 500 });
   }
 }

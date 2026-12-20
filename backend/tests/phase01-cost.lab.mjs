@@ -65,7 +65,9 @@ async function measureProof() {
     return orig.apply(this,args).then(value=>{times.push(performance.now()-t0);transforms++;return value});
   };
   let stored;
+  const customerSession={findFirst:async()=>({token:'mock',userId:'dummy'})};
   const tx={
+    customerSession,
     $queryRaw:async()=>[{id:'dummy',username:'dummy',name:'lab',balance:0}],
     topupRequest:{
       findUnique:async()=>stored,
@@ -73,7 +75,9 @@ async function measureProof() {
     }
   };
   prismaState={
-    customerSession:{findFirst:async()=>({token:'mock',userId:'dummy'})},
+    customerSession,
+    topupRequest:{findFirst:async ({where})=>stored && where.pppoeUserId===stored.pppoeUserId &&
+      where.requestKey===stored.requestKey && where.requestHash===stored.requestHash ? {id:stored.id} : null},
     $transaction:async fn=>{starts++;return fn(tx)}
   };
   async function invoke(replayed) {
@@ -100,8 +104,8 @@ async function measureProof() {
     for(let i=0;i<rows;i+=concurrent)latency.push(...await Promise.all(Array.from({length:concurrent},()=>invoke(true))));
     const writes=expected===200?1:0;
     assert.deepEqual([opens,closes,creates,notices],[writes,writes,writes,writes]);
-    assert.ok(starts<=writes*(rows+2));
-    assert.ok(transforms<=writes*(rows+2));
+    assert.equal(starts,writes*(rows+2));
+    assert.equal(transforms,writes,'a committed receipt must not require a second encoding');
     assert.equal(latency.length,rows);
     console.log(JSON.stringify({width,height,format,concurrent,expected,proofHash,proofBytes:proof.length,jpegBytes,
       passes:rows,transforms,writes,starts,p95ms:p95(latency),p95TransformMs:times.length?p95(times):null,
@@ -110,10 +114,22 @@ async function measureProof() {
 }
 async function measureVoucher() {
   const h=hooks();
+  const cron=registerHooks({resolve(name,context,next){
+    if(context.parentURL?.startsWith(src('server/services/'))){
+      if(name==='./cron-lock.service'||name==='./monitoring.service'||name==='./radius/verified-disconnect')
+        return {shortCircuit:true,url:src('server/services/'+name.slice(2)+'.ts')};
+      if(name==='../db/client')return {shortCircuit:true,url:import.meta.url};
+      if(name==='crypto')return {shortCircuit:true,url:'node:crypto'};
+    }
+    return next(name,context)
+  }});
   const {disconnectExpiredVoucherSessions:scan}=await import(src('server/services/voucher-access.ts'));
+  cron.deregister();
   h.deregister();
   for(const expired of [false,true])for(const n of [100,1000,25000]){
     const keys=Array.from({length:n},(_,i)=>'name'+(i+1));
+    const session=username=>({username,acctsessionid:username,nasipaddress:'192.0.2.1',
+      radacctid:BigInt(username.slice(4)),acctuniqueid:username});
     const m=expired?n/10:0;
     const calls={};
     let outstanding=0,maxConcurrent=0,attempts=0;
@@ -125,14 +141,21 @@ async function measureVoucher() {
       return fn(arg)
     };
     prismaState={
+      cronLock:{deleteMany:probe('lockDelete',()=>({count:0})),create:probe('lockCreate',()=>({}))},
       radacct:{
-        groupBy:probe('group',()=>keys.map(username=>({username}))),
-        findMany:probe('sessions',({where:{username}})=>[{username,acctsessionid:username,nasipaddress:'192.0.2.1',radacctid:1n,acctuniqueid:'x'}]),
-        count:probe('identityCount',()=>1),findFirst:probe('identityRead',()=>({})),updateMany:probe('stop',()=>({count:1})),
+        findFirst:probe('highWater',()=>({radacctid:BigInt(n)})),
+        findMany:arg=>arg.where.radacctid?probe('pages',({where:{radacctid:{gt,lte}},take})=>{
+          assert.ok(take<=500);assert.equal(lte,BigInt(n));
+          return keys.slice(Number(gt),Number(gt)+take).map(session)
+        })(arg):probe('identity',({where:{username}})=>[session(username)])(arg),
+        updateMany:probe('stop',()=>({count:1})),
       },
       hotspotVoucher:{
-        findUnique:probe('voucher',({where:{code}})=>expired&&code.endsWith('0')?{id:code,code,routerId:'R',status:'EXPIRED'}:null),
-        findFirst:probe('check',()=>({})),
+        findMany:probe('batches',({where:{code}})=>{
+          assert.ok(code.in.length<=500);
+          return code.in.filter(key=>expired&&key.endsWith('0')).map(code=>({id:code,code,routerId:'R',status:'EXPIRED'}))
+        }),
+        findFirst:probe('check',({where:{code}})=>({code})),
       },
       router:{findMany:probe('router',()=>[{id:'R',isActive:true,authMode:'radius',secret:'dummy'}])},
       pppoeUser:{findUnique:probe('conflict',()=>null)},
@@ -140,7 +163,9 @@ async function measureVoucher() {
     const result=await scan(async()=>{attempts++;return {success:true}});
     const callsTotal=Object.values(calls).reduce((a,b)=>a+b,0);
     assert.equal(result.disconnected,m);assert.equal(attempts,m);
-    assert.ok(callsTotal<=1+n+7*m);
+    assert.equal(maxConcurrent,1);
+    assert.equal(calls.pages,Math.ceil(n/500));assert.equal(calls.batches,calls.pages);
+    assert.ok(callsTotal<=4+2*Math.ceil(n/500)+5*m);
 
     console.log(JSON.stringify({n,m,calls,callsTotal,maxConcurrent,attempts}))
   }

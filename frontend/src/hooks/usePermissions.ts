@@ -62,6 +62,7 @@ export function usePermissions() {
     // Remount local choices on a different account or role. Cache reads also
     // follow session renewals without resetting an editor just on refocus.
     operatorKey: userId && JSON.stringify([userId, session?.user?.role]),
+    isSuperAdmin: status === 'authenticated' && !!userId && session?.user?.role === 'SUPER_ADMIN',
     cacheScope: subject,
     permissions,
     hasPermission,

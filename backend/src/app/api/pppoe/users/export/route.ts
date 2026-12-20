@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
   // request includePassword=true for backup exports containing credentials.
   const includePassword = searchParams.get('includePassword') === 'true';
   // PPPoE passwords are credentials for every customer line: Super Admin only.
-  if (includePassword && (!operatorScope.isGlobal || auth.session.user.role !== 'SUPER_ADMIN')) {
+  if (includePassword && !operatorScope.isGlobal) {
     return NextResponse.json({ error: 'تصدير كلمات مرور المشتركين متاح للمدير العام فقط.' }, { status: 403 });
   }
 
@@ -192,7 +192,7 @@ export async function GET(req: NextRequest) {
     });
 
   } catch (error) {
-    console.error('Export error:', error);
+    console.error('Subscriber export failed');
     return NextResponse.json({ error: 'Export failed' }, { status: 500 });
   }
 }
