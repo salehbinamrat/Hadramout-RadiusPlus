@@ -21,24 +21,24 @@ function validateVisualConfigBounds(visualConfig: Record<string, unknown>) {
     if (typeof s.width !== 'number' || !Number.isFinite(s.width) || s.width < 20 || s.width > 210) {
       return invalid('عرض الكرت يجب أن يكون بين 20 و210 ملم.');
     }
-    if (typeof s.height !== 'number' || !Number.isFinite(s.height) || s.height < 15 || s.height > 297) {
-      return invalid('ارتفاع الكرت يجب أن يكون بين 15 و297 ملم.');
+    if (typeof s.height !== 'number' || !Number.isFinite(s.height) || s.height < 10 || s.height > 297) {
+      return invalid('ارتفاع الكرت يجب أن يكون بين 10 و297 ملم.');
     }
   }
   if (visualConfig.a4 !== undefined) {
     const a4 = visualConfig.a4 as Record<string, unknown>;
     if (!a4 || typeof a4 !== 'object' || Array.isArray(a4)) return invalid('إعدادات طباعة A4 غير صالحة.');
-    if (typeof a4.columns !== 'number' || !Number.isFinite(a4.columns) || a4.columns < 1 || a4.columns > 12) {
+    if (typeof a4.columns !== 'number' || !Number.isInteger(a4.columns) || a4.columns < 1 || a4.columns > 12) {
       return invalid('عدد الأعمدة في صفحة A4 يجب أن يكون بين 1 و12.');
     }
-    if (typeof a4.rows !== 'number' || !Number.isFinite(a4.rows) || a4.rows < 1 || a4.rows > 30) {
+    if (typeof a4.rows !== 'number' || !Number.isInteger(a4.rows) || a4.rows < 1 || a4.rows > 30) {
       return invalid('عدد الصفوف في صفحة A4 يجب أن يكون بين 1 و30.');
     }
-    if (typeof a4.marginMm !== 'number' || !Number.isFinite(a4.marginMm) || a4.marginMm < 0 || a4.marginMm > 25) {
-      return invalid('هامش صفحة A4 يجب أن يكون بين 0 و25 ملم.');
+    if (typeof a4.marginMm !== 'number' || !Number.isFinite(a4.marginMm) || a4.marginMm < 0 || a4.marginMm > 30) {
+      return invalid('هامش صفحة A4 يجب أن يكون بين 0 و30 ملم.');
     }
-    if (typeof a4.gapMm !== 'number' || !Number.isFinite(a4.gapMm) || a4.gapMm < 0 || a4.gapMm > 15) {
-      return invalid('المسافة بين الكروت يجب أن تكون بين 0 و15 ملم.');
+    if (typeof a4.gapMm !== 'number' || !Number.isFinite(a4.gapMm) || a4.gapMm < 0 || a4.gapMm > 20) {
+      return invalid('المسافة بين الكروت يجب أن تكون بين 0 و20 ملم.');
     }
   }
 }

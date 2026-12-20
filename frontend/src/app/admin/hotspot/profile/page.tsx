@@ -58,7 +58,7 @@ export default function HotspotProfilePage() {
   useEffect(() => {
     fetch('/api/voucher-templates')
       .then((r) => (r.ok ? r.json() : []))
-      .then((list) => { if (Array.isArray(list)) setVoucherTemplates(list); })
+      .then((list) => { if (Array.isArray(list)) setVoucherTemplates(list.filter(t => t.isActive !== false)); })
       .catch(() => {});
   }, [])
 
@@ -91,7 +91,7 @@ export default function HotspotProfilePage() {
     usageDurationUnit: "HOURS",
     agentAccess: true,
     eVoucherAccess: true,
-    voucherTemplateId: "",
+    isActive: true, voucherTemplateId: "",
   })
 
   const buildHotspotSpeed = () => {
@@ -142,7 +142,7 @@ export default function HotspotProfilePage() {
       usageDurationUnit: "HOURS",
       agentAccess: true,
       eVoucherAccess: true,
-      voucherTemplateId: "",
+      isActive: true, voucherTemplateId: "",
     })
     setShowBurst(false)
     setSpeedMode('limited')
@@ -222,7 +222,7 @@ export default function HotspotProfilePage() {
       usageDuration: profile.usageDuration?.toString() || "",
       agentAccess: profile.agentAccess,
       eVoucherAccess: profile.eVoucherAccess,
-      voucherTemplateId: profile.voucherTemplateId || "",
+      isActive: profile.isActive, voucherTemplateId: profile.voucherTemplateId || "",
     })
     setIsDialogOpen(true)
   }
@@ -263,7 +263,7 @@ export default function HotspotProfilePage() {
         usageDurationUnit: formData.usageDurationUnit,
         agentAccess: formData.agentAccess,
         eVoucherAccess: formData.eVoucherAccess,
-        voucherTemplateId: formData.voucherTemplateId || null,
+        isActive: formData.isActive, voucherTemplateId: formData.voucherTemplateId || null,
         usageQuota: usageQuotaBytes,
         usageDuration: usageDurationMinutes,
       }
@@ -775,6 +775,10 @@ export default function HotspotProfilePage() {
                   </div>
                   <div className="border border-border rounded-lg p-3 space-y-2 bg-primary/10">
                     <div className="text-[11px] font-medium text-primary mb-2">صلاحيات الوصول</div>
+                    <label className="flex items-center gap-2 text-xs">
+                      <input type="checkbox" checked={formData.isActive} onChange={e => setFormData({ ...formData, isActive: e.target.checked })} />
+                      إتاحة الباقة لإصدار كروت جديدة
+                    </label>
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input type="checkbox" checked={formData.agentAccess} onChange={(e) => setFormData({ ...formData, agentAccess: e.target.checked })} className="rounded border-border bg-background dark:bg-card accent-brand-500 dark:accent-brand-500" />
                       <span className="text-xs text-foreground">{t('hotspot.agentAccess')}</span>

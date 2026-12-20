@@ -35,7 +35,7 @@ interface Voucher {
   router?: { id: string; name: string; shortname: string } | null;
   agent?: { id: string; name: string; phone: string } | null;
 }
-interface Profile { id: string; name: string; sellingPrice: number }
+interface Profile { isActive?: boolean; voucherTemplate?: { name: string } | null; id: string; name: string; sellingPrice: number }
 interface RouterItem { id: string; name: string; shortname: string; nasname: string }
 interface Agent { id: string; name: string; phone: string }
 
@@ -270,9 +270,59 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
     setDrafts(prev => prev.filter(d => d.batchCode !== draft.batchCode));
   };
 
+  const [pdfTemplateId, setPdfTemplateId] = useState('')
+  const [pdf, setPdf] = useState<{ draft: VoucherIssueDraft; url?: string; error?: string; busy: boolean }>()
+  const preparing = useRef(false)
+  useEffect(() => {
+    const url = pdf?.url
+    return () => { if (url) URL.revokeObjectURL(url) }
+  }, [pdf?.url])
+
+  function reserveWindow() {
+    try {
+      const tab = window.open('', '_blank')
+      if (tab) {
+        tab.opener = null
+        tab.document.title = 'كروت الإنترنت'
+        tab.document.body.dir = 'rtl'
+        tab.document.body.textContent = 'بانتظار تأكيد الدفعة وتجهيز ملف PDF…'
+      }
+      return tab
+    } catch { return null }
+  }
+  async function openBatchPdf(draft: VoucherIssueDraft, tab: Window | null) {
+    preparing.current = true
+    setPdf({ draft, busy: true })
+    try {
+      const response = await fetch(buildUrl('/api/hotspot/voucher/issue/pdf'), {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ batchCode: draft.batchCode, totalQuantity: draft.totalQuantity,
+          profileId: draft.options.profileId, templateId: draft.pdfTemplateId || null }),
+      })
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/pdf')) {
+        const data = await response.json().catch(() => null)
+        throw new Error(data?.error || 'تعذّر إعداد الملف. أعد المحاولة من الدفعة نفسها.')
+      }
+      const blob = await response.blob()
+      if (await blob.slice(0,5).text() !== '%PDF-') throw new Error('تعذّر التحقق من ملف الطباعة.')
+      const url = URL.createObjectURL(blob)
+      setPdf({ draft, busy: false, url })
+      try { if (tab && !tab.closed) tab.location.replace(url) } catch { tab?.close() }
+    } catch (error) {
+      tab?.close()
+      setPdf({ draft, busy: false, error: error instanceof Error ? error.message : 'تعذّر تجهيز الملف.' })
+    } finally { preparing.current = false }
+  }
+  const templateOptions = (profileId: string) => <>
+    <option value="">تلقائي · {profiles.find(p => p.id === profileId)?.voucherTemplate?.name || 'قالب الباقة أو الافتراضي'}</option>
+    {templates.map(tpl => <option key={tpl.id} value={tpl.id}>{tpl.name}</option>)}
+  </>
+
   const runGeneration = async (draft: VoucherIssueDraft) => {
     if (!canIssue || issuing.current || !operatorId || draft.operatorId !== operatorId) return;
+    if (preparing.current) return
     issuing.current = true;
+    const tab = reserveWindow()
     const { batchCode: lastBatchCode, totalQuantity: total } = draft;
     const remember = (entry: VoucherIssueDraft) => {
       setDrafts(prev => [entry, ...prev.filter(d => d.batchCode !== entry.batchCode)]);
@@ -292,11 +342,14 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
         if (updated.confirmed < total) remember(updated);
       });
       forgetDraft(draft);
+      setPdfTemplateId('')
+      void openBatchPdf(draft, tab)
       clearFilters(); setFilterBatch(lastBatchCode);
       setGenOverlay(prev => ({ ...prev, phase: 'done', count: total }));
       setFormData({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper" });
       setTimeout(() => setGenOverlay(prev => prev.batchCode === lastBatchCode ? { ...prev, open: false } : prev), 3500);
     } catch (err: unknown) {
+      tab?.close()
       setGenOverlay(prev => ({ ...prev, phase: 'error', errorMsg: (err instanceof Error ? err.message : String(err)) || t('common.failed') }));
     } finally {
       issuing.current = false;
@@ -312,7 +365,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
     const totalQuantity = Number(quantity);
     if (!Number.isInteger(totalQuantity) || totalQuantity < 1 || totalQuantity > 25000) return;
     const batchCode = 'BATCH-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
-    await runGeneration({ operatorId, batchCode, totalQuantity, confirmed: 0, options: { ...options, codeLength: Number(codeLength) } });
+    await runGeneration({ operatorId, batchCode, totalQuantity, pdfTemplateId, confirmed: 0, options: { ...options, codeLength: Number(codeLength) } });
   };
 
 
@@ -692,12 +745,32 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
         </div>
       )}
       <div dir="rtl" className="relative z-10 space-y-4 min-w-0">
+      {canIssue && pdf && pdf.draft.operatorId === operatorId && (
+        <section className="ao-card p-4 space-y-2 text-sm" aria-live="polite">
+          <p>صدرت الدفعة · <bdi className="break-all">{pdf.draft.batchCode}</bdi> · {pdf.draft.totalQuantity} كرت</p>
+          {pdf.busy ? <p>جارٍ تجهيز ملف PDF…</p> : <>
+            {pdf.error && <p role="alert">{pdf.error} الكروت محفوظة ولا تحتاج إلى إصدارها مجددًا.</p>}
+            <div className="flex flex-wrap items-center gap-3">
+              {pdf.url && <>
+                <a className="text-primary font-bold underline" href={pdf.url} target="_blank" rel="noopener">فتح PDF</a>
+                <a className="underline" href={pdf.url} download={pdf.draft.batchCode + '.pdf'}>تنزيل الملف</a>
+              </>}
+              <select aria-label="تغيير قالب الدفعة" className="max-w-full p-2 bg-background border rounded"
+                value={pdf.draft.pdfTemplateId || ''} onChange={e => setPdf({ busy: false, draft: { ...pdf.draft, pdfTemplateId: e.target.value } })}>
+                {templateOptions(pdf.draft.options.profileId)}
+              </select>
+              <Button variant="outline" disabled={generating} onClick={() => void openBatchPdf(pdf.draft, reserveWindow())}>تجهيز PDF لنفس الكروت</Button>
+              <Button variant="ghost" onClick={() => setPdf(undefined)}>إغلاق</Button>
+            </div>
+          </>}
+        </section>
+      )}
       {canIssue && !genOverlay.open && drafts.filter(d => d.operatorId === operatorId).map(draft => (
         <section key={draft.batchCode} className="ao-card p-4 border border-primary/30 text-sm space-y-2">
           <h2 className="font-bold">إصدار يحتاج تأكيدًا · <bdi className="font-mono text-xs break-all">{draft.batchCode}</bdi></h2>
           <p>{profiles.find(p => p.id === draft.options.profileId)?.name || draft.options.profileId} · آخر تأكيد {draft.confirmed.toLocaleString()} من {draft.totalQuantity.toLocaleString()} · بانتظار التأكيد {(draft.totalQuantity - draft.confirmed).toLocaleString()}</p>
           <div className="flex gap-2 flex-wrap">
-            <Button onClick={() => runGeneration(draft)}>استئناف الدفعة</Button>
+            <Button disabled={pdf?.busy} onClick={() => runGeneration(draft)}>استئناف الدفعة</Button>
             <Button variant="outline" onClick={() => { clearFilters(); setFilterBatch(draft.batchCode); }}>عرض الكروت</Button>
             <Button variant="outline" onClick={async () => {
               if (await showConfirm('إزالة تذكير الاستئناف من هذا المتصفح؟ ستبقى الكروت الصادرة محفوظة. راجع الدفعة قبل إنشاء أخرى.')) forgetDraft(draft);
@@ -762,7 +835,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                         <SelectValue placeholder={t('common.select')} />
                       </SelectTrigger>
                       <SelectContent>
-                        {profiles.map(p => (
+                        {profiles.filter(p => p.isActive !== false).map(p => (
                           <SelectItem key={p.id} value={p.id} className="text-sm">
                             <div className="flex items-center justify-between w-full">
                               <span>{p.name}</span>
@@ -910,6 +983,13 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                       </Select>
                     </div>
                   </div>
+                  <label className="block space-y-1 text-sm">قالب الصورة لملف PDF
+                    <select aria-label="قالب الصورة لملف PDF" className="block w-full border rounded bg-background p-2"
+                      value={pdfTemplateId} onChange={e => setPdfTemplateId(e.target.value)}>
+                      {templateOptions(formData.profileId)}
+                    </select>
+                    <span className="block text-xs text-muted-foreground">يفتح الملف بعد اكتمال الدفعة. اختيار قالب آخر هنا يخص هذه الدفعة فقط.</span>
+                  </label>
                   <div className="flex items-center justify-between p-3 bg-muted rounded-lg border border-border">
                     <div>
                       <p className="text-sm font-medium">ربط الكرت بأول جهاز</p>
@@ -931,7 +1011,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
                   <Button 
                     type="submit" 
                     size="sm" 
-                    disabled={generating || !operatorId}
+                    disabled={pdf?.busy || generating || !operatorId}
                     className="h-9 text-sm px-6"
                   >
                     {generating ? (
@@ -1263,7 +1343,7 @@ function VoucherList({ canIssue, canReadProfiles }: { canIssue: boolean; canRead
           <DialogHeader><DialogTitle className="text-sm">{t('common.import')} CSV</DialogTitle><DialogDescription className="text-xs">{t('common.upload')} {t('hotspot.code')}</DialogDescription></DialogHeader>
           <div className="space-y-3">
             <div><Label className="text-[11px]">{t('hotspot.csvFile')} *</Label><div className="flex items-center gap-2"><Input type="file" accept=".csv" disabled={importing} onChange={(e) => { setImportFile(e.target.files?.[0] || null); setImportResult(null) }} className="flex-1 h-8 text-xs" />{importFile && <FileSpreadsheet className="h-4 w-4 text-success" />}</div></div>
-            <div><Label className="text-[11px]">{t('hotspot.profile')} *</Label><Select disabled={importing} value={importProfileId} onValueChange={v => { setImportProfileId(v); setImportResult(null) }}><SelectTrigger className="h-8 text-xs"><SelectValue placeholder={t('common.select')} /></SelectTrigger><SelectContent>{profiles.map(p => <SelectItem key={p.id} value={p.id}>{p.name} - {formatCurrency(p.sellingPrice)}</SelectItem>)}</SelectContent></Select></div>
+            <div><Label className="text-[11px]">{t('hotspot.profile')} *</Label><Select disabled={importing} value={importProfileId} onValueChange={v => { setImportProfileId(v); setImportResult(null) }}><SelectTrigger className="h-8 text-xs"><SelectValue placeholder={t('common.select')} /></SelectTrigger><SelectContent>{profiles.filter(p => p.isActive !== false).map(p => <SelectItem key={p.id} value={p.id}>{p.name} - {formatCurrency(p.sellingPrice)}</SelectItem>)}</SelectContent></Select></div>
             <div><Label className="text-[11px]">{t('hotspot.batchCode')}</Label><Input {...LTR_ENGLISH_INPUT_PROPS} disabled={importing} value={importBatchCode} onChange={(e) => { setImportBatchCode(sanitizeBatchCode(e.target.value)); setImportResult(null) }} className="h-8 text-xs" placeholder={t('hotspot.autoGenerate')} /></div>
             <div><Label className="text-[11px]">الراوتر</Label>
               <select className="w-full h-8 border bg-background rounded text-xs" value={importRouterId} disabled={importing}

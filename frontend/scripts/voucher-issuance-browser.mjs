@@ -61,6 +61,12 @@ try{
   for(const width of [393,1440]){
     const page=await browser.newPage({viewport:{width,height:900}});
     const errors=[];
+    const pdf=[];
+    if(width===393) await page.addInitScript(()=>{window.open=()=>null});
+    await page.route('**/api/hotspot/voucher/issue/pdf',async route=>{
+      pdf.push(route.request().postDataJSON());
+      await route.fulfill({contentType:'application/pdf',body:'%PDF-1.4\n%%EOF'});
+    });
     page.setDefaultTimeout(6000);
     page.on('pageerror',e=>errors.push(e.message));
     const base = 'http://127.0.0.1:' + server.address().port;
@@ -78,10 +84,18 @@ try{
     await dialog.locator('input[max="25000"]').fill('4000');
     await dialog.locator('button[type=submit]').click();
     await page.getByText('انقطع الاتصال أثناء تأكيد الجزء الثاني').waitFor();
+    assert.equal(pdf.length,0);
     await page.reload();
     await page.getByRole('button',{name:'استئناف الدفعة'}).click();
     await page.getByText('تم إنشاء الكروت بنجاح!').waitFor();
     const calls=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('requests')));
+    await page.getByText('فتح PDF',{exact:true}).waitFor();
+    assert.deepEqual(pdf,[{batchCode:calls[0].batchCode,profileId:'m07',totalQuantity:4000,templateId:null}]);
+    await page.getByText('تجهيز PDF لنفس الكروت').click();
+    await page.getByText('فتح PDF',{exact:true}).waitFor();
+    assert.equal(pdf.length,2);
+    assert.deepEqual(pdf[0],pdf[1]);
+    assert.equal(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('requests')).length),3);
     assert.deepEqual(calls.map(c=>c.part),[1,2,2]);
     assert.ok(calls.every(c => !('lockMac' in c)));
     assert.deepEqual(calls[1],calls[2]);

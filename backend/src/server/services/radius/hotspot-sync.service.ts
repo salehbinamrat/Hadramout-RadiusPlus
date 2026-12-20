@@ -81,6 +81,12 @@ export async function syncVoucherToRadius(
       throw new Error('Voucher not found')
     }
 
+    // A credential repair must never reactivate a disabled or expired voucher.
+    if (voucher.status === 'EXPIRED' || (voucher.expiresAt && voucher.expiresAt <= new Date()) ||
+        await db.radcheck.findFirst({ where: { username: voucher.code, attribute: 'Auth-Type', value: 'Reject' }, select: { id: true } })) {
+      throw new Error('الكرت موقوف أو منتهي. لا يمكن تفعيله بالمزامنة.')
+    }
+
     // Generate unique group name per voucher: hotspot-{profileName}-{voucherCode}
     const profileName = voucher.profile.name.toLowerCase().replace(/[^a-z0-9]/g, '')
     const uniqueGroupName = `hotspot-${profileName}-${voucher.code}`
@@ -105,10 +111,11 @@ export async function syncVoucherToRadius(
         where: { username: voucher.code, attribute: 'Auth-Type', nas_identifier: null }
       })
       if (existingAuthType) {
-        await db.radcheck.update({
-          where: { id: existingAuthType.id },
+        const updated = await db.radcheck.updateMany({
+          where: { id: existingAuthType.id, value: { not: 'Reject' } },
           data: { op: ':=', value: 'Accept' }
         })
+        if (!updated.count) throw new Error('تغيّرت حالة الكرت أثناء المزامنة.')
       } else {
         await db.radcheck.create({
           data: {
@@ -121,7 +128,7 @@ export async function syncVoucherToRadius(
       }
     } else {
       await db.radcheck.deleteMany({
-        where: { username: voucher.code, attribute: 'Auth-Type', nas_identifier: null }
+        where: { username: voucher.code, attribute: 'Auth-Type', nas_identifier: null, value: { not: 'Reject' } }
       })
       const existingRadcheck = await db.radcheck.findFirst({
         where: { username: voucher.code, attribute: 'Cleartext-Password', nas_identifier: null }

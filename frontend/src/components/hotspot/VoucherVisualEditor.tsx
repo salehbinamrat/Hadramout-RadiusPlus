@@ -21,6 +21,7 @@ import {
 import { parseCardDesign, decodeDesignImage, designImageFromDataUrl, MAX_DESIGN_BYTES, MAX_IMAGE_BYTES, type CardDesign } from '@/lib/voucher-design-file';
 
 interface ServerTemplate {
+  updatedAt?: string;
   id: string;
   name: string;
   htmlTemplate: string;
@@ -63,6 +64,7 @@ export default function VoucherVisualEditor({
   const [open, setOpen] = useState(false);
   const [templates, setTemplates] = useState<ServerTemplate[]>([]);
   const [profiles, setProfiles] = useState<HotspotProfileOption[]>([]);
+  const [loadedVersion, setLoadedVersion] = useState<string>();
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [isLegacyHtmlTemplate, setIsLegacyHtmlTemplate] = useState(false);
   const [isDefault, setIsDefault] = useState(false);
@@ -252,6 +254,7 @@ export default function VoucherVisualEditor({
     if (fileLock.current) return;
     clearImage();
     drag.current = null;
+    setLoadedVersion(tpl.updatedAt);
     setEditingTemplateId(tpl.id);
     setName(tpl.name);
     setIsDefault(tpl.isDefault);
@@ -281,6 +284,7 @@ export default function VoucherVisualEditor({
   }
 
   function startNewTemplate() {
+    setLoadedVersion(undefined);
     setEditingTemplateId(null);
     setIsLegacyHtmlTemplate(false);
     setName('قالب جديد');
@@ -328,6 +332,7 @@ export default function VoucherVisualEditor({
         return;
       }
       const payload = {
+        expectedUpdatedAt: editingTemplateId && !asDuplicate ? loadedVersion : undefined,
         name: targetName,
         htmlTemplate,
         visualConfig: { size, mode: previewMode, fit, items, a4 },
@@ -355,6 +360,7 @@ export default function VoucherVisualEditor({
         setError('لم يؤكد الخادم حفظ القالب. حدّث قائمة القوالب قبل إعادة المحاولة.');
         return;
       }
+      setLoadedVersion(data.updatedAt);
       setEditingTemplateId(data.id);
       setName(data.name);
       setIsLegacyHtmlTemplate(false);
@@ -650,7 +656,10 @@ export default function VoucherVisualEditor({
               {/* Profile linking */}
               {profiles.length > 0 && (
                 <div className="rounded-lg border border-border p-2.5 space-y-1.5">
-                  <div className="text-xs font-semibold text-muted-foreground">ربط القالب بالباقات:</div>
+                  <div className="text-xs font-semibold text-muted-foreground">ربط القالب بالباقات</div>
+                  {linkedProfileIds.length === 1 && profiles.filter(p => p.id === linkedProfileIds[0]).map(p =>
+                    <button type="button" key={p.id} className="text-xs text-primary underline" onClick={() => setName(p.name.slice(0, 80))}>استخدام اسم الباقة · {p.name}</button>
+                  )}
                   <div className="flex flex-wrap gap-2">
                     {profiles.map((p) => {
                       const checked = linkedProfileIds.includes(p.id);
@@ -660,9 +669,11 @@ export default function VoucherVisualEditor({
                             type="checkbox"
                             checked={checked}
                             onChange={(e) => {
-                              setLinkedProfileIds((prev) =>
-                                e.target.checked ? [...prev, p.id] : prev.filter((id) => id !== p.id),
-                              );
+                              const next = e.target.checked ? [...linkedProfileIds, p.id] : linkedProfileIds.filter(id => id !== p.id);
+                              setLinkedProfileIds(next);
+                              if (!editingTemplateId && (!name.trim() || name === 'قالب جديد') && next.length === 1) {
+                                setName(profiles.find(profile => profile.id === next[0])?.name.slice(0, 80) || name);
+                              }
                             }}
                           />
                           {p.name}

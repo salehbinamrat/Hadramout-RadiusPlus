@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { claimCodes, codeDigest } from '../voucher-issue.ts';
 import Papa from 'papaparse';
 import { normalizeVoucherCreationMode } from '../../../lib/voucher-creation-mode.ts';
 import { normalizeVoucherUsername } from '../../../lib/voucher-login-policy.ts';
@@ -38,7 +39,7 @@ export async function importVoucherCsv(
     if (row.length !== headers.length) { reject('عدد الحقول لا يطابق الأعمدة.'); continue; }
     const code = normalizeVoucherUsername(row[codeIndex]);
     if (!code) { reject('رمز الكرت مفقود.'); continue; }
-    if (seen.has(code)) { reject('رمز الكرت مكرر في الملف.'); continue; }
+    if (seen.has(code.toLowerCase())) { reject('رمز الكرت مكرر في الملف.'); continue; }
     const raw = row[passIndex] ?? '';
     const explicit = row[modeIndex]?.trim();
     const voucherType = explicit ? normalizeVoucherCreationMode(explicit)
@@ -51,7 +52,7 @@ export async function importVoucherCsv(
       reject('كلمة المرور لا تطابق نمط الدخول المحدد.'); continue;
     }
     const password = voucherType === 'different' ? raw : null;
-    seen.add(code);
+    seen.add(code.toLowerCase());
     try {
       // One commit per CSV row. RADIUS uses the same MariaDB transaction as the voucher.
       const outcome = await db.$transaction(async tx => {
@@ -71,7 +72,17 @@ export async function importVoucherCsv(
           return 'reconciled';
         }
         const profile = await tx.hotspotProfile.findUniqueOrThrow({ where: { id: batch.profileId },
-          select: { costPrice: true, sellingPrice: true, resellerFee: true } });
+          select: { costPrice: true, sellingPrice: true, resellerFee: true, isActive: true } });
+        if (!profile.isActive) return 'inactive';
+        if (await tx.voucherCodeHistory.findUnique({ where: { digest: codeDigest(code) } })) return 'retired';
+        const username = { username: code };
+        const occupied = await Promise.all([
+          tx.pppoeUser.count({ where: username }), tx.radcheck.count({ where: username }),
+          tx.radreply.count({ where: username }), tx.radusergroup.count({ where: username }),
+          tx.radacct.count({ where: username }), tx.radacctUsageArchive.count({ where: username }),
+        ]);
+        if (occupied.some(Boolean)) return 'conflict';
+        await claimCodes(tx, [code]);
         const saved = await tx.hotspotVoucher.create({
           data: { ...batch, id: crypto.randomUUID(), code, password, voucherType, status: 'WAITING',
             ...snapshotVoucherPrices(profile) },
@@ -80,6 +91,8 @@ export async function importVoucherCsv(
         if (!(await sync(saved.id, tx)).success) throw new Error('sync');
         return 'imported';
       }, { isolationLevel: 'Serializable', timeout: 15000 });
+      if (outcome === 'retired') { reject('سبق إصدار هذا الرمز ولا يمكن إعادة استخدامه.'); continue; }
+      if (outcome === 'inactive') { reject('الباقة موقوفة ولا تقبل كروتًا جديدة.'); continue; }
       if (outcome === 'reserved') { reject('رقم الدفعة محجوز لإصدار الكروت. اختر رقمًا آخر للاستيراد.'); continue; }
       if (outcome === 'conflict') { reject(conflict); continue; }
       results[outcome]++;
