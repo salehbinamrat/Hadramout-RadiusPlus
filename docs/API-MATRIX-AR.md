@@ -66,6 +66,7 @@
 
 | المسار | الفعل ومصدر الاستدعاء المباشر |
 |---|---|
+| [`/api/antennas`](../backend/src/app/api/antennas/route.ts) | `GET` ويب، مراقبة ضمن النطاق<br>`POST` ويب، أمر مقيد بالصلاحية ومفتاح المختبر |
 | [`/api/addon-types`](../backend/src/app/api/addon-types/route.ts) | `GET` ويب، إ<br>`POST` — |
 | [`/api/addon-types/[id]`](../backend/src/app/api/addon-types/%5Bid%5D/route.ts) | `DELETE` ويب<br>`PUT` ويب |
 

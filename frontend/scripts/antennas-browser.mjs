@@ -1,0 +1,219 @@
+import { build } from 'esbuild'
+import { chromium } from 'playwright'
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { readFileSync } from 'node:fs'
+const frontend = path.join(process.argv[2], 'frontend')
+const tmp = path.dirname(fileURLToPath(import.meta.url))
+const shots = process.argv[3]
+const bundle = await build({
+  stdin: {
+    contents:
+      "import React from 'react';import {createRoot} from 'react-dom/client';import Page from './src/app/admin/antennas/page';createRoot(document.getElementById('root')).render(<Page/>);",
+    resolveDir: frontend,
+    loader: 'tsx',
+  },
+  bundle: true,
+  write: false,
+  jsx: 'automatic',
+  platform: 'browser',
+  format: 'iife',
+  outdir: 'out',
+  external: ['@/lib/report-export'],
+  define: { 'process.env.NEXT_PUBLIC_API_URL': '""', 'process.env.NEXT_PUBLIC_ANTENNAS_ENABLED': '"lab"' },
+  nodePaths: [path.join(tmp, 'node_modules')],
+  plugins: [
+    {
+      name: 'api',
+      setup(b) {
+        b.onResolve({ filter: /^@\/lib\/api$/ }, () => ({
+          path: path.join(frontend, 'src/lib/api/client.ts'),
+        }))
+        b.onResolve({ filter: /^react(-dom)?(\/.*)?$/ }, ({ path: p }) => ({
+          path: fileURLToPath(import.meta.resolve(p)),
+        }))
+      },
+    },
+  ],
+})
+const file = (ext) => bundle.outputFiles.find((out) => out.path.endsWith(ext)).text
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
+const now = Date.now(),
+  sites = ['المكلا', 'سيئون', 'الشحر', 'تريم']
+const points = sites.map((site, i) => ({
+  id: String(i),
+  name: 'محطة ' + site,
+  site,
+  tower: 'البرج ' + (i + 1),
+  sector: 'الشمال',
+  network: 'r',
+  area: 'a',
+  trafficGroup: 'link' + i,
+  mac: '02:00:00:00:00:0' + i,
+  signal: -58 - i * 6,
+  weak: i === 3,
+  tx: 5 + i * 0.5,
+  rx: 15 - i,
+  latency: 1 + i,
+  state: 'ONLINE',
+  count: 7 + i,
+  score: i === 3 ? 70 : 100,
+  latitude: 14 + i,
+  longitude: 49 + i,
+}))
+const history = Array.from({ length: 40 }, (_, i) => ({
+  at: now - (39 - i) * 60000,
+  signal: -58 - Math.floor(Math.sin(i / 4) * 4),
+  ssh: true,
+}))
+const d = {
+  ...points[0],
+  address: '10.200.1.6',
+  revision: 1,
+  routerId: 'r',
+  areaId: 'a',
+  latest: {
+    at: now,
+    signal: history.at(-1).signal,
+    chain0: -59,
+    chain1: -62,
+    chainDiff: 3,
+    mode: 'AP',
+    stations: [{ name: 'العميل', mac: points[1].mac, signal: -62 }],
+  },
+  identity: { model: 'LiteBeam 5AC', firmware: '8.7.22' },
+  config: { site: sites[0], limits: { weak: -75, recover: -70 }, poll: 60 },
+  health: { score: 100, reasons: [] },
+}
+const grants = [
+  'view',
+  'monitor',
+  'diagnostics',
+  'backup',
+  'view_stations',
+  'schedule',
+  'update',
+  'audit',
+  'manage_credentials',
+  'create',
+  'delete',
+]
+const base = {
+  nodes: [d],
+  total: 1,
+  overview: points,
+  networks: [{ id: 'r', name: 'اختبار' }],
+  locations: [{ id: 'a', name: 'مختبر' }],
+  active: 1,
+  log: [],
+  alerts: [],
+  heartbeat: new Date().toISOString(),
+  fast: true,
+}
+try {
+  for (const width of [1280, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 860 : 980 } })
+    page.setDefaultTimeout(5000)
+    const errors = [],
+      sent = []
+    let limited = false
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.route('**/*', async (route) => {
+      const r = route.request(),
+        url = new URL(r.url())
+      assert.equal(url.origin, 'http://127.0.0.1')
+      if (url.pathname === '/')
+        return route.fulfill({
+          contentType: 'text/html',
+          body:
+            '<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8"><style>@font-face{font-family:Cairo;src:url(/font)}body{margin:12px;font:14px Cairo,sans-serif;background:' +
+            (width === 390 ? '#14232f;color:#eef3fa' : '#fff;color:#182939') +
+            '}' +
+            file('.css') +
+            '</style><body>بيانات مختبر · عينة مصطنعة لدليل الاستخدام<div id="root"></div><script src="/bundle"></script></body></html>',
+        })
+      if (url.pathname === '/font')
+        return route.fulfill({
+          contentType: 'font/ttf',
+          body: readFileSync(path.join(frontend, 'public/fonts/Cairo-Regular.ttf')),
+        })
+      if (url.pathname === '/bundle')
+        return route.fulfill({ contentType: 'text/javascript', body: file('.js') })
+      if (url.pathname !== '/api/antennas') return route.abort()
+      if (r.method() === 'POST') {
+        sent.push(r.postDataJSON())
+        return route.fulfill({ json: { id: d.id } })
+      }
+      return route.fulfill({
+        json: {
+          ...base,
+          grants: limited ? ['view'] : grants,
+          ...(url.searchParams.has('id') ? { device: d, history, snapshots: [], overview: [] } : {}),
+        },
+      })
+    })
+    const button = (name) => page.getByRole('button', { name, exact: true }).first()
+    const click = async (name) => button(name).click()
+    await page.goto('http://127.0.0.1/')
+    await button('محطة المكلا').waitFor()
+    await page.evaluate(() => document.fonts.ready)
+    const checkWidth = async () =>
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+    await checkWidth()
+    if (shots && width > 400)
+      await page.screenshot({ path: path.join(shots, 'dashboard.png'), fullPage: true })
+    await click('محطة المكلا')
+    await click('المحطات المتصلة')
+    await button('محطة سيئون').waitFor()
+    await click('الرسوم البيانية')
+    await page.locator('.ant-chart svg').waitFor()
+    await click('الفحص والمحاذاة')
+    await page.getByText('وضع المحاذاة المباشرة').waitFor()
+    await checkWidth()
+    if (shots && width < 400)
+      await page.screenshot({ path: path.join(shots, 'alignment.png'), fullPage: true })
+    await click('قراءة كل ثانيتين لمدة 90 ثانية')
+    await page.locator('[role=status]').waitFor()
+    assert.equal(sent.at(-1).action, 'align')
+    await click('إضافة أنتينا')
+    await page.locator('input[name=name]').waitFor()
+    await checkWidth()
+    for (const [k, v] of Object.entries({
+      name: 'محطة تجريبية',
+      site: 'مختبر',
+      host: '10.200.1.6',
+      username: 'lab',
+      password: 'local-only',
+      fingerprint: 'SHA256:' + 'A'.repeat(43),
+    }))
+      await page.locator('[name=' + k + ']').fill(v)
+    for (const k of ['routerId', 'areaId']) await page.locator('[name=' + k + ']').selectOption({ index: 1 })
+    await click('اختبار الاتصال واكتشاف الإمكانيات')
+    await button('الفحص والمحاذاة').waitFor()
+    assert.equal(sent.at(-1).action, 'discover')
+    assert.equal(sent.at(-1).data.config.snmp, 'off')
+    assert.equal(sent.at(-1).data.config.port, 22)
+    assert.ok(
+      !(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes('local-only'))),
+    )
+    limited = true
+    await page.reload()
+    await click('محطة المكلا')
+    await button('نظرة عامة').waitFor()
+    for (const name of [
+      'إضافة أنتينا',
+      'إعدادات المراقبة',
+      'أرشفة السجل',
+      'الفحص والمحاذاة',
+      'النسخ الاحتياطية',
+      'المحطات المتصلة',
+    ])
+      assert.equal(await button(name).count(), 0)
+    assert.deepEqual(errors, [])
+    console.log('PASS RTL, width, grants, stations, chart, discovery and alignment · ' + width)
+    await page.close()
+  }
+} finally {
+  await browser.close()
+}

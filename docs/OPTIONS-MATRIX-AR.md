@@ -199,10 +199,11 @@
 | [`/admin/payment/bank-accounts`](../frontend/src/app/admin/payment/bank-accounts/page.tsx) | الحسابات المصرفية | 3 | 3 | 1 | 3 | 0 |
 | [`/admin/topup-requests`](../frontend/src/app/admin/topup-requests/page.tsx) | طلبات شحن الرصيد | 9 | 0 | 0 | 3 | 0 |
 
-### الشبكة والجلسات وFreeRADIUS · 19
+### الشبكة والجلسات وFreeRADIUS · 20
 
 | المسار وملف الصفحة | خيار القائمة | نقر | تغيير | إرسال | مباشر | غير مباشر |
 |---|---|---:|---:|---:|---:|---:|
+| [`/admin/antennas`](../frontend/src/app/admin/antennas/page.tsx) | إدارة الأنتينات · المختبر | 8 | 0 | 1 | 2 | 0 |
 | [`/admin/freeradius/auth-log`](../frontend/src/app/admin/freeradius/auth-log/page.tsx) | سجل المصادقة | 2 | 2 | 0 | 1 | 0 |
 | [`/admin/freeradius/backup`](../frontend/src/app/admin/freeradius/backup/page.tsx) | نسخ واستعادة FreeRADIUS | 6 | 1 | 0 | 5 | 0 |
 | [`/admin/freeradius/config`](../frontend/src/app/admin/freeradius/config/page.tsx) | التهيئة | 4 | 1 | 0 | 4 | 0 |
