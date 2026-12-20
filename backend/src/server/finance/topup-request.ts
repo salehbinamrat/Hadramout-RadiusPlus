@@ -2,6 +2,18 @@ import type { topupRequest, transaction } from '@prisma/client';
 
 export const maxProofSize = 5 * 1024 * 1024;
 
+// Older clients do not send a key. An invalid or ambiguous key must never
+// silently fall back to a new, unkeyed operation.
+export function topupRequestId(form: FormData, header: string | null): { id: string | null } | { error: string } {
+  const values = form.getAll('requestId');
+  const id = values.length ? values[0] : header;
+  if (values.length > 1 || (header !== null && header !== id) ||
+      (id !== null && (typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,96}$/.test(id)))) {
+    return { error: 'معرّف طلب الشحن غير صالح أو متعارض.' } as const;
+  }
+  return { id } as const;
+}
+
 export function parseTopupForm(form: FormData) {
   if (['amount', 'paymentMethod', 'note', 'proof'].some(key => form.getAll(key).length > 1)) {
     return { error: 'تكررت بيانات طلب الشحن.' } as const;
@@ -56,7 +68,7 @@ export function legacyTopup(row: LegacyRow) {
   const approved = status === 'SUCCESS';
   const timestamp = text(approved ? data.approvedAt : data.rejectedAt);
   return {
-    id: row.id, pppoeUserId: userId, amount: row.amount, status,
+    id: row.id, pppoeUserId: userId, amount: row.amount, status, requestKey: null, requestHash: null,
     pppoeUsername: text(data.pppoeUsername) ?? '', requestedBy: text(data.requestedBy) ?? '',
     paymentMethod: text(data.paymentMethod) ?? '', note: text(data.note), proofPath: text(data.proofPath),
     createdAt: row.createdAt, reference: row.reference,

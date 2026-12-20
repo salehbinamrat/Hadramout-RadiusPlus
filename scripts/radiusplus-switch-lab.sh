@@ -26,8 +26,8 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-17)
-    echo 'Routine update blocked. Running separate 9-to-17 maintenance rehearsal.'
+  maintenance-9-to-18)
+    echo 'Routine update blocked. Running separate 9-to-18 maintenance rehearsal.'
     bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
     ;;
   *) exit 1 ;;

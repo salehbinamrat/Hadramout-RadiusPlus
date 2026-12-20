@@ -113,7 +113,13 @@ export interface CustomerTopupDirectPayload {
   [key: string]: unknown;
 }
 
+export interface CustomerTopupRequestResponse extends CustomerActionResponse {
+  replayed?: boolean;
+  transaction: { id: ID; reference: string; amount: number; status: 'PENDING' | 'SUCCESS' | 'FAILED' };
+}
+
 export interface CustomerTopupRequestPayload {
+  requestId: string;
   amount: number;
   paymentMethod: 'CASH' | 'EWALLET' | 'TRANSFER';
   note?: string;

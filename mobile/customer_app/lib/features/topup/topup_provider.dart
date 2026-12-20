@@ -3,6 +3,7 @@ import 'package:dio/dio.dart' as dio;
 import 'package:flutter/foundation.dart';
 import '../../core/api/api_client.dart';
 import '../../models/package_option.dart';
+import 'manual_topup.dart';
 
 class TopupProvider extends ChangeNotifier {
   List<PaymentGatewayOption> gateways = [];
@@ -63,19 +64,42 @@ class TopupProvider extends ChangeNotifier {
   }
 
   /// Manual top-up — bank transfer with a proof-of-payment photo, reviewed by admin.
-  Future<void> topupManual({required int amount, required String paymentMethod, String? note, File? proof}) async {
+  Future<ManualTopupStatus> topupManual({
+    required ManualTopupAttempt attempt,
+    required int amount,
+    required String paymentMethod,
+    String? note,
+    File? proof,
+  }) async {
+    if (submitting) throw ApiException('طلب الشحن قيد الإرسال.');
     submitting = true;
     notifyListeners();
     try {
+      final bytes = await proof?.readAsBytes();
+      if (bytes != null && bytes.length > 5 * 1024 * 1024) {
+        throw ApiException('الحد الأقصى لحجم الصورة 5 ميجابايت.');
+      }
       final formMap = <String, dynamic>{
+        'requestId': attempt.requestId(amount, paymentMethod, note ?? '', bytes),
         'amount': amount.toString(),
         'paymentMethod': paymentMethod,
         'note': note ?? '',
+        if (bytes != null) 'proof': dio.MultipartFile.fromBytes(bytes, filename: proof?.uri.pathSegments.last),
       };
-      if (proof != null) {
-        formMap['proof'] = await dio.MultipartFile.fromFile(proof.path, filename: proof.path.split(Platform.pathSeparator).last);
+      final response = await ApiClient.instance.postForm('/api/customer/topup-request', dio.FormData.fromMap(formMap));
+      final receipt = response['transaction'];
+      if (response['success'] != true || receipt is! Map || receipt['amount'] != amount ||
+          receipt['id'] is! String || (receipt['id'] as String).trim().isEmpty) {
+        throw ApiException('تعذر تأكيد طلب الشحن. أعد المحاولة بالبيانات نفسها.');
       }
-      await ApiClient.instance.postForm('/api/customer/topup-request', dio.FormData.fromMap(formMap));
+      final status = switch (receipt['status']) {
+        'PENDING' => ManualTopupStatus.pending,
+        'SUCCESS' => ManualTopupStatus.credited,
+        'FAILED' => ManualTopupStatus.rejected,
+        _ => throw ApiException('تعذر تأكيد حالة طلب الشحن. أعد المحاولة بالبيانات نفسها.'),
+      };
+      attempt.complete();
+      return status;
     } finally {
       submitting = false;
       notifyListeners();
