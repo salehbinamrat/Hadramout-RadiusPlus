@@ -115,8 +115,9 @@ export interface CustomerTopupDirectPayload {
 
 export interface CustomerTopupRequestPayload {
   amount: number;
-  notes?: string;
-  [key: string]: unknown;
+  paymentMethod: 'CASH' | 'EWALLET' | 'TRANSFER';
+  note?: string;
+  proof?: File | null;
 }
 
 // === Customer Notification ===

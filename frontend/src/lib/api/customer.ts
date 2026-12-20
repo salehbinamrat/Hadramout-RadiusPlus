@@ -57,10 +57,12 @@ export const customerApi = {
 
   /** Topup request */
   topupRequest(payload: CustomerTopupRequestPayload): Promise<CustomerActionResponse> {
-    return apiCustomer<CustomerActionResponse>('/api/customer/topup-request', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const body = new FormData();
+    body.append('amount', String(payload.amount));
+    body.append('paymentMethod', payload.paymentMethod);
+    body.append('note', payload.note ?? '');
+    if (payload.proof && payload.paymentMethod !== 'CASH') body.append('proof', payload.proof);
+    return apiCustomer<CustomerActionResponse>('/api/customer/topup-request', { method: 'POST', body });
   },
 
   /** Get notifications */

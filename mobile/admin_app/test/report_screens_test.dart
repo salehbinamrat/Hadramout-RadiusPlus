@@ -51,7 +51,12 @@ class _Fixtures implements HttpClientAdapter {
           'ملاحظة': '-',
         },
       ],
-      'summary': {'total': multiPage ? 101 : 1, 'paid': 0, 'pending': 0, 'overdue': 1, 'totalAmount': 250000, 'paidAmount': 0},
+      'summary': {
+        'total': multiPage ? 101 : 1, 'paid': 0, 'pending': 0, 'overdue': 1, 'totalAmount': 250000, 'paidAmount': 0,
+        if (uri.queryParameters['type'] == 'payment') ...{
+          'collectedAmount': 0, 'internalAmount': 250000, 'settledAmount': 250000,
+        },
+      },
     },
     '/api/hotspot/rekap-voucher' => {
       'rekap': [
@@ -247,6 +252,9 @@ void main() {
         await tapChip(tester, 'الدفع');
         expect(fixtures.requests.last.queryParameters['type'], 'payment');
         expect(fixtures.requests.last.queryParameters['status'], 'completed');
+        expect(find.text('المقبوض الخارجي'), findsOneWidget);
+        expect(find.text('التسويات الداخلية'), findsOneWidget);
+        expect(find.text('إجمالي التسويات'), findsOneWidget);
         await tester.tap(find.byTooltip('الحالة'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('كل محاولات الدفع'));

@@ -10,6 +10,7 @@ import '../../core/widgets/state_views.dart';
 import '../../core/widgets/underline_tabs.dart';
 import '../deposit/deposit_screen.dart';
 import '../notifications/notifications_screen.dart';
+import 'period_summary.dart';
 import 'promo_carousel.dart';
 
 /// Ringkasan agen: saldo, penjualan dan komisi per periode, stok voucher,
@@ -176,7 +177,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         : _period == 'month'
         ? 'currentMonth'
         : 'allTime';
-    final m = mapOf(stats, key);
+    final period = AgentPeriodSummary(mapOf(stats, key));
+    final details = period.details;
+    final notice = period.notice;
     final line = Divider(height: 1, color: context.colors.outlineVariant);
     Widget tile(IconData icon, Tone tone, String label, String value) {
       final c = context.tone(tone);
@@ -216,12 +219,27 @@ class _DashboardScreenState extends State<DashboardScreen> {
         const SizedBox(height: Gap.sm),
         Row(
           children: [
-            tile(Icons.confirmation_number_outlined, Tone.violet, 'الكروت المباعة', '${numOf(m, 'count').toInt()}'),
+            tile(Icons.confirmation_number_outlined, Tone.violet, 'الكروت المباعة', '${period.count}'),
             const SizedBox(width: Gap.sm),
-            tile(Icons.payments_outlined, Tone.primary, 'المبيعات', formatCurrency(numOf(m, 'income'))),
+            tile(Icons.payments_outlined, Tone.primary, 'المبيعات', period.sales),
           ],
         ),
-        _row(context, 'العمولة', formatCurrency(numOf(m, 'total')), color: context.tone(Tone.success)),
+        _row(context, 'العمولة', period.commission, color: context.tone(Tone.success)),
+        if (notice.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Gap.sm),
+            child: Text(notice, style: TextStyle(color: context.tone(Tone.warning))),
+          ),
+        if (details.isNotEmpty)
+          ExpansionTile(
+            title: Text('سجلات اليوم ناقصة التسعير (عرض ${details.length} من ${period.incompleteCount})'),
+            tilePadding: EdgeInsets.zero,
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final text in details)
+                Padding(padding: const EdgeInsets.only(bottom: Gap.sm), child: Text(text)),
+            ],
+          ),
         line,
       ],
     );

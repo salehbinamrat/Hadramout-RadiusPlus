@@ -72,7 +72,7 @@ test('M17 customer history, pinned debt and proof eligibility', async () => {
     assert.equal(first.oldestOpenInvoice.transferPending, false);
     assert.deepEqual((await data('status=unpaid')).invoices, [first.oldestOpenInvoice]);
     assert.equal(first.oldestOpenInvoice.canSubmitProof, true);
-    assert.equal(first.oldestOpenInvoice.canPayOnline, true);
+    assert.equal(first.oldestOpenInvoice.canPayOnline, false, 'No supported online adapter is available');
     const second = await data('page=2&limit=50');
     assert.deepEqual(second.invoices, [first.oldestOpenInvoice]);
     assert.equal((await data('invoiceId=' + foreign)).invoices.length, 0);

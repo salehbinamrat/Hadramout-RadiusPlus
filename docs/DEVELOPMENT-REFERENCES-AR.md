@@ -147,3 +147,10 @@
 - استُخدم R206 في [تجربة قاعدة البيانات](../scripts/phase5a/database-restore.py) لتفريغ نقطة زمنية مع المشغّلات ثم مطابقة البيانات وفحص الكتابة الأحدث في المصدر. استُخدم R207 لتطبيق ترحيلات Prisma المقفلة.
 - يجهّز [منشئ القرص](../scripts/phase5a/disk.sh) نظام الملفات من [صور Debian الرسمية](https://hub.docker.com/_/debian) لفرعَي bookworm وtrixie. تُثبّت النواة وحزم الخدمات من مستودعات Debian قبل تشغيل [مختبر الإقلاع](../scripts/phase5a/vm.sh) دون شبكة. يُسجّل معرّف الصورة وبصمتا النواة وملف الإقلاع الأولي في سجل البناء.
 - يتحقق [اختبار الخدمات](../scripts/phase5a/guest.sh) من إعداد [PM2](../deploy/ecosystem.config.js) و[صحة الوسيط](../frontend/vps-install/safe-update/http-health.sh) ويختبر [تسجيل الدخول](../scripts/phase5a/login.mjs) بعد فصل الشبكة. ينحصر دليل الاستعادة في عينات مختبرية، وتبقى [شروط النشر](RADIUSPLUS-APPROVAL-AR.md) مستقلة.
+
+## سلامة الحسابات 5B.1
+
+- طبّقنا R207 في [اعتماد الشحن](../backend/src/server/finance/review-topup.ts) باستخدام قفل الطلب ومعاملة التسوية القائمة. تبيّن [اختبارات التزامن](../backend/tests/topup-request.mariadb.lab.ts) أثر قرارين متزامنين وفشل مرحلة داخل المعاملة.
+- طبّقنا R206 في [تجربة الصيانة](../scripts/radiusplus-maintenance-db-lab.sh) مع فحص تطابق الترحيلات الأصلية قبل إضافة جدول الطلبات. جرى فصل [المطابقة التاريخية](../backend/src/server/finance/legacy-topup-report.ts) عن مسار الكتابة.
+- استُخدم [دفتر الفاتورة](../backend/src/server/finance/invoice-receipt.ts) لإثبات أثر مالي واحد، و[تصنيف المقبوضات](../backend/src/server/finance/payment-receipts.ts) لتوحيد الرسم والتقرير. يعتمد [اختبار القبول](../backend/tests/payment-receipts.lab.cjs) على صفوف مستقلة ويقارن المجاميع بملف Excel.
+- فُصل [دليل التحويلات المحلية](../backend/src/server/finance/yemen-payments.ts) عن [إتاحة الدفع الإلكتروني](../backend/src/server/finance/customer-gateways.ts). لا يثبت إدراج مزوّد في الدليل وجود تكامل فعلي معه.

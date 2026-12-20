@@ -1,4 +1,6 @@
 import type { Prisma } from '@prisma/client';
+import { customerGateways } from './customer-gateways';
+import { issuedPackageName } from './invoice-profile';
 import { invoicePaymentSource } from './payment-source';
 import { canOpenGatewayCheckout } from './gateway-invoice';
 import { openAttemptWhere, openQrWhere } from './payment-reservation';
@@ -8,9 +10,9 @@ const select = {
   id: true, invoiceNumber: true, userId: true, amount: true, status: true,
   dueDate: true, paidAt: true, paymentToken: true, paymentLink: true, createdAt: true,
   invoiceType: true, paymentMethod: true, paidById: true,
-  baseAmount: true, addonAmount: true, additionalFees: true,
+  baseAmount: true, addonAmount: true, additionalFees: true, issuedProfileName: true,
   user: { select: {
-    id: true, profileId: true, status: true, balance: true, profile: { select: { name: true } },
+    id: true, profileId: true, status: true, balance: true,
   } },
   payments: {
     orderBy: [{ paidAt: 'desc' }, { id: 'desc' }], take: 1,
@@ -68,13 +70,14 @@ export async function customerInvoicePage(tx: Prisma.TransactionClient, input: P
   const ids = new Set(rows.filter(open).map(row => row.id));
   if (first) ids.add(first.id);
   const { proofs, checkouts } = await reservations(tx, [...ids]);
+  const hasGateway = ids.size > 0 && (await customerGateways(tx)).length > 0;
   const present = (inv: Bill) => {
     const paymentSource = invoicePaymentSource(inv);
     const manual = !paymentSource || paymentSource === 'manual' ? inv.manualPayments[0] : null;
     const reviewing = open(inv) && proofs.has(inv.id);
     const reserved = checkouts.has(inv.id);
     const resume = checkouts.get(inv.id);
-    const canPayOnline = open(inv) && !reviewing && (!reserved || !!resume) && canOpenGatewayCheckout(inv, inv.user);
+    const canPayOnline = open(inv) && !reviewing && (reserved ? !!resume : hasGateway) && canOpenGatewayCheckout(inv, inv.user);
     let canSubmitProof = open(inv) && !reviewing && !reserved;
     if (canSubmitProof) {
       try { classifyInvoice(inv); } catch (error) {
@@ -82,12 +85,16 @@ export async function customerInvoicePage(tx: Prisma.TransactionClient, input: P
         canSubmitProof = false;
       }
     }
+    // Older app versions locate a newly issued package invoice by its
+    // internal receipt URL. Never expose a stale external checkout here.
+    const packageLink = canSubmitProof && inv.invoiceType === 'ADDON' && inv.paymentToken &&
+      inv.paymentLink?.endsWith('/pay/' + inv.paymentToken) ? inv.paymentLink : null;
     return {
       id: inv.id, invoiceNumber: inv.invoiceNumber, amount: inv.amount, status: inv.status,
       dueDate: inv.dueDate, paidAt: inv.paidAt, createdAt: inv.createdAt,
       paymentToken: canPayOnline ? inv.paymentToken : null,
-      paymentLink: canPayOnline ? resume ?? inv.paymentLink : null,
-      invoiceType: inv.invoiceType, profileName: inv.user?.profile?.name ?? null, paymentSource,
+      paymentLink: canPayOnline ? resume ?? inv.paymentLink : packageLink,
+      invoiceType: inv.invoiceType, profileName: issuedPackageName(inv), paymentSource,
       manualPaymentStatus: reviewing ? 'pending' : manual?.status.toLowerCase() ?? null,
       manualPaymentBank: manual?.bankName ?? null, payments: inv.payments,
       transferPending: reviewing, canSubmitProof, canPayOnline,

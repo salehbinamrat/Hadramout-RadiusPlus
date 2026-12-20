@@ -1,5 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { packagePrice } from '@/server/finance/package-price';
+import { supportsCustomerCheckout } from '@/server/finance/customer-gateways';
 import { saveGatewayLink } from '@/server/finance/payment-reservation';
 import { createMidtransPayment } from '@/server/services/payment/midtrans.service';
 import { createXenditInvoice } from '@/server/services/payment/xendit.service';
@@ -46,10 +48,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { newProfileId, gateway } = await request.json();
+    const { newProfileId, gateway, expectedAmount } = await request.json();
 
     if (!newProfileId || !['midtrans', 'xendit', 'duitku', 'tripay', 'qris_own'].includes(gateway)) {
       return NextResponse.json({ error: 'Profile ID and gateway are required' }, { status: 400 });
+    }
+
+    if (!supportsCustomerCheckout(gateway)) {
+      return NextResponse.json({ success: false, error: 'بوابة الدفع غير متاحة حاليًا.' }, { status: 400 });
     }
 
     const newProfile = await prisma.pppoeProfile.findUnique({
@@ -84,17 +90,11 @@ export async function POST(request: NextRequest) {
     const dueDate = nowWIB();
     dueDate.setUTCDate(dueDate.getUTCDate() + 7);
 
-    const upgradeBaseAmount = newProfile.price;
-    let upgradeAmount = upgradeBaseAmount;
-    let upgradeTaxRate: number | null = null;
-    if (newProfile.ppnActive && newProfile.ppnRate > 0) {
-      upgradeTaxRate = newProfile.ppnRate;
-      upgradeAmount = Math.round(upgradeBaseAmount + (upgradeBaseAmount * upgradeTaxRate / 100));
+    const quote = packagePrice(newProfile);
+    if (!quote || (expectedAmount !== undefined && expectedAmount !== quote.amount)) {
+      return NextResponse.json({ error: 'حدّث الباقات وراجع المبلغ قبل الدفع.' }, { status: 409 });
     }
-
-    if (!Number.isSafeInteger(upgradeAmount) || upgradeAmount <= 0 || upgradeAmount > 2147483647) {
-      return NextResponse.json({ error: 'راجع قيمة الباقة قبل الدفع.' }, { status: 409 });
-    }
+    const { baseAmount: upgradeBaseAmount, amount: upgradeAmount, taxRate: upgradeTaxRate } = quote;
 
     // Store package upgrade metadata in additionalFees
     const additionalFees = {
@@ -133,7 +133,7 @@ export async function POST(request: NextRequest) {
         invoiceType: 'ADDON',
         baseAmount: upgradeBaseAmount,
         paymentAttempts: useQris ? undefined : { create: { orderId, gateway, amount: upgradeAmount } },
-        ...(upgradeTaxRate !== null && { taxRate: upgradeTaxRate }),
+        taxRate: upgradeTaxRate || null,
         additionalFees: additionalFees
       }
     });
@@ -176,7 +176,7 @@ export async function POST(request: NextRequest) {
           items: [{
             id: newProfile.id,
             name: `ترقية إلى ${newProfile.name}`,
-            price: newProfile.price,
+            price: invoice.amount,
             quantity: 1
           }]
         });
@@ -231,7 +231,7 @@ export async function POST(request: NextRequest) {
           orderItems: [
             {
               name: `ترقية إلى ${newProfile.name}`,
-              price: newProfile.price,
+              price: invoice.amount,
               quantity: 1,
             },
           ],

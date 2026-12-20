@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { supportsCustomerCheckout } from '@/server/finance/customer-gateways';
 import { canOpenGatewayCheckout } from '@/server/finance/gateway-invoice';
 import { createMidtransPayment } from '@/server/services/payment/midtrans.service';
 import { createXenditInvoice } from '@/server/services/payment/xendit.service';
@@ -178,6 +179,10 @@ export async function POST(request: NextRequest) {
 
     if (!canOpenGatewayCheckout(invoice, invoice.user)) {
       return NextResponse.json({ error: 'تحتاج الفاتورة إلى مراجعة الإدارة قبل السداد.' }, { status: 409 });
+    }
+
+    if (!['manual', 'cash', 'transfer'].includes(gateway) && !supportsCustomerCheckout(gateway)) {
+      return NextResponse.json({ success: false, error: 'بوابة الدفع غير متاحة حاليًا.' }, { status: 400 });
     }
 
     // Generate orderId early — used by qris_own and gateway flows

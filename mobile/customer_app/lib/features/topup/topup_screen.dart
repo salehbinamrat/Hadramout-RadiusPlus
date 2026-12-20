@@ -8,6 +8,7 @@ import '../../core/api/api_client.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/feature_colors.dart';
 import '../../core/widgets/state_views.dart';
+import 'manual_topup.dart';
 import 'topup_provider.dart';
 
 class TopupScreen extends StatelessWidget {
@@ -249,20 +250,35 @@ class _ManualTopupTabState extends State<_ManualTopupTab> {
         ),
       ),
     );
-    if (picked != null) setState(() => _proof = File(picked.path));
+    if (picked == null || !mounted) return;
+    final bytes = await picked.length();
+    if (!mounted) return;
+    setState(() {
+      _error = bytes > 5 * 1024 * 1024 ? 'الحد الأقصى لحجم الصورة 5 ميجابايت.' : null;
+      _proof = _error == null ? File(picked.path) : null;
+    });
   }
 
   Future<void> _submit() async {
-    final amount = int.tryParse(_amountController.text.replaceAll(RegExp(r'[^0-9]'), ''));
-    if (amount == null || amount < 10000) {
-      setState(() => _error = 'الحد الأدنى للشحن 10,000');
+    final amount = manualTopupAmount(_amountController.text);
+    if (amount == null) {
+      setState(() => _error = 'أدخل مبلغًا صحيحًا من 10,000 إلى 2,147,483,647 ر.ي.');
+      return;
+    }
+    final method = _methodController.text.trim();
+    if (method.isEmpty) {
+      setState(() => _error = 'أدخل طريقة الدفع.');
+      return;
+    }
+    if (_proof == null && !cashTopupMethod(method)) {
+      setState(() => _error = 'أرفق صورة لإثبات التحويل.');
       return;
     }
     setState(() => _error = null);
     try {
       await context.read<TopupProvider>().topupManual(
             amount: amount,
-            paymentMethod: _methodController.text.trim(),
+            paymentMethod: method,
             note: _noteController.text.trim(),
             proof: _proof,
           );
@@ -271,9 +287,9 @@ class _ManualTopupTabState extends State<_ManualTopupTab> {
         Navigator.pop(context);
       }
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (mounted) setState(() => _error = e.message);
     } catch (_) {
-      setState(() => _error = 'تعذر إرسال الطلب');
+      if (mounted) setState(() => _error = 'تعذر إرسال الطلب');
     }
   }
 
@@ -292,11 +308,13 @@ class _ManualTopupTabState extends State<_ManualTopupTab> {
         const SizedBox(height: 12),
         TextField(
           controller: _methodController,
-          decoration: const InputDecoration(labelText: 'طريقة الدفع', hintText: 'مثال تحويل بنكي'),
+          maxLength: 191,
+          decoration: const InputDecoration(labelText: 'طريقة الدفع', hintText: 'تحويل بنكي أو نقدي'),
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _noteController,
+          maxLength: 4000,
           decoration: const InputDecoration(labelText: 'ملاحظات (اختياري)'),
           maxLines: 2,
         ),

@@ -32,6 +32,8 @@ interface PPPoEProfile {
   userCount?: number;
 }
 
+const priceWithTax = (price: number, rate: number) => price + Math.round(price * rate / 100);
+
 type UnitType = 'Mbps' | 'Kbps';
 
 interface RouterOption {
@@ -218,7 +220,7 @@ export default function PPPoEProfilesPage() {
         sharedUser: formData.sharedUser,
         isActive: formData.isActive,
         hiddenFromPublic: formData.hiddenFromPublic,
-        ppnRate: formData.ppnActive ? (parseInt(formData.ppnRate) || 11) : null,
+        ppnRate: formData.ppnActive ? Number(formData.ppnRate) : null,
         radiusPoolName: formData.radiusPoolName || null,
       };
       try {
@@ -631,7 +633,7 @@ export default function PPPoEProfilesPage() {
                               </div>
                               <div className="flex justify-between gap-4">
                                 <span className="text-muted-foreground">Final</span>
-                                <span className="font-bold text-orange-600 dark:text-orange-400">{Math.round(profile.price * (1 + (profile.ppnRate ?? 11) / 100)).toLocaleString('en-US')} ر.ي</span>
+                                <span className="font-bold text-orange-600 dark:text-orange-400">{priceWithTax(profile.price, profile.ppnRate ?? 11).toLocaleString('en-US')} ر.ي</span>
                               </div>
                             </>
                           )}
@@ -881,7 +883,7 @@ export default function PPPoEProfilesPage() {
                     )}
                     {formData.hpp && formData.price && parseInt(formData.price) > 0 && parseInt(formData.hpp) > 0 && formData.ppnActive && ' · '}
                     {formData.ppnActive && formData.price && parseInt(formData.price) > 0 && (
-                      <span>السعر شامل الضريبة {formData.ppnRate || 11}%: {Math.round(parseInt(formData.price) * (1 + (parseInt(formData.ppnRate) || 11) / 100)).toLocaleString('en-US')}</span>
+                      <span>السعر شامل الضريبة {formData.ppnRate || 0}% {priceWithTax(Number(formData.price), Number(formData.ppnRate)).toLocaleString('en-US')}</span>
                     )}
                   </p>
                 ) : null}
@@ -897,7 +899,7 @@ export default function PPPoEProfilesPage() {
                   <div className="px-3 pb-3 space-y-2 border-t border-border bg-muted/20">
                     <div className="flex items-center gap-2 pt-2">
                       <ModalInput
-                        type="number" min="1" max="100"
+                        type="number" min="0" max="100" required
                         value={formData.ppnRate}
                         onChange={(e) => setFormData({ ...formData, ppnRate: e.target.value })}
                         className="w-20"
@@ -906,7 +908,7 @@ export default function PPPoEProfilesPage() {
                     </div>
                     {formData.price && (
                       <div className="text-[11px] text-brand-500">
-                        Total termasuk PPN: {Math.round(parseInt(formData.price) * (1 + (parseInt(formData.ppnRate) || 11) / 100)).toLocaleString('en-US')} ر.ي
+                        الإجمالي شامل الضريبة {priceWithTax(Number(formData.price), Number(formData.ppnRate)).toLocaleString('en-US')} ر.ي
                       </div>
                     )}
                   </div>
@@ -1095,7 +1097,7 @@ export default function PPPoEProfilesPage() {
                         </div>
                         <div className="flex justify-between items-center px-3 py-2 text-xs">
                           <span className="text-muted-foreground">السعر النهائي (شامل الضريبة)</span>
-                          <span className="font-bold text-brand-500">{Math.round(detailProfile.price * (1 + (detailProfile.ppnRate ?? 11) / 100)).toLocaleString('en-US')} ر.ي</span>
+                          <span className="font-bold text-brand-500">{priceWithTax(detailProfile.price, detailProfile.ppnRate ?? 11).toLocaleString('en-US')} ر.ي</span>
                         </div>
                       </>
                     )}

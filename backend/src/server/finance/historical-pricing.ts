@@ -113,20 +113,51 @@ export const incompleteSnapshot: Prisma.hotspotVoucherWhereInput = {
   OR: [{ snapshotSellingPrice: null }, { snapshotCostPrice: null }, { snapshotResellerFee: null }],
 };
 
+function voucherRevenueReads(
+  db: Pick<PrismaClient, 'hotspotVoucher'>,
+  where: Prisma.hotspotVoucherWhereInput,
+) {
+  return [
+    db.hotspotVoucher.aggregate({
+      where,
+      _count: { _all: true, snapshotSellingPrice: true, snapshotCostPrice: true, snapshotResellerFee: true },
+      _sum: { snapshotSellingPrice: true, snapshotCostPrice: true, snapshotResellerFee: true },
+    }),
+    db.hotspotVoucher.count({ where: { AND: [where, incompleteSnapshot] } }),
+  ] as const;
+}
+
 export async function aggregateVoucherRevenueFromDb(
   db: Pick<PrismaClient, 'hotspotVoucher' | '$transaction'>,
   where: Prisma.hotspotVoucherWhereInput,
 ): Promise<VoucherFinancialSummary> {
   // Both reads must see the same committed set. Concurrent sales and price
   // reconciliation must never make the incomplete count exceed the row count.
-  const [totals, unestablishedCount] = await db.$transaction([
-    db.hotspotVoucher.aggregate({
-      where,
-      _count: { _all: true },
-      _sum: { snapshotSellingPrice: true, snapshotCostPrice: true, snapshotResellerFee: true },
-    }),
-    db.hotspotVoucher.count({ where: { AND: [where, incompleteSnapshot] } }),
-  ], { isolationLevel: 'RepeatableRead' });
+  const [totals, unestablishedCount] = await db.$transaction(
+    [...voucherRevenueReads(db, where)], { isolationLevel: 'RepeatableRead' },
+  );
+  return revenueSummary(totals, unestablishedCount);
+}
+
+/** Use the caller's RepeatableRead transaction so every period and its
+ * voucher details agree. COUNT(column) includes recorded zeroes but skips NULL. */
+export async function aggregateVoucherRevenueFromDbWithGaps(
+  tx: Prisma.TransactionClient,
+  where: Prisma.hotspotVoucherWhereInput,
+) {
+  const [totals, unestablishedCount] = await Promise.all(voucherRevenueReads(tx, where));
+  return {
+    summary: revenueSummary(totals, unestablishedCount),
+    missingSalePrices: totals._count._all - totals._count.snapshotSellingPrice,
+    missingFees: totals._count._all - totals._count.snapshotResellerFee,
+    missingCosts: totals._count._all - totals._count.snapshotCostPrice,
+  };
+}
+
+function revenueSummary(
+  totals: Awaited<ReturnType<typeof voucherRevenueReads>[0]>,
+  unestablishedCount: number,
+): VoucherFinancialSummary {
   return {
     count: totals._count._all,
     totalSellingPrice: totals._sum.snapshotSellingPrice ?? 0,

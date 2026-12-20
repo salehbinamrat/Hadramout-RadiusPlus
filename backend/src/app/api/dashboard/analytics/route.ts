@@ -1,3 +1,4 @@
+import { postedLedgerWhere } from '@/server/finance/posted-ledger';
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/server/db/client";
 import { requirePermission } from "@/server/middleware/api-auth";
@@ -85,6 +86,7 @@ export async function GET(request: NextRequest) {
         const categoryRevenue = await prisma.transaction.groupBy({
           by: ['categoryId'],
           where: {
+            ...postedLedgerWhere(),
             type: 'INCOME',
             date: { gte: period.startUtc, lt: end },
           },
@@ -274,6 +276,7 @@ export async function GET(request: NextRequest) {
         const topSources = await prisma.transaction.groupBy({
           by: ['description'],
           where: {
+            ...postedLedgerWhere(),
             type: 'INCOME',
             date: { gte: period.startUtc, lt: end },
           },

@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { supportsCustomerCheckout } from '@/server/finance/customer-gateways';
 import { saveGatewayLink } from '@/server/finance/payment-reservation';
 import { createMidtransPayment } from '@/server/services/payment/midtrans.service';
 import { createXenditInvoice } from '@/server/services/payment/xendit.service';
@@ -60,6 +61,10 @@ export async function POST(request: NextRequest) {
     const { data, error } = await parseBody(request, topupDirectSchema);
     if (error) return error;
     const { amount, gateway, paymentChannel } = data;
+
+    if (!supportsCustomerCheckout(gateway)) {
+      return NextResponse.json({ success: false, error: 'بوابة الدفع غير متاحة حاليًا.' }, { status: 400 });
+    }
 
     if (pppoeUser.balance + amount > 2147483647) {
       return NextResponse.json({ error: 'يتجاوز الشحن الحد الأقصى لرصيد المحفظة.' }, { status: 409 });

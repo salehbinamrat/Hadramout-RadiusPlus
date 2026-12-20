@@ -1,5 +1,6 @@
 ﻿import { NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { packagePrice } from '@/server/finance/package-price';
 
 export async function GET() {
   try {
@@ -25,14 +26,12 @@ export async function GET() {
 
     return NextResponse.json({
       success: true,
-      // displayPrice = what the customer actually pays (price + PPN when the
-      // profile has PPN). The pre-tax price is not shown to customers.
-      profiles: profiles.map(({ ppnActive, ppnRate, ...p }) => ({
-        ...p,
-        ppnRate: ppnActive ? ppnRate : 0,
-        displayPrice: ppnActive && ppnRate > 0 ? Math.round(p.price + (p.price * ppnRate) / 100) : p.price,
-      })),
-    });
+      // Keep price as the pre-tax catalogue value for legacy comparisons.
+      profiles: profiles.flatMap(({ ppnActive, ppnRate, ...p }) => {
+        const quote = packagePrice({ price: p.price, ppnActive, ppnRate });
+        return quote ? [{ ...p, ppnRate: quote.taxRate, taxAmount: quote.taxAmount, displayPrice: quote.amount }] : [];
+      }),
+    }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error('Get profiles error:', error);
     return NextResponse.json(

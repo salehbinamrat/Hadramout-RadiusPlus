@@ -41,6 +41,7 @@ import 'package:customer_app/features/wifi/wifi_provider.dart';
 import 'package:customer_app/features/wifi/wifi_screen.dart';
 import 'package:customer_app/models/customer.dart';
 import 'package:customer_app/models/invoice.dart';
+import 'package:customer_app/models/package_option.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -119,7 +120,21 @@ class _Fixtures implements HttpClientAdapter {
         };
       case '/api/public/promo-banners':
         return {'success': true, 'banners': []};
+      case '/api/customer/upgrade-package':
+        return {'success': true, 'invoice': {'id': 'upgrade-1', 'amount': 330006}};
       case '/api/customer/invoices':
+        if (q['invoiceId'] == 'upgrade-1') {
+          return {
+            'success': true,
+            'data': {
+              'invoices': [
+                {'id': 'upgrade-1', 'amount': 330006, 'invoiceNumber': 'INV-CHANGE', 'status': 'PENDING',
+                  'canPayOnline': false, 'canSubmitProof': true},
+              ],
+              'pagination': {'page': 1, 'totalPages': 1},
+            },
+          };
+        }
         return {
           'success': true,
           'data': {
@@ -224,13 +239,14 @@ class _Fixtures implements HttpClientAdapter {
           },
         };
       case '/api/public/payment-gateways':
+        if (manualOnly) return {'success': true, 'gateways': [], 'yemenProviders': [{'code': 'kuraimi'}]};
         return {'success': true, 'gateways': [{'provider': 'qris_own', 'name': 'QRIS'}, {'provider': 'midtrans', 'name': 'Midtrans'}, {'provider': 'duitku', 'name': 'Duitku'}]};
       case '/api/public/profiles':
         return {
           'success': true,
           'profiles': [
             {'id': 'p1', 'name': 'Fiber 30 Mbps', 'downloadSpeed': 30, 'uploadSpeed': 10, 'price': 200000},
-            {'id': 'p2', 'name': 'Fiber 50 Mbps', 'downloadSpeed': 50, 'uploadSpeed': 20, 'price': 300000},
+            {'id': 'p2', 'name': 'Fiber 50 Mbps', 'downloadSpeed': 50, 'uploadSpeed': 20, 'price': 300005, 'displayPrice': 330006, 'ppnRate': 10},
             {'id': 'p3', 'name': 'Fiber 100 Mbps Keluarga', 'downloadSpeed': 100, 'uploadSpeed': 50, 'price': 450000},
           ],
         };
@@ -257,6 +273,7 @@ class _Fixtures implements HttpClientAdapter {
     return {'success': true};
   }
 
+  bool manualOnly = false;
   bool legacyUsage = false;
   bool wifiEnabled = false;
   final requests = <RequestOptions>[];
@@ -500,6 +517,29 @@ void main() {
     expect(find.text('1.0 GB'), findsOneWidget);
     expect(find.textContaining('سجل الجلسات التفصيلي غير متوفر'), findsOneWidget);
     expect(find.text('تعذر تحميل البيانات'), findsNothing);
+  });
+
+  test('package totals use the quotation, retaining old servers and base-price comparisons', () {
+    expect(PackageOption.fromJson({'price': 5000}).displayPrice, 5000);
+    final taxed = PackageOption.fromJson({'price': 5000, 'ppnRate': 10, 'displayPrice': 5500});
+    expect(taxed.displayPrice, 5500);
+    expect(taxed.price, 5000);
+  });
+
+  testWidgets('package upgrade confirms the rounded total and pays by id without a gateway or link', (tester) async {
+    fixtures.manualOnly = true;
+    await pump(tester, const UpgradeScreen(), false, 360);
+    expect(find.textContaining('330,006 ر.ي'), findsOneWidget);
+    expect(find.textContaining('300,005 ر.ي'), findsNothing);
+    await tester.tap(find.text('Fiber 50 Mbps'));
+    await tester.pumpAndSettle();
+    expect(find.text('ادفع الآن'), findsNothing);
+    await tester.tap(find.text('إنشاء فاتورة'));
+    await tester.pumpAndSettle();
+    final request = fixtures.requests.singleWhere((r) => r.path == '/api/customer/upgrade-package');
+    expect(request.data, {'packageId': 'p2', 'expectedAmount': 330006});
+    expect(find.textContaining('حوّل المبلغ الدقيق 330,006 ر.ي'), findsOneWidget);
+    expect(fixtures.requests.where((r) => r.path == '/api/payment/create' || r.path == '/api/customer/upgrade'), isEmpty);
   });
 
   testWidgets('paying an invoice with QRIS stays in the app and shows the QR', (tester) async {

@@ -6,7 +6,7 @@ import { ArrowLeft, Upload, DollarSign, CreditCard, Smartphone, Banknote, Loader
 import { CyberCard, CyberButton } from '@/components/cyberpunk';
 import { showSuccess, showError } from '@/lib/sweetalert';
 import { useTranslation } from '@/hooks/useTranslation';
-import { apiCustomer, ApiError } from '@/lib/api';
+import { customerApi, ApiError } from '@/lib/api';
 import { NumberInput } from '@/components/ui/number-input';
 
 export default function TopUpRequestPage() {
@@ -23,8 +23,8 @@ export default function TopUpRequestPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const amount = parseInt(formData.amount);
-    if (isNaN(amount) || amount < 10000) {
+    const amount = Number(formData.amount);
+    if (!Number.isSafeInteger(amount) || amount < 10000 || amount > 2147483647) {
       showError(t('customer.minimumTopup'), t('customer.invalidAmount'));
       return;
     }
@@ -37,17 +37,8 @@ export default function TopUpRequestPage() {
     try {
       setSubmitting(true);
 
-      const data = new FormData();
-      data.append('amount', amount.toString());
-      data.append('paymentMethod', formData.paymentMethod);
-      data.append('note', formData.note);
-      if (formData.proofFile) {
-        data.append('proof', formData.proofFile);
-      }
-
-      await apiCustomer('/api/customer/topup-request', {
-        method: 'POST',
-        body: data,
+      await customerApi.topupRequest({
+        amount, paymentMethod: formData.paymentMethod, note: formData.note, proof: formData.proofFile,
       });
 
       showSuccess(
@@ -73,12 +64,14 @@ export default function TopUpRequestPage() {
       // Validate file size (max 5MB)
       if (file.size > 5 * 1024 * 1024) {
         showError(t('customer.maxFileSize'), t('customer.fileTooLarge'));
+        setFormData(prev => ({ ...prev, proofFile: null }));
         e.target.value = '';
         return;
       }
 
-      if (!file.type.startsWith('image/')) {
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
         showError(t('customer.onlyImageAllowed'), t('customer.invalidFileType'));
+        setFormData(prev => ({ ...prev, proofFile: null }));
         e.target.value = '';
         return;
       }
@@ -139,7 +132,8 @@ export default function TopUpRequestPage() {
                   placeholder="10000"
                   required
                   min="10000"
-                  step="1000"
+                  max="2147483647"
+                  step="1"
                 />
               </div>
               <p className="text-xs text-muted-foreground/50 mt-2">
@@ -212,7 +206,7 @@ export default function TopUpRequestPage() {
                 <div className="border-2 border-dashed border-border rounded-xl p-6 text-center hover:border-brand-500/50 transition-colors bg-slate-900/50">
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     onChange={handleFileChange}
                     className="hidden"
                     id="proof-upload"
@@ -236,6 +230,7 @@ export default function TopUpRequestPage() {
                 {t('customer.note')} ({t('common.optional')})
               </label>
               <textarea
+                maxLength={4000}
                 value={formData.note}
                 onChange={(e) => setFormData(prev => ({ ...prev, note: e.target.value }))}
                 className="w-full px-4 py-3 bg-slate-900/80 border border-border rounded-xl text-white placeholder-muted-foreground/40 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/30 focus: transition min-h-[100px]"

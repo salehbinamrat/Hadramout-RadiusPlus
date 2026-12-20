@@ -1,4 +1,5 @@
 import { parseReportPage } from './admin-report';
+import { completedPayment, externalReceipt, settlementMethod } from './payment-receipts';
 import { createHash } from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { firstOfMonthWIBStr, todayWIBStr, WIB_OFFSET, WIB_TIMEZONE } from '@/lib/timezone';
@@ -83,7 +84,7 @@ const groupedMetrics = Prisma.sql`
   SUM(r.overdueAmount) AS overdueAmount, SUM(r.cancelledAmount) AS cancelledAmount,
   SUM(r.totalAmount) AS totalAmount`;
 
-function queryFor(type: string, from: Date, until: Date, status: string, scope: Prisma.Sql) {
+function queryFor(type: string, from: Date, until: Date, status: string, scope: Prisma.Sql, legacy: boolean) {
   const installer = Prisma.sql`LEFT JOIN installers t ON t.id = u.installer_id`;
   const customer = Prisma.sql`LEFT JOIN pppoe_users u ON u.id = i.userId`;
   const names = Prisma.sql`i.invoiceNumber, i.customerName, i.customerUsername, i.customerPhone, t.name AS installerName`;
@@ -109,16 +110,22 @@ function queryFor(type: string, from: Date, until: Date, status: string, scope: 
     };
   }
   if (type === 'payment') {
-    const filter = status === 'all' ? Prisma.empty : status === 'completed'
-      ? Prisma.sql`AND LOWER(p.status) IN ('completed','success','paid')`
+    // Legacy clients use totalAmount and have no separate settlement view.
+    const filter = legacy ? Prisma.sql`AND ${externalReceipt}`
+      : status === 'all' ? Prisma.empty
+      : status === 'completed' ? Prisma.sql`AND ${completedPayment}`
       : Prisma.sql`AND p.status = ${status}`;
     return {
-      rows: Prisma.sql`SELECT p.id, ${names}, p.amount, p.method, p.status, p.paidAt, p.notes
+      rows: Prisma.sql`SELECT p.id, ${names}, p.amount, ${settlementMethod} AS method, p.status, p.paidAt, p.notes,
+          CASE WHEN ${externalReceipt} THEN 'external' WHEN ${completedPayment} THEN 'internal'
+            ELSE 'unsettled' END AS settlementKind
         FROM payments p JOIN invoices i ON i.id = p.invoiceId ${customer} ${installer}
         WHERE ${scope} AND p.paidAt >= ${from} AND p.paidAt < ${until} ${filter}`,
       metrics: Prisma.sql`SUM(r.amount) AS totalAmount,
-        SUM(IF(LOWER(r.status) IN ('completed','success','paid'), r.amount, 0)) AS collectedAmount`,
-      version: Prisma.sql`r.id, ${namesVersion}, r.amount, r.method, r.status, r.paidAt, r.notes`,
+        SUM(IF(r.settlementKind = 'external', r.amount, 0)) AS collectedAmount,
+        SUM(IF(r.settlementKind = 'internal', r.amount, 0)) AS internalAmount,
+        SUM(IF(r.settlementKind <> 'unsettled', r.amount, 0)) AS settledAmount`,
+      version: Prisma.sql`r.id, ${namesVersion}, r.amount, r.method, r.status, r.paidAt, r.notes, r.settlementKind`,
       order: Prisma.sql`r.paidAt DESC, r.id DESC`,
     };
   }
@@ -186,8 +193,12 @@ const SUBSCRIPTION_TYPE_LABELS: Record<string, string> = {
 const PAYMENT_METHOD_LABELS: Record<string, string> = {
   CASH: 'نقداً',
   TRANSFER: 'تحويل بنكي',
+  MANUAL_TRANSFER: 'تحويل يدوي',
   CASHBACK: 'استرداد نقدي',
-  WALLET: 'محفظة إلكترونية',
+  WALLET: 'رصيد المحفظة',
+  BALANCE: 'الرصيد',
+  DISCOUNT: 'خصم',
+  COLLECTOR_DISCOUNT: 'خصم المحصّل',
   EWALLET: 'محفظة إلكترونية',
   VOUCHER: 'كرت',
   AGENT_DEPOSIT: 'رصيد وكيل',
@@ -248,6 +259,7 @@ interface ReportRow {
   paidAt: Date | null;
   notes: string | null;
   method: string;
+  settlementKind: 'external' | 'internal' | 'unsettled';
   isActive: boolean | number | null;
   customers: bigint;
   invoiceCount: bigint;
@@ -295,8 +307,13 @@ function displayRow(type: string, r: ReportRow) {
     'الهاتف': r.customerPhone || '-', 'الفني المركّب': installer, 'المبلغ': r.amount, 'المبلغ (ر.ي)': money(r.amount),
   };
   if (type === 'payment') {
+    const external = r.settlementKind === 'external';
+    const internal = r.settlementKind === 'internal';
     return {
       ...details,
+      'نوع الحركة': external ? 'قبض خارجي' : internal ? 'تسوية داخلية' : 'غير مسوّاة',
+      'المقبوض الخارجي': external ? r.amount : 0,
+      'التسوية الداخلية': internal ? r.amount : 0,
       'طريقة الدفع': translatePaymentMethod(r.method), 'Status': r.status,
       'تاريخ الدفع': date(r.paidAt), 'ملاحظة': r.notes || '-',
     };
@@ -333,7 +350,7 @@ export async function readLaporan(
   const installer = params.get('installerId') || 'all';
   const router = params.get('routerId') || 'all';
   const scope = scopeSql(operator, router, installer);
-  const query = queryFor(type, from, until, status, scope);
+  const query = queryFor(type, from, until, status, scope, legacy);
   const expected = params.get('snapshot');
 
   // Each HTTP request reads one repeatable view. Across requests, validate
@@ -348,6 +365,8 @@ export async function readLaporan(
     const summary: Record<string, number> = {};
     for (const [key, value] of Object.entries(counts)) summary[key] = integer(value);
     if ('paidAmount' in summary) {
+      // Compatibility alias for invoice cohorts by issuance date only.
+      // A receipt by payment date is available from type=payment.
       summary.collectedAmount = summary.paidAmount;
       summary.outstandingAmount = integer(summary.pendingAmount + summary.overdueAmount);
       if (type !== 'invoice') summary.totalAmount = integer(summary.collectedAmount + summary.outstandingAmount);

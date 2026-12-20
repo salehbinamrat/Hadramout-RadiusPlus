@@ -1,3 +1,4 @@
+import { postedLedgerWhere } from '@/server/finance/posted-ledger';
 /**
  * The Riwayat Transaksi filters, in one place, so the list, its totals and
  * its export select the same rows.
@@ -27,7 +28,7 @@ export function buildTransactionFilters(sp: URLSearchParams): TransactionFilters
     : {};
   const installerWhere = installerTransactionWhere(parseInstallerFilter(sp.get('installerId')));
 
-  const and: Prisma.transactionWhereInput[] = [dateWhere, installerWhere];
+  const and: Prisma.transactionWhereInput[] = [dateWhere, installerWhere, postedLedgerWhere()];
 
   const type = sp.get('type');
   if (type === 'INCOME' || type === 'EXPENSE') and.push({ type });
@@ -48,6 +49,6 @@ export function buildTransactionFilters(sp: URLSearchParams): TransactionFilters
 
   return {
     list: { AND: and },
-    stats: { AND: [dateWhere, installerWhere] },
+    stats: { AND: [dateWhere, installerWhere, postedLedgerWhere()] },
   };
 }

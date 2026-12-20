@@ -9,58 +9,29 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { apiAdmin } from '@/lib/api';
-import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+import { useQuery } from '@tanstack/react-query';
+import { collectExpenses, repeatExpenses, type CategoryRow, type Expense, type ExpensesResponse } from './expense-pages';
+import { useQueryClient, buildQueryKey } from '@/lib/api/hooks';
 import { showConfirm, showError, showSuccess } from '@/lib/sweetalert';
 import { formatWIB, nowWIB } from '@/lib/timezone';
 
-interface CategoryRow {
-  id: string;
-  name: string;
-  description: string | null;
-  isActive: boolean;
-  amount: number;
-  count: number;
-  previousAmount: number;
-}
-
-interface Expense {
-  id: string;
-  categoryId: string;
-  amount: number;
-  description: string;
-  date: string;
-  reference: string | null;
-  notes: string | null;
-  createdBy: string | null;
-  category: { id: string; name: string };
-}
-
-interface ExpensesResponse {
-  success: boolean;
-  month: string;
-  previousMonth: string;
-  totalIncome: number;
-  totalExpense: number;
-  totalExpensePrev: number;
-  net: number;
-  byCategory: CategoryRow[];
-  expenses: Expense[];
-}
-
 const API = '/api/keuangan/expenses';
 const rupiah = (n: number) => `${new Intl.NumberFormat('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(Math.round(Number(n) || 0))} ر.ي`;
-const MONTHS = ['يناير', 'فبراير', 'مارس', 'April', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'September', 'أكتوبر', 'November', 'ديسمبر'];
+const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 const monthLabel = (m: string) => {
   const [y, mm] = m.split('-').map(Number);
   return `${MONTHS[mm - 1]} ${y}`;
 };
 
-/** Same day-of-month in another month, clamped to that month's last day. */
-function sameDayIn(month: string, isoDate: string) {
-  const [y, m] = month.split('-').map(Number);
-  const day = Number(formatWIB(isoDate, 'd'));
-  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  return `${month}-${String(Math.min(day, last)).padStart(2, '0')}`;
+function useExpenses(month: string) {
+  return useQuery({
+    queryKey: buildQueryKey(API, { month }),
+    queryFn: () => collectExpenses(month, (after) => {
+      const params = new URLSearchParams({ month });
+      if (after) params.set('after', after);
+      return apiAdmin<ExpensesResponse>(`${API}?${params}`);
+    }),
+  });
 }
 
 type FormState = { id?: string; categoryId: string; amount: string; description: string; date: string; reference: string; notes: string };
@@ -80,7 +51,7 @@ export default function BiayaOperasionalPage() {
   const [saving, setSaving] = useState(false);
   const [repeatOpen, setRepeatOpen] = useState(false);
 
-  const query = useApiQuery<ExpensesResponse>(API, { params: { month }, placeholderData: 'keepPreviousData' });
+  const query = useExpenses(month);
   const data = query.data;
   const categories = useMemo(() => data?.byCategory ?? [], [data]);
   const expenses = useMemo(() => (data?.expenses ?? []).filter((e) => !category || e.categoryId === category), [data, category]);
@@ -209,7 +180,7 @@ export default function BiayaOperasionalPage() {
       {/* The page's one question: what is left of this month's income. */}
       <section className="rounded-xl border border-border bg-card">
         <div className="grid grid-cols-1 divide-y divide-border sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-          <Figure label={`إيرادات ${monthLabel(month)}`} value={rupiah(data.totalIncome)} hint="جميع الإيرادات المسجلة" />
+          <Figure label={`إيرادات ${monthLabel(month)}`} value={rupiah(data.totalIncome)} hint="الإيرادات المرحّلة" />
           <Figure
             label="المصروفات التشغيلية"
             value={rupiah(data.totalExpense)}
@@ -293,8 +264,8 @@ export default function BiayaOperasionalPage() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="break-words text-sm font-medium text-foreground">{e.description}</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {[e.category.name, e.reference && `Ref. ${e.reference}`, e.createdBy && `بواسطة ${e.createdBy}`].filter(Boolean).join(' · ')}
+                    <p className="mt-0.5 break-words text-xs text-muted-foreground">
+                      {[e.category.name, e.reference && `المرجع ${e.reference}`, e.createdBy && `بواسطة ${e.createdBy}`].filter(Boolean).join(' · ')}
                     </p>
                     {e.notes && !e.notes.startsWith('{') && <p className="mt-1 break-words text-xs text-muted-foreground">{e.notes}</p>}
                   </div>
@@ -426,7 +397,7 @@ function ExpenseDialog({
             </div>
             <div>
               <Label htmlFor="ref">رقم الإيصال / المرجع</Label>
-              <Input id="ref" className="mt-1 h-10" value={form.reference} onChange={(e) => set({ reference: e.target.value })} />
+              <Input id="ref" className="mt-1 h-10" readOnly={form.id?.startsWith('EXP-') && form.reference === form.id} value={form.reference} onChange={(e) => set({ reference: e.target.value })} />
             </div>
             <div>
               <Label htmlFor="catatan">ملاحظة</Label>
@@ -452,10 +423,11 @@ function ExpenseDialog({
  * so staff only adjust amounts that changed.
  */
 function RepeatDialog({ month, previousMonth, onClose, onDone }: { month: string; previousMonth: string; onClose: () => void; onDone: () => void }) {
-  const prev = useApiQuery<ExpensesResponse>(API, { params: { month: previousMonth } });
+  const prev = useExpenses(previousMonth);
   const items = prev.data?.expenses ?? [];
   const [picked, setPicked] = useState<Set<string> | null>(null);
   const [running, setRunning] = useState(false);
+  const [retry, setRetry] = useState(false);
   const chosen = picked ?? new Set(items.map((e) => e.id));
 
   const toggle = (id: string) => {
@@ -467,40 +439,28 @@ function RepeatDialog({ month, previousMonth, onClose, onDone }: { month: string
 
   const run = async () => {
     setRunning(true);
-    let ok = 0;
     try {
-      for (const e of items.filter((i) => chosen.has(i.id))) {
-        await apiAdmin('/api/keuangan/transactions', {
-          method: 'POST',
-          body: JSON.stringify({
-            type: 'EXPENSE',
-            categoryId: e.categoryId,
-            amount: e.amount,
-            description: e.description,
-            date: sameDayIn(month, e.date),
-            reference: '',
-            notes: e.notes && !e.notes.startsWith('{') ? e.notes : '',
-          }),
-        });
-        ok++;
-      }
+      const result = await repeatExpenses(month, items.filter(row => chosen.has(row.id)), body =>
+        apiAdmin('/api/keuangan/expenses/repeat', { method: 'POST', body: JSON.stringify(body) }),
+      );
       onDone();
       onClose();
-      await showSuccess(`تم نسخ ${ok} مصروف إلى ${monthLabel(month)}.`);
+      await showSuccess(`نُسخ ${result.created} إلى ${monthLabel(month)}. سبق نسخ ${result.skipped}.`);
     } catch (err) {
+      setRetry(true);
       onDone();
-      await showError(`تم نسخ ${ok} ثم حدث خطأ: ${err instanceof Error ? err.message : 'خطأ غير معروف'}`);
+      await showError(`${err instanceof Error ? err.message : 'تعذّر تأكيد النسخ.'} يمكنك استئناف النسخ بأمان. ستُتخطّى البنود المحفوظة.`);
     } finally {
       setRunning(false);
     }
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !running && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>تكرار مصروفات {monthLabel(previousMonth)}</DialogTitle>
-          <DialogDescription>ستُسجّل المصاريف المحددة مجددًا في {monthLabel(month)} بنفس التاريخ، ويمكن تعديل مبالغها بعد النسخ.</DialogDescription>
+          <DialogDescription>ستُسجّل المصاريف المحددة مجددًا في {monthLabel(month)} في اليوم نفسه أو آخر يوم متاح. ستُتخطّى البنود المنسوخة سابقًا.</DialogDescription>
         </DialogHeader>
         {prev.isPending ? (
           <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> جاري تحميل مصاريف الشهر الماضي…</div>
@@ -513,7 +473,7 @@ function RepeatDialog({ month, previousMonth, onClose, onDone }: { month: string
             {items.map((e) => (
               <li key={e.id}>
                 <label className="flex cursor-pointer items-start gap-3 px-3 py-2.5 hover:bg-muted/60">
-                  <input type="checkbox" className="mt-1 h-4 w-4 accent-primary" checked={chosen.has(e.id)} onChange={() => toggle(e.id)} />
+                  <input type="checkbox" className="mt-1 h-4 w-4 accent-primary" disabled={running} checked={chosen.has(e.id)} onChange={() => toggle(e.id)} />
                   <span className="min-w-0 flex-1">
                     <span className="block break-words text-sm text-foreground">{e.description}</span>
                     <span className="block text-xs text-muted-foreground">{e.category.name} · يوم {formatWIB(e.date, 'd')}</span>
@@ -525,10 +485,10 @@ function RepeatDialog({ month, previousMonth, onClose, onDone }: { month: string
           </ul>
         )}
         <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={onClose}>إلغاء</Button>
-          <Button onClick={run} disabled={running || chosen.size === 0 || items.length === 0}>
+          <Button variant="outline" disabled={running} onClick={onClose}>إلغاء</Button>
+          <Button onClick={run} disabled={running || prev.isError || chosen.size === 0 || items.length === 0}>
             {running && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-            نسخ المصروفات المحددة ({chosen.size})
+            {retry ? 'استئناف النسخ' : 'نسخ المصروفات المحددة'} ({chosen.size})
           </Button>
         </DialogFooter>
       </DialogContent>

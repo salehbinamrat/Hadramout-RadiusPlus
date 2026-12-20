@@ -147,6 +147,8 @@ test('M23 dashboard periods, receipts, site scopes and device counts', async t =
       assert.deepEqual(f.previous, { collected: 100, paymentCount: 2, voucherSales: 9, voucherCount: 1, missingPrices: 0 });
       assert.deepEqual(f.sites.map(row => row.routerId), [b, a, idle]);
       assert.equal(data.stats.voucherRevenue, 300);
+      assert.equal(data.stats.invoiceRevenue, 780);
+      assert.equal(data.stats.totalRevenueMonth, 1080);
       assert.deepEqual(data.agentSalesTotal, { count: 4, revenue: 100 });
       reconciles(f);
       const [row] = await db.$queryRaw`SELECT SUM(p.amount) AS receipts, COUNT(*) AS entries

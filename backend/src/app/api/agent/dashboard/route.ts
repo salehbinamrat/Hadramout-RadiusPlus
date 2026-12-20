@@ -2,10 +2,23 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { nowWIB } from '@/lib/timezone';
 import { prisma } from '@/server/db/client';
-import { aggregateVoucherRevenueFromDb } from '@/server/finance/historical-pricing';
-import { parseAdenMonthRange, startOfAdenDayUtc } from '@/server/finance/aden-period';
+import { aggregateVoucherRevenueFromDbWithGaps, incompleteSnapshot } from '@/server/finance/historical-pricing';
+import { voucherSaleWhere } from '@/server/finance/dashboard-financials';
+import { dashboardPeriodEnd, parseAdenMonthRange, startOfAdenDayUtc } from '@/server/finance/aden-period';
 import { requireAgentAuth } from '@/server/middleware/agent-auth';
 import { qrisOwnOption } from '@/server/services/payment/qris-own.service';
+
+// Keep the portal and installed apps compatible. "income" is the selling
+// price, "total" is the commission. Neither is inferred from today's plan.
+function periodStats({ summary, ...gaps }: Awaited<ReturnType<typeof aggregateVoucherRevenueFromDbWithGaps>>) {
+  return {
+    count: summary.count,
+    income: summary.totalSellingPrice,
+    total: summary.totalResellerFee,
+    unestablishedCount: summary.unestablishedCount,
+    ...gaps,
+  };
+}
 
 // GET - Get agent dashboard data
 export async function GET(request: NextRequest) {
@@ -31,11 +44,12 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 });
     }
 
-    const voucherWhere: Prisma.hotspotVoucherWhereInput = {
-      agentId: agentId,
+    const scope = {
+      agentId,
       ...(agent.routerId ? { routerId: agent.routerId } : {}),
     };
     
+    const voucherWhere: Prisma.hotspotVoucherWhereInput = { ...scope };
     if (status && status !== 'ALL') {
       if (status !== 'WAITING' && status !== 'ACTIVE' && status !== 'EXPIRED' && status !== 'SOLD') {
         return NextResponse.json({ error: 'حالة الكرت غير صالحة' }, { status: 400 });
@@ -73,30 +87,34 @@ export async function GET(request: NextRequest) {
     const now = new Date();
     const month = parseAdenMonthRange(null, now);
     if (!month.valid) throw new Error(month.error);
-    const { startUtc: startOfMonth, endExclusiveUtc: startOfNextMonth } = month;
-    const startOfToday = startOfAdenDayUtc(now);
-    const soldStatuses = ['SOLD', 'ACTIVE', 'EXPIRED'] as const;
-
-    const [statusGroups, allTimeSummary, currentMonthSummary, todaySummary] = await Promise.all([
+    const end = dashboardPeriodEnd(month, now);
+    // Use the same Aden cut-off and SOLD-without-login rule as the admin dashboard.
+    // Neither the voucher list filters nor its page limit apply to these totals.
+    const todayWhere = { ...scope, ...voucherSaleWhere(startOfAdenDayUtc(now), end) };
+    const [statusGroups, sales] = await Promise.all([
       prisma.hotspotVoucher.groupBy({
         by: ['status'],
-        where: { agentId, ...(agent.routerId ? { routerId: agent.routerId } : {}) },
+        where: scope,
         _count: { _all: true },
       }),
-      aggregateVoucherRevenueFromDb(prisma, {
-        agentId, ...(agent.routerId ? { routerId: agent.routerId } : {}),
-        status: { in: [...soldStatuses] },
-      }),
-      aggregateVoucherRevenueFromDb(prisma, {
-        agentId, ...(agent.routerId ? { routerId: agent.routerId } : {}),
-        status: { in: [...soldStatuses] },
-        firstLoginAt: { gte: startOfMonth, lt: startOfNextMonth },
-      }),
-      aggregateVoucherRevenueFromDb(prisma, {
-        agentId, ...(agent.routerId ? { routerId: agent.routerId } : {}),
-        status: { in: [...soldStatuses] },
-        firstLoginAt: { gte: startOfToday },
-      }),
+      prisma.$transaction(async tx => {
+        const today = await aggregateVoucherRevenueFromDbWithGaps(tx, todayWhere);
+        const currentMonth = await aggregateVoucherRevenueFromDbWithGaps(tx, {
+          ...scope, ...voucherSaleWhere(month.startUtc, end),
+        });
+        const allTime = await aggregateVoucherRevenueFromDbWithGaps(tx, {
+          ...scope, ...voucherSaleWhere(new Date(0), end),
+        });
+        const incompleteToday = today.summary.unestablishedCount > 0
+          ? await tx.hotspotVoucher.findMany({
+              where: { AND: [todayWhere, incompleteSnapshot] },
+              select: { id: true, code: true, snapshotSellingPrice: true, snapshotResellerFee: true, snapshotCostPrice: true },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              take: 10,
+            })
+          : [];
+        return { today, currentMonth, allTime, incompleteToday };
+      }, { isolationLevel: 'RepeatableRead' }),
     ]);
 
     let generatedCount = 0;
@@ -112,23 +130,17 @@ export async function GET(request: NextRequest) {
     }
 
     const stats = {
-      currentMonth: {
-        total: currentMonthSummary.totalResellerFee,
-        count: currentMonthSummary.count,
-        unestablishedCount: currentMonthSummary.unestablishedCount,
-        income: currentMonthSummary.totalSellingPrice,
-      },
-      allTime: {
-        total: allTimeSummary.totalResellerFee,
-        count: allTimeSummary.count,
-        unestablishedCount: allTimeSummary.unestablishedCount,
-        income: allTimeSummary.totalSellingPrice,
-      },
+      currentMonth: periodStats(sales.currentMonth),
+      allTime: periodStats(sales.allTime),
       today: {
-        total: todaySummary.totalResellerFee,
-        count: todaySummary.count,
-        unestablishedCount: todaySummary.unestablishedCount,
-        income: todaySummary.totalSellingPrice,
+        ...periodStats(sales.today),
+        incompleteVouchers: sales.incompleteToday.map(v => ({
+          id: v.id,
+          code: v.code,
+          sellingPrice: v.snapshotSellingPrice,
+          resellerFee: v.snapshotResellerFee,
+          missingCost: v.snapshotCostPrice === null,
+        })),
       },
       generated: generatedCount,
       waiting: waitingCount,

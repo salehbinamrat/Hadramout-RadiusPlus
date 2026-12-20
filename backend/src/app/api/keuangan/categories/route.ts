@@ -1,3 +1,4 @@
+import { reservedCategory, legacyRequestCategory } from '@/server/finance/posted-ledger';
 import type { Prisma } from '@prisma/client';
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { nanoid } from 'nanoid';
@@ -14,6 +15,7 @@ export async function GET(request: NextRequest) {
 
     const where: Prisma.transactionCategoryWhereInput = {
       isActive: true,
+      name: { not: legacyRequestCategory },
     };
 
     if (type && type !== 'all') {
@@ -55,6 +57,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { name, type, description } = body;
 
+    if (reservedCategory(name)) return NextResponse.json({ success: false, error: 'هذه الفئة محجوزة لطلبات الشحن السابقة.' }, { status: 409 });
     if (!name || !type) {
       return NextResponse.json(
         { success: false, error: 'Name and type are required' },
@@ -111,8 +114,14 @@ export async function PUT(request: NextRequest) {
       );
     }
 
+    if (reservedCategory(name) || (name != null && typeof name !== 'string')) {
+      return NextResponse.json({ success: false, error: 'اسم الفئة غير متاح.' }, { status: 409 });
+    }
+    if (await prisma.transactionCategory.findFirst({ where: { id, name: legacyRequestCategory } })) {
+      return NextResponse.json({ success: false, error: 'فئة طلبات الشحن السابقة محمية.' }, { status: 409 });
+    }
     const category = await prisma.transactionCategory.update({
-      where: { id },
+      where: { id, NOT: { name: legacyRequestCategory } },
       data: {
         ...(name && { name }),
         ...(type && { type }),

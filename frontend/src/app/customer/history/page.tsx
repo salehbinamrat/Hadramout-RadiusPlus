@@ -122,6 +122,11 @@ export default function PaymentHistoryPage() {
   }, [router, paymentGateways, selectedGateway]);
 
   const handlePayInvoice = (payment: PaymentHistory) => {
+    if (paymentGateways.length === 0) {
+      // The invoice view re-checks manual proof holds and old checkouts.
+      router.push('/customer/invoices?invoiceId=' + encodeURIComponent(payment.id));
+      return;
+    }
     setSelectedPaymentInvoice(payment);
     setPaymentChoiceVisible(true);
   };
@@ -523,7 +528,7 @@ export default function PaymentHistoryPage() {
               const config = getStatusConfig(payment.status);
               const StatusIcon = config.icon;
               const canPay = payment.manualPaymentStatus !== 'pending';
-              const hasLink = (payment.paymentLink && payment.paymentLink.trim() !== '') || !!payment.paymentToken;
+              const hasLink = paymentGateways.length > 0 && (!!payment.paymentLink?.trim() || !!payment.paymentToken);
               const invoiceLabel = payment.isPackageChange ? 'تغيير الباقة' : (payment.invoiceType ? (INVOICE_TYPE_LABEL[payment.invoiceType] || payment.invoiceType) : null);
 
               return (
@@ -791,24 +796,24 @@ export default function PaymentHistoryPage() {
                   </div>
                   <p className="text-base font-bold text-cyan-600 dark:text-cyan-400 mb-4">{formatCurrency(selectedPaymentInvoice.amount)}</p>
                   <div className="space-y-3">
-                    <button
+                    {paymentGateways.length > 0 && <button
                       onClick={handleChooseOnline}
                       className="w-full flex items-center gap-3 p-4 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/40 rounded-xl transition text-left"
                     >
                       <div className="p-2 bg-cyan-500/20 rounded-lg border border-cyan-500/30 flex items-center justify-center"><CreditCard className="w-5 h-5 text-cyan-600 dark:text-cyan-400" /></div>
                       <div className="flex-1">
                         <p className="text-sm font-bold text-foreground">الدفع الإلكتروني</p>
-                        <p className="text-[11px] text-muted-foreground">Payment Gateway (Midtrans, Xendit, dll)</p>
+                        <p className="text-[11px] text-muted-foreground">{paymentGateways.map(gw => gw.name).join('، ')}</p>
                       </div>
                       <ChevronRight className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-                    </button>
+                    </button>}
                     <button
                       onClick={handleChooseOffline}
                       className="w-full flex items-center gap-3 p-4 bg-primary/10 hover:bg-primary/10 border border-border rounded-xl transition text-left"
                     >
                       <div className="p-2 bg-primary/10 rounded-lg border border-border flex items-center justify-center"><Building2 className="w-5 h-5 text-primary" /></div>
                       <div className="flex-1">
-                        <p className="text-sm font-bold text-foreground">تحويل بنكي Manual</p>
+                        <p className="text-sm font-bold text-foreground">تحويل بنكي</p>
                         <p className="text-[11px] text-muted-foreground">ارفع إيصال التحويل وانتظر اعتماد الإدارة</p>
                       </div>
                       <ChevronRight className="w-4 h-4 text-primary" />
@@ -1109,7 +1114,7 @@ export default function PaymentHistoryPage() {
                     )}
 
                     {/* Payment link (for pending only) */}
-                    {(selectedDetail.status === 'PENDING' || selectedDetail.status === 'OVERDUE') && (
+                    {paymentGateways.length > 0 && (selectedDetail.status === 'PENDING' || selectedDetail.status === 'OVERDUE') && (
                       <div className="p-3 bg-muted/10 rounded-xl border border-border/40">
                         <p className="text-[11px] text-muted-foreground mb-1.5">رابط الدفع</p>
                         {selectedDetail.paymentLink && selectedDetail.paymentLink.trim() !== '' && !selectedDetail.paymentLink.includes('localhost') ? (

@@ -18,7 +18,7 @@ const DAY_MS = 86_400_000;
  *
  * - Global SUPER_ADMIN (no routerId): reads daily income/expense from the company ledger.
  * - Scoped operator or specific routerId: aggregates strictly scoped hotspot voucher sales +
- *   scoped paid broadband invoices without exposing global company transactions/expenses.
+ *   scoped external customer receipts without exposing global company transactions/expenses.
  */
 export async function GET(request: NextRequest) {
   const authCheck = await requirePermission('dashboard.view');

@@ -1,3 +1,5 @@
+import { externalReceipt } from './payment-receipts';
+import { legacyRequestCategory, approvalPrefix } from './posted-ledger';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { buildPppoeScopeWhere, intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
 
@@ -63,7 +65,9 @@ export async function readRevenueSeries(
     requests.push(db.$queryRaw<Row[]>`
       SELECT DATE_FORMAT(DATE_ADD(t.date, INTERVAL 3 HOUR), ${fmt}) AS bucket,
         t.type AS category, SUM(t.amount) AS total, 0 AS known, 0 AS missing
-      FROM transactions t WHERE ${range(Prisma.sql`t.date`)}
+      FROM transactions t JOIN transaction_categories c ON c.id = t.categoryId
+      WHERE ${range(Prisma.sql`t.date`)}
+        AND (c.name <> ${legacyRequestCategory} OR (t.reference LIKE ${approvalPrefix + '%'} AND t.id NOT LIKE 'txn-%'))
       GROUP BY bucket, t.type`);
   } else {
     const cards = intersectRouterScope(operator, routerId);
@@ -76,11 +80,11 @@ export async function readRevenueSeries(
       WHERE ${voucherSalePredicate(cards, range)}
       GROUP BY bucket`);
     if (customers.allowed) requests.push(db.$queryRaw<Row[]>`
-      SELECT DATE_FORMAT(DATE_ADD(i.paidAt, INTERVAL 3 HOUR), ${fmt}) AS bucket,
-        'broadband' AS category, SUM(i.amount) AS total, 0 AS known, 0 AS missing
-      FROM invoices i JOIN pppoe_users u ON u.id = i.userId
-      WHERE ${customerPredicate(customers)} AND i.status = 'PAID'
-        AND ${range(Prisma.sql`i.paidAt`)}
+      SELECT DATE_FORMAT(DATE_ADD(p.paidAt, INTERVAL 3 HOUR), ${fmt}) AS bucket,
+        'broadband' AS category, SUM(p.amount) AS total, 0 AS known, 0 AS missing
+      FROM payments p JOIN invoices i ON i.id = p.invoiceId JOIN pppoe_users u ON u.id = i.userId
+      WHERE ${customerPredicate(customers)} AND ${externalReceipt}
+        AND ${range(Prisma.sql`p.paidAt`)}
       GROUP BY bucket`);
   }
   const series = new Map<string, ReturnType<typeof emptyRevenue>>();

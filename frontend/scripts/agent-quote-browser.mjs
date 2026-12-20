@@ -36,6 +36,8 @@ try {
     page.on('dialog',async dialog=>{confirmations.push(dialog.message());await dialog.accept();});
     const agent={id:'agent',balance:1700,minBalance:300};
     const profiles=[{id:'plan',name:'باقة المختبر',validityUnit:'DAYS',validityValue:1}];
+    const today = {count:2, income:1000, total:100, unestablishedCount:0, missingSalePrices:0, missingFees:0, missingCosts:0};
+    const stats = {today, currentMonth:{...today,total:350}, allTime:{...today,total:750}, waiting:4, used:6};
     let revision=0, lastQuote;
     await page.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url());
@@ -44,7 +46,7 @@ try {
         body:'<!doctype html><html lang="ar" dir="rtl"><meta name="viewport" content="width=device-width,initial-scale=1"><body><div id="root"></div></body></html>',
       });
       if(url.pathname==='/api/company/info')return route.fulfill({json:{data:{}}});
-      if(url.pathname==='/api/agent/dashboard')return route.fulfill({json:{agent,profiles}});
+      if(url.pathname==='/api/agent/dashboard')return route.fulfill({json:{agent,profiles,stats}});
       if(url.pathname!=='/api/agent/generate-voucher')return route.abort();
       if(req.method()==='POST'){
         posts.push(req.postDataJSON());
@@ -69,6 +71,35 @@ try {
     const amount=page.getByRole('spinbutton').first();
     const button=page.getByRole('button',{name:'إنشاء كروت',exact:true});
     const refresh=page.getByRole('button',{name:'تحديث العرض',exact:true});
+    // The same two 500 YER vouchers earn a commission of just 50 each.
+    const card = name => page.locator('.ao-stat').filter({has:page.getByText(name,{exact:true})});
+    const reload = async () => {
+      const response=page.waitForResponse(r=>r.url().includes('/api/agent/dashboard?'));
+      await page.getByRole('button',{name:'إعادة التحميل'}).click();
+      await response;
+    };
+    await card('مبيعات اليوم').getByText('1,000 ر.ي',{exact:true}).waitFor();
+    await card('عمولة اليوم').getByText('100 ر.ي',{exact:true}).waitFor();
+    await card('عمولة هذا الشهر').getByText('350 ر.ي',{exact:true}).waitFor();
+    await card('إجمالي العمولة').getByText('750 ر.ي',{exact:true}).waitFor();
+    const complete={...today};
+    Object.assign(today,{count:3,unestablishedCount:1,missingSalePrices:1,total:125,
+      incompleteVouchers:[{id:'fixture',code:'DEMO_GAP',sellingPrice:null,resellerFee:25,missingCost:false}]});
+    await reload();
+    await page.getByText(/أسعار بيع \(1\)/).waitFor();
+    await card('مبيعات اليوم').getByText('1,000 ر.ي',{exact:true}).waitFor();
+    await card('عمولة اليوم').getByText('125 ر.ي',{exact:true}).waitFor();
+    await page.locator('summary').filter({hasText:'سجلات اليوم'}).click();
+    await page.getByText('DEMO_GAP',{exact:true}).waitFor();
+    assert.ok(await page.locator('body').evaluate(el=>el.scrollWidth<=innerWidth+1));
+    Object.assign(today,{count:1,income:0,total:0});
+    await reload();
+    await card('مبيعات اليوم').getByText('غير موثّق',{exact:true}).waitFor();
+    await card('عمولة اليوم').getByText('0 ر.ي',{exact:true}).waitFor();
+    Object.assign(today,complete,{incompleteVouchers:[]});
+    await reload();
+    await page.getByText(/أسعار بيع \(1\)/).waitFor({state:'hidden'});
+    console.log('PASS agent RTL '+width+'px, sales 1,000 vs fee 100, scoped gaps, unknown price vs zero commission.');
     await amount.fill('10');
     await page.getByText(/ينقصك 100/).waitFor();
     assert.ok(await button.isDisabled());

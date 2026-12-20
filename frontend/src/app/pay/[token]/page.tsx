@@ -12,6 +12,7 @@ interface Invoice {
   customerName: string;
   customerPhone: string;
   amount: number;
+  profileName?: string;
   status: string;
   dueDate: string;
   createdAt: string;
@@ -223,12 +224,12 @@ export default function PaymentPage() {
                 {/* Divider */}
                 <div className="border-t border-border pt-2 space-y-2.5">
                   {/* Paket */}
-                  {invoice.user?.profile && (
+                  {(invoice.profileName || invoice.user?.profile) && (
                     <div className="flex justify-between items-start text-xs gap-2">
                       <span className="text-muted-foreground/60 flex items-center gap-1.5 shrink-0"><Package className="w-3 h-3 text-pink-500" />الباقة</span>
                       <div className="text-right">
-                        <p className="font-semibold text-white">{invoice.user.profile.name}</p>
-                        {(invoice.user.profile.downloadSpeed > 0) && (
+                        <p className="font-semibold text-white">{invoice.profileName ?? invoice.user?.profile?.name}</p>
+                        {!invoice.profileName && invoice.user?.profile && invoice.user.profile.downloadSpeed > 0 && (
                           <p className="text-[11px] text-brand-500/70 flex items-center justify-end gap-1"><Zap className="w-2.5 h-2.5" />{invoice.user.profile.downloadSpeed}M / {invoice.user.profile.uploadSpeed}M</p>
                         )}
                       </div>
@@ -324,7 +325,10 @@ export default function PaymentPage() {
             {paymentGateways.length === 0 && !company?.qrisEnabled ? (
               <div className="text-center py-6">
                 <Building2 className="w-10 h-10 text-muted-foreground/40 mx-auto mb-2" />
-                <p className="text-xs text-muted-foreground/60">لا توجد وسيلة دفع متاحة حاليًا.</p>
+                <p className="text-xs text-muted-foreground/60">لا توجد بوابة دفع إلكتروني متاحة حاليًا.</p>
+                <a href="/customer/invoices" className="inline-block mt-3 text-sm font-bold text-brand-500">
+                  راجع فواتيرك لإرسال إثبات التحويل
+                </a>
               </div>
             ) : (
               <div className="space-y-2">

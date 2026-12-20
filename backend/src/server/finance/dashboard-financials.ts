@@ -2,22 +2,11 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { buildPppoeScopeWhere, canAccessRouter, intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
 import { ADEN_OFFSET_MS, ADEN_TIMEZONE, getAdenMonthKey, type AdenMonthRange } from './aden-period';
 import { customerPredicate, revenueRange, voucherSalePredicate } from './revenue-series';
+import { externalReceipt } from './payment-receipts';
+
+export { receiptWhere } from './payment-receipts';
 
 const DAY = 86_400_000;
-const COMPLETED = ['completed', 'paid', 'success'];
-// A top-up is an external receipt. Spending that balance later is not
-// a second collection, and discounts do not bring in money.
-const INTERNAL = ['wallet', 'balance', 'discount', 'collector_discount'];
-
-export function receiptWhere(start: Date, end: Date, user: Prisma.pppoeUserWhereInput): Prisma.paymentWhereInput {
-  return {
-    paidAt: { gte: start, lt: end }, status: { in: COMPLETED }, method: { notIn: INTERNAL },
-    invoice: {
-      ...(Object.keys(user).length ? { user } : {}),
-      OR: [{ paymentMethod: null }, { paymentMethod: { notIn: INTERNAL } }],
-    },
-  };
-}
 
 export function voucherSaleWhere(start: Date, end: Date): Prisma.hotspotVoucherWhereInput {
   return { OR: [
@@ -75,8 +64,7 @@ export async function readDashboardFinancials(
       0 AS voucherSales, 0 AS voucherCount, 0 AS missingPrices
     FROM payments p JOIN invoices i ON i.id = p.invoiceId LEFT JOIN pppoe_users u ON u.id = i.userId
     WHERE ${customerPredicate(customers)} AND ${inPeriod(Prisma.sql`p.paidAt`)}
-      AND p.status IN (${Prisma.join(COMPLETED)}) AND p.method NOT IN (${Prisma.join(INTERNAL)})
-      AND (i.paymentMethod IS NULL OR i.paymentMethod NOT IN (${Prisma.join(INTERNAL)}))
+      AND ${externalReceipt}
     GROUP BY bucket, u.routerId
     ${voucherSales}`;
   const daily = new Map<string, { date: string } & Amounts>();
