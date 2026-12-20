@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 const base = 'a'.repeat(40);
 const target = 'b'.repeat(40);
-const schema = 'da5f72182ee85f5ca62208421a2db36d865565a7';
+const schema = 'd521df896afdd51f6028b32fa3b14d54312c7d8b';
 const manifest = JSON.parse(readFileSync(new URL('../deploy/migrations-v24.json', import.meta.url)));
 const migrations = Object.keys(manifest).slice(9).map(name => 'backend/prisma/migrations/' + name + '/migration.sql');
 const paths = [...migrations, 'backend/prisma/schema.prisma', 'deploy/check-migration-history.mjs', 'deploy/migrations-v24.json'];

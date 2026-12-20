@@ -5,7 +5,7 @@ import { protectedPaths, routineUpgrade } from '../backend/src/server/update-rea
 
 // The phase 5C.2 schema commit pins file contents, modes and the reviewed schema.
 // Any further change to protected files needs a separate migration plan.
-const schemaRevision = 'da5f72182ee85f5ca62208421a2db36d865565a7';
+const schemaRevision = 'd521df896afdd51f6028b32fa3b14d54312c7d8b';
 const expected = [
   'backend/prisma/migrations/20261219003000_v24_voucher_batches_and_numbers/migration.sql',
   'backend/prisma/migrations/20261219004000_v24_session_reads_and_invoice_terms/migration.sql',
