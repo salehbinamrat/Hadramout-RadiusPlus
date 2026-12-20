@@ -1047,7 +1047,7 @@ class _ApkBuilderScreenState extends State<ApkBuilderScreen> {
                     if (_status[role]?['apkAvailable'] == true) ...[
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: () => downloadAndShare(context, '/api/admin/apk/file', 'salfanet-$role.apk', query: {'role': role}),
+                          onPressed: () => downloadAndShare(context, '/api/admin/apk/file', 'hadramout-$role.apk', query: {'role': role}),
                           icon: const Icon(Icons.download_rounded, size: 18),
                           label: const Text('تنزيل'),
                         ),

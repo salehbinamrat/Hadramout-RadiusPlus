@@ -53,10 +53,9 @@ class CompanyBrand extends ChangeNotifier {
   }
 }
 
-/// Logo perusahaan; bila belum ada atau gagal dimuat, kotak berwarna dengan ikon aplikasi.
+/// Prefer the operator logo, otherwise show the Hadramout mark.
 class CompanyMark extends StatelessWidget {
-  const CompanyMark({super.key, required this.icon, this.size = 76, this.radius});
-  final IconData icon;
+  const CompanyMark({super.key, this.size = 76, this.radius});
   final double size;
   final double? radius;
 
@@ -71,11 +70,11 @@ class CompanyMark extends StatelessWidget {
           width: size,
           height: size,
           decoration: BoxDecoration(
-            gradient: const LinearGradient(colors: [AppTheme.brand, AppTheme.brandDeep], begin: Alignment.topLeft, end: Alignment.bottomRight),
+            color: Colors.white,
             borderRadius: BorderRadius.circular(r),
             boxShadow: size >= 60 ? [BoxShadow(color: AppTheme.brand.withValues(alpha: 0.18), blurRadius: 12, offset: const Offset(0, 4))] : null,
           ),
-          child: Icon(icon, color: Colors.white, size: size * 0.48),
+          child: Image.asset('assets/icon/icon.png', fit: BoxFit.contain),
         );
         if (url == null || url.isEmpty) return fallback;
         return Container(
@@ -92,7 +91,7 @@ class CompanyMark extends StatelessWidget {
             imageUrl: url,
             fit: BoxFit.contain,
             placeholder: (_, __) => const SizedBox.shrink(),
-            errorWidget: (_, __, ___) => Icon(icon, color: AppTheme.brand, size: size * 0.48),
+            errorWidget: (_, __, ___) => Image.asset('assets/icon/icon.png', fit: BoxFit.contain),
           ),
         );
       },

@@ -1,3 +1,4 @@
+import { yemenMobile, yemenPhoneVariants } from '@/lib/yemen-phone';
 import { allowedProfiles, validateProfiles, distributionFields, InvalidAssignment, validateAssignment } from '@/server/auth/agent-distribution';
 import { agentRepository } from '@/server/db/repositories/agent.repository';
 import { NextRequest, NextResponse } from 'next/server';
@@ -8,6 +9,13 @@ import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { canAccessRouter, intersectRouterScope } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
+
+const phoneError = () => NextResponse.json(
+  { error: 'أدخل رقم واتساب يمنيًا صحيحًا للموزع، مثل ‎+9677XXXXXXXX.' }, { status: 422 },
+);
+const duplicatePhone = () => NextResponse.json(
+  { error: 'رقم الهاتف مسجل لموزع آخر بالفعل.' }, { status: 409 },
+);
 
 // GET - List agents within the operator's authorized router scope
 export async function GET(request: NextRequest) {
@@ -131,9 +139,11 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const policy = distributionFields.safeParse(body);
     if (!policy.success) return NextResponse.json({error:'إعدادات الحساب غير صالحة.'},{status:422});
-    const { name, phone, email, address, routerId } = body;
+    const { name, email, address, routerId } = body;
+    const phone = yemenMobile(body.phone);
+    if (!phone) return phoneError();
 
-    if (!name || !phone) {
+    if (!name) {
       return NextResponse.json(
         { error: 'اسم الوكيل ورقم الهاتف مطلوبان.' },
         { status: 400 },
@@ -149,16 +159,11 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const existing = await prisma.agent.findUnique({
-      where: { phone },
+    // Compare common legacy formats, then rely on the unique canonical value for concurrent writes.
+    const existing = await prisma.agent.findFirst({
+      where: { phone: { in: yemenPhoneVariants(body.phone) } }, select: { id: true },
     });
-
-    if (existing) {
-      return NextResponse.json(
-        { error: 'رقم الهاتف مسجل لوكيل آخر بالفعل.' },
-        { status: 400 },
-      );
-    }
+    if (existing) return duplicatePhone();
 
     const agent = await prisma.$transaction(async tx => {
       const id = crypto.randomUUID();
@@ -200,13 +205,14 @@ export async function POST(request: NextRequest) {
         phone,
         message,
       });
-    } catch (waError) {
-      console.error('[Agent] Failed to send WhatsApp:', waError);
+    } catch {
+      console.error('[Agent] Failed to send WhatsApp');
     }
 
     return NextResponse.json({ agent }, { status: 201 });
   } catch (error) {
     if (error instanceof InvalidAssignment) return NextResponse.json({error:error.message},{status:409});
+    if ((error as { code?: string })?.code === 'P2002') return duplicatePhone();
     console.error('تعذر حفظ حساب التوزيع');
     return NextResponse.json({ error: 'حدث خطأ داخلي في الخادم.' }, { status: 500 });
   }
@@ -226,7 +232,7 @@ export async function PUT(request: NextRequest) {
     const body = await request.json();
     const policy = distributionFields.safeParse(body);
     if (!policy.success) return NextResponse.json({error:'إعدادات الحساب غير صالحة.'},{status:422});
-    const { id, name, phone, email, address, isActive, routerId } = body;
+    const { id, name, email, address, isActive, routerId } = body;
 
     if (!id) {
       return NextResponse.json({ error: 'معرف الوكيل مطلوب.' }, { status: 400 });
@@ -256,17 +262,14 @@ export async function PUT(request: NextRequest) {
       }
     }
 
+    // Status-only updates must still work for accounts with historical non-mobile phone values.
+    const phone = body.phone === undefined ? undefined : yemenMobile(body.phone);
+    if (phone === null && body.phone !== existing.phone) return phoneError();
     if (phone && phone !== existing.phone) {
-      const phoneExists = await prisma.agent.findUnique({
-        where: { phone },
+      const conflict = await prisma.agent.findFirst({
+        where: { id: { not: id }, phone: { in: yemenPhoneVariants(body.phone) } }, select: { id: true },
       });
-
-      if (phoneExists) {
-        return NextResponse.json(
-          { error: 'رقم الهاتف مسجل لوكيل آخر بالفعل.' },
-          { status: 400 },
-        );
-      }
+      if (conflict) return duplicatePhone();
     }
 
     const nextRouter = routerId === undefined ? existing.routerId : routerId || null;
@@ -314,6 +317,7 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ agent });
   } catch (error) {
     if (error instanceof InvalidAssignment) return NextResponse.json({error:error.message},{status:409});
+    if ((error as { code?: string })?.code === 'P2002') return duplicatePhone();
     console.error('تعذر حفظ حساب التوزيع');
     return NextResponse.json({ error: 'حدث خطأ داخلي في الخادم.' }, { status: 500 });
   }

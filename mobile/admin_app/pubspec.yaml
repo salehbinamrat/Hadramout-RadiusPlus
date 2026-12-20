@@ -103,6 +103,7 @@ flutter:
 
   # Admin panel guides, exported from the web with tool/export_guides.ts.
   assets:
+    - assets/icon/icon.png
     - assets/guides.json
 
   fonts:

@@ -38,4 +38,4 @@ flutter pub get
 flutter build apk --release --split-per-abi --dart-define=API_BASE_URL=https://domain-anda
 ```
 
-CI membangunnya bersama aplikasi lain (artifact `salfanet-technician`). Push notification belum ada di versi 1.
+CI membangunnya bersama aplikasi lain (artifact `hadramout-technician-preview`). Push notification belum ada di versi 1.

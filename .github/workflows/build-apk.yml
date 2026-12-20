@@ -94,15 +94,15 @@ jobs:
       matrix:
         include:
           - app_dir: mobile/admin_app
-            artifact: salfanet-admin
+            artifact: hadramout-admin
           - app_dir: mobile/customer_app
-            artifact: salfanet-customer
+            artifact: hadramout-customer
           - app_dir: mobile/collector_app
-            artifact: salfanet-collector
+            artifact: hadramout-collector
           - app_dir: mobile/agent_app
-            artifact: salfanet-agent
+            artifact: hadramout-agent
           - app_dir: mobile/technician_app
-            artifact: salfanet-technician
+            artifact: hadramout-technician
 
     steps:
       - uses: actions/checkout@v4
@@ -186,7 +186,7 @@ jobs:
         # that returns 5xx the build fails for no code reason, so retry.
         run: |
           split=(--split-per-abi)
-          if [[ "$PREVIEW_APK" == true && "${{ matrix.artifact }}" == salfanet-agent ]]; then
+          if [[ "$PREVIEW_APK" == true && "${{ matrix.artifact }}" == hadramout-agent ]]; then
             split=()
           fi
           for attempt in 1 2 3 4 5 6; do
@@ -199,16 +199,16 @@ jobs:
           exit 1
 
       - name: Collect universal agent preview
-        if: ${{ needs.config.outputs.publish != 'true' && matrix.artifact == 'salfanet-agent' }}
+        if: ${{ needs.config.outputs.publish != 'true' && matrix.artifact == 'hadramout-agent' }}
         run: |
-          cp mobile/agent_app/build/app/outputs/flutter-apk/app-release.apk salfanet-agent-universal-preview.apk
-          unzip -Z1 salfanet-agent-universal-preview.apk > "$RUNNER_TEMP/files.txt"
+          cp mobile/agent_app/build/app/outputs/flutter-apk/app-release.apk hadramout-agent-universal-preview.apk
+          unzip -Z1 hadramout-agent-universal-preview.apk > "$RUNNER_TEMP/files.txt"
           for abi in armeabi-v7a arm64-v8a x86_64; do
             grep -Fx "lib/$abi/libapp.so" "$RUNNER_TEMP/files.txt"
           done
 
       - name: Rename APK
-        if: ${{ needs.config.outputs.publish == 'true' || matrix.artifact != 'salfanet-agent' }}
+        if: ${{ needs.config.outputs.publish == 'true' || matrix.artifact != 'hadramout-agent' }}
         run: |
           for abi in armeabi-v7a arm64-v8a x86_64; do
             cp "${{ matrix.app_dir }}/build/app/outputs/flutter-apk/app-$abi-release.apk" "${{ matrix.artifact }}-$abi.apk"
@@ -287,7 +287,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: salfanet-*
+          pattern: hadramout-*
           merge-multiple: true
           path: release-apks
       - name: Verify complete release set
@@ -296,12 +296,14 @@ jobs:
           set -euo pipefail
           for role in admin customer agent collector technician; do
             for abi in armeabi-v7a arm64-v8a x86_64; do
-              test -s "salfanet-$role-$abi.apk"
+              test -s "hadramout-$role-$abi.apk"
             done
-            test -s "salfanet-$role-manifest.json"
-            sha256sum -c "salfanet-$role-SHA256SUMS.txt"
+            test -s "hadramout-$role-manifest.json"
+            sha256sum -c "hadramout-$role-SHA256SUMS.txt"
+            # Older RadiusPlus servers request the legacy manifest but accept Hadramout APK names.
+            cp "hadramout-$role-manifest.json" "salfanet-$role-manifest.json"
           done
-          cat salfanet-*-SHA256SUMS.txt > SHA256SUMS.txt
+          cat hadramout-*-SHA256SUMS.txt > SHA256SUMS.txt
       - name: Publish to apk-latest release
         uses: softprops/action-gh-release@v2
         with:

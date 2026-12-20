@@ -292,7 +292,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         leadingWidth: 56,
         leading: const Padding(
           padding: EdgeInsets.only(left: Gap.page),
-          child: Center(child: CompanyMark(icon: Icons.storefront_rounded, size: 32)),
+          child: Center(child: CompanyMark(size: 32)),
         ),
         title: const Text('حضرموت راديوس - الوكيل'),
         actions: [

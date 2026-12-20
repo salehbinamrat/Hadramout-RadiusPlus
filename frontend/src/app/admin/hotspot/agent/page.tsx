@@ -776,7 +776,10 @@ export default function AgentPage() {
               </div>
               <div>
                 <ModalLabel required>{t('common.phone')}</ModalLabel>
-                <ModalInput type="tel" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} placeholder="+967 7XX XXX XXX" required />
+                <ModalInput type="tel" dir="ltr" aria-describedby="agent-login-phone" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} placeholder="+967 7XX XXX XXX" required />
+                <p id="agent-login-phone" className="mt-1 text-xs text-muted-foreground">
+                  هذا رقم دخول تطبيق الموزعين. سيصله رمز التحقق عبر واتساب. يُحفظ الرقم اليمني مع رمز الدولة <bdi dir="ltr">+967</bdi>.
+                </p>
               </div>
               <div>
                 <ModalLabel>{t('common.email')}</ModalLabel>

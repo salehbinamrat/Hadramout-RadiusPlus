@@ -250,3 +250,15 @@ test('UP20 refuses unknown installation and keeps historical completion separate
  assert.equal(validUpdatePanelStatus({...done,startedAt:-1}),false);
  assert.equal(validUpdatePanelStatus({phase:'idle',targetCommit:target}),false);
 });
+
+test('Hadramout APK migration preserves strict role and ABI selection for both naming conventions', () => {
+  for (const target of ['admin','customer','collector','agent','technician']) {
+    for (const prefix of ['hadramout','salfanet']) {
+      const file = {name:`${prefix}-${target}-arm64-v8a.apk`,versionCode:42,size:110};
+      const manifest = {files:{'arm64-v8a':file}};
+      assert.deepEqual(selectApkAsset(manifest,target), file);
+      assert.equal(selectApkAsset(manifest,target,'x86_64'), null);
+      assert.equal(selectApkAsset(manifest,target === 'agent' ? 'admin' : 'agent'), null);
+    }
+  }
+});

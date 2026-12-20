@@ -1303,9 +1303,9 @@ function SupportLinks() {
   const cls = 'ao-focus flex min-h-10 flex-1 items-center gap-2 rounded-xl border border-sidebar-border bg-card px-2.5 py-2 text-xs font-semibold text-foreground transition-colors hover:border-primary/40';
   return (
     <div className="mt-2 flex gap-2">
-      <a href="https://saweria.co/salfanetradius" target="_blank" rel="noopener noreferrer" className={cls}>
+      <a href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/issues" target="_blank" rel="noopener noreferrer" className={cls}>
         <span className="ao-tone-red ao-tone-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"><Heart className="h-4 w-4" aria-hidden /></span>
-        <span className="leading-tight">الدعم</span>
+        <span className="leading-tight">بلاغات حضرموت</span>
       </a>
       <a href="https://t.me/+WLSqwbXk59UxM2I1" target="_blank" rel="noopener noreferrer" className={cls}>
         <span className="ao-tone-sky ao-tone-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"><Send className="h-4 w-4" aria-hidden /></span>

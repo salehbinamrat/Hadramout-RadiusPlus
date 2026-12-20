@@ -912,7 +912,7 @@ export default function DownloadApkPage() {
           </div>
           <div className="flex items-start gap-2">
             <HardDrive className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-muted-foreground" />
-            <span>يُحفظ ملف APK في <code className="text-muted-foreground font-mono">/var/data/salfanet/apk/</code> ويظل متاحًا حتى إعادة البناء.</span>
+            <span>يُحفظ ملف APK على الخادم ويظل متاحًا للتنزيل حتى إعادة البناء.</span>
           </div>
           <div className="flex items-start gap-2">
             <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-emerald-500" />
