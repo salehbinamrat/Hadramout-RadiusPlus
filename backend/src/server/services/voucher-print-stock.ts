@@ -1,3 +1,4 @@
+import { availableVouchers } from './voucher-availability';
 import { agentInventory } from '@/server/auth/agent-inventory';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/server/db/client';
@@ -24,23 +25,6 @@ function versions(rows: Row[]) {
     v.id, v.createdAt, v.updatedAt, v.routerId, v.agentId, v.profileId, v.batchCode,
     v.snapshotSellingPrice, v.voucherType, v.password, v.expiresAt, v.status, v.firstLoginAt, v.orderId, v.lastUsedBy,
   ])]));
-}
-
-async function available(rows: Row[]) {
-  // RADIUS can already have recorded first use before the periodic status sync.
-  const blocked = new Set<string>();
-  for (let i = 0; i < rows.length; i += 1000) {
-    const names = rows.slice(i, i + 1000).map(v => v.code);
-    const [disabled, used, archived] = await Promise.all([
-      prisma.radcheck.findMany({ where: { username: { in: names }, attribute: 'Auth-Type', value: 'Reject' }, select: { username: true } }),
-      prisma.radacct.groupBy({ by: ['username'], where: { username: { in: names } } }),
-      prisma.radacctUsageArchive.findMany({ where: { username: { in: names } }, select: { username: true } }),
-    ]);
-    for (const r of [...disabled, ...used, ...archived]) blocked.add(r.username.toLowerCase());
-  }
-  const now = Date.now();
-  return rows.filter(v => !v.pausedAt && v.status === 'WAITING' && !v.firstLoginAt && !v.lastUsedBy && !v.orderId &&
-    (!v.expiresAt || v.expiresAt.getTime() > now) && !blocked.has(v.code.toLowerCase()));
 }
 
 function scopedWhere(scope: OperatorScope, routerId: string | null): Prisma.hotspotVoucherWhereInput {
@@ -82,7 +66,7 @@ export async function readPrintStock(body: Record<string, unknown>, scope: Opera
   if (rows.length > MAX_PRINT_JOB_VOUCHERS) {
     throw voucherInputError('يتجاوز العدد 25,000 كرت. حدّد الدفعة أو الباقة.');
   }
-  const ready = await available(rows);
+  const ready = await availableVouchers(prisma, rows);
   const stockVersions = versions(ready);
   if (selection && (ready.length !== selection.length || selection.some(c => !stockVersions.has(c)))) throw changed();
   if (selection && body.voucherIds != null) {
@@ -116,7 +100,7 @@ export async function currentPrintStock(scope: OperatorScope | { agentId: string
   const rows = await prisma.hotspotVoucher.findMany({
     where: { ...where, code: { in: codes } }, select: fields,
   });
-  if (rows.length !== codes.length || (await available(rows)).length !== codes.length) throw changed();
+  if (rows.length !== codes.length || (await availableVouchers(prisma, rows)).length !== codes.length) throw changed();
   const byCode = new Map(rows.map(v => [v.code, v]));
   return codes.map(c => {
     const row = byCode.get(c);

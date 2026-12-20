@@ -34,6 +34,12 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
   const js = ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
   const api = {};
   new Function('exports','require',js)(api,k=>stubs[k] ?? require(k));
+  const historySource = readFileSync('src/app/api/agent/voucher-batches/route.ts','utf8');
+  const history = {};
+  new Function('exports','require',ts.transpileModule(historySource,{
+    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS},
+  }).outputText)(history,k=>stubs[k] ?? require(k));
+  const batches = (query='')=>history.GET(new Request('http://localhost/api/agent/voucher-batches'+query));
   const get = (qty = 10)=>api.GET(new Request(`http://localhost/api/agent/generate-voucher?profileId=${profileId}&quantity=${qty}`));
   const read = async()=>{
     const response = await get();
@@ -113,6 +119,43 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
       assert.equal((await send(quote,{codeLength:17})).status,409);
       assert.deepEqual(await state(),[200,10,10,10,10,1]);
       assert.equal(notices,1);
+    });
+    await t.test('read-only recovery preserves creator and excludes unavailable stock',async()=>{
+      const before = await state();
+      const query = '?batchCode='+original.batchCode;
+      const receipt = await db.activityLog.findUniqueOrThrow({where:{id:'agent_issue_'+quote.id}});
+      assert.equal(receipt.userId,agentId);
+      assert.deepEqual(JSON.parse(receipt.metadata).voucherIds.sort(),original.vouchers.map(v=>v.id).sort());
+      assert.equal((await send(quote,{agentId:'unrelated'})).status,409);
+      const list = await batches();
+      assert.match(list.headers.get('cache-control'), /no-store/);
+      const body = await list.json();
+      assert.equal(body.batches.length,1);
+      assert.equal(body.batches[0].totalCommission,500);
+      assert.equal(body.batches[0].creatorName,key);
+      assert.ok(!JSON.stringify(body).includes(original.vouchers[0].code));
+      assert.equal((await batches('?page=0')).status,400);
+      assert.equal((await batches('?batchCode=AGENT-'+crypto.randomUUID())).status,404);
+      const detail = await (await batches(query)).json();
+      assert.equal(detail.vouchers.length,10);
+      assert.ok(detail.vouchers.every(v=>!('password' in v)));
+      const first=original.vouchers[0].id;
+      for (const change of [{agentId:null},{agentId,pausedAt:new Date()}]) {
+        await db.hotspotVoucher.update({where:{id:first},data:change});
+        const remaining = await (await batches(query)).json();
+        assert.equal(remaining.vouchers.length,9);
+        assert.ok(!remaining.vouchers.some(v=>v.id===first));
+        assert.equal((await send(quote)).status,409);
+      }
+      await db.hotspotVoucher.update({where:{id:first},data:{pausedAt:null}});
+      const auth = stubs['@/server/middleware/agent-auth'];
+      const originalAuth = auth.requireAgentAuth;
+      try {
+        auth.requireAgentAuth=()=>({authorized:true,agentId:key+'other'});
+        assert.equal((await batches(query)).status,404);
+        assert.deepEqual((await (await batches()).json()).batches,[]);
+      } finally { auth.requireAgentAuth=originalAuth; }
+      assert.deepEqual(await state(),before);
     });
     await t.test('replay after repricing and balance replenishment preserves issued amounts, then blocks changed stock',async()=>{
       await setAgent({balance:1700});

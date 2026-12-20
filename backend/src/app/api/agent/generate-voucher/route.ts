@@ -1,3 +1,4 @@
+import { availableVouchers } from '@/server/services/voucher-availability';
 import { randomInt } from 'node:crypto';
 import { reserveFreeCodes, retryVoucherIssue } from '@/server/services/voucher-issue';
 import { snapshotVoucherPrices } from '@/server/finance/historical-pricing';
@@ -58,7 +59,7 @@ export async function POST(request: NextRequest) {
     const { agentId } = auth;
     const { profileId, quantity, codeLength, codeType, prefix, voucherType, quote: accepted } = parsed.data;
     if (!accepted) throw new AgentQuoteError(409, 'حدّث التطبيق وراجع عرض السعر قبل الإصدار.');
-    if (accepted.agentId !== agentId || accepted.profileId !== profileId || accepted.quantity !== quantity) {
+    if (parsed.data.agentId !== agentId || accepted.agentId !== agentId || accepted.profileId !== profileId || accepted.quantity !== quantity) {
       throw new AgentQuoteError(409, 'عرض السعر لا يطابق طلب الإصدار.');
     }
     if (prefix.length >= codeLength) throw new AgentQuoteError(400, 'يجب أن تكون البادئة أقصر من طول الرمز.');
@@ -80,9 +81,12 @@ export async function POST(request: NextRequest) {
           throw new AgentQuoteError(409, 'استُخدم هذا العرض مسبقًا لطلب مختلف.');
         }
         const vouchers = await tx.hotspotVoucher.findMany({
-          where: { agentId, routerId: agent.routerId, profileId, batchCode, status: 'WAITING' },
+          where: {
+            agentId, routerId: agent.routerId, profileId, batchCode, status: 'WAITING',
+            ...(info.voucherIds ? { id: { in: info.voucherIds } } : {}),
+          },
         });
-        if (vouchers.length !== quantity) {
+        if (vouchers.length !== quantity || (await availableVouchers(tx, vouchers)).length !== quantity) {
           throw new AgentQuoteError(409, 'تم إصدار الدفعة وتغيّرت حالة كروتها. راجع سجل الكروت.');
         }
         return { agent, vouchers, quote: accepted, profile: info.profile, replayed: true };
@@ -135,9 +139,10 @@ export async function POST(request: NextRequest) {
         usageDuration: profile.usageDuration,
       };
       await tx.activityLog.create({ data: {
-        id: receiptId, username: agent.name, userRole: 'AGENT', action: 'AGENT_GENERATE_VOUCHER',
+        id: receiptId, userId: agentId, username: agent.name, userRole: 'AGENT', action: 'AGENT_GENERATE_VOUCHER',
         description: `أصدر الوكيل ${quantity} كرت من باقة ${profile.name}`, module: 'agent',
         metadata: JSON.stringify({
+          creator: { id: agentId, name: agent.name }, voucherIds: vouchers.map(v => v.id),
           agentId, batchCode, quantity, costPrice: quote.totalCost, newBalance: quote.remaining,
           profileName: profile.name, quote, options, profile: issuedProfile,
           scope: { routerId: agent.routerId },
