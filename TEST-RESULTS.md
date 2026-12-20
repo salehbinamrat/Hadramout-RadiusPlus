@@ -132,3 +132,7 @@
 | Chromium بعرضي 393 و1440 | نجحت تجارب [الموظفين](frontend/scripts/management-email-browser.mjs) و[المناطق](frontend/scripts/area-access-browser.mjs) و[المهام](frontend/scripts/deferred-tasks-browser.mjs) بطلبات معترضة. اختُبر نقص الصلاحية وتبدّل الحساب والرد المتأخر وإلغاء نافذة الحذف ومنع إعادة محاولة سجل المراجعة. |
 
 لم تُستخدم بيانات عملاء أو أجهزة تشغيلية. لا تثبت نتائج المختبر استلام راوتر فعلي لأمر فصل. معرّف النسخة المدمجة ونتائج التحقق بعد الدمج في [طلب 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22).
+
+### متابعة اختبار الرجوع
+
+نجح [اختبار الدخول بخادم محفوظ](https://github.com/salehbinamrat/Hadramout-RadiusPlus/actions/runs/50628805264/job/156222674746) على `e870af0d`. ظهرت شاشة الربط عند غياب العنوان، ثم أخفق بحث `pageBack` عن زر الرجوع في الواجهة العربية. يحاكي الاختبار الآن حدث الرجوع عبر `handlePopRoute` ويتحقق من اختفاء شاشة الإعداد وظهور الدخول وخيار إعداد الخادم من جديد. اجتاز [تطبيق الإدارة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/actions/runs/50628805264/job/156222674986) الحالات الست الجديدة. أُعيد فحص عقود التطبيقات المحلية البالغ عددها 41. تُعتمد نتائج آخر التزام للطلب وحدها للدمج.

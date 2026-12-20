@@ -47,8 +47,10 @@ void main() {
     expect(find.byType(ServerSettingsScreen), findsOneWidget);
     expect(find.text('ربط التطبيق بالخادم'), findsOneWidget);
     expect(find.text('تسجيل الدخول'), findsNothing);
-    await tester.pageBack();
+    // Exercise Android's back event independently of the localized tooltip.
+    expect(await tester.binding.handlePopRoute(), isTrue);
     await tester.pumpAndSettle();
+    expect(find.byType(ServerSettingsScreen), findsNothing);
     expect(find.text('تسجيل الدخول'), findsOneWidget);
     expect(find.text('إعداد الخادم أولاً'), findsOneWidget);
   });
