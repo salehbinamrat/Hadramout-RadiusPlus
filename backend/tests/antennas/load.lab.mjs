@@ -61,6 +61,7 @@ const routerId = randomUUID(),
 process.env.SECRETS_ENCRYPTION_KEY = randomBytes(32).toString('hex')
 process.env.ANTENNAS_ENABLED = 'lab'
 process.env.ANTENNA_MANAGEMENT_NETWORKS = JSON.stringify({ [routerId]: { cidrs: ['10.225.0.0/16'] } })
+const collected = []
 const fixture = {
   async ssh(target) {
     const begin = performance.now()
@@ -70,6 +71,7 @@ const fixture = {
       fingerprint: pin,
       config: { ...target.config, port: server.address().port },
     })
+    collected.push(performance.now())
     times.push(performance.now() - begin)
     return data
   },
@@ -116,7 +118,15 @@ try {
     peak = 0
     times = []
     let rss = process.memoryUsage().rss
-    while (await tick(db, 8, fixture)) rss = Math.max(rss, process.memoryUsage().rss)
+    const commits = []
+    while (await tick(db, 8, fixture)) {
+      // Upper bound from completed SSH to batch settlement, including DB commit.
+      // This does not measure an external Web Push delivery.
+      const settled = performance.now()
+      for (const received of collected.splice(0)) commits.push(settled - received)
+      rss = Math.max(rss, process.memoryUsage().rss)
+    }
+    commits.sort((a, b) => a - b)
     const elapsed = performance.now() - begin,
       used = process.cpuUsage(cpu)
     const samples = await db.antennaSample.count({ where: { node: { routerId, state: 'ONLINE' } } })
@@ -131,6 +141,7 @@ try {
         sessions,
         peak,
         p95Ms: Math.round(times[Math.ceil(times.length * 0.95) - 1]),
+        alertCommitUpperP95Ms: Math.ceil(commits[Math.ceil(commits.length * 0.95) - 1]),
         lost: count - samples,
         alerts,
         allocatedBytes: await size(),
