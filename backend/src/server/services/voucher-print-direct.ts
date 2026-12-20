@@ -1,3 +1,4 @@
+import { beginAgentPrint } from './agent-print-attempt';
 import { NextResponse } from 'next/server';
 import { resolveVoucherPrintPassword } from '@/lib/voucher-print-policy';
 import type { OperatorScope } from '@/server/auth/tenant-scope';
@@ -29,6 +30,10 @@ export async function directVoucherPrint(body: Record<string, unknown>, scope: O
       }
       return NextResponse.json({ success: true, confirmed: true }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
+    const track = 'agentId' in scope
+      ? (templates: { id: string; version: string }[]) => beginAgentPrint(
+          scope.agentId, rows, body.paper === '58' || body.paper === '80' ? body.paper : 'a4', templates)
+      : undefined;
     if (thermal) {
       const cards = [];
       for (const v of rows) {
@@ -40,9 +45,9 @@ export async function directVoucherPrint(body: Record<string, unknown>, scope: O
           validity: `${v.profile.validityValue} ${v.profile.validityUnit}`,
         });
       }
-      return NextResponse.json({ success: true, cards, times: rows.map(v => v.updatedAt.getTime()) }, { headers: { 'Cache-Control': 'private, no-store' } });
+      return NextResponse.json({ success: true, cards, attemptId: await track?.([]), times: rows.map(v => v.updatedAt.getTime()) }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
-    const result = 'agentId' in scope ? await printVoucherHtml(body, scope.agentId) : await printVoucherHtml(body, undefined, scope);
+    const result = 'agentId' in scope ? await printVoucherHtml(body, scope.agentId, undefined, undefined, track) : await printVoucherHtml(body, undefined, scope);
     if (result.ok) {
       const final = await currentPrintStock(scope, router, codes);
       if (rows.some((v, i) => v.id !== final[i].id || v.updatedAt.getTime() !== final[i].updatedAt.getTime())) return outdated();

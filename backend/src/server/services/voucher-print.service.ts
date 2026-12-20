@@ -41,6 +41,7 @@ export async function printVoucherHtml(
   agentId?: string,
   operatorScope?: OperatorScope | null,
   jobSlice?: { routerId: string | null; startOffset: number; jobId: string; part: number; totalParts: number; copy: number },
+  track?: (templates: { id: string; version: string }[]) => Promise<string>,
 ) {
   try {
     const codes: string[] = Array.isArray(body.codes)
@@ -91,7 +92,9 @@ export async function printVoucherHtml(
     const unitAr: Record<string, string> = { MINUTES: 'دقيقة', HOURS: 'ساعة', DAYS: 'يوم', MONTHS: 'شهر' };
     const usedTemplates = new Map<string, { id: string; name: string }>();
     const resolved = vouchers.map((v, idx) => {
-      const template = chooseVoucherTemplate(explicit, v.profile.voucherTemplate, fallback);
+      const template = agentId && v.profile.voucherTemplate?.isActive
+        ? v.profile.voucherTemplate
+        : chooseVoucherTemplate(explicit, v.profile.voucherTemplate, fallback);
       const cred = resolveVoucherPrintPassword(v.voucherType, v.code, v.password);
       return { v, idx, template, cred };
     });
@@ -240,6 +243,12 @@ export async function printVoucherHtml(
       );
     }
 
+    const recordAttempt = async () => {
+      if (!track) return {};
+      const versions = new Map(resolved.map(({ template }) => [template!.id, template!.updatedAt]));
+      const attemptId = await track([...versions].map(([id, date]) => ({ id, version: date.toISOString() })));
+      return { attemptId };
+    };
     // Keep one copy of the embedded font and backgrounds. Each raster operation
     // receives one complete card, including legacy templates with multiple roots.
     if (!jobSlice && body.output === 'thermal-raster' && paper !== 'a4') {
@@ -248,13 +257,13 @@ export async function printVoucherHtml(
         return NextResponse.json({ error: 'تعذّر تجهيز بطاقات الطباعة الحرارية.' }, { status: 409 });
       }
       return NextResponse.json({
-        success: true, count: parts.length, paper,
+        success: true, count: parts.length, paper, ...await recordAttempt(),
         prefix: html.slice(0, start), parts, suffix: html.slice(start + rendered.length),
         times: vouchers.map(v => v.updatedAt.getTime()),
       }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     return NextResponse.json({
-      success: true,
+      success: true, ...await recordAttempt(),
       html,
       ...(!jobSlice && body.confirmBeforePrint === true ? { times: vouchers.map(v => v.updatedAt.getTime()) } : {}),
       template: usedTemplates.size === 1 ? [...usedTemplates.values()][0] : null,

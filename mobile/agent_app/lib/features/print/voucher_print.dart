@@ -1,3 +1,4 @@
+import 'dart:convert';
 
 import 'package:esc_pos_utils_plus/esc_pos_utils_plus.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show VoucherPrintJob;
 
 import '../../core/api/api_client.dart';
+import '../../core/storage/app_storage.dart';
 import '../auth/auth_provider.dart';
 import '../../core/formatters.dart';
 import '../../core/theme/app_theme.dart';
@@ -31,6 +33,7 @@ Future<void> showVoucherPrintSheet(BuildContext context, List<Map<String, dynami
     builder: (_) => _PrintSheet(
       vouchers: selection,
       owner: user, canPrint: canPrint,
+      printerScope: base64Url.encode(utf8.encode(jsonEncode([server, user.id]))),
     ),
   );
 }
@@ -38,8 +41,9 @@ Future<void> showVoucherPrintSheet(BuildContext context, List<Map<String, dynami
 enum _Mode { a4, thermalTheme, thermalText }
 
 class _PrintSheet extends StatefulWidget {
-  const _PrintSheet({required this.vouchers, required this.owner, required this.canPrint});
+  const _PrintSheet({required this.vouchers, required this.owner, required this.printerScope, required this.canPrint});
   final Object owner;
+  final String printerScope;
   final bool Function() canPrint;
   final List<Map<String, dynamic>> vouchers;
 
@@ -71,7 +75,41 @@ class _PrintSheetState extends State<_PrintSheet> {
   void initState() {
     super.initState();
     _mac = _lastMac[widget.owner];
+    _restorePrinter();
     _loadTemplates();
+  }
+
+  Future<void> _restorePrinter() async {
+    try {
+      final raw = await AppStorage.instance.readPrinter(widget.printerScope);
+      if (!mounted || !widget.canPrint() || raw == null || _mode != _Mode.a4 || _busy) return;
+      final saved = jsonDecode(raw);
+      if (saved is Map && saved['mac'] is String && ['58', '80'].contains(saved['paper'])) {
+        setState(() {
+          _mac ??= saved['mac'];
+          _paper = saved['paper'];
+        });
+      }
+    } catch (_) {
+      // Device selection remains available if secure storage is unavailable.
+    }
+  }
+
+  Future<void> _testPrinter() async {
+    if (_busy || _mac == null || !widget.canPrint()) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final profile = await CapabilityProfile.load();
+      final gen = Generator(_paper == '58' ? PaperSize.mm58 : PaperSize.mm80, profile);
+      final bytes = [...gen.reset(), ...gen.text('Hadramout RadiusPlus - $_paper mm'),
+        ...gen.qrcode('Hadramout-RadiusPlus-test'), ...gen.feed(3)];
+      await _send(null, bytes);
+      if (mounted && widget.canPrint()) showToast(context, 'أُرسل الاختبار. امسح رمز QR للتحقق من وضوحه.');
+    } catch (_) {
+      if (mounted) setState(() => _error = 'تعذر إرسال اختبار الطابعة.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _loadTemplates() async {
@@ -81,8 +119,7 @@ class _PrintSheetState extends State<_PrintSheet> {
       if (!mounted || !widget.canPrint()) return;
       setState(() {
         _templates = list;
-        final def = list.where((t) => t['isDefault'] == true);
-        _templateId = (def.isNotEmpty ? def.first : (list.isNotEmpty ? list.first : null))?['id']?.toString();
+        _templateId = null;
       });
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -189,6 +226,7 @@ class _PrintSheetState extends State<_PrintSheet> {
       final res = await ApiClient.instance.post(path, data: {
         ...selection,
         'paper': paper,
+        'trackAttempt': true,
         if (_templateId != null) 'templateId': _templateId,
         if (_mode == _Mode.a4) 'confirmBeforePrint': true,
         if (_mode == _Mode.thermalTheme) 'output': 'thermal-raster',
@@ -196,6 +234,8 @@ class _PrintSheetState extends State<_PrintSheet> {
       });
       _checkSession();
       if (res is! Map) throw const FormatException();
+      final attempt = res['attemptId'];
+      if (attempt is! String || attempt.isEmpty) throw const FormatException();
       final job = VoucherPrintJob(
         response: res, count: widget.vouchers.length, paper: paper,
         checkSession: _checkSession,
@@ -211,7 +251,28 @@ class _PrintSheetState extends State<_PrintSheet> {
         case _Mode.thermalText:
           await _send(job, await _textBytes(res['cards']));
       }
-      if (mounted && widget.canPrint() && _mode != _Mode.a4) showToast(context, 'تم الإرسال إلى الطابعة');
+      if (!mounted || !widget.canPrint()) return;
+      final status = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('نتيجة الطباعة'),
+          content: const Text('تحقّق من خروج جميع الكروت ووضوحها. إذا طُبع جزء فقط أو لم تتأكد من النتيجة، اختر غير مؤكدة.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('غير مؤكدة')),
+            TextButton(onPressed: () => Navigator.pop(ctx, 'FAILED'), child: const Text('لم تُطبع')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, 'CONFIRMED'), child: const Text('طُبعت كاملة')),
+          ],
+        ),
+      );
+      if (status == null || !mounted || !widget.canPrint()) return;
+      try {
+        await ApiClient.instance.post(path, data: {
+          'output': 'report-print', 'attemptId': attempt, 'status': status,
+        });
+        if (mounted && widget.canPrint()) showToast(context, 'سُجّلت نتيجة الطباعة.');
+      } catch (_) {
+        if (mounted) setState(() => _error = 'تعذّر تأكيد تسجيل النتيجة. راجع السجل قبل إعادة الطباعة.');
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } on FormatException {
@@ -223,16 +284,21 @@ class _PrintSheetState extends State<_PrintSheet> {
     }
   }
 
-  Future<void> _send(VoucherPrintJob job, List<int> bytes) async {
+  Future<void> _send(VoucherPrintJob? job, List<int> bytes) async {
     _checkSession();
     final ok = await PrintBluetoothThermal.connect(macPrinterAddress: _mac!);
     if (!ok) throw ApiException('تعذر الاتصال بالطابعة. تأكد من تشغيلها وقربها من الجهاز.');
     try {
-      await job.confirm();
+      if (job != null) await job.confirm();
       _checkSession();
       final sent = await PrintBluetoothThermal.writeBytes(bytes);
       if (!sent) throw ApiException('تعذر إرسال البيانات إلى الطابعة.');
       _lastMac[widget.owner] = _mac;
+      try {
+        await AppStorage.instance.savePrinter(widget.printerScope, jsonEncode({'mac': _mac, 'paper': _paper}));
+      } catch (_) {
+        // A settings write failure must not trigger another print.
+      }
     } finally {
       await PrintBluetoothThermal.disconnect;
     }
@@ -335,8 +401,9 @@ class _PrintSheetState extends State<_PrintSheet> {
               key: ValueKey(_templateId),
               initialValue: _templateId,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: 'تصميم الكرت'),
-              items: [for (final t in _templates) DropdownMenuItem(value: t['id'].toString(), child: Text('${t['name']}${t['isDefault'] == true ? ' (افتراضي)' : ''}', overflow: TextOverflow.ellipsis))],
+              decoration: const InputDecoration(labelText: 'التصميم عند غياب قالب الباقة'),
+              hint: const Text('قالب الباقة أو القالب الافتراضي'),
+              items: [const DropdownMenuItem<String>(value: null, child: Text('تلقائي')), for (final t in _templates) DropdownMenuItem(value: t['id'].toString(), child: Text('${t['name']}${t['isDefault'] == true ? ' (افتراضي)' : ''}', overflow: TextOverflow.ellipsis))],
               onChanged: _busy ? null : (v) => setState(() => _templateId = v),
             )
           else
@@ -381,6 +448,11 @@ class _PrintSheetState extends State<_PrintSheet> {
                 _mac == null ? 'اختر طابعة بلوتوث' : 'الطابعة ${_devices.where((d) => d.macAdress == _mac).map((d) => d.name).firstOrNull ?? _mac}',
                 overflow: TextOverflow.ellipsis,
               ),
+            ),
+            TextButton.icon(
+              icon: const Icon(Icons.print_outlined),
+              label: const Text('اختبار الطابعة دون كروت'),
+              onPressed: _mac == null || _busy || _loadingDev ? null : _testPrinter,
             ),
           ],
           if (_error != null) ...[
