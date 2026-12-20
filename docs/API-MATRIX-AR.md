@@ -8,6 +8,15 @@
 
 يرسل [الويب](../frontend/src/lib/api/customer.ts) و[تطبيق المشترك عبر postForm](../mobile/customer_app/lib/features/topup/topup_provider.dart) إلى [POST /api/customer/topup-request](../backend/src/app/api/customer/topup-request/route.ts). في `multipart/form-data` يقبل الخادم حقل `requestId` أو ترويسة `Idempotency-Key` بنمط `^[A-Za-z0-9_-]{16,96}$`. إذا أُرسلا معًا فيجب تطابقهما. تكرار الحقل أو تعارض المعرّفين يعيد 400. تغيير البيانات الصالحة مع المعرّف نفسه للحساب نفسه يعيد 409. يعيد الطلب المطابق 200 مع `replayed: true` ونفس `transaction.id` وحالته `PENDING` أو `SUCCESS` أو `FAILED`. يبقى رد الإنشاء الجديد `replayed: false`. راجع [حدود التوافق](../TEST-RESULTS.md) للعملاء بلا مفتاح.
 
+#### فاتورة المشترك
+
+يدعم [POST /api/invoices/generate](../backend/src/app/api/invoices/generate/route.ts) طريقتين لا يجوز خلطهما. يُشترط `invoices.create` في كل طلب.
+
+- من صفحة المشترك، أرسل `userId` النصّي و`targetMonth` بصيغة `YYYY-MM` و`preview: true`. يرد الخادم بحقل `preview` للهوية والباقة والمبلغ والاستحقاق ونسخة المعاينة `token` دون إصدار. عند التأكيد أرسل المعرّف والشهر نفسيهما و`previewToken` و`skipExisting: true` و`sendWa: false`. لا تُرسل `scope` في الخطوتين. يقرّر الخادم المبلغ من سعر الاشتراك المثبت والخصم والضريبة.
+- يستمر الإصدار المباشر القديم مع `scope: single` ومعرّف واحد، أو `scope: all` دون معرّف، ضمن النطاق المصرح به. لا يقبل حقول المعاينة. يرفض الخادم المعاملات غير المعروفة أو المتعارضة برمز 400، وفقد الصلاحية برمز 403. يرد 404 للمشترك غير المتاح و409 لمعاينة متغيرة أو دورة مفوترة أو غير مستحقة.
+
+تتحقق قراءة التفاصيل وسجل الجلسات للمشغّل المقيّد من ملكية عنوان جهاز النفاذ قبل ترتيب النتائج وترقيمها. راجع [التدقيق](PHASE-04-INDIRECT-AR.md).
+
 ### ملاحظات الفهرس التاريخي
 
 في [5C.2](PHASE-05C2-AR.md) يدعم [ستارلينك](../backend/src/app/api/network/starlink/route.ts) البحث والترقيم وربط الطرفية والتحقق من السجل أثناء الفحص. يتتبع عرض الخريطة صفحات [العقد](../backend/src/app/api/network/nodes/route.ts) و[الوصلات](../backend/src/app/api/network/connections/route.ts) و[المشتركين](../backend/src/app/api/customers/with-location/route.ts) ونطاقها.
