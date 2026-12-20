@@ -50,13 +50,18 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
     }
   }
 
+  bool _canMaintainRadius(AuthProvider auth) =>
+      auth.status == AuthStatus.authenticated && !auth.loading && auth.user?.isSuperAdmin == true;
+
   Future<void> _tool(String v) async {
+    if ((v == 'sync_radius' || v == 'migrate') && !_canMaintainRadius(context.read<AuthProvider>())) return;
     final p = context.read<PppoeProvider>();
     var reload = false;
     switch (v) {
       case 'profiles':
         await CrudListScreen.open(context, pppoeProfilesConfig());
       case 'areas':
+        if (context.read<AuthProvider>().user?.can(pppoeAreasViewPermission) != true) return;
         await CrudListScreen.open(context, pppoeAreasConfig());
       case 'addons':
         await CrudListScreen.open(context, addonTypesConfig());
@@ -85,6 +90,9 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
   );
 
   PreferredSizeWidget _appBar(PppoeProvider p) {
+    final auth = context.watch<AuthProvider>();
+    final account = auth.user;
+    final canEdit = account?.can('customers.edit') == true;
     if (_selected.isNotEmpty) {
       return AppBar(
         leading: IconButton(tooltip: 'إلغاء التحديد', icon: const Icon(Icons.close_rounded), onPressed: () => setState(_selected.clear)),
@@ -104,11 +112,11 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
               _ => bulkDelete,
             }),
             itemBuilder: (_) => [
-              _menuItem('status', Icons.toggle_on_rounded, 'تعديل حالة'),
-              _menuItem('edit', Icons.edit_note_rounded, 'تعديل راوتر / فاتورة'),
-              if (context.read<AuthProvider>().user?.can('notifications.manage') == true)
+              if (canEdit) _menuItem('status', Icons.toggle_on_rounded, 'تعديل حالة'),
+              if (canEdit) _menuItem('edit', Icons.edit_note_rounded, 'تعديل راوتر / فاتورة'),
+              if (account?.can('notifications.manage') == true)
                 _menuItem('notify', Icons.campaign_rounded, 'إرسال إشعار'),
-              _menuItem('delete', Icons.delete_outline_rounded, 'حذف'),
+              if (account?.isSuperAdmin == true) _menuItem('delete', Icons.delete_outline_rounded, 'حذف'),
             ],
           ),
         ],
@@ -123,17 +131,18 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
           onSelected: _tool,
           itemBuilder: (_) => [
             _menuItem('profiles', Icons.speed_rounded, 'باقات PPPoE'),
-            _menuItem('areas', Icons.map_rounded, 'Area'),
+            if (account?.can(pppoeAreasViewPermission) == true)
+              _menuItem('areas', Icons.map_rounded, 'المناطق'),
             _menuItem('addons', Icons.extension_rounded, 'الخدمات الإضافية'),
             const PopupMenuDivider(),
-            _menuItem('import_mt', Icons.download_rounded, 'استيراد من MikroTik'),
-            _menuItem('import_file', Icons.upload_file_rounded, 'استيراد من Excel/CSV'),
+            if (canEdit) _menuItem('import_mt', Icons.download_rounded, 'استيراد من MikroTik'),
+            if (canEdit) _menuItem('import_file', Icons.upload_file_rounded, 'استيراد من Excel/CSV'),
             _menuItem('template', Icons.grid_on_rounded, 'تنزيل قالب الاستيراد'),
             _menuItem('export', Icons.ios_share_rounded, 'تصدير CSV'),
             const PopupMenuDivider(),
             _menuItem('audit', Icons.compare_arrows_rounded, 'مراجعة المزامنة مع MikroTik'),
-            _menuItem('sync_radius', Icons.sync_rounded, 'مزامنة جماعية مع RADIUS'),
-            _menuItem('migrate', Icons.swap_horiz_rounded, 'ترحيل الراوتر إلى RADIUS'),
+            if (_canMaintainRadius(auth)) _menuItem('sync_radius', Icons.sync_rounded, 'مزامنة جماعية مع RADIUS'),
+            if (_canMaintainRadius(auth)) _menuItem('migrate', Icons.swap_horiz_rounded, 'ترحيل الراوتر إلى RADIUS'),
           ],
         ),
       ],
@@ -205,7 +214,9 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
 
   Widget _buildList(BuildContext context) {
     final p = context.watch<PppoeProvider>();
-    final canBill = context.watch<AuthProvider>().user?.can('invoices.view') == true;
+    final account = context.watch<AuthProvider>().user;
+    final canBill = account?.can('invoices.view') == true;
+    final canSelect = account?.can('customers.edit') == true || account?.can('notifications.manage') == true;
     final twoPane = ListDetailLayout.isTwoPane(context);
 
     return PopScope(
@@ -215,7 +226,7 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
       },
       child: Scaffold(
         appBar: _appBar(p),
-        floatingActionButton: _selected.isNotEmpty
+        floatingActionButton: _selected.isNotEmpty || account?.can('customers.create') != true
             ? null
             : FloatingActionButton.extended(
                 onPressed: () async {
@@ -260,7 +271,7 @@ class _PppoeListScreenState extends State<PppoeListScreen> {
                       unpaidCount: canBill ? p.invoiceCounts[u.id] : null,
                       selecting: _selected.isNotEmpty,
                       selected: _selected.contains(u.id),
-                      onToggle: () => _toggle(u.id),
+                      onToggle: canSelect ? () => _toggle(u.id) : null,
                       highlighted: twoPane && _detailId == u.id,
                       onOpen: twoPane ? () => setState(() => _detailId = u.id) : null,
                     );
@@ -285,7 +296,7 @@ class _UserTile extends StatelessWidget {
   final VoidCallback? onOpen;
   final bool selecting;
   final bool selected;
-  final VoidCallback onToggle;
+  final VoidCallback? onToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -297,7 +308,7 @@ class _UserTile extends StatelessWidget {
       subtitle: '${user.username} · ${user.profileName ?? '-'}',
       meta: [if (unpaidCount != null) 'مستحق $unpaidCount', user.customerId, user.areaName].whereType<String>().join(' · '),
       onLongPress: onToggle,
-      leading: selecting ? Checkbox(value: selected, onChanged: (_) => onToggle()) : null,
+      leading: selecting ? Checkbox(value: selected, onChanged: (_) => onToggle?.call()) : null,
       onTap: selecting
           ? onToggle
           : onOpen ?? () async {

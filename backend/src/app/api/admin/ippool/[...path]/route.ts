@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { reloadFreeRadius } from '@/server/services/radius/freeradius.service';
 
 // Catch-all for /api/admin/ippool/*
 // Supports: /stats, /:poolName (details), /mappings/list, /mappings (POST), /expand (PUT), /mappings/:id (DELETE)
 
 export async function GET(request: NextRequest) {
-  const authCheck = await requirePermission('settings.view');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
   if (!authCheck.authorized) return authCheck.response;
 
   const path = request.nextUrl.pathname.replace('/api/admin/ippool', '');
@@ -84,7 +85,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
 
   const path = request.nextUrl.pathname.replace('/api/admin/ippool', '');
@@ -123,7 +124,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
 
   const path = request.nextUrl.pathname.replace('/api/admin/ippool', '');
@@ -164,7 +165,7 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const authCheck = await requirePermission('settings.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!authCheck.authorized) return authCheck.response;
 
   const path = request.nextUrl.pathname.replace('/api/admin/ippool', '');

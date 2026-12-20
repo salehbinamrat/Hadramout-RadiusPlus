@@ -1,3 +1,4 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateTicketFiles;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -5,7 +6,6 @@ import 'dart:convert';
 
 import '../../core/api/api_client.dart';
 import '../../core/media/photos.dart';
-import '../../core/ui/helpers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/azure.dart';
 import '../../core/widgets/dialogs.dart';
@@ -353,12 +353,10 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
                                 ),
                                 const SizedBox(height: 2),
                                 Text('${m['message']}', style: system ? const TextStyle(fontStyle: FontStyle.italic) : null),
-                                for (final url in _attachments(m['attachments']))
-                                  TextButton.icon(
-                                    onPressed: () => openLink(context, Uri.parse('${ApiClient.instance.baseUrl}$url')),
-                                    icon: const Icon(Icons.image_outlined, size: 18),
-                                    label: const Text('عرض الصورة'),
-                                  ),
+                                PrivateTicketFiles(
+                                  paths: _attachments(m['attachments']),
+                                  session: ApiClient.instance.uploads,
+                                ),
                               ],
                             ),
                           ),

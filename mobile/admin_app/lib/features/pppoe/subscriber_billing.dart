@@ -21,7 +21,9 @@ class SubscriberBilling {
     }
     Invoice read(dynamic row) {
       if (row is! Map || row['userId'] != userId || row['amount'] is! int || row['status'] is! String ||
-          DateTime.tryParse('${row['dueDate']}') == null) throw invalid;
+          DateTime.tryParse('${row['dueDate']}') == null) {
+        throw invalid;
+      }
       final bill = Invoice.fromJson(row.cast<String, dynamic>());
       if (bill.id.trim().isEmpty || bill.invoiceNumber.trim().isEmpty) throw invalid;
       return bill;

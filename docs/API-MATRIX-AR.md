@@ -2,6 +2,54 @@
 
 [الفحص والجدول](FUNCTIONAL-AUDIT-AR.md) · [صفحات الويب](OPTIONS-MATRIX-AR.md) · [نسخة الفحص 970f453](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/970f4535297cb9b0158792abeb4bdf4e58328e89)
 
+### تحديث المرحلة 01 · [الطلب 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22)
+
+على الأساس `33880839` بلغ الجرد 473 مسارًا و701 زوج فعل ومسار. تُضاف إلى الجرد التاريخي [معاينة أثر الباقة GET](../backend/src/app/api/hotspot/profiles/impact/route.ts) و[التحكم في وصول الكرت POST](../backend/src/app/api/hotspot/voucher/access/route.ts) و[إخراج دفعة PDF عبر POST](../backend/src/app/api/hotspot/voucher/issue/pdf/route.ts).
+
+يرسل [الويب](../frontend/src/lib/api/customer.ts) و[تطبيق المشترك عبر postForm](../mobile/customer_app/lib/features/topup/topup_provider.dart) إلى [POST /api/customer/topup-request](../backend/src/app/api/customer/topup-request/route.ts). في `multipart/form-data` يقبل الخادم حقل `requestId` أو ترويسة `Idempotency-Key` بنمط `^[A-Za-z0-9_-]{16,96}$`. إذا أُرسلا معًا فيجب تطابقهما. تكرار الحقل أو تعارض المعرّفين يعيد 400. تغيير البيانات الصالحة مع المعرّف نفسه للحساب نفسه يعيد 409. يعيد الطلب المطابق 200 مع `replayed: true` ونفس `transaction.id` وحالته `PENDING` أو `SUCCESS` أو `FAILED`. يبقى رد الإنشاء الجديد `replayed: false`. راجع [حدود التوافق](../TEST-RESULTS.md) للعملاء بلا مفتاح.
+
+#### ضبط المناطق والأوامر المعلّقة
+
+تتطلب قراءة [المناطق](../backend/src/app/api/pppoe/areas/route.ts) إذن `customers.view` ونطاقًا حيًا. يجمع الرد بين `userCount` و`_count.users` بالمرشّح نفسه. يُعاد 403 لمن لا يملك نطاقًا، و409 عند محاولة حذف منطقة مرتبطة بموظف. التعديل والحذف والإنشاء للمدير العام فقط. تظهر سجلات `disconnect_review` في قائمة الأوامر المتعثّرة بقيمة `canRetry=false`، دون حمولة التنفيذ.
+
+#### فاتورة المشترك
+
+يدعم [POST /api/invoices/generate](../backend/src/app/api/invoices/generate/route.ts) طريقتين لا يجوز خلطهما. يُشترط `invoices.create` في كل طلب.
+
+- من صفحة المشترك، أرسل `userId` النصّي و`targetMonth` بصيغة `YYYY-MM` و`preview: true`. يرد الخادم بحقل `preview` للهوية والباقة والمبلغ والاستحقاق ونسخة المعاينة `token` دون إصدار. عند التأكيد أرسل المعرّف والشهر نفسيهما و`previewToken` و`skipExisting: true` و`sendWa: false`. لا تُرسل `scope` في الخطوتين. يقرّر الخادم المبلغ من سعر الاشتراك المثبت والخصم والضريبة.
+- يستمر الإصدار المباشر القديم مع `scope: single` ومعرّف واحد، أو `scope: all` دون معرّف، ضمن النطاق المصرح به. لا يقبل حقول المعاينة. يرفض الخادم المعاملات غير المعروفة أو المتعارضة برمز 400، وفقد الصلاحية برمز 403. يرد 404 للمشترك غير المتاح و409 لمعاينة متغيرة أو دورة مفوترة أو غير مستحقة.
+
+تتحقق قراءة التفاصيل وسجل الجلسات للمشغّل المقيّد من ملكية عنوان جهاز النفاذ قبل ترتيب النتائج وترقيمها. راجع [التدقيق](PHASE-04-INDIRECT-AR.md).
+
+#### عزل حالة الاتصال والمصادقة · الدفعة الثالثة
+
+| الطلب | حدّ النطاق وعقد الرد |
+|---|---|
+| [قائمة المشتركين](../backend/src/app/api/pppoe/users/route.ts) و[الاستطلاع](../backend/src/app/api/pppoe/users/online-status/route.ts) و[التصدير](../backend/src/app/api/pppoe/users/export/route.ts) | بعد التحقق من صلاحية المشتركين، يُطبّق تقاطع الراوتر والمنطقة. يلزم تطابق المشترك والراوتر لاحتساب جلسة في النطاق المقيّد أو عند اختيار راوتر بعينه. يقع مرشّح الاتصال قبل الترقيم والتصدير. يحتفظ المدير العام برؤية الإجمالي عند عدم حصر جهاز بعينه. |
+| [نشاط المشترك](../backend/src/app/api/pppoe/users/%5Bid%5D/activity/route.ts) مع `type=auth` | بعد إثبات صلاحية الحساب والمشترك تعيد القراءة المقيّدة `200` مع `data: []` و`unavailableReason: AUTH_NAS_UNVERIFIABLE`. لا يعني ذلك غياب محاولات الدخول. يبقى رفض النطاق 403 والمشترك غير المرئي 404. |
+| [سجل FreeRADIUS العام](../backend/src/app/api/freeradius/auth-log/route.ts) | تشترط الصفوف والبحث والإحصاءات معًا `settings.view` ودور المدير العام النشط من قاعدة البيانات. يُرفض المشغّل المقيّد برمز 403. لا يظهر حقل كلمة المرور. |
+| [حالة الاتصالات](../backend/src/app/api/radius/connection-status/route.ts) | حالة `unverified` عند غياب دليل على المصادقة الخاصة بالجهاز، أو عدم إجراء الفحص. لا تُسند آخر محاولات جميع المواقع لكل راوتر. |
+
+أكملت [مراجعة فروع الويب](PHASE-04-INDIRECT-AR.md) مطابقة العناوين والأفعال المتبقية. يُختبر كل دور وحقل استجابة على حدة.
+
+#### الدفعة الرابعة · حدود الاستجابات والكتابة
+
+نقطة البدء `/api/pppoe/` ما لم يُذكر مسار كامل. أحصى الفاحص 474 مسارًا و671 موضع استدعاء ويب مباشرًا و93 موضعًا غير مباشر. لا يُعاد احتساب الفهرس التاريخي أدناه كاختبارات صلاحية.
+
+| العملية | الصلاحية وحدود البيانات | التنفيذ والتحقق |
+|---|---|---|
+| `GET users` و`GET users/{id}` | عرض المشتركين ضمن النطاق. تُستبعد كلمة المرور والرموز والوثائق. طلب `includeDocuments=1` يحتاج حق التعديل أو المدير العام. | [قائمة الحقول](../backend/src/server/services/subscriber-register.ts) و[اختبار ب08](../backend/tests/subscriber-register.mariadb.lab.ts) |
+| `GET users/{id}/password` | عرض المشتركين ومدير عام نشط. يُسلّم حقل واحد بعد تسجيل معرّف المستهدف وصاحب الطلب دون كلمة المرور. لا تخزين مؤقت. | [مسار الكشف](../backend/src/app/api/pppoe/users/%5Bid%5D/password/route.ts) و[اختبار الذاكرة دون اتصال](../frontend/scripts/subscriber-privacy.test.mjs) |
+| `GET users/bulk?type=export` و`GET users/export` | كلمات المرور تتطلب `includePassword=true` ومديرًا عامًا. مرشح المدفوع وغير المدفوع يحتاج `invoices.view`. يظل تصدير النسخة الاحتياطية أوسع من القائمة في حالات التوقف. | [CSV](../backend/src/app/api/pppoe/users/bulk/route.ts) و[Excel وبيانات PDF](../backend/src/app/api/pppoe/users/export/route.ts) |
+| `POST users` و`PUT users` و`PUT users/{id}` | يتحقق الخادم من التعيين الفعلي والوجهة عند التحرير، ومن الوجهة عند الإنشاء. تختلف حالة تعارض الكتابة 409 عن تعذّر العثور في النطاق 404. | [خدمة الاشتراك](../backend/src/server/services/pppoe.service.ts) · [التعديل الجماعي والحالة](../backend/tests/pppoe-bulk-scope.test.mjs) |
+| `customers` و`customers/bulk` و`customers/export` | التعيين للمنطقة والاشتراكات المرتبطة، مع رفض تعديل هوية مشتركة خارج حدود الموظف. يتطلب إنشاء هوية مستقلة نطاقًا يسمح بسجل غير مربوط براوتر. | [تجارب سجل العملاء](../backend/tests/pppoe-customer-scope.test.mjs) |
+| `GET` و`POST approvals` | تُعرض الوثائق في مراجعة الطلب لمن يملك حق التعديل. يُقبل قرار واحد لسجل معلّق. لا يتضمن الرد بيانات دخول. | [اختبار الموافقة](../backend/tests/pppoe-approvals.test.mjs) و[التسجيل العام](../backend/tests/registration-credentials.test.mjs) |
+| وعود السداد عبر GET وPOST وDELETE على users/{id}/promise | النطاق الحالي والاشتراك المعتمد، وإحداثيات الزيارة للمدير العام فقط. يفحص الخادم ارتباط الفاتورة ويقيّد العزل بالراوتر داخل المعاملة. يبقى تحديث الجلسة والإشعار بعد الحفظ مع احتمال تعذّرهما. | [اختبارات الوعود](../backend/tests/payment-promise-scope.test.mjs) |
+| المعاينة وفحص المزامنة وإصلاحها | يثبت الخادم جهاز المشترك ويمنع إعادة كتابة حساب غامض الملكية. تُمنع صيانة المجموعة المشتركة لغير المدير العام. | [المزامنة الفردية](../backend/tests/pppoe-sync-scope.test.mjs) و[الصيانة](../backend/tests/pppoe-maintenance.test.mjs) |
+| `POST /api/customer/topup-request` | لا تكفي البصمة وحدها لإرجاع الطلب. يفحص الخادم جلسة المشترك بعد قفل صفه ويعيد التحقق من الصف السابق. | [اختبارات السباق](../backend/tests/topup-proof-replay.test.mjs) · [مصفوفة رفع الملفات](PHASE-01-MOBILE-FORMS-AR.md) |
+
+### ملاحظات الفهرس التاريخي
+
 في [5C.2](PHASE-05C2-AR.md) يدعم [ستارلينك](../backend/src/app/api/network/starlink/route.ts) البحث والترقيم وربط الطرفية والتحقق من السجل أثناء الفحص. يتتبع عرض الخريطة صفحات [العقد](../backend/src/app/api/network/nodes/route.ts) و[الوصلات](../backend/src/app/api/network/connections/route.ts) و[المشتركين](../backend/src/app/api/customers/with-location/route.ts) ونطاقها.
 
 أضافت [5C.1](PHASE-05C1-AR.md) مسار [جرد الشبكة](../backend/src/app/api/network/inventory/route.ts) بأفعال GET وPOST وPUT وPATCH للويب وتطبيق الإدارة. تتطلب القراءة صلاحية عرض الراوترات وتخضع الكتابة لفحص الإدارة والنطاق. في الجلسات اللحظية افحص حالة كل مصدر، فتعذّر المصدرين يعيد 503.
@@ -730,3 +778,20 @@
 | [`/api/whatsapp/templates`](../backend/src/app/api/whatsapp/templates/route.ts) | `GET` ويب، إ<br>`POST` — |
 | [`/api/whatsapp/templates/[id]`](../backend/src/app/api/whatsapp/templates/%5Bid%5D/route.ts) | `DELETE` —<br>`PUT` ويب، إ |
 | [`/api/whatsapp/webhook`](../backend/src/app/api/whatsapp/webhook/route.ts) | `GET` —<br>`POST` — |
+
+## ملحق إغلاق التدقيق 01 · استكمال صفوف الفهرس
+
+تضمّ الجداول التاريخية 467 مسارًا و692 زوجًا من الفعل والمسار. تُكمل الصفوف التالية ما ورد بعضه في ملاحظات التحديث دون صف مستقل. لا يلزم حذف أي صف سابق أو تغيير أفعال مسار سابق. يشمل [فحص التطابق](../frontend/scripts/phase01-census.test.mjs) مسارات `/api/` في التطبيقين، ومنها التصدير باسم مستعار أو من ملف آخر. لا يحتسب الأفعال التي قد يولّدها إطار التشغيل ضمنيًا ولا طلبات ملفات تعريف تطبيق الويب.
+
+| المسار | الأفعال المصدّرة ونطاقها |
+|---|---|
+| [`/api/hotspot/profiles/impact`](../backend/src/app/api/hotspot/profiles/impact/route.ts) | `GET` معاينة أثر تعديل الباقة |
+| [`/api/hotspot/voucher/access`](../backend/src/app/api/hotspot/voucher/access/route.ts) | `POST` تعليق الكرت أو استئناف الوصول |
+| [`/api/hotspot/voucher/issue/pdf`](../backend/src/app/api/hotspot/voucher/issue/pdf/route.ts) | `POST` إخراج ملف دفعة الكروت |
+| [`/api/keuangan/expenses/repeat`](../backend/src/app/api/keuangan/expenses/repeat/route.ts) | `POST` نسخ المصروفات |
+| [`/api/network/inventory`](../backend/src/app/api/network/inventory/route.ts) | `GET` و`POST` و`PUT` و`PATCH` لجرد الشبكة |
+| [`/api/pppoe/users/[id]/billing`](../backend/src/app/api/pppoe/users/%5Bid%5D/billing/route.ts) | `GET` كشف المشترك |
+| [`/api/pppoe/users/[id]/password`](../backend/src/app/api/pppoe/users/%5Bid%5D/password/route.ts) | `GET` كشف فردي خاضع للتدقيق |
+| [`/api/uploads/[...path]`](../backend/src/app/api/uploads/%5B...path%5D/route.ts) | `GET` قراءة المرفقات بعد التحقق من حق الوصول |
+
+بلغ الإجمالي 475 مسارًا و703 أزواج. يتتبّع [اختبار الويب](../frontend/scripts/web-api-surface.test.mjs) مواضع استدعاء المعالجات على نحو مستقل. لا يُستدل من وجود فعل مصدّر على السماح به لكل دور أو نجاحه ميدانيًا.

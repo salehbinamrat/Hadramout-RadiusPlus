@@ -1,33 +1,57 @@
 import 'server-only'
 import { prisma } from '@/server/db/client'
-import { batchListPppActive } from '@/server/services/mikrotik/ppp-secret.service'
+import { batchListPppActive, listPppActive } from '@/server/services/mikrotik/ppp-secret.service'
+import { subscriberRouterEvidence, type SubscriberRouter } from './access-policy'
 
-export type OnlineCheckUser = {
-  username: string
-  router?: { id: string; authMode?: string | null } | null
+export type OnlineCheckUser = { username: string; router: SubscriberRouter | null }
+
+/** Input is already restricted to visible, non-stopped subscribers. Only the
+ * global operator can use cross-network accounting or search the whole fleet. */
+export async function resolveOnlineUsernames(users: OnlineCheckUser[], isGlobal: boolean): Promise<Set<string>> {
+  if (!users.length) return new Set()
+  if (isGlobal) return resolveGlobalOnline(users)
+  const online = new Set<string>()
+  const routers = users.flatMap(user => user.router ? [user.router] : [])
+  const evidence = await subscriberRouterEvidence(prisma, routers)
+  const byName = new Map<string, string[]>()
+  const addresses = new Set<string>()
+  for (const user of users) {
+    const allowed = user.router && evidence.get(user.router.id)?.addresses
+    if (!allowed?.length) continue
+    byName.set(user.username, allowed)
+    for (const address of allowed) addresses.add(address)
+  }
+  if (byName.size) {
+    const sessions = await prisma.radacct.findMany({
+      where: { username: { in: [...byName.keys()] }, nasipaddress: { in: [...addresses] }, acctstoptime: null },
+      select: { username: true, nasipaddress: true },
+    })
+    // Two independent IN clauses alone also match the crossed pairs.
+    for (const row of sessions) {
+      if (byName.get(row.username)?.includes(row.nasipaddress)) online.add(row.username)
+    }
+  }
+  const pending = new Map<string, { host: string; authMode: string; names: string[] }>()
+  for (const { username, router } of users) {
+    if (!router || online.has(username)) continue
+    const host = evidence.get(router.id)?.liveHost
+    if (!host) continue
+    let poll = pending.get(router.id)
+    if (!poll) {
+      poll = { host, authMode: router.authMode, names: [] }
+      pending.set(router.id, poll)
+    }
+    poll.names.push(username)
+  }
+  // A timeout on one router must not discard another router's valid results.
+  await Promise.allSettled([...pending].map(async ([id, poll]) => {
+    const names = await listPppActive(id, poll)
+    for (const name of poll.names) if (names.has(name)) online.add(name)
+  }))
+  return online
 }
 
-/**
- * The single rule for "is this PPPoE customer online", shared by the
- * customer list, customer detail and the online-status polling endpoint.
- * Those three used to each have their own subset of this logic, so the same
- * customer could read online on the web list and offline in the admin app.
- *
- * 1. An open radacct row (acctstoptime NULL) → online.
- * 2. Anyone not online by (1) is checked against live /ppp/active on their
- *    router — whatever its auth mode. Local-auth routers never write
- *    radacct, and on RADIUS routers accounting can go stale while the
- *    session is up (NAS IP change not yet synced to FreeRADIUS clients, a
- *    dropped interim-update, a FreeRADIUS restart mid-session).
- * 3. Customers with no router assigned are checked against every active
- *    router, since there's no other way to know where they dialled in.
- *
- * Only routers with at least one not-yet-online user are polled, so on a
- * network where accounting is healthy this is one radacct query.
- */
-export async function resolveOnlineUsernames(users: OnlineCheckUser[]): Promise<Set<string>> {
-  if (users.length === 0) return new Set()
-
+async function resolveGlobalOnline(users: OnlineCheckUser[]): Promise<Set<string>> {
   const wanted = new Set(users.map((u) => u.username))
   const open = await prisma.radacct.findMany({
     where: { username: { in: [...wanted] }, acctstoptime: null },

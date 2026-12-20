@@ -1,3 +1,4 @@
+import { validUploadClaim } from '@/server/services/upload-claim';
 import { yemenMobile, yemenPhoneVariants } from '@/lib/yemen-phone';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
@@ -8,6 +9,12 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { name, phone: submittedPhone, email, address, profileId, notes, referralCode, latitude, longitude, idCardNumber, idCardPhoto, areaId } = body;
 
+    if (idCardPhoto) {
+      const ticket = request.cookies.get('registration-upload')?.value;
+      if (!ticket || !validUploadClaim(idCardPhoto, 'registration:' + ticket, 'registrations')) {
+        return NextResponse.json({ error: 'أعد رفع الهوية من المتصفح الحالي.' }, { status: 400 });
+      }
+    }
     const digits = yemenMobile(submittedPhone);
     if (!digits) return NextResponse.json({ error: 'أدخل رقم جوال يمنيًا صحيحًا.' }, { status: 400 });
     const phone = '+' + digits;
@@ -69,27 +76,31 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const registration = await prisma.registrationRequest.create({
-      data: {
-        id: crypto.randomUUID(),
-        name,
-        phone,
-        email: email || null,
-        address,
-        profileId,
-        notes: notes || null,
-        referralCode: validReferralCode,
-        latitude: parsedLatitude,
-        longitude: parsedLongitude,
-        idCardNumber: idCardNumber || null,
-        idCardPhoto: idCardPhoto || null,
-        areaId: areaId || null,
-        status: 'PENDING',
-      },
-      include: {
-        profile: true,
-      },
-    });
+    const registration = await prisma.$transaction(async tx => {
+      if (idCardPhoto && await tx.registrationRequest.findFirst({ where: { idCardPhoto }, select: { id: true } })) return null;
+      return tx.registrationRequest.create({
+        data: {
+          id: crypto.randomUUID(),
+          name,
+          phone,
+          email: email || null,
+          address,
+          profileId,
+          notes: notes || null,
+          referralCode: validReferralCode,
+          latitude: parsedLatitude,
+          longitude: parsedLongitude,
+          idCardNumber: idCardNumber || null,
+          idCardPhoto: idCardPhoto || null,
+          areaId: areaId || null,
+          status: 'PENDING',
+        },
+        include: {
+          profile: true,
+        },
+      });
+    }, { isolationLevel: 'Serializable' });
+    if (!registration) return NextResponse.json({ error: 'أعد رفع صورة الهوية.' }, { status: 409 });
 
     // Admin notification feed — was relying solely on a 6-hourly sweep that
     // only ever caught requests still PENDING at tick time, so a request
@@ -133,8 +144,11 @@ export async function POST(request: NextRequest) {
         status: registration.status,
       },
     });
-  } catch (error: any) {
-    console.error('Registration submission error:', error);
+  } catch (error) {
+    if (['P2002', 'P2034'].includes((error as { code?: string }).code ?? '')) {
+      return NextResponse.json({ error: 'تغيّر الطلب، راجع حالة التسجيل.' }, { status: 409 });
+    }
+    console.error('Registration submission failed');
     return NextResponse.json(
       { error: 'تعذر إرسال طلب التسجيل' },
       { status: 500 }

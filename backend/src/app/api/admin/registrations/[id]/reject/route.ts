@@ -1,4 +1,6 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { registrationScope, sameReviewer } from '@/server/auth/registration-scope';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { sendRegistrationRejection } from '@/server/services/notifications/whatsapp-templates.service';
@@ -10,6 +12,9 @@ export async function POST(
   try {
     const auth = await requirePermission('registrations.reject');
     if (!auth.authorized) return auth.response;
+    const scope = await resolveSessionOperatorScope(auth.session);
+    if (scope.isDenied) return NextResponse.json({ error: 'غير مصرح.' }, { status: 403 });
+    const visibility = registrationScope(scope);
     const { id } = await params;
     const body = await request.json();
     const { reason } = body;
@@ -21,8 +26,8 @@ export async function POST(
       );
     }
 
-    const registration = await prisma.registrationRequest.findUnique({
-      where: { id },
+    const registration = await prisma.registrationRequest.findFirst({
+      where: { id, AND: [visibility] },
     });
 
     if (!registration) {
@@ -39,13 +44,17 @@ export async function POST(
       );
     }
 
-    await prisma.registrationRequest.update({
-      where: { id },
-      data: {
-        status: 'REJECTED',
-        rejectionReason: reason,
-      },
-    });
+    const decision = await prisma.$transaction(async tx => {
+      if (!await sameReviewer(tx, scope)) return { count: 0 };
+      return tx.registrationRequest.updateMany({
+        where: { id, AND: [visibility], updatedAt: registration.updatedAt, status: 'PENDING' },
+        data: {
+          status: 'REJECTED',
+          rejectionReason: reason,
+        },
+      });
+    }, { isolationLevel: 'Serializable' });
+    if (decision.count !== 1) return NextResponse.json({ error: 'تغيّر الطلب.' }, { status: 409 });
 
     // Fire-and-forget: a failed WhatsApp must not undo the rejection.
     sendRegistrationRejection({
@@ -58,8 +67,8 @@ export async function POST(
       success: true,
       message: 'Registration rejected',
     });
-  } catch (error: any) {
-    console.error('Reject registration error:', error);
+  } catch {
+    console.error('Reject registration failed');
     return NextResponse.json(
       { error: 'Failed to reject registration' },
       { status: 500 }

@@ -1,4 +1,4 @@
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show hadramoutApiError, hadramoutTransportAllowed;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../storage/secure_storage.dart';
@@ -43,10 +43,12 @@ class ApiClient {
         handler.next(options);
       },
     ));
+    uploads.bind();
   }
 
   static final ApiClient instance = ApiClient._internal();
   late final Dio _dio;
+  late final uploads = PrivateUploadSession(() => _dio);
 
   /// Called when a request comes back 401 — lets AuthProvider force logout
   /// without ApiClient needing to know about it directly.
@@ -71,7 +73,10 @@ class ApiClient {
   Future<void> setBaseUrl(String url) async {
     final normalized = url.trim().replaceAll(RegExp(r'/+$'), '');
     // A bearer token belongs to one operator; never carry it to a new server.
-    if (_dio.options.baseUrl != normalized) await SecureStorage.instance.clearToken();
+    if (_dio.options.baseUrl != normalized) {
+      uploads.invalidate();
+      await SecureStorage.instance.clearToken();
+    }
     await SecureStorage.instance.saveServerUrl(normalized);
     _dio.options.baseUrl = normalized;
   }
@@ -99,8 +104,10 @@ class ApiClient {
   }
 
   Future<Map<String, dynamic>> _run(Future<Response> Function() request) async {
+    final generation = uploads.generation;
     try {
       final res = await request();
+      if (generation != uploads.generation) throw ApiException('تغيّرت الجلسة. أعد المحاولة.');
       return _unwrap(res);
     } on ApiException {
       rethrow;
@@ -130,7 +137,7 @@ class ApiClient {
       return data;
     }
 
-    if (data is List) {
+    if (data is List && res.statusCode != null && res.statusCode! < 300) {
       // Some shared (non-customer-prefixed) endpoints return a bare JSON array.
       return {'data': data};
     }

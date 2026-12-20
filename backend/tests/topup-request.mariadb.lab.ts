@@ -1,11 +1,14 @@
 // Run from backend with a disposable local database after migration:
 // V24_DISPOSABLE_DB=yes TEST_DATABASE_URL="$DATABASE_URL" pnpm exec vitest run --config tests/topup-request.lab.config.ts
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
+import sharp from 'sharp';
 import { prisma as db } from '@/server/db/client';
+import { notifyAdmins } from '@/server/services/notifications/event-notices.service';
 import { buildOperatorScope } from '@/server/auth/tenant-scope';
 import { postedLedgerWhere } from '@/server/finance/posted-ledger';
 import { decideTopup } from '@/server/finance/review-topup';
@@ -195,6 +198,169 @@ test('customer validation and a mobile bank transfer with actual image bytes', a
   expect(await db.payment.findFirst({ where: { invoice: { userId: uid } } })).toMatchObject({
     status: 'completed', amount: 10000, method: 'manual_transfer',
   });
+});
+
+function submission(key?: string, fields: Record<string, string | File> = {}, auth: string = token) {
+  const body = new FormData();
+  for (const [name, value] of Object.entries({ amount: '10000', paymentMethod: 'CASH', ...fields })) {
+    body.set(name, value);
+  }
+  const headers = new Headers({ Authorization: 'Bearer ' + auth });
+  if (key !== undefined) headers.set('Idempotency-Key', key);
+  return new NextRequest(url, { method: 'POST', body, headers });
+}
+
+async function accepted(request: NextRequest) {
+  const response = await submit(request);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result).toMatchObject({ success: true, transaction: { id: expect.any(String), amount: 10000 } });
+  return result;
+}
+
+test('a lost reply and parallel sends book one request; retries return the final decision', async () => {
+  const key = crypto.randomUUID();
+  const request = submission(key);
+  const retry = new NextRequest(request.clone());
+  const first = await submit(request); // The customer never received the response body.
+  expect(first.status).toBe(200);
+  const { transaction: { id } } = await accepted(retry);
+  expect((await first.json()).transaction.id).toBe(id);
+  expect((await review(id)).status).toBe(200);
+  expect(await accepted(submission(undefined, { requestId: key, paymentMethod: 'نقدي' })))
+    .toMatchObject({ replayed: true, transaction: { id, status: 'SUCCESS' } });
+
+  expect(await db.invoice.count({ where: { userId: uid } })).toBe(1);
+  const next = crypto.randomUUID();
+  const attempts = await Promise.all(Array.from({ length: 4 }, () => accepted(submission(undefined, { requestId: next }))));
+  const other = attempts[0].transaction.id;
+  expect(other).not.toBe(id);
+  expect(attempts.every(r => r.transaction.id === other)).toBe(true);
+  expect(attempts.filter(r => r.replayed)).toHaveLength(3);
+  expect((await review(other, reject)).status).toBe(200);
+  expect(await accepted(submission(next))).toMatchObject({ replayed: true, transaction: { id: other, status: 'FAILED' } });
+  expect(await totals()).toEqual({ balance: 10000, payments: 10000, ledger: 10000, requests: ['FAILED', 'SUCCESS'] });
+});
+
+test('parallel transfer retries keep one proof and one alert; conflicting payloads cannot reuse the key', async () => {
+  const key = crypto.randomUUID();
+  const proof = async (color: string) => new File([new Uint8Array(await sharp({
+    create: { width: 1, height: 1, channels: 3, background: color },
+  }).png().toBuffer())], 'proof.png', { type: 'image/png' });
+  const fields = { paymentMethod: 'TRANSFER', note: 'bank', proof: await proof('red') };
+  const before = (await readdir(uploads)).length;
+  vi.mocked(notifyAdmins).mockClear();
+  const results = await Promise.all([accepted(submission(key, fields)), accepted(submission(key, { ...fields, note: ' bank ' }))]);
+  expect(results[0].transaction.id).toBe(results[1].transaction.id);
+  const changes: Record<string, string | File>[] = [
+    { amount: '10001' }, { paymentMethod: 'WALLET' }, { note: 'changed' }, { proof: await proof('blue') },
+  ];
+  for (const change of changes) {
+    expect((await submit(submission(key, { ...fields, ...change }))).status).toBe(409);
+  }
+  expect((await totals()).requests).toEqual(['PENDING']);
+  expect(await readdir(uploads)).toHaveLength(before + 1);
+  expect(notifyAdmins).toHaveBeenCalledTimes(1);
+});
+
+test('committed proofs skip encoding, including prior fingerprints and only pending unkeyed receipts', async () => {
+  const key = crypto.randomUUID();
+  const bytes = new Uint8Array(await sharp({
+    create: { width: 4, height: 4, channels: 3, background: 'red' },
+  }).png().toBuffer());
+  const fields = { paymentMethod: 'TRANSFER', note: ' bank ', proof: new File([bytes], 'original.png') };
+  const renamed = { ...fields, note: 'bank', proof: new File([bytes], 'other.png', { type: 'image/png' }) };
+  const before = (await readdir(uploads)).length;
+  vi.mocked(notifyAdmins).mockClear();
+  const encode = vi.spyOn(sharp.prototype, 'toBuffer');
+  try {
+    const { transaction: { id } } = await accepted(submission(key, fields));
+    const digest = (input: string | Uint8Array) => createHash('sha256').update(input).digest('hex');
+    expect(await db.topupRequest.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      requestKey: digest(JSON.stringify([uid, key])),
+      requestHash: digest(JSON.stringify([10000, 'TRANSFER', 'bank', digest(bytes)])),
+    });
+    expect(await accepted(submission(key, renamed))).toMatchObject({ replayed: true, transaction: { id } });
+    expect((await review(id)).status).toBe(200);
+    expect(await accepted(submission(key, renamed)))
+      .toMatchObject({ replayed: true, transaction: { id, status: 'SUCCESS' } });
+    expect(encode).toHaveBeenCalledTimes(1);
+
+    const legacy = await accepted(submission(undefined, fields));
+    expect(legacy.replayed).toBe(false);
+    expect(await accepted(submission(undefined, renamed)))
+      .toMatchObject({ replayed: true, transaction: { id: legacy.transaction.id } });
+    expect(encode).toHaveBeenCalledTimes(2);
+    expect((await review(legacy.transaction.id, reject)).status).toBe(200);
+    const next = await accepted(submission(undefined, fields));
+    expect(next.replayed).toBe(false);
+    expect(next.transaction.id).not.toBe(legacy.transaction.id);
+    expect(encode).toHaveBeenCalledTimes(3);
+    expect(await readdir(uploads)).toHaveLength(before + 3);
+    expect(notifyAdmins).toHaveBeenCalledTimes(3);
+    expect(await totals()).toEqual({ balance: 10000, payments: 10000, ledger: 10000,
+      requests: ['FAILED', 'PENDING', 'SUCCESS'] });
+  } finally {
+    encode.mockRestore();
+  }
+});
+
+test('malformed or ambiguous keys fail before creating a request', async () => {
+  const key = crypto.randomUUID();
+  for (const bad of ['short'.repeat(3), 'a'.repeat(97), key + '.', key + ' a']) {
+    expect((await submit(submission(bad))).status).toBe(400);
+    expect((await submit(submission(undefined, { requestId: bad }))).status).toBe(400);
+  }
+  expect((await submit(submission(key, { requestId: crypto.randomUUID() }))).status).toBe(400);
+  const duplicate = submission(key);
+  duplicate.headers.append('Idempotency-Key', crypto.randomUUID());
+  expect((await submit(duplicate)).status).toBe(400);
+  const body = await submission(undefined, { requestId: key }).formData();
+  body.append('requestId', crypto.randomUUID());
+  expect((await submit(new NextRequest(url, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body }))).status).toBe(400);
+  expect((await totals()).requests).toEqual([]);
+});
+
+test('distinct keys allow equal payments; the same key is independent per customer', async () => {
+  const key = 'A_b-'.repeat(4);
+  const first = await accepted(submission(key, { requestId: key }));
+  const second = await accepted(submission('x'.repeat(96)));
+  expect(second.transaction.id).not.toBe(first.transaction.id);
+  expect((await totals()).requests).toEqual(['PENDING', 'PENDING']);
+  for (const item of [first, second]) expect((await review(item.transaction.id)).status).toBe(200);
+  expect(await totals()).toEqual({ balance: 20000, payments: 20000, ledger: 20000, requests: ['SUCCESS', 'SUCCESS'] });
+  expect(await db.invoice.count({ where: { userId: uid } })).toBe(2);
+  const id = crypto.randomUUID();
+  const auth = 'test-' + crypto.randomUUID();
+  await db.pppoeUser.create({ data: { ...account, id, username: id } });
+  try {
+    await db.customerSession.create({ data: { userId: id, phone: '', token: auth, verified: true, expiresAt: new Date(Date.now() + 600_000) } });
+    const other = await accepted(submission(key, {}, auth));
+    expect(other.transaction.id).not.toBe(first.transaction.id);
+    expect(await db.topupRequest.findUniqueOrThrow({ where: { id: other.transaction.id } })).toMatchObject({ pppoeUserId: id });
+  } finally {
+    await db.topupRequest.deleteMany({ where: { pppoeUserId: id } });
+    await db.customerSession.deleteMany({ where: { userId: id } });
+    await db.pppoeUser.delete({ where: { id } });
+  }
+});
+
+test('a settled receipt remains available at the wallet ceiling but new credits are refused', async () => {
+  const key = crypto.randomUUID();
+  await db.pppoeUser.update({ where: { id: uid }, data: { balance: 2147483647 - 10000 } });
+  const { transaction: { id } } = await accepted(submission(key));
+  expect((await review(id)).status).toBe(200);
+  expect(await accepted(submission(key))).toMatchObject({ replayed: true, transaction: { id, status: 'SUCCESS' } });
+  expect((await submit(submission(crypto.randomUUID()))).status).toBe(409);
+  expect(await totals()).toEqual({ balance: 2147483647, payments: 10000, ledger: 10000, requests: ['SUCCESS'] });
+});
+
+test('unkeyed clients reuse an identical pending request only until it is decided', async () => {
+  const [a, b] = await Promise.all([create(), create()]);
+  expect(a).toBe(b);
+  expect((await review(a)).status).toBe(200);
+  expect(await create()).not.toBe(a);
+  expect(await totals()).toEqual({ balance: 10000, payments: 10000, ledger: 10000, requests: ['PENDING', 'SUCCESS'] });
 });
 
 async function legacy() {

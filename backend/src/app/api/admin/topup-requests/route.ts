@@ -8,9 +8,9 @@ export async function GET() {
     const auth = await reviewer();
     if (auth.response) return auth.response;
     const requests = await listTopups(prisma, auth.scope);
-    return NextResponse.json({ success: true, requests });
-  } catch (error) {
-    console.error('Get top-up requests error:', error);
+    return NextResponse.json({ success: true, requests }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Get top-up requests failed');
     return NextResponse.json({ error: 'تعذّر تحميل طلبات الشحن.' }, { status: 500 });
   }
 }

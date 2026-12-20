@@ -220,6 +220,16 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('changing sessions clears report rows and disables the old export', (tester) async {
+    await pump(tester, const LaporanScreen(), AppTheme.light, 360);
+    expect(find.text('إجمالي الفواتير'), findsOneWidget);
+    ApiClient.instance.uploads.invalidate();
+    await tester.pumpAndSettle();
+    expect(find.text('إجمالي الفواتير'), findsNothing);
+    final exportButton = find.byWidgetPredicate((w) => w is IconButton && w.tooltip == 'تصدير CSV');
+    expect(tester.widget<IconButton>(exportButton).onPressed, isNull);
+  });
+
   testWidgets('Laporan preserves snapshot and date filters while paging', (tester) async {
     fixtures.multiPage = true;
     await pump(tester, const LaporanScreen(), AppTheme.light, 360);

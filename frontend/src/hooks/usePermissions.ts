@@ -15,28 +15,40 @@ import { apiAdmin } from '@/lib/api';
  * }
  */
 export function usePermissions() {
-  const { data: session } = useSession();
-  const [permissions, setPermissions] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data: session, status } = useSession();
+  const userId = session?.user?.id;
+  const subject = userId && JSON.stringify([userId, session?.user?.role, session?.expires]);
+  const [grants, setGrants] = useState<{ subject: string; keys: string[]; global: boolean } | null>(null);
 
   useEffect(() => {
-    if (session?.user) {
-      const userId = session.user.id;
-      if (userId) {
-        setLoading(true);
-        apiAdmin<{ success?: boolean; permissions?: string[] }>(`/api/admin/users/${userId}/permissions`)
-          .then((data) => {
-            if (data.success) {
-              setPermissions(data.permissions || []);
-            }
-          })
-          .catch((error) => console.error('Error loading permissions:', error))
-          .finally(() => setLoading(false));
+    setGrants(null);
+    if (!userId || !subject) return;
+    const controller = new AbortController();
+    const read = async () => {
+      let keys: string[] = [];
+      let global = false;
+      try {
+        const data = await apiAdmin<{ success?: boolean; permissions?: string[]; userId?: string; global?: boolean }>(
+          `/api/admin/users/${encodeURIComponent(userId)}/permissions`, { signal: controller.signal, cache: 'no-store' },
+        );
+        if (data.success === true && data.userId === userId && Array.isArray(data.permissions) &&
+            data.permissions.every(key => typeof key === 'string')) {
+          keys = data.permissions;
+          global = data.global === true;
+        }
+      } catch {
+        // A failed or cancelled request cannot preserve a previous account's grants.
       }
-    } else {
-      setLoading(false);
-    }
-  }, [session]);
+      if (!controller.signal.aborted) setGrants({ subject, keys, global });
+    };
+    void read();
+    return () => controller.abort();
+  }, [userId, subject]);
+
+  // Effects run after rendering. Never expose a stale account for even one render.
+  const current = grants && grants.subject === subject ? grants : null;
+  const permissions = current?.keys ?? [];
+  const loading = status === 'loading' || Boolean(userId && !current);
 
   const hasPermission = (permissionKey: string): boolean => {
     return permissions.includes(permissionKey);
@@ -51,6 +63,11 @@ export function usePermissions() {
   };
 
   return {
+    // Remount local choices on a different account or role. Cache reads also
+    // follow session renewals without resetting an editor just on refocus.
+    operatorKey: userId && JSON.stringify([userId, session?.user?.role]),
+    isSuperAdmin: status === 'authenticated' && current?.global === true && session?.user?.role === 'SUPER_ADMIN',
+    cacheScope: subject,
     permissions,
     hasPermission,
     hasAnyPermission,

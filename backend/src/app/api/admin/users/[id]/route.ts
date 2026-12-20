@@ -4,6 +4,7 @@ import { prisma } from '@/server/db/client';
 import bcrypt from 'bcryptjs';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { cleanRouterIds, parseRouterIds, NO_SCOPE_ERROR } from '@/server/auth/collector-scope';
+import { permissionRows } from '@/server/auth/permission-write';
 import { isSuperAdmin } from '@/server/auth/permissions';
 import { accountEmail, INVALID_ACCOUNT_EMAIL, isDuplicateAdminEmail } from '@/server/services/account-email';
 import type { Prisma } from '@prisma/client';
@@ -15,7 +16,7 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('users.edit');
+  const authCheck = await requirePermission('users.edit', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {
@@ -60,7 +61,7 @@ export async function PUT(
     }
 
     // Prevent deactivating or demoting the superadmin account
-    if (existing.username === 'superadmin') {
+    if (existing.username === 'superadmin' || id === authCheck.userId) {
       if (role !== undefined && role !== 'SUPER_ADMIN') {
         return NextResponse.json(
           { success: false, error: 'Cannot demote superadmin' },
@@ -112,6 +113,16 @@ export async function PUT(
       updateData.password = await bcrypt.hash(password, 10);
     }
 
+    const grants = permissions === undefined ? undefined : await permissionRows(permissions);
+    if (grants === null) {
+      return NextResponse.json({ success: false, error: 'حدّد صلاحيات صالحة أو استخدم قالب الدور.' }, { status: 400 });
+    }
+    if (grants) {
+      updateData.userPermissions = { deleteMany: {}, createMany: { data: grants } };
+    } else if (role !== undefined && role !== existing.role) {
+      // An explicit role change without a new custom list uses its own template.
+      updateData.userPermissions = { deleteMany: {} };
+    }
     const user = await prisma.adminUser.update({
       where: { id },
       data: updateData,
@@ -126,26 +137,6 @@ export async function PUT(
         createdAt: true,
       },
     });
-
-    if (permissions && Array.isArray(permissions)) {
-      await prisma.userPermission.deleteMany({
-        where: { userId: id },
-      });
-
-      if (permissions.length > 0) {
-        const permissionRecords = await prisma.permission.findMany({
-          where: { key: { in: permissions } },
-          select: { id: true },
-        });
-
-        await prisma.userPermission.createMany({
-          data: permissionRecords.map(p => ({
-            userId: id,
-            permissionId: p.id,
-          })),
-        });
-      }
-    }
 
     return NextResponse.json({
       success: true,
@@ -170,7 +161,7 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('users.delete');
+  const authCheck = await requirePermission('users.delete', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {
@@ -188,7 +179,7 @@ export async function DELETE(
     }
 
     // Prevent deleting super admin
-    if (existing.username === 'superadmin') {
+    if (existing.role === 'SUPER_ADMIN' || id === authCheck.userId) {
       return NextResponse.json(
         { success: false, error: 'Cannot delete super admin' },
         { status: 403 }

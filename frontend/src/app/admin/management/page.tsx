@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { LoginLinks } from '@/components/admin/LoginLinks';
 import { useSession } from 'next-auth/react';
@@ -22,6 +22,7 @@ import {
 import { formatWIB } from '@/lib/timezone';
 import { apiAdmin } from '@/lib/api';
 import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
+import { staffAccess } from './staff-access';
 
 interface User {
   id: string;
@@ -59,14 +60,33 @@ const ROLES = [
 ];
 
 export default function ManagementPage() {
+  const { data: session } = useSession();
+  const { hasPermission, isSuperAdmin, loading, cacheScope } = usePermissions();
+  const operatorId = session?.user?.id;
+  if (loading) return <p role="status">جارٍ التحقق من الصلاحيات…</p>;
+  if (!isSuperAdmin || !operatorId || !cacheScope || !hasPermission(PERMISSIONS.USERS_VIEW)) {
+    return <p role="alert">إدارة الموظفين متاحة للمدير العام فقط.</p>;
+  }
+  return <StaffDirectory key={cacheScope} operatorId={operatorId} cacheScope={cacheScope} hasPermission={hasPermission} />;
+}
+
+function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
+  operatorId: string;
+  cacheScope: string;
+  hasPermission: (key: string) => boolean;
+}) {
   const { t } = useTranslation();
   const { addToast, confirm } = useToast();
-  const { data: session } = useSession();
-  const { hasPermission } = usePermissions();
   const queryClient = useQueryClient();
-  const currentUserIsSuperAdmin = session?.user?.role === 'SUPER_ADMIN';
+  // Invalidate pending confirmations and responses before the next account can act.
+  const sessionRequest = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    sessionRequest.current = controller;
+    return () => controller.abort();
+  }, []);
   const [showModal, setShowModal] = useState(false);
-  const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [editingUser, setEditingUser] = useState<(User & { effective: string[] }) | null>(null);
   const [formData, setFormData] = useState({
     username: '',
     email: '',
@@ -74,18 +94,18 @@ export default function ManagementPage() {
     password: '',
     role: 'CUSTOMER_SERVICE',
     areaId: '',
-    permissions: [] as string[],
+    permissions: null as string[] | null,
   });
 
   // ─── React Query: Users list ─────────────────────────────────────────────────
-  const { data: usersData, isLoading: loading } = useApiQuery<{ users: User[] } | User[]>('/api/admin/users', { staleTime: 30000 });
+  const { data: usersData, isLoading: loading } = useApiQuery<{ users: User[] } | User[]>('/api/admin/users', { cacheScope, staleTime: 30000 });
   // Collectors have their own page (Kelola Kolektor, with area assignment);
   // this one is for office staff. Technician admin accounts made before
   // technicians moved to Kelola Teknisi stay listed so they can be managed.
   const users: User[] = (Array.isArray(usersData) ? usersData : (usersData?.users || [])).filter((u) => u.role !== 'COLLECTOR');
 
   // ─── React Query: Permissions (rarely change - 5min stale) ──────────────────
-  const { data: permissionsData } = useApiQuery<{ success: boolean; permissions: Record<string, Permission[]> } | Permission[]>('/api/permissions', { staleTime: 5 * 60 * 1000 });
+  const { data: permissionsData } = useApiQuery<{ success: boolean; permissions: Record<string, Permission[]> } | Permission[]>('/api/permissions', { cacheScope, staleTime: 5 * 60 * 1000 });
   // API returns grouped object: { category1: [...], category2: [...] }
   // Convert to flat array for state
   const permissions: Permission[] = (() => {
@@ -98,22 +118,26 @@ export default function ManagementPage() {
   })();
 
   // ─── React Query: Role templates (rarely change - 5min stale) ───────────────
-  const { data: templatesData } = useApiQuery<{ success: boolean; templates: Record<string, string[]> }>('/api/permissions/role-templates', { staleTime: 5 * 60 * 1000 });
+  const { data: templatesData } = useApiQuery<{ success: boolean; templates: Record<string, string[]> }>('/api/permissions/role-templates', { cacheScope, staleTime: 5 * 60 * 1000 });
   const roleTemplates: Record<string, string[]> = (templatesData?.success && templatesData.templates) ? templatesData.templates : {};
+  const access = staffAccess(formData, editingUser, roleTemplates);
 
-  // ─── React Query: Areas (for COLLECTOR role assignment) ─────────────────────
-  const { data: areasData } = useApiQuery<{ areas: Area[] } | Area[]>('/api/pppoe/areas', { staleTime: 5 * 60 * 1000 });
+  // Office staff can be assigned a branch independently of their role template.
+  const { data: areasData } = useApiQuery<{ areas: Area[] } | Area[]>('/api/pppoe/areas', { cacheScope, staleTime: 5 * 60 * 1000 });
   const areas: Area[] = Array.isArray(areasData) ? areasData : (areasData?.areas || []);
 
   const invalidateUsers = () => {
-    queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/admin/users') });
+    queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/admin/users', undefined, cacheScope) });
   };
 
   const [syncingPerms, setSyncingPerms] = useState(false);
   const handleSyncPermissions = async () => {
+    const signal = sessionRequest.current?.signal;
+    if (!signal || signal.aborted) return;
     setSyncingPerms(true);
     try {
-      const res = await apiAdmin<{ success: boolean; created: number; userLinks: number }>('/api/admin/permissions/sync', { method: 'POST' });
+      const res = await apiAdmin<{ success: boolean; created: number; userLinks: number }>('/api/admin/permissions/sync', { method: 'POST', signal });
+      if (signal.aborted) return;
       addToast({
         type: 'success',
         title: 'تمت مزامنة الصلاحيات',
@@ -121,14 +145,17 @@ export default function ManagementPage() {
         duration: 5000,
       });
     } catch (e: unknown) {
+      if (signal.aborted) return;
       addToast({ type: 'error', title: 'فشل', description: e instanceof Error ? e.message : 'تعذرت مزامنة الصلاحيات', duration: 4000 });
     } finally {
-      setSyncingPerms(false);
+      if (!signal.aborted) setSyncingPerms(false);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const signal = sessionRequest.current?.signal;
+    if (!signal || signal.aborted || !access.fields) return;
 
     try {
       const url = editingUser ? `/api/admin/users/${editingUser.id}` : '/api/admin/users';
@@ -136,30 +163,40 @@ export default function ManagementPage() {
 
       const submitData = {
         ...formData,
+        ...access.fields,
         email: formData.email.trim() || (editingUser ? null : undefined),
         password: editingUser && !formData.password ? undefined : formData.password,
       };
 
       await apiAdmin(url, {
-        method,
+        method, signal,
         body: JSON.stringify(submitData),
       });
+      if (signal.aborted) return;
 
       addToast({ type: 'success', title: t('common.success'), description: editingUser ? t('management.userUpdated') : t('management.userCreated'), duration: 2000 });
       setShowModal(false);
       resetForm();
       invalidateUsers();
     } catch (e: unknown) {
+      if (signal.aborted) return;
       addToast({ type: 'error', title: t('common.error'), description: (e instanceof Error ? e.message : String(e)) || t('management.failedSaveUser') });
     }
   };
 
+  const editRequest = useRef(0);
   const handleEdit = async (user: User) => {
-    setEditingUser(user);
+    const signal = sessionRequest.current?.signal;
+    if (!signal || signal.aborted) return;
+    const request = ++editRequest.current;
 
     try {
-      const data = await apiAdmin<{ permissions: string[] }>(`/api/admin/users/${user.id}/permissions`);
-      const userPermissionIds = data.permissions || [];
+      const data = await apiAdmin<{ success: boolean; userId: string; subjectId?: string; permissions: string[] }>(`/api/admin/users/${user.id}/permissions`, { signal, cache: 'no-store' });
+      if (signal.aborted || request !== editRequest.current) return;
+      if (data.success !== true || data.userId !== operatorId ||
+          (data.subjectId ?? data.userId) !== user.id || !Array.isArray(data.permissions) ||
+          !data.permissions.every(key => typeof key === 'string' && key.trim())) throw new Error();
+      setEditingUser({ ...user, effective: data.permissions });
 
       setFormData({
         username: user.username,
@@ -168,26 +205,21 @@ export default function ManagementPage() {
         password: '',
         role: user.role,
         areaId: user.areaId || '',
-        permissions: userPermissionIds,
+        permissions: null,
       });
-    } catch (error) {
-      console.error('Failed to load user permissions:', error);
-      // Fallback to cached data
-      setFormData({
-        username: user.username,
-        email: user.email ?? '',
-        phone: user.phone || '',
-        password: '',
-        role: user.role,
-        areaId: user.areaId || '',
-        permissions: user.permissions || [],
-      });
+    } catch {
+      if (!signal.aborted && request === editRequest.current) {
+        addToast({ type: 'error', title: t('common.error'), description: 'تعذّر تحميل صلاحيات الحساب. أعد فتحه للمحاولة مجددًا.' });
+      }
+      return;
     }
 
     setShowModal(true);
   };
 
   const handleDelete = async (user: User) => {
+    const signal = sessionRequest.current?.signal;
+    if (!signal || signal.aborted) return;
     if (await confirm({
       title: t('management.deleteConfirm'),
       message: t('management.deleteMessage').replace('{username}', user.username),
@@ -195,21 +227,24 @@ export default function ManagementPage() {
       cancelText: t('common.cancel'),
       variant: 'danger',
     })) {
+      if (signal.aborted) return;
       try {
         await apiAdmin(`/api/admin/users/${user.id}`, {
-          method: 'DELETE',
+          method: 'DELETE', signal,
         });
+        if (signal.aborted) return;
 
         addToast({ type: 'success', title: t('common.success'), description: t('management.userDeleted'), duration: 2000 });
         invalidateUsers();
       } catch (e: unknown) {
+        if (signal.aborted) return;
         addToast({ type: 'error', title: t('common.error'), description: (e instanceof Error ? e.message : String(e)) || t('management.failedSaveUser') });
-        addToast({ type: 'error', title: t('common.error'), description: t('management.failedSaveUser') });
       }
     }
   };
 
   const resetForm = () => {
+    ++editRequest.current;
     setFormData({
       username: '',
       email: '',
@@ -217,19 +252,13 @@ export default function ManagementPage() {
       password: '',
       role: 'CUSTOMER_SERVICE',
       areaId: '',
-      permissions: [],
+      permissions: null,
     });
     setEditingUser(null);
   };
 
   const handleRoleChange = (role: string) => {
-    // Auto-load permissions from role template
-    const rolePermissions = roleTemplates[role] || [];
-    setFormData({
-      ...formData,
-      role,
-      permissions: rolePermissions,
-    });
+    setFormData({ ...formData, role, permissions: null });
   };
 
   const openCreateModal = () => {
@@ -238,12 +267,14 @@ export default function ManagementPage() {
   };
 
   const togglePermission = (permId: string) => {
-    setFormData(prev => ({
-      ...prev,
-      permissions: prev.permissions.includes(permId)
-        ? prev.permissions.filter(p => p !== permId)
-        : [...prev.permissions, permId],
-    }));
+    const selected = access.selected;
+    if (!selected || access.global) return;
+    setFormData({
+      ...formData,
+      permissions: selected.includes(permId)
+        ? selected.filter(p => p !== permId)
+        : [...selected, permId],
+    });
   };
 
   const permissionsByCategory = (Array.isArray(permissions) ? permissions : []).reduce((acc, perm) => {
@@ -305,15 +336,13 @@ export default function ManagementPage() {
             <h1 className="text-[1.375rem] sm:text-2xl font-bold text-foreground tracking-tight">{t('management.title')}</h1>
             <p className="text-xs sm:text-sm text-muted-foreground mt-1">{t('management.subtitle')}</p>
           </div>
-          {currentUserIsSuperAdmin && (
-            <button
-              onClick={handleSyncPermissions}
-              disabled={syncingPerms}
-              className="h-8 px-3 border border-border hover:bg-muted text-foreground text-xs font-medium rounded-xl transition-colors disabled:opacity-60 self-start sm:self-auto"
-            >
-              {syncingPerms ? 'جاري المزامنة...' : 'مزامنة صلاحيات القوائم الجديدة'}
-            </button>
-          )}
+          <button
+            onClick={handleSyncPermissions}
+            disabled={syncingPerms}
+            className="h-8 px-3 border border-border hover:bg-muted text-foreground text-xs font-medium rounded-xl transition-colors disabled:opacity-60 self-start sm:self-auto"
+          >
+            {syncingPerms ? 'جاري المزامنة...' : 'مزامنة صلاحيات القوائم الجديدة'}
+          </button>
           {hasPermission(PERMISSIONS.USERS_CREATE) && (
             <button
               onClick={openCreateModal}
@@ -422,7 +451,7 @@ export default function ManagementPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-1 flex-shrink-0">
-                      {hasPermission(PERMISSIONS.USERS_EDIT) && (user.role !== 'SUPER_ADMIN' || currentUserIsSuperAdmin) && (
+                      {hasPermission(PERMISSIONS.USERS_EDIT) && (
                         <button
                           onClick={() => handleEdit(user)}
                           className="p-1.5 text-primary hover:bg-primary/10 rounded transition-colors"
@@ -543,7 +572,7 @@ export default function ManagementPage() {
                       </td>
                       <td className="px-3 py-1.5">
                         <div className="flex items-center justify-center gap-1">
-                          {hasPermission(PERMISSIONS.USERS_EDIT) && (user.role !== 'SUPER_ADMIN' || currentUserIsSuperAdmin) && (
+                          {hasPermission(PERMISSIONS.USERS_EDIT) && (
                             <button
                               onClick={() => handleEdit(user)}
                               className="p-1 text-primary hover:bg-primary/10 rounded transition-colors"
@@ -602,7 +631,6 @@ export default function ManagementPage() {
                 <ModalLabel required>{t('management.role')}</ModalLabel>
                 <ModalSelect value={formData.role} onChange={(e) => handleRoleChange(e.target.value)}>
                   {ROLES.filter((role) =>
-                    (role.value !== 'SUPER_ADMIN' || currentUserIsSuperAdmin) &&
                     role.value !== 'COLLECTOR' &&
                     // Only an existing technician account keeps this role; new ones go in Kelola Teknisi.
                     (role.value !== 'TECHNICIAN' || editingUser?.role === 'TECHNICIAN')
@@ -610,18 +638,24 @@ export default function ManagementPage() {
                 </ModalSelect>
                 <p className="text-[11px] text-muted-foreground mt-1">{t('management.roleAutoLoad')}</p>
               </div>
-              {formData.role === 'COLLECTOR' && (
+              {!access.global && (
                 <div>
-                  <ModalLabel required>{t('management.assignedArea')}</ModalLabel>
-                  <ModalSelect value={formData.areaId} onChange={(e) => setFormData({ ...formData, areaId: e.target.value })}>
-                    <option value="" className="dark:bg-card">{t('management.selectArea')}</option>
+                  <ModalLabel>{t('management.assignedArea')}</ModalLabel>
+                  <ModalSelect aria-label={t('management.assignedArea')} value={formData.areaId} onChange={(e) => setFormData({ ...formData, areaId: e.target.value })}>
+                    <option value="" className="dark:bg-card">دون منطقة مخصّصة</option>
+                    {formData.areaId && !areas.some(area => area.id === formData.areaId) && (
+                      <option disabled value={formData.areaId}>المنطقة الحالية غير متاحة في القائمة</option>
+                    )}
                     {areas.map((area) => (<option key={area.id} value={area.id} className="dark:bg-card">{area.name}</option>))}
                   </ModalSelect>
-                  <p className="text-[11px] text-muted-foreground mt-1">{t('management.assignedAreaHint')}</p>
+                  <p className="text-[11px] text-muted-foreground mt-1">إذا لم تُعيّن منطقة أو راوتر فلن تظهر بيانات المشتركين. عند تعيينهما معًا يظهر فقط مشتركو المنطقة على الراوترات المعيّنة.</p>
                 </div>
               )}
-              <div>
+              {access.global ? <p className="text-xs">للمدير العام جميع الصلاحيات في كل المناطق.</p> : <div>
                 <ModalLabel>{t('management.permissions')}</ModalLabel>
+                <p className="text-xs mb-2">{access.custom ? 'صلاحيات مخصّصة لهذا الحساب' : 'تُطبّق صلاحيات الدور تلقائيًا.'}</p>
+                {!access.fields && <p role="alert" className="text-xs text-destructive">حدّد صلاحية واحدة على الأقل قبل الحفظ.</p>}
+                {!access.selected ? <p role="status">معاينة الصلاحيات غير متاحة. سيطبّق الخادم قالب الدور المحدّد عند الحفظ.</p> :
                 <div className="border border-border rounded-lg p-2 max-h-48 overflow-y-auto space-y-2 bg-muted/50 dark:bg-card/50">
                   {Object.entries(permissionsByCategory).map(([category, perms]) => (
                     <div key={category}>
@@ -629,7 +663,7 @@ export default function ManagementPage() {
                       <div className="grid grid-cols-2 gap-1">
                         {perms.map((perm) => (
                           <label key={perm.id} className="flex items-center gap-1.5 cursor-pointer p-1 hover:bg-primary/10 rounded transition-colors">
-                            <input type="checkbox" checked={formData.permissions.includes(perm.key)} onChange={() => togglePermission(perm.key)} className="w-3 h-3 rounded border-border bg-background dark:bg-background dark:bg-card accent-brand-500 dark:accent-brand-500" />
+                            <input type="checkbox" checked={access.selected.includes(perm.key)} onChange={() => togglePermission(perm.key)} className="w-3 h-3 rounded border-border bg-background dark:bg-background dark:bg-card accent-brand-500 dark:accent-brand-500" />
                             <span className="text-[11px] text-foreground">{perm.name}</span>
                           </label>
                         ))}
@@ -637,12 +671,12 @@ export default function ManagementPage() {
                     </div>
                   ))}
                   {permissions.length === 0 && (<p className="text-[11px] text-muted-foreground text-center py-2">{t('management.noPermissions')}</p>)}
-                </div>
-              </div>
+                </div>}
+              </div>}
             </ModalBody>
             <ModalFooter>
               <ModalButton type="button" variant="secondary" onClick={() => { setShowModal(false); resetForm(); }}>{t('common.cancel')}</ModalButton>
-              <ModalButton type="submit" variant="primary">{editingUser ? t('management.saveChanges') : t('management.addUser')}</ModalButton>
+              <ModalButton type="submit" disabled={!access.fields} variant="primary">{editingUser ? t('management.saveChanges') : t('management.addUser')}</ModalButton>
             </ModalFooter>
           </form>
         </SimpleModal>

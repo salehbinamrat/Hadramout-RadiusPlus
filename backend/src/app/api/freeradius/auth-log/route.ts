@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { getTimezoneOffsetMs, refreshTimezoneFromDB, todayWIBStr } from '@/lib/timezone';
 
 export const dynamic = 'force-dynamic';
+const headers = { 'Cache-Control': 'private, no-store' };
 
 /**
  * radpostauth is written by FreeRADIUS, which stores authdate as the
@@ -16,11 +18,24 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const authCheck = await requirePermission('settings.view');
-    if (!authCheck.authorized) return authCheck.response;
+    if (!authCheck.authorized) {
+      authCheck.response.headers.set('Cache-Control', headers['Cache-Control']);
+      return authCheck.response;
+    }
+
+    // Neither an auth row nor the aggregate counts identify a NAS. A username
+    // search cannot establish which router handled a historical login.
+    const operator = await resolveSessionOperatorScope(authCheck.session);
+    if (!operator.isGlobal || operator.isDenied) {
+      return NextResponse.json({
+        success: false,
+        error: 'سجل المصادقة متاح للمدير العام فقط لأن السجل لا يحدد الراوتر.',
+      }, { status: 403, headers });
+    }
 
     const { searchParams } = new URL(request.url);
-    const limit = Math.min(parseInt(searchParams.get('limit') || '25'), 100);
-    const offset = parseInt(searchParams.get('offset') || '0');
+    const limit = Math.min(100, Math.max(1, Number.parseInt(searchParams.get('limit') ?? '', 10) || 25));
+    const offset = Math.max(0, Number.parseInt(searchParams.get('offset') ?? '', 10) || 0);
     const search = searchParams.get('search') || '';
     const replyFilter = searchParams.get('reply') || 'all'; // all | accept | reject
 
@@ -76,12 +91,12 @@ export async function GET(request: NextRequest) {
         rejectToday,
         totalAll,
       },
-    });
-  } catch (error: any) {
-    console.error('Error fetching RADIUS auth log:', error);
+    }, { headers });
+  } catch {
+    console.error('Error fetching RADIUS auth log.');
     return NextResponse.json(
-      { success: false, error: error.message || 'Failed to fetch auth log' },
-      { status: 500 }
+      { success: false, error: 'تعذّر تحميل سجل المصادقة.' },
+      { status: 500, headers }
     );
   }
 }

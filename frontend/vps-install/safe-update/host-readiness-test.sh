@@ -6,6 +6,15 @@ source "$tool/host-readiness.sh"
 set -euo pipefail
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
+nginx() { [ "$1" = -T ] && cat "$d/site"; }
+printf 'location /uploads/ { alias /custom/upload-store/; }\n' >"$d/site"
+if no_static_uploads; then exit 1; fi
+printf 'location /backup/ { alias /var/data/salfanet/uploads/; }\n' >"$d/site"
+if no_static_uploads; then exit 1; fi
+cp "$tool/../../../deploy/nginx/uploads.inc" "$d/site"
+no_static_uploads
+unset -f nginx
+echo 'PASS: legacy upload aliases detected without printing the site.'
 app=$d/app
 mkdir -p "$app/.git" "$app/frontend" "$app/backend"
 printf 'DATABASE_URL=mysql://fixture:fixture@127.0.0.1/db\n' >"$app/.env"

@@ -1,52 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { jwtVerify } from 'jose';
-import { prisma } from '@/server/db/client';
-import { TECH_JWT_SECRET } from '@/server/auth/technician-secret';
 import { writeFile } from 'fs/promises';
 import { join } from 'path';
 import { getUploadDir } from '@/lib/upload-dir';
-import { randomUUID } from 'crypto';
+import { claimedFilename } from '@/server/services/upload-claim';
+import { verifyTechnician } from '@/server/auth/technician-auth';
+import { readMobilePhoto } from '@/server/services/mobile-photo-upload';
 
 export const dynamic = 'force-dynamic';
 
-async function verifyTechnician(req: NextRequest) {
-  const token = req.cookies.get('technician-token')?.value;
-  if (!token) return null;
-  try {
-    const { payload } = await jwtVerify(token, TECH_JWT_SECRET);
-    if (payload.type === 'admin_user') {
-      const adminUser = await prisma.adminUser.findUnique({
-        where: { id: payload.id as string },
-        select: { id: true, name: true, isActive: true, role: true },
-      });
-      if (!adminUser?.isActive || adminUser.role !== 'TECHNICIAN') return null;
-      return { id: adminUser.id, name: adminUser.name ?? '' };
-    }
-    const tech = await prisma.technician.findUnique({
-      where: { id: payload.id as string },
-      select: { id: true, name: true, isActive: true },
-    });
-    return tech?.isActive ? tech : null;
-  } catch {
-    return null;
-  }
-}
-
-// Extension comes from the checked image type, never from the client's file
-// name, so a file named x.html cannot be stored as a page on this domain.
-const EXT_BY_TYPE: Record<string, string> = {
-  'image/jpeg': '.jpg',
-  'image/jpg': '.jpg',
-  'image/png': '.png',
-  'image/webp': '.webp',
-  'image/gif': '.gif',
-};
-const MAX_SIZE = 5 * 1024 * 1024; // 5MB
-
-// Where each kind of photo goes. Ticket photos and the KTP/installation
-// photos from the register form; the latter used the admin upload API, which
-// refused technicians.
-const TARGETS: Record<string, string[]> = {
+const TARGETS = {
   ticket: ['tickets'],
   idCard: ['pppoe-customers', 'id-cards'],
   installation: ['pppoe-customers', 'installations'],
@@ -56,37 +18,17 @@ export async function POST(req: NextRequest) {
   const tech = await verifyTechnician(req);
   if (!tech) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
+  const form = await req.formData().catch(() => null);
+  if (!form) return NextResponse.json({ success: false, error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+  const photo = await readMobilePhoto(form, 'technician');
+  if ('error' in photo) return NextResponse.json({ success: false, error: photo.error }, { status: 400 });
+
   try {
-    const formData = await req.formData();
-    const file = formData.get('file') as File | null;
-    const target = TARGETS[String(formData.get('type') || 'ticket')];
-
-    if (!file) {
-      return NextResponse.json({ success: false, error: 'الملف غير موجود' }, { status: 400 });
-    }
-
-    if (!target) {
-      return NextResponse.json({ success: false, error: 'نوع الرفع غير معروف' }, { status: 400 });
-    }
-
-    const ext = EXT_BY_TYPE[file.type];
-    if (!ext) {
-      return NextResponse.json({ success: false, error: 'يُسمح فقط بملفات الصور (JPG, PNG, WebP)' }, { status: 400 });
-    }
-
-    if (file.size > MAX_SIZE) {
-      return NextResponse.json({ success: false, error: 'الحد الأقصى لحجم الملف 5 ميجابايت' }, { status: 400 });
-    }
-
-    // Persistent upload dir (served by nginx at /uploads/), not public/ inside
-    // the build, where files were not served and were lost on every deploy.
-    const filename = `${randomUUID()}${ext}`;
-    const buffer = Buffer.from(await file.arrayBuffer());
-    await writeFile(join(/*turbopackIgnore: true*/ getUploadDir(...target), filename), buffer);
-
-    return NextResponse.json({ success: true, url: `/uploads/${target.join('/')}/${filename}` });
-  } catch (err) {
-    console.error('Upload error:', err);
-    return NextResponse.json({ success: false, error: 'تعذر رفع الملف' }, { status: 500 });
+    const target = TARGETS[photo.kind];
+    const filename = claimedFilename('technician:' + tech.id, target.join('/'), photo.extension);
+    await writeFile(join(/*turbopackIgnore: true*/ getUploadDir(...target), filename), photo.data, { mode: 0o600, flag: 'wx' });
+    return NextResponse.json({ success: true, url: `/uploads/${target.join('/')}/${filename}` }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    return NextResponse.json({ success: false, error: 'تعذر رفع الملف.' }, { status: 500 });
   }
 }

@@ -3,8 +3,7 @@ import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { startOfDayWIBtoUTC, endOfDayWIBtoUTC, refreshTimezoneFromDB, todayWIBStr, formatWIB } from '@/lib/timezone';
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_RANGE_DAYS = 93;
+import { settlementPeriod, paymentStamp } from '@/server/collector-settlement-dates';
 
 const isCash = (m: string | null) => !m || m === 'cash';
 
@@ -19,36 +18,21 @@ const isCash = (m: string | null) => !m || m === 'cash';
  * app; `from` + `to` adds `days` to each collector.
  */
 export async function GET(req: NextRequest) {
-  const authCheck = await requirePermission('keuangan.view');
+  const authCheck = await requirePermission('keuangan.view', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   const { searchParams } = new URL(req.url);
-  const from = searchParams.get('from');
-  const to = searchParams.get('to');
-  const isRange = !!(from && to);
-
-  if (isRange && (!DATE.test(from!) || !DATE.test(to!) || from! > to!)) {
-    return NextResponse.json({ error: 'النطاق الزمني غير صالح' }, { status: 400 });
-  }
-  const dateParam = searchParams.get('date');
-  if (dateParam && !DATE.test(dateParam)) {
-    return NextResponse.json({ error: 'يجب أن تكون صيغة التاريخ YYYY-MM-DD' }, { status: 400 });
-  }
-
   try {
     await refreshTimezoneFromDB();
-    const first = isRange ? from! : dateParam || todayWIBStr();
-    const last = isRange ? to! : first;
-    const spanDays = Math.round((Date.parse(last) - Date.parse(first)) / 86_400_000) + 1;
-    if (spanDays > MAX_RANGE_DAYS) {
-      return NextResponse.json({ error: `أقصى نطاق زمني هو ${MAX_RANGE_DAYS} يوماً` }, { status: 400 });
-    }
+    const period = settlementPeriod(searchParams, todayWIBStr());
+    if (!period) return NextResponse.json({ error: 'حدد تاريخاً صالحاً أو فترة لا تزيد على 93 يوماً.' }, { status: 400 });
+    const { first, last, isRange } = period;
 
     const invoices = await prisma.invoice.findMany({
       where: {
         status: 'PAID',
         paidById: { not: null },
-        paymentMethod: { not: 'discount' },
+        OR: [{ paymentMethod: null }, { paymentMethod: { in: ['cash', 'transfer'] } }],
         paidAt: { gte: startOfDayWIBtoUTC(first), lte: endOfDayWIBtoUTC(last) },
       },
       select: {
@@ -101,10 +85,8 @@ export async function GET(req: NextRequest) {
 
     // A payment is confirmed on its own, or because its collector's day was.
     const confirmationOf = (i: (typeof invoices)[number]) => {
-      if (i.settlementConfirmedAt && i.settlementConfirmedById) {
-        return { by: adminName.get(i.settlementConfirmedById) || 'Admin', at: i.settlementConfirmedAt };
-      }
-      const rec = i.paidAt && i.paidById ? recordOf.get(`${i.paidById}|${formatWIB(i.paidAt, 'yyyy-MM-dd')}`) : undefined;
+      const legacy = i.paidAt && i.paidById ? recordOf.get(`${i.paidById}|${formatWIB(i.paidAt, 'yyyy-MM-dd')}`) : null;
+      const rec = paymentStamp(i, legacy);
       return rec ? { by: adminName.get(rec.confirmedBy) || 'Admin', at: rec.confirmedAt } : null;
     };
 
@@ -167,9 +149,8 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    return NextResponse.json(result);
-  } catch (error) {
-    console.error('Collector setoran error:', error);
+    return NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

@@ -1,3 +1,4 @@
+import { getCustomerUserFromRequest, lockCustomerSession } from '@/server/auth/customer-session';
 import { invoicePaymentSource } from '@/server/finance/payment-source';
 import { issuedPackageName } from '@/server/finance/invoice-profile';
 import { SettlementConflict } from '@/server/finance/settle-invoice';
@@ -12,35 +13,10 @@ import { prisma } from '@/server/db/client';
  * POST /api/customer/payments - Create payment
  */
 
-// Helper to verify customer token
-async function verifyCustomerToken(request: NextRequest) {
-  try {
-    const token = request.headers.get('authorization')?.replace('Bearer ', '');
-    if (!token) return null;
-
-    const session = await prisma.customerSession.findFirst({
-      where: {
-        token,
-        verified: true,
-        expiresAt: { gte: new Date() },
-      },
-    });
-
-    if (!session) return null;
-
-    return await prisma.pppoeUser.findUnique({
-      where: { id: session.userId },
-    });
-  } catch (error) {
-    console.error('Token verification error:', error);
-    return null;
-  }
-}
-
 // GET - Get customer payment history
 export async function GET(request: NextRequest) {
   try {
-    const user = await verifyCustomerToken(request);
+    const user = await getCustomerUserFromRequest(request);
     if (!user) {
       return NextResponse.json(
         { success: false, message: 'Unauthorized' },
@@ -49,9 +25,12 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '10');
+    const page = Number(searchParams.get('page') || 1);
+    const limit = Number(searchParams.get('limit') || 10);
     const skip = (page - 1) * limit;
+    if (!Number.isSafeInteger(page) || !Number.isSafeInteger(limit) || page < 1 || limit < 1 || limit > 500 || skip > 2147483647) {
+      return NextResponse.json({ success: false, message: 'تحقق من الصفحة وحجمها.' }, { status: 400 });
+    }
 
     // Fetch from invoice table (covers ALL payment methods: gateway, admin mark-paid, manual transfer)
     // Show: PAID invoices + any invoice that has a manualPayment (pending/rejected transfers)
@@ -61,10 +40,10 @@ export async function GET(request: NextRequest) {
           userId: user.id,
           OR: [
             { status: 'PAID' },
-            { manualPayments: { some: {} } },
+            { manualPayments: { some: { userId: user.id } } },
           ],
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip,
         take: limit,
         select: {
@@ -89,7 +68,8 @@ export async function GET(request: NextRequest) {
             },
           },
           manualPayments: {
-            orderBy: { createdAt: 'desc' },
+            where: { userId: user.id },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take: 1,
             select: {
               id: true,
@@ -111,7 +91,7 @@ export async function GET(request: NextRequest) {
           userId: user.id,
           OR: [
             { status: 'PAID' },
-            { manualPayments: { some: {} } },
+            { manualPayments: { some: { userId: user.id } } },
           ],
         },
       }),
@@ -168,11 +148,10 @@ export async function GET(request: NextRequest) {
           totalPages: Math.ceil(total / limit),
         },
       },
-    });
-  } catch (error: any) {
-    console.error('Get payments error:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     return NextResponse.json(
-      { success: false, message: 'حدث خطأ', error: error.message },
+      { success: false, message: 'حدث خطأ' },
       { status: 500 }
     );
   }
@@ -181,7 +160,7 @@ export async function GET(request: NextRequest) {
 // POST - Create payment
 export async function POST(request: NextRequest) {
   try {
-    const user = await verifyCustomerToken(request);
+    const user = await getCustomerUserFromRequest(request);
     if (!user) {
       return NextResponse.json(
         { success: false, message: 'Unauthorized' },
@@ -206,10 +185,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const payment = await prisma.$transaction(tx => submitManualReceipt(tx, {
-      userId: user.id, invoiceId, amount: paid, bankName: method,
-      accountNumber: accountNumber || null, accountName, paymentDate: new Date(), notes: notes || null,
-    }, { id: user.id }));
+    const payment = await prisma.$transaction(async tx => {
+      if (!await lockCustomerSession(tx, request, user.id)) throw new SettlementConflict('أعد تسجيل الدخول.', 401);
+      return submitManualReceipt(tx, {
+        userId: user.id, invoiceId, amount: paid, bankName: method,
+        accountNumber: accountNumber || null, accountName, paymentDate: new Date(), notes: notes || null,
+      }, { id: user.id });
+    });
 
     return NextResponse.json({
       success: true,
@@ -225,11 +207,10 @@ export async function POST(request: NextRequest) {
         createdAt: payment.createdAt.toISOString(),
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (error instanceof SettlementConflict) return NextResponse.json({ success: false, message: error.message }, { status: error.status });
-    console.error('Create payment error:', error);
     return NextResponse.json(
-      { success: false, message: 'حدث خطأ', error: error.message },
+      { success: false, message: 'حدث خطأ' },
       { status: 500 }
     );
   }

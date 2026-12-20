@@ -13,6 +13,7 @@ import { prisma } from '@/server/db/client';
 import { located, mapScopeToken } from '@/server/services/map-scope';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 // Color mapping for connection types
 const CONNECTION_COLORS: Record<string, string> = {
@@ -201,7 +202,7 @@ export async function GET(_request: NextRequest) {
  * Deletes all cable_segments between two devices (and optionally the cable if orphaned)
  */
 export async function DELETE(request: NextRequest) {
-  const authCheck = await requirePermission('network.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('network.edit'));
   if (!authCheck.authorized) return authCheck.response;
   try {
 

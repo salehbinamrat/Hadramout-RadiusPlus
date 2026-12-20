@@ -151,7 +151,27 @@ class _LaporanScreenState extends State<LaporanScreen> {
   @override
   void initState() {
     super.initState();
+    _api.uploads.addListener(_clearSession);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _api.uploads.removeListener(_clearSession);
+    super.dispose();
+  }
+
+  void _clearSession() {
+    setState(() {
+      _request++;
+      _snapshot = null;
+      _rows = [];
+      _summary = null;
+      _pages = 0;
+      _loading = false;
+      _exporting = false;
+      _error = 'تغيّرت الجلسة. أعد تحميل التقرير.';
+    });
   }
 
   Future<Json> _readPage(int page, int limit, String? snapshot) async {

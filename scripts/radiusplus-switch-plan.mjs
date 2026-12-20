@@ -3,9 +3,9 @@
 // a routine upgrade with unchanged protected paths.
 import { protectedPaths, routineUpgrade } from '../backend/src/server/update-readiness.ts';
 
-// The voucher pause schema commit pins file contents, modes and the reviewed schema.
+// The manual top-up retry schema commit pins file contents, modes and the reviewed schema.
 // Any further change to protected files needs a separate migration plan.
-const schemaRevision = '4f1d7b3fc5433d3e87f6bbdf575a5615853d432b';
+const schemaRevision = 'd2be8bdd991988592dbe2d60f2495e73df95bc92';
 const expected = [
   'backend/prisma/migrations/20261219003000_v24_voucher_batches_and_numbers/migration.sql',
   'backend/prisma/migrations/20261219004000_v24_session_reads_and_invoice_terms/migration.sql',
@@ -15,18 +15,43 @@ const expected = [
   'backend/prisma/migrations/20261220003000_v24_voucher_code_history/migration.sql',
   'backend/prisma/migrations/20261220004000_v24_starlink_links/migration.sql',
   'backend/prisma/migrations/20261220005000_v24_voucher_pause/migration.sql',
+  'backend/prisma/migrations/20261220006000_v24_topup_retry/migration.sql',
   'backend/prisma/schema.prisma',
   'deploy/check-migration-history.mjs',
   'deploy/migrations-v24.json',
 ];
 
+// The upload migration has a separate, disposable rehearsal. Pin the
+// entire protected tree plus the exact gateway inputs, not just four names.
+// Nothing here changes routineUpgrade or gives the panel permission to run it.
+const uploadRevision = 'ec9c1a74bfb5a3c9e72560ab4b80047035ba3cb9';
+const uploadChanges = [
+  'frontend/vps-install/safe-update/debian-runtime-test.sh',
+  'frontend/vps-install/safe-update/host-readiness-test.sh',
+  'frontend/vps-install/safe-update/host-readiness.sh',
+  'frontend/vps-install/safe-update/nginx-fixture-test.sh',
+];
+const gatewayInputs = [
+  'backend/tests/attachment-proxy-runtime-fixture.mjs', 'deploy/fix-nginx-uploads.sh',
+  'deploy/nginx', 'deploy/nginx-salfanet.conf', 'deploy/salfanet-subdomains.conf',
+  'frontend/production/nginx-salfanet-radius.conf', 'frontend/vps-install/install-nginx.sh',
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
+  if (changed === [...expected, ...uploadChanges].join('\0') + '\0' &&
+      git(['merge-base', schemaRevision, uploadRevision]).trim() === schemaRevision &&
+      git(['merge-base', uploadRevision, target]).trim() === uploadRevision &&
+      git(['diff', '--name-only', '--no-renames', '-z', schemaRevision, uploadRevision, '--', ...protectedPaths])
+        === uploadChanges.join('\0') + '\0' &&
+      git(['diff', '--name-only', '--no-renames', '-z', uploadRevision, target, '--', ...protectedPaths, ...gatewayInputs]) === '') {
+    return 'maintenance-9-to-18-uploads';
+  }
   if (changed !== expected.join('\0') + '\0' ||
       git(['merge-base', schemaRevision, target]).trim() !== schemaRevision ||
       !routineUpgrade(git, schemaRevision, target)) {
     throw new Error('Requires separate maintenance qualification');
   }
-  return 'maintenance-9-to-17';
+  return 'maintenance-9-to-18';
 }

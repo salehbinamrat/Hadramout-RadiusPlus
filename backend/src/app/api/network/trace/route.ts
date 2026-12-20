@@ -1,6 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { 
   ATTENUATION_CONSTANTS,
 } from '@/lib/network/fiber-core-types';
@@ -305,7 +306,7 @@ async function resolveDeviceName(type: 'OTB' | 'JOINT_CLOSURE' | 'ODC' | 'ODP', 
 // GET /api/network/trace - Trace fiber path
 export async function GET(request: NextRequest) {
   try {
-    const authCheck = await requirePermission('network.view');
+    const authCheck = await requireGlobalOperation(requirePermission('network.view'));
     if (!authCheck.authorized) return authCheck.response;
 
     const { searchParams } = new URL(request.url);

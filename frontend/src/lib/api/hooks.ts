@@ -29,16 +29,20 @@ import { apiCall, type AuthMode } from '@/lib/api/client';
  * Build a stable query key from path + params.
  * Sorts object keys so { a: 1, b: 2 } and { b: 2, a: 1 } produce the same key.
  */
-function buildQueryKey(path: string, params?: Record<string, unknown>): QueryKey {
-  if (!params) return [path];
-  const sortedParams: Record<string, unknown> = {};
-  for (const key of Object.keys(params).sort()) {
-    const val = params[key];
-    if (val !== undefined && val !== null && val !== '') {
-      sortedParams[key] = val;
+function buildQueryKey(path: string, params?: Record<string, unknown>, cacheScope?: string): QueryKey {
+  const keyParts: unknown[] = [path];
+  if (params) {
+    const sortedParams: Record<string, unknown> = {};
+    for (const key of Object.keys(params).sort()) {
+      const val = params[key];
+      if (val !== undefined && val !== null && val !== '') {
+        sortedParams[key] = val;
+      }
     }
+    keyParts.push(sortedParams);
   }
-  return [path, sortedParams];
+  if (cacheScope) keyParts.push(cacheScope);
+  return keyParts;
 }
 
 /**
@@ -60,6 +64,8 @@ function buildPathWithParams(path: string, params?: Record<string, unknown>): st
 interface UseApiQueryOptions<TData, TError = Error> {
   /** Query parameters (appended to path as ?key=value) */
   params?: Record<string, unknown>;
+  /** Client-side identity only, never sent as a request parameter. */
+  cacheScope?: string;
   /** Auth mode: 'admin' (default), 'customer', 'agent' */
   mode?: AuthMode;
   /** Stale time in ms (default: 30s from QueryClient) */
@@ -80,6 +86,7 @@ export function useApiQuery<TData = unknown, TError = Error>(
 ) {
   const {
     params,
+    cacheScope,
     mode = 'admin',
     staleTime,
     refetchInterval,
@@ -89,11 +96,12 @@ export function useApiQuery<TData = unknown, TError = Error>(
   } = options || {};
 
   const fullPath = buildPathWithParams(path, params);
-  const queryKey = buildQueryKey(path, params);
+  const queryKey = buildQueryKey(path, params, cacheScope);
 
   return useQuery<TData, TError>({
     queryKey,
-    queryFn: () => apiCall<TData>(fullPath, undefined, mode),
+    queryFn: context => apiCall<TData>(fullPath, cacheScope ? { cache: 'no-store', signal: context.signal } : undefined, mode),
+    ...(cacheScope && { gcTime: 0 }),
     staleTime,
     refetchInterval,
     enabled,

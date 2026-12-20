@@ -199,12 +199,27 @@ class _MoreMenuScreenState extends State<MoreMenuScreen> {
     ),
   ];
 
+  static const _globalOnly = {
+    'VPN Server', 'VPN Client', 'Server', 'Cloudflare Tunnel', 'IP Pool RADIUS', 'FreeRADIUS',
+    'النسخ الاحتياطي لقاعدة البيانات', 'النظام والتحديثات', 'المهام المجدولة', 'الموظفون والفريق',
+    'الإشعارات', 'Build APK', 'تسويات المحصّلين', 'المحصّل', 'الفنيون الميدانيون',
+  };
+
+  static bool _visible(AdminUser? user, _Entry entry) {
+    if (user == null) return false;
+    final name = entry.label;
+    if (_globalOnly.contains(name)) return user.isSuperAdmin;
+    if (const {'تحديث التطبيق', 'الملف الشخصي والمظهر', 'أمان الحساب (2FA)'}.contains(name)) return true;
+    final key = adminRoutePermissions[_guidePaths[name]] ?? _permissions[name];
+    return key != null && user.can(key);
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().user;
     // Only what this account's role can open (same keys as the web sidebar).
     final categories = [
-      for (final c in _sections) (c, [for (final e in c.entries) if (user?.can(adminRoutePermissions[_guidePaths[e.label]] ?? _permissions[e.label]) == true) e]),
+      for (final c in _sections) (c, [for (final e in c.entries) if (_visible(user, e)) e]),
     ].where((c) => c.$2.isNotEmpty).toList();
 
     final q = _query.trim().toLowerCase();
@@ -412,17 +427,17 @@ class _SearchResults extends StatelessWidget {
 
 /// The permission each menu entry's API checks (the same key the web
 /// sidebar uses for that page), so a role only sees what it can open.
-/// Entries not listed are open to every account.
+/// Unmapped entries are hidden unless explicitly allowed by _visible.
 const _permissions = <String, String>{
   'التسجيلات الجديدة': 'registrations.view',
   'الاعتمادات': 'registrations.approve',
   'طلبات الإيقاف المؤقت': 'customers.view',
   'باقات PPPoE': 'customers.view',
-  'المناطق': 'customers.view',
+  'المناطق': pppoeAreasViewPermission,
   'الخدمات الإضافية': 'customers.view',
   'فنيو التركيب': 'customers.view',
   'IP Pool RADIUS': 'settings.view',
-  'المدفوعات اليدوية': 'invoices.edit',
+  'المدفوعات اليدوية': 'invoices.view',
   'إثبات الدفع من المحصّل': 'keuangan.view',
   'تسويات المحصّلين': 'keuangan.view',
   'شحن الرصيد': 'invoices.approve',

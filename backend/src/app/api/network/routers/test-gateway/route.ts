@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server'
 import { requirePermission } from '@/server/middleware/api-auth'
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { exec } from 'child_process'
 import { promisify } from 'util'
 
@@ -10,7 +11,7 @@ const execAsync = promisify(exec)
  * For non-MikroTik routers/gateways like VPS RADIUS server
  */
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('routers.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('routers.manage'))
   if (!authCheck.authorized) return authCheck.response
   try {
     const { ipAddress } = await request.json()

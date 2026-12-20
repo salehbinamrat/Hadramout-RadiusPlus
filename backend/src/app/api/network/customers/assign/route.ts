@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
 import { nanoid } from 'nanoid';
 
@@ -25,7 +26,7 @@ function calculateDistance(
 
 // GET - Get all customer assignments or get nearest ODPs for a customer
 export async function GET(request: NextRequest) {
-  const authCheck = await requirePermission('network.view');
+  const authCheck = await requireGlobalOperation(requirePermission('network.view'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { searchParams } = new URL(request.url);
@@ -140,7 +141,7 @@ export async function GET(request: NextRequest) {
 
 // POST - Create new customer assignment
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('network.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('network.edit'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const body = await request.json();
@@ -253,7 +254,7 @@ export async function POST(request: NextRequest) {
 
 // PUT - Update customer assignment
 export async function PUT(request: NextRequest) {
-  const authCheck = await requirePermission('network.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('network.edit'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const body = await request.json();
@@ -373,7 +374,7 @@ export async function PUT(request: NextRequest) {
 
 // DELETE - Remove customer assignment
 export async function DELETE(request: NextRequest) {
-  const authCheck = await requirePermission('network.edit');
+  const authCheck = await requireGlobalOperation(requirePermission('network.edit'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { searchParams } = new URL(request.url);

@@ -36,6 +36,10 @@ const getRadiusServerIp = () => process.env.RADIUS_SERVER_IP || process.env.VPS_
 export async function GET() {
   const authCheck = await requireAnyPermission(['routers.view', 'customers.view', 'vouchers.view', 'hotspot.view']);
   if (!authCheck.authorized) return authCheck.response;
+  const operatorScope = await resolveSessionOperatorScope(authCheck.session);
+  if (operatorScope.isDenied) {
+    return NextResponse.json({ error: 'ليس لديك صلاحية عرض الراوترات.' }, { status: 403 });
+  }
   const fullAccess = (await isSuperAdmin(authCheck.userId)) || (await hasPermission(authCheck.userId, 'routers.view'));
   try {
     const radiusServerIp = getRadiusServerIp();
@@ -99,7 +103,6 @@ export async function GET() {
       }
     );
 
-    const operatorScope = await resolveSessionOperatorScope(authCheck.session);
     const scopedRouters = cached.routers.filter((r) => canAccessRouter(operatorScope, r.id));
 
     // Redact router credentials (RADIUS secret & MikroTik API password) from list responses (Order 02 — P0)
@@ -120,7 +123,7 @@ export async function GET() {
         ipAddress: r.ipAddress,
         isActive: r.isActive,
       }));
-      return NextResponse.json({ routers: names, vpnClients: [] });
+      return NextResponse.json({ routers: names, vpnClients: [] }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
     // Scope VPN clients strictly to authorized routers (global SUPER_ADMIN sees all) and redact passwords/secrets
@@ -133,15 +136,16 @@ export async function GET() {
         hasNasSecret: Boolean(nasSecret),
       }));
 
-    return NextResponse.json({ routers: routersWithServerIp, vpnClients: scopedVpnClients, radiusServerIp });
-  } catch (error) {
+    return NextResponse.json({ routers: routersWithServerIp, vpnClients: scopedVpnClients, radiusServerIp },
+      { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     console.error('Load routers error');
     return NextResponse.json({ error: 'Failed to load routers' }, { status: 500 });
   }
 }
 
 function sanitizeRouterResponse<T extends Record<string, any>>(router: T) {
-  const { secret, password, community, ...safe } = router;
+  const { secret, password, community: _community, ...safe } = router;
   return {
     ...safe,
     hasSecret: Boolean(secret),
@@ -255,7 +259,7 @@ export async function POST(request: NextRequest) {
           nasIpAddress: nasname,
         },
       });
-    } catch (logError) {
+    } catch {
       console.error('Activity log error');
     }
 
@@ -267,7 +271,7 @@ export async function POST(request: NextRequest) {
       apiVerified: testApi,
       message: testApi ? 'تم تسجيل الراوتر والتحقق من الاتصال.' : 'تم تسجيل الجهاز.',
     });
-  } catch (error) {
+  } catch {
     console.error('Add router error');
     return NextResponse.json({ error: 'Failed to add router' }, { status: 500 });
   }
@@ -297,11 +301,16 @@ export async function PUT(request: NextRequest) {
     }
 
     const currentRouter = await prisma.router.findUnique({ where: { id } });
-    if (!currentRouter) return NextResponse.json({ error: 'لم يُعثر على الراوتر.' }, { status: 404 });
+    if (!currentRouter || currentRouter.id !== id) return NextResponse.json({ error: 'لم يُعثر على الراوتر.' }, { status: 404 });
     if (expectedUpdatedAt && Date.parse(expectedUpdatedAt) !== currentRouter.updatedAt.getTime()) {
       return NextResponse.json({ error: 'تغيّرت بيانات الراوتر. حدّث القائمة قبل الحفظ.' }, { status: 409 });
     }
     const data = changedRouterFields(currentRouter, parsed.data);
+    // Never redirect an assigned router's saved credentials or RADIUS ownership
+    // to another device via a partial edit, even when its old ID is in scope.
+    if (!operatorScope.isGlobal && ['type', 'ipAddress', 'nasname', 'port', 'vpnClientId'].some(key => key in data)) {
+      return NextResponse.json({ error: 'تغيير وجهة الراوتر أو ربط الشبكة متاح للمدير العام فقط.' }, { status: 403 });
+    }
     if (!Object.keys(data).length) {
       return NextResponse.json({ success: true, router: sanitizeRouterResponse(currentRouter), changed: false });
     }
@@ -323,72 +332,13 @@ export async function PUT(request: NextRequest) {
     });
     const { name, ipAddress, nasname: nasIpAddress, authMode, isActive, vpnClientId } = data;
 
-    // Detect authMode change for MikroTik routers — trigger bulk sync of existing customers
+    // Changing the router mode cannot transfer account ownership or
+    // authorize a bulk disconnect. Dedicated maintenance routes review
+    // subscribers individually and report their actual outcomes.
     const authModeChanged = isMikrotik && authMode && currentRouter.authMode && authMode !== currentRouter.authMode;
-    let migrationSummary: { triggered: boolean; mode: string; usersAffected: number } | null = null;
-
-    if (authModeChanged) {
-      try {
-        const { enqueueTask } = await import('@/server/services/external-task.service');
-        const { getMikrotikProfileName } = await import('@/server/services/mikrotik/ppp-secret.service');
-
-        // Get all active/isolated PPPoE users on this router (PPPoE connection type only)
-        const users = await prisma.pppoeUser.findMany({
-          where: {
-            routerId: id,
-            status: { in: ['active', 'isolated'] },
-            connectionType: 'PPPOE',
-          },
-          select: { id: true, username: true, password: true, profileId: true, status: true },
-        });
-
-        if (authMode === 'local') {
-          // radius → local: create/enable PPP secrets (MikroTik becomes primary auth)
-          // Use sync_mikrotik_create (idempotent upsert) — works even if secret was never created in radius mode
-          for (const u of users) {
-            const mtProfile = u.profileId ? await getMikrotikProfileName(u.profileId) : null;
-            const disabled = u.status === 'isolated';
-            await enqueueTask(prisma, 'pppoe_user', u.id, 'sync_mikrotik_create', {
-              routerId: id,
-              username: u.username,
-              password: u.password,
-              profile: mtProfile || undefined,
-              disabled,
-              comment: `Salfanet-${u.id.slice(0, 8)}`,
-            });
-            // CoA disconnect: kick active RADIUS session so user re-auth via MikroTik local
-            await enqueueTask(prisma, 'pppoe_user', u.id + '_coa', 'coa_disconnect', {
-              username: u.username,
-            });
-          }
-          migrationSummary = { triggered: true, mode: 'radius→local', usersAffected: users.length };
-          console.log(`[ROUTER_UPDATE] authMode radius→local: enqueued ${users.length} sync_mikrotik_create + coa_disconnect tasks for router ${id}`);
-        } else if (authMode === 'radius') {
-          // local → radius: disable PPP secrets (RADIUS becomes primary, secret = backup)
-          // Use sync_mikrotik_create (idempotent upsert) with disabled=true
-          for (const u of users) {
-            const mtProfile = u.profileId ? await getMikrotikProfileName(u.profileId) : null;
-            await enqueueTask(prisma, 'pppoe_user', u.id, 'sync_mikrotik_create', {
-              routerId: id,
-              username: u.username,
-              password: u.password,
-              profile: mtProfile || undefined,
-              disabled: true,  // disable secret — RADIUS is now primary
-              comment: `Salfanet-${u.id.slice(0, 8)}`,
-            });
-            // CoA disconnect: kick active local session so user re-auth via RADIUS
-            await enqueueTask(prisma, 'pppoe_user', u.id + '_coa', 'coa_disconnect', {
-              username: u.username,
-            });
-          }
-          migrationSummary = { triggered: true, mode: 'local→radius', usersAffected: users.length };
-          console.log(`[ROUTER_UPDATE] authMode local→radius: enqueued ${users.length} sync_mikrotik_create (disabled) + coa_disconnect tasks for router ${id}`);
-        }
-      } catch (migrateError) {
-        console.error('[ROUTER_UPDATE] authMode migration sync error');
-        // Non-fatal — DB update already succeeded, sync can be retried via migrate-local-auth endpoint
-      }
-    }
+    const migrationSummary = authModeChanged
+      ? { triggered: false, mode: `${currentRouter.authMode}→${authMode}`, usersAffected: 0 }
+      : null;
 
     // Display-only changes never require a RADIUS restart or router connection.
     if (['nasname', 'secret', 'isActive', 'type', 'authMode'].some(key => key in data)) {
@@ -419,7 +369,7 @@ export async function PUT(request: NextRequest) {
           },
         },
       });
-    } catch (logError) {
+    } catch {
       console.error('Activity log error');
     }
 
@@ -497,7 +447,7 @@ export async function DELETE(request: NextRequest) {
           ipAddress: router.ipAddress,
         },
       });
-    } catch (logError) {
+    } catch {
       console.error('Activity log error');
     }
 

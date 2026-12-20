@@ -193,7 +193,7 @@ export function TicketThread({ messages, viewer, opening, loading }: ThreadProps
                   )}
                 </header>
                 {showText && <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{renderWithLinks(body)}</p>}
-                <MessageAttachments attachments={msg.attachments} />
+                <MessageAttachments viewer={viewer} attachments={msg.attachments} />
                 <time dateTime={msg.createdAt} className={`mt-1.5 block text-[11px] text-muted-foreground ${own ? 'text-right' : ''}`}>
                   {formatWIB(msg.createdAt, 'HH:mm')}
                 </time>

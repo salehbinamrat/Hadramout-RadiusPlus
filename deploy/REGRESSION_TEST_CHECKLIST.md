@@ -8,7 +8,7 @@ Daftar uji untuk server percobaan sebelum sebuah rilis dipakai di produksi. Cent
 - [ ] `pm2 logs salfanet-backend --lines 50` tanpa error berulang
 - [ ] Halaman login admin terbuka, dan kolom versi di sidebar sesuai rilis (`vX.Y.Z+jumlah commit`)
 - [ ] `systemctl is-active freeradius` aktif, dan tidak ada `rest: ERROR` berulang di log FreeRADIUS
-- [ ] Nginx: `/api/auth/*` ke frontend, `/api/*` ke backend, `/uploads/` menyajikan gambar
+- [ ] Nginx: `/api/auth/*` ke frontend, `/api/*` ke backend, `/uploads/` dan `/api/uploads/` ke backend tanpa alias statis
 - [ ] Update Sekarang selesai tanpa error, dan halaman Sistem menampilkan versi baru
 
 ## 1. Login dan akses
@@ -72,7 +72,7 @@ Daftar uji untuk server percobaan sebelum sebuah rilis dipakai di produksi. Cent
 
 - [ ] Daftar tiket dan pesan, ubah status
 - [ ] Data Pelanggan: peta, detail, dan ubah lokasi (Pilih di Peta atau GPS Otomatis)
-- [ ] Unggah foto (instalasi, KTP, tiket) tampil kembali lewat `/uploads/`
+- [ ] [Lampiran](UPLOADS-AR.md) hanya untuk pengguna yang berhak. Uji pergantian akun, cabang, penolakan akses dan header no-store
 - [ ] Pendaftaran pelanggan dan work order
 
 ## 8. Jaringan, GenieACS, VPN

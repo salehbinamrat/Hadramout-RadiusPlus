@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { computeImpact, type ImpactNodeType } from '@/server/services/network/topology-health.service';
 
 const TYPES: ImpactNodeType[] = ['OLT', 'OTB', 'JOINT_CLOSURE', 'ODC', 'ODP'];
 
 /** GET /api/network/impact?type=ODP&id=... — ODC/ODP/customers that lose service if this node fails. */
 export async function GET(request: NextRequest) {
-  const authCheck = await requirePermission('network.view');
+  const authCheck = await requireGlobalOperation(requirePermission('network.view'));
   if (!authCheck.authorized) return authCheck.response;
   try {
     const type = request.nextUrl.searchParams.get('type')?.toUpperCase() as ImpactNodeType | undefined;

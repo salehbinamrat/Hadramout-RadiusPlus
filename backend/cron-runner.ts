@@ -11,7 +11,7 @@
  *   npx tsx cron-runner.ts --job=pppoe_auto_isolir  # trigger single job
  *
  * PM2:
- *   pm2 start 'npx tsx cron-runner.ts' --name salfanet-cron --cwd /var/www/salfanet-radius/frontend
+ *   node backend/node_modules/tsx/dist/cli.mjs backend/cron-runner.ts (from project root)
  */
 import 'dotenv/config'
 import cron from 'node-cron'
@@ -88,6 +88,8 @@ interface CronJobDef {
   defaultEnabled?: boolean
 }
 
+// This standalone PM2 entry runs outside Next.js. Keep the definitions in
+// sync with server/cron/jobs.ts (checked by phase01-census.test.mjs).
 const CRON_JOB_DEFS: CronJobDef[] = [
   { type: 'hotspot_sync',          name: 'Hotspot Sync',           description: 'مزامنة كروت الهوتسبوت', defaultSchedule: '* * * * *' },
   { type: 'pppoe_auto_isolir',     name: 'Auto Isolir PPPoE',      description: 'عزل المشتركين المنتهية صلاحيتهم (دفع مسبق)', defaultSchedule: '0 * * * *' },
@@ -114,6 +116,11 @@ const CRON_JOB_DEFS: CronJobDef[] = [
   { type: 'hotspot_voucher_sync',  name: 'Hotspot Voucher Sync',  description: 'مزامنة حالة الكروت من سجلات RADIUS', defaultSchedule: '*/5 * * * *' },
   { type: 'tracking_cleanup',      name: 'Tracking Cleanup',      description: 'تنظيف نقاط تتبع الموظفين الأقدم من 90 يوماً', defaultSchedule: '15 4 * * *' },
   { type: 'radpostauth_cleanup',   name: 'RADIUS Auth Log Cleanup', description: 'تنظيف سجلات مصادقة RADIUS الأقدم من 30 يوماً', defaultSchedule: '30 3 * * *' },
+  { type: 'olt_poll',                name: 'OLT Poll',                description: 'استعلام حالة أجهزة الشبكة الدورية',        defaultSchedule: '*/5 * * * *' },
+  { type: 'acs_alert',               name: 'ACS Alert',               description: 'كشف ضعف إشارة الاستقبال وانقطاع وحدات الشبكة عبر GenieACS',     defaultSchedule: '*/3 * * * *' },
+  { type: 'delivery_queue_flush',   name: 'Delivery Queue Flush',         description: 'Drain persisted notification delivery queue with backoff retry', defaultSchedule: '*/2 * * * *' },
+  { type: 'network_health_monitor', name: 'Network Health Monitor',       description: 'Evaluate active routers, disk, RADIUS accounting & backups with alert cooldown',  defaultSchedule: '*/5 * * * *' },
+  { type: 'backup_restore_drill',   name: 'Backup Restore Drill',         description: 'فحص دوري غير تدميري لفك تشفير وسلامة آخر نسخة احتياطية', defaultSchedule: '0 3 * * 0' },
   { type: 'telegram_backup',       name: 'Telegram Backup',       description: 'النسخ الاحتياطي لقاعدة البيانات عبر تيليجرام حسب الجدول', defaultSchedule: '*/5 * * * *' },
 ]
 
@@ -126,7 +133,9 @@ async function getEffectiveSchedule(jobType: string): Promise<{ schedule: string
     const config = await prisma.cronScheduleConfig.findUnique({ where: { jobType } })
     if (config) return { schedule: config.schedule, enabled: config.enabled }
   } catch {
-    // Table might not exist yet
+    // A missing row permits defaults. An unavailable table cannot prove that
+    // the operator has not disabled the job. Abort this tick or restart via PM2.
+    throw new Error('Could not verify cron schedule')
   }
   return { schedule: def.defaultSchedule, enabled: def.defaultEnabled ?? true }
 }
@@ -252,8 +261,12 @@ const runningJobs = new Set<string>()
 const LOCK_TTL_MS = 10 * 60 * 1000 // 10 minutes (shorter = faster stale recovery)
 const HEARTBEAT_INTERVAL_MS = 3 * 60 * 1000 // 3 minutes (renew at 1/3 of TTL)
 
-async function runJob(jobType: string) {
-  const { enabled } = await getEffectiveSchedule(jobType)
+async function runJob(jobType: string, expectedSchedule?: string) {
+  const { enabled, schedule } = await getEffectiveSchedule(jobType)
+  if (expectedSchedule !== undefined && schedule !== expectedSchedule) {
+    console.log(`[CRON] ${jobType} — skipped (schedule changed, restart runner)`)
+    return
+  }
   if (!enabled) {
     console.log(`[${new Date().toISOString()}] [CRON] ${jobType} — skipped (disabled)`)
     return
@@ -431,22 +444,10 @@ async function runJob(jobType: string) {
 // (in company timezone) after its scheduled time. If not, and the scheduled
 // time for today has already passed, we run it once immediately.
 
-interface CatchUpJobDef {
-  type: string
-  // Scheduled hour:minute (company timezone) — only single daily "M H * * *" schedules supported.
-  hour: number
-  minute: number
-}
-
-// Critical daily jobs where missing a whole day has real business impact.
-// Frequent jobs (every N minutes/hours) self-heal on the next tick and are
-// intentionally excluded — catching them up could cause duplicate side effects.
-const CRITICAL_DAILY_JOBS: CatchUpJobDef[] = [
-  { type: 'invoice_generate',        hour: 7, minute: 0 },
-  { type: 'auto_renewal',            hour: 8, minute: 0 },
-  { type: 'auto_stop',               hour: 5, minute: 0 },
-  { type: 'radius_reconciliation',   hour: 6, minute: 0 },
-  { type: 'financial_reconciliation', hour: 5, minute: 0 },
+// Only these daily jobs may be caught up. An operator may change the time,
+// disable a job or replace the daily schedule with a different recurrence.
+const CRITICAL_DAILY_JOBS = [
+  'invoice_generate', 'auto_renewal', 'auto_stop', 'radius_reconciliation', 'financial_reconciliation',
 ]
 
 async function runMissedCatchUpJobs(): Promise<void> {
@@ -457,29 +458,32 @@ async function runMissedCatchUpJobs(): Promise<void> {
     new Date(`${todayStr}T00:00:00.000Z`).getTime() - getCompanyOffsetMs()
   )
 
-  for (const job of CRITICAL_DAILY_JOBS) {
+  for (const jobType of CRITICAL_DAILY_JOBS) {
     try {
-      const { enabled } = await getEffectiveSchedule(job.type)
+      const { enabled, schedule } = await getEffectiveSchedule(jobType)
       if (!enabled) continue
 
-      // Has today's scheduled time already passed?
-      const scheduledPassed = nowHour > job.hour || (nowHour === job.hour && nowMinute >= job.minute)
-      if (!scheduledPassed) continue
+      // Literal daily times only. Let the regular scheduler handle intervals,
+      // day constraints and compound expressions without speculative runs.
+      const time = /^([0-5]?\d)\s+([01]?\d|2[0-3])\s+\*\s+\*\s+\*$/.exec(schedule.trim())
+      if (!time) continue
+      const minute = Number(time[1]), hour = Number(time[2])
+      if (nowHour * 60 + nowMinute < hour * 60 + minute) continue
 
       // Was there already a successful run today?
       const alreadyRan = await prisma.cronHistory.findFirst({
         where: {
-          jobType: job.type,
+          jobType,
           status: 'success',
           startedAt: { gte: todayStartUTC },
         },
       })
       if (alreadyRan) continue
 
-      console.log(`[${new Date().toISOString()}] [CRON] ${job.type} — CATCH-UP: missed today's ${String(job.hour).padStart(2, '0')}:${String(job.minute).padStart(2, '0')} run (VPS/process likely was down). Running now...`)
-      await runJob(job.type)
+      console.log(`[${new Date().toISOString()}] [CRON] ${jobType} — CATCH-UP: missed today's ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} run (VPS/process likely was down). Running now...`)
+      await runJob(jobType, schedule)
     } catch (err) {
-      console.error(`[CRON] Catch-up check failed for ${job.type}:`, err instanceof Error ? err.message : err)
+      console.error(`[CRON] Catch-up check failed for ${jobType}:`, err instanceof Error ? err.message : err)
     }
   }
 }
@@ -558,7 +562,7 @@ async function main() {
     // Use company timezone for cron schedule — NOT system timezone.
     // This ensures jobs run at the correct local time regardless of VPS TZ.
     const task = cron.schedule(schedule, async () => {
-      try { await runJob(def.type) } catch (e) { console.error(`[CRON] Uncaught in ${def.type}:`, e) }
+      try { await runJob(def.type, schedule) } catch (e) { console.error(`[CRON] Uncaught in ${def.type}:`, e) }
     }, { timezone: companyTimezone })
 
     tasks.push(task)

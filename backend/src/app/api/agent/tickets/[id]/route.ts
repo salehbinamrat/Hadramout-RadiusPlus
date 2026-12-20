@@ -1,3 +1,5 @@
+import { encodeAttachments, parseAttachmentInput } from '@/lib/ticket-attachments';
+import { validUploadClaim } from '@/server/services/upload-claim';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requireAgentAuth } from '@/server/middleware/agent-auth';
@@ -13,10 +15,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const { id } = await params;
 
     const ticket = await prisma.ticket.findFirst({
-      where: { id, customerEmail: `agent:${agentId}` },
+      where: { id, customerId: null, customerEmail: `agent:${agentId}` },
       include: {
         category: true,
-        messages: { orderBy: { createdAt: 'asc' } },
+        messages: { where: { isInternal: false }, orderBy: { createdAt: 'asc' } },
       },
     });
 
@@ -24,9 +26,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ success: true, ticket });
-  } catch (error) {
-    console.error('Agent GET ticket error:', error);
+    return NextResponse.json({ success: true, ticket }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Agent GET ticket error:');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
@@ -41,14 +43,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const { id } = await params;
     const body = await request.json();
     const { message, attachments } = body;
-    const attachmentJson = Array.isArray(attachments) && attachments.length > 0 ? JSON.stringify(attachments.filter((a: unknown) => typeof a === 'string' && a.startsWith('/uploads/tickets/'))) : null;
+    const files = parseAttachmentInput(attachments);
+    if (files === null || files.some(path => !validUploadClaim(path, 'agent:' + agentId, 'tickets'))) {
+      return NextResponse.json({ error: 'المرفقات غير صالحة.' }, { status: 400 });
+    }
+    const attachmentJson = encodeAttachments(files);
 
     if (!message?.trim() && !attachmentJson) {
       return NextResponse.json({ error: 'message is required' }, { status: 400 });
     }
 
     const ticket = await prisma.ticket.findFirst({
-      where: { id, customerEmail: `agent:${agentId}` },
+      where: { id, customerId: null, customerEmail: `agent:${agentId}` },
     });
 
     if (!ticket) {
@@ -103,9 +109,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       });
     } catch { /* ignore */ }
 
-    return NextResponse.json({ success: true, message: newMessage });
-  } catch (error) {
-    console.error('Agent POST ticket message error:', error);
+    return NextResponse.json({ success: true, message: newMessage }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Agent POST ticket message error:');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

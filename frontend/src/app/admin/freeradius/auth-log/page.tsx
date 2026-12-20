@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useSession } from 'next-auth/react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB } from '@/lib/timezone';
 import {
@@ -30,26 +31,44 @@ interface AuthLogResponse {
 const PAGE_SIZE = 25;
 
 export default function RadiusAuthLogPage() {
+  const { data, status } = useSession();
+  if (status === 'loading') return <p role="status">جارٍ التحقق من الحساب…</p>;
+  if (status !== 'authenticated' || !data?.user?.id) return <p role="alert">سجّل الدخول لعرض سجل المصادقة.</p>;
+  const account = JSON.stringify([data.user.id, data.user.role, data.expires]);
+  return <AuthLog key={account} account={account} />;
+}
+
+function AuthLog({ account }: { account: string }) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [replyFilter, setReplyFilter] = useState('all');
   const [offset, setOffset] = useState(0);
 
-  const { data, isLoading: loading, refetch, error: queryError } = useApiQuery<AuthLogResponse>(
+  const query = useApiQuery<AuthLogResponse>(
     '/api/freeradius/auth-log',
     {
       params: { limit: PAGE_SIZE, offset, search, reply: replyFilter },
-      staleTime: 30000,
+      staleTime: 0,
+      queryOptions: {
+        queryKeyHashFn: key => JSON.stringify([account, key]),
+        gcTime: 0, refetchOnMount: 'always', retry: false,
+      },
     }
   );
 
-  const entries = data?.entries || [];
-  const total = data?.total || 0;
-  const stats = data?.stats || { acceptToday: 0, rejectToday: 0, totalAll: 0 };
-  const error = queryError
-    ? (queryError instanceof Error ? queryError.message : String(queryError))
-    : (data && !data.success ? 'تعذر تحميل سجل مصادقة RADIUS' : null);
+  // A rejected refresh must clear any earlier entries, totals and pagination.
+  if (query.error || (query.data && !query.data.success)) {
+    return (
+      <div className="p-4 space-y-3">
+        <p role="alert">{query.error?.message || 'تعذّر تحميل سجل المصادقة.'}</p>
+        <button type="button" className="rounded-md border px-4 py-2" onClick={() => void query.refetch()}>إعادة المحاولة</button>
+      </div>
+    );
+  }
+  if (!query.isFetchedAfterMount || !query.data) return <p role="status">جارٍ تحميل سجل المصادقة…</p>;
+  const { entries, total, stats } = query.data;
+  const { isFetching: loading, refetch } = query;
 
   const handleSearch = () => {
     setOffset(0);
@@ -79,7 +98,7 @@ export default function RadiusAuthLogPage() {
           <p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted-foreground">
             يعرض السجل عمليات الدخول التي فحصها FreeRADIUS فقط. تظهر جلسات الكروت وحسابات PPPoE
             التي يوثّقها MikroTik محليًا في قائمة الجلسات.
-            تُحفظ السجلات لمدة 30 يومًا.
+            السجل يشمل جميع الشبكات ولا يحدد الراوتر الذي عالج كل طلب.
           </p>
         </div>
         <button
@@ -88,7 +107,7 @@ export default function RadiusAuthLogPage() {
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-white/5 dark:hover:bg-white/10 text-muted-foreground transition-colors disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
+          تحديث
         </button>
       </div>
 
@@ -151,13 +170,6 @@ export default function RadiusAuthLogPage() {
           {loading ? 'جارٍ التحميل...' : `${total.toLocaleString()} total`}
         </div>
       </div>
-
-      {/* Error */}
-      {error && (
-        <div className="bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 rounded-md p-3 text-xs text-red-700 dark:text-red-400">
-          {error}
-        </div>
-      )}
 
       {/* Table */}
       <div className="bg-card rounded-lg border border-gray-200 dark:border-white/10 overflow-hidden">

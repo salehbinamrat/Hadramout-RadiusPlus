@@ -67,7 +67,11 @@ interface RadiusSetupResponse {
 }
 
 export default function RouterPage() {
-  const { hasPermission } = usePermissions()
+  const { hasPermission, isSuperAdmin, loading: permissionsLoading } = usePermissions()
+  const canMaintainRadius = !permissionsLoading && isSuperAdmin
+  const canManage = !permissionsLoading && hasPermission('routers.manage')
+  const canViewRadius = canMaintainRadius && hasPermission('settings.view')
+  const canViewVpn = canMaintainRadius && hasPermission('vpn.view')
   const { t } = useTranslation()
   const { addToast } = useToast();
   const queryClient = useQueryClient()
@@ -190,6 +194,7 @@ export default function RouterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!canManage || (!editingRouter && !isSuperAdmin)) return
 
     if (!editingRouter && formData.type === 'mikrotik' && !formData.vpnClientId && !testResult?.success) {
       showError(t('network.testConnectionFirst'))
@@ -263,10 +268,11 @@ export default function RouterPage() {
   }
 
   const handleMigrateToRadius = async (routerId: string, routerName: string) => {
+    if (!canMaintainRadius) return;
     const confirmed = await showConfirm(
       `هل تريد ترحيل الراوتر "${routerName}" من المصادقة المحلية إلى RADIUS؟`,
       'الترحيل إلى RADIUS',
-      'سيتم مزامنة جميع المشتركين إلى جداول RADIUS (radcheck/radusergroup/radreply)، وتعطيل PPP Secrets في MikroTik، وإعادة مصادقة الجلسات النشطة عبر RADIUS. تأكد من تهيئة MikroTik كعميل RADIUS أولًا.'
+      'ستتم مزامنة الحسابات المؤهلة وإعادة مصادقة الجلسات المؤكدة. لن تتغير حسابات MikroTik المحلية. تحقّق من إعداد الراوتر لمصادقة RADIUS قبل المتابعة.'
     );
     if (!confirmed) return;
     setMigratingRouter(routerId);
@@ -276,7 +282,6 @@ export default function RouterPage() {
       // Refresh router list to reflect authMode change
       queryClient.invalidateQueries({ queryKey: buildQueryKey('routers') });
     } catch (error: unknown) {
-      console.error('Migrate to RADIUS error:', error);
       showError((error instanceof Error ? error.message : String(error)) || 'تعذر الترحيل إلى RADIUS');
     } finally {
       setMigratingRouter(null);
@@ -284,6 +289,7 @@ export default function RouterPage() {
   };
 
   const handleBulkSyncRadius = async (routerId: string, routerName: string) => {
+    if (!canMaintainRadius) return;
     const confirmed = await showConfirm(
       `إعادة مزامنة جميع مشتركي الراوتر "${routerName}" مع RADIUS؟`,
       'Sync RADIUS',
@@ -295,7 +301,6 @@ export default function RouterPage() {
       const result = await pppoeApi.bulkSyncRadius(routerId);
       await showSuccess(result.message);
     } catch (error: unknown) {
-      console.error('Bulk sync RADIUS error:', error);
       showError((error instanceof Error ? error.message : String(error)) || 'تعذرت المزامنة مع RADIUS');
     } finally {
       setSyncingRadius(null);
@@ -392,7 +397,7 @@ export default function RouterPage() {
             icon={<Server />}
             title={t('network.routerManagement')}
             description={t('network.routerManagementDesc')}
-            actions={<ActionButton variant="primary" icon={<Plus />} onClick={() => { setEditingRouter(null); resetForm(); setShowModal(true) }}>{t('network.addRouter')}</ActionButton>}
+            actions={canManage && isSuperAdmin && <ActionButton variant="primary" icon={<Plus />} onClick={() => { setEditingRouter(null); resetForm(); setShowModal(true) }}>{t('network.addRouter')}</ActionButton>}
           />
 
           {/* ── Tutorial / Flow Banner ───────────────────────────────── */}
@@ -414,7 +419,7 @@ export default function RouterPage() {
                 <div className="px-6 pb-6 border-t border-brand-500/10">
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-5">
                     {[
-                      { step: 1, icon: <Wifi className="w-4 h-4 text-primary" />, color: 'border-border bg-primary/10', title: 'الاتصال بشبكة VPN', desc: 'تأكد من اتصال الراوتر/NAS بشبكة VPN (L2TP أو WireGuard أو SSTP) عبر قائمة عملاء VPN.', link: '/admin/network/vpn-client', linkLabel: '← قائمة عملاء VPN' },
+                      { step: 1, icon: <Wifi className="w-4 h-4 text-primary" />, color: 'border-border bg-primary/10', title: 'الاتصال بشبكة VPN', desc: 'تأكد من اتصال الراوتر/NAS بشبكة VPN (L2TP أو WireGuard أو SSTP) عبر قائمة عملاء VPN.', link: canViewVpn ? '/admin/network/vpn-client' : null, linkLabel: '← قائمة عملاء VPN' },
                       { step: 2, icon: <Plus className="w-4 h-4 text-brand-600 dark:text-brand-400" />, color: 'border-brand-500/40 bg-brand-500/5', title: 'إضافة NAS/Router', desc: 'اضغط "+ إضافة راوتر/NAS"، وأدخل الاسم وعنوان IP لـ VPN (مثال: 10.20.30.10) وبيانات دخول Winbox/API.', link: null, linkLabel: null },
                       { step: 3, icon: <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />, color: 'border-green-500/40 bg-green-500/5', title: 'اختبار وحفظ', desc: 'اضغط "اختبار الاتصال" للتحقق من إمكانية الوصول إلى واجهة MikroTik API ثم احفظ لتسجيل الجهاز كعميل RADIUS.', link: null, linkLabel: null },
                       { step: 4, icon: <Shield className="w-4 h-4 text-amber-700 dark:text-amber-400" />, color: 'border-amber-500/40 bg-amber-500/5', title: 'توليد سكربت RADIUS', desc: 'اضغط "سكربت RADIUS" في بطاقة NAS، وانسخ سكربت RouterOS والصقه في طرفية MikroTik/WinBox.', link: null, linkLabel: null },
@@ -438,18 +443,22 @@ export default function RouterPage() {
 
                   {/* Troubleshooting: unknown client */}
                   <div className="mt-3 p-4 rounded-xl border border-amber-500/30 bg-amber-500/5">
-                    <p className="text-xs font-bold text-amber-400 mb-2">Troubleshooting - FreeRADIUS: &quot;unknown client&quot;</p>
+                    <p className="text-xs font-bold text-amber-400 mb-2">تشخيص خطأ «unknown client» في FreeRADIUS</p>
                     <p className="text-xs text-muted-foreground mb-3">إذا رفض خادم FreeRADIUS طلب جهاز NAS بالخطأ <code className="bg-muted text-foreground border border-border px-1.5 py-0.5 rounded font-mono">Ignoring request from unknown client X.X.X.X</code>، اتبع الخطوات التالية:</p>
                     <ol className="text-xs text-muted-foreground space-y-1.5 list-decimal list-inside">
-                      <li>تأكد من إضافة جهاز NAS عبر هذه الصفحة (وليس مباشرة في قاعدة البيانات). وإذا أُضيف يدويًا، احذفه وأعد إضافته من الواجهة.</li>
+                      <li>تأكد من وجود جهاز NAS الصحيح في قائمة الراوترات وراجع بياناته قبل أي تعديل.</li>
                       <li>تحقق من أن عنوان IP في عمود <span className="text-foreground font-medium">IP NAS</span> يطابق العنوان الذي يرسله الراوتر إلى FreeRADIUS (سواء IP VPN أو IP LAN).</li>
                       <li>انقر على <span className="text-amber-400 font-medium">RADIUS Script</span> ← انسخ السكربت ← الصقه في طرفية MikroTik NAS، وتأكد من أن <code className="bg-slate-800 px-1 rounded text-green-600 dark:text-green-400">src-address</code> في السكربت يطابق عنوان IP المسجل لجهاز NAS.</li>
-                      <li>راجع سجل FreeRADIUS من قائمة <a href="/admin/freeradius/logs" className="text-brand-500 underline">FreeRADIUS ← السجل المباشر</a>. خطأ &quot;unknown client&quot; يعني أن عنوان IP المرسِل لا يطابق nasname في قاعدة البيانات.</li>
-                      <li>إذا كان جهاز NAS يستخدم VPN، فتأكد من اتصال عميل VPN وتسجيل عنوان IP الخاص به من قائمة <a href="/admin/network/vpn-client" className="text-brand-500 underline">VPN Client</a>.</li>
+                      {canViewRadius && (
+                        <li>راجع <a href="/admin/freeradius/logs" className="text-brand-500 underline">السجل المباشر لخادم FreeRADIUS</a> وطابق عنوان المرسِل مع عنوان جهاز NAS المسجّل.</li>
+                      )}
+                      <li>إذا كان جهاز NAS يستخدم VPN، فتحقق من اتصال العميل وعنوانه{canViewVpn && <> في <a href="/admin/network/vpn-client" className="text-brand-500 underline">قائمة عملاء VPN</a></>}.</li>
                     </ol>
-                    <p className="text-xs text-muted-foreground mt-2 border-t border-amber-500/20 pt-2">
-                      بعد التصحيح، ستتم مزامنة FreeRADIUS تلقائيًا خلال حد أقصى <span className="text-foreground font-medium">5 دقائق</span>. وللمزامنة الفورية أعد تشغيل FreeRADIUS من قائمة <a href="/admin/freeradius" className="text-brand-500 underline">FreeRADIUS → Status</a>.
-                    </p>
+                    {canViewRadius && (
+                      <p className="text-xs text-muted-foreground mt-2 border-t border-amber-500/20 pt-2">
+                        بعد التصحيح، تحقّق من <a href="/admin/freeradius/status" className="text-brand-500 underline">حالة FreeRADIUS</a> وراجع السجل عند وصول طلب مصادقة جديد.
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
@@ -483,13 +492,13 @@ export default function RouterPage() {
               <p className="text-muted-foreground mb-8 max-w-md mx-auto">
                 {t('network.noRoutersDesc')}
               </p>
-              <button
+              {canManage && isSuperAdmin && <button
                 onClick={() => { setEditingRouter(null); resetForm(); setShowModal(true) }}
                 className="inline-flex items-center gap-2 px-8 py-4 bg-brand-500 text-black font-bold rounded-xl transition duration-300 transform hover:scale-105"
               >
                 <Plus className="w-5 h-5" />
                 {t('network.addFirstRouter')}
-              </button>
+              </button>}
             </div>
           ) : (
             <div className="grid gap-6">
@@ -523,15 +532,15 @@ export default function RouterPage() {
 
                         {/* Quick Actions */}
                         <div className="flex items-center gap-2">
-                          <button
+                          {canManage && <button
                             onClick={() => handleSetupRadius(routerData.id)}
                             disabled={settingUpRadius === routerData.id}
                             className="p-2.5 bg-brand-500/10 border border-brand-500/30 text-brand-500 rounded-xl hover:bg-brand-500/20 transition disabled:opacity-50"
                             title="Setup RADIUS Client"
                           >
                             <Radio className="w-5 h-5" />
-                          </button>
-                          {(routerData.authMode === 'local') && (
+                          </button>}
+                          {canMaintainRadius && routerData.authMode === 'local' && (
                             <button
                               onClick={() => handleMigrateToRadius(routerData.id, routerData.name)}
                               disabled={migratingRouter === routerData.id}
@@ -541,14 +550,16 @@ export default function RouterPage() {
                               {migratingRouter === routerData.id ? <Loader2 className="w-5 h-5 animate-spin" /> : <ArrowRightCircle className="w-5 h-5" />}
                             </button>
                           )}
-                          <button
-                            onClick={() => handleBulkSyncRadius(routerData.id, routerData.name)}
-                            disabled={syncingRadius === routerData.id}
-                            className="p-2.5 bg-cyan-500/10 border border-cyan-500/30 text-cyan-500 rounded-xl hover:bg-cyan-500/20 transition disabled:opacity-50"
-                            title="إعادة مزامنة جميع المشتركين إلى RADIUS"
-                          >
-                            {syncingRadius === routerData.id ? <Loader2 className="w-5 h-5 animate-spin" /> : <RefreshCcw className="w-5 h-5" />}
-                          </button>
+                          {canMaintainRadius && (
+                            <button
+                              onClick={() => handleBulkSyncRadius(routerData.id, routerData.name)}
+                              disabled={syncingRadius === routerData.id}
+                              className="p-2.5 bg-cyan-500/10 border border-cyan-500/30 text-cyan-500 rounded-xl hover:bg-cyan-500/20 transition disabled:opacity-50"
+                              title="إعادة مزامنة جميع المشتركين إلى RADIUS"
+                            >
+                              {syncingRadius === routerData.id ? <Loader2 className="w-5 h-5 animate-spin" /> : <RefreshCcw className="w-5 h-5" />}
+                            </button>
+                          )}
                           <button
                             onClick={() => setDiagnosticRouter({ id: routerData.id, name: routerData.name, nasname: routerData.nasname })}
                             className="p-2.5 bg-[#800020]/10 border border-[#800020]/30 text-[#800020] dark:text-rose-300 rounded-xl hover:bg-[#800020]/20 transition"
@@ -557,20 +568,20 @@ export default function RouterPage() {
                           >
                             <ShieldCheck className="w-5 h-5" />
                           </button>
-                          <button
+                          {canManage && <button
                             onClick={() => handleEdit(routerData)}
                             className="p-2.5 bg-muted border border-border text-foreground rounded-xl hover:bg-accent transition"
                             title="تعديل الراوتر"
                           >
                             <Edit className="w-5 h-5" />
-                          </button>
-                          <button
+                          </button>}
+                          {canManage && isSuperAdmin && <button
                             onClick={() => handleDelete(routerData.id, routerData.name)}
                             className="p-2.5 bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 rounded-xl hover:bg-red-500/20 transition"
                             title="حذف Router"
                           >
                             <Trash2 className="w-5 h-5" />
-                          </button>
+                          </button>}
                         </div>
                       </div>
                     </div>
@@ -684,6 +695,7 @@ export default function RouterPage() {
                     name="description" value={formData.description} maxLength={191}
                     onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
                 </label>
+                {isSuperAdmin && <>
                 {/* Router Type */}
                 <div>
                   <label className="block text-sm font-medium text-foreground mb-1.5">{t('network.routerType')} *</label>
@@ -916,6 +928,7 @@ export default function RouterPage() {
                   </div>
                 )}
 
+                </>}
                 {/* Actions */}
                 <div className="flex gap-3 pt-4">
                   <button

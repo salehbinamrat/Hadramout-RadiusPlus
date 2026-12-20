@@ -4,6 +4,7 @@ import { prisma } from '@/server/db/client';
 import bcrypt from 'bcryptjs';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { cleanRouterIds, NO_SCOPE_ERROR } from '@/server/auth/collector-scope';
+import { permissionRows } from '@/server/auth/permission-write';
 import { isSuperAdmin } from '@/server/auth/permissions';
 import { accountEmail, INVALID_ACCOUNT_EMAIL, isDuplicateAdminEmail } from '@/server/services/account-email';
 
@@ -11,7 +12,7 @@ import { accountEmail, INVALID_ACCOUNT_EMAIL, isDuplicateAdminEmail } from '@/se
  * GET /api/admin/users - Get all admin users
  */
 export async function GET(_request: NextRequest) {
-  const authCheck = await requirePermission('users.view');
+  const authCheck = await requirePermission('users.view', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {
@@ -66,7 +67,7 @@ export async function GET(_request: NextRequest) {
  * POST /api/admin/users - Create new admin user
  */
 export async function POST(request: NextRequest) {
-  const authCheck = await requirePermission('users.create');
+  const authCheck = await requirePermission('users.create', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {
@@ -137,8 +138,13 @@ export async function POST(request: NextRequest) {
     // Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
 
+    const grants = permissions === undefined ? undefined : await permissionRows(permissions);
+    if (grants === null) {
+      return NextResponse.json({ success: false, error: 'حدّد صلاحيات صالحة أو استخدم قالب الدور.' }, { status: 400 });
+    }
     const user = await prisma.adminUser.create({
       data: {
+        ...(grants && { userPermissions: { createMany: { data: grants } } }),
         username,
         email: address.data ?? null,
         password: hashedPassword,
@@ -161,20 +167,6 @@ export async function POST(request: NextRequest) {
         createdAt: true,
       },
     });
-
-    if (permissions && Array.isArray(permissions) && permissions.length > 0) {
-      const permissionRecords = await prisma.permission.findMany({
-        where: { key: { in: permissions } },
-        select: { id: true },
-      });
-
-      await prisma.userPermission.createMany({
-        data: permissionRecords.map(p => ({
-          userId: user.id,
-          permissionId: p.id,
-        })),
-      });
-    }
 
     return NextResponse.json({
       success: true,

@@ -1,8 +1,9 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'package:flutter/foundation.dart';
 import '../../core/api/api_client.dart';
 import '../../models/invoice.dart';
 
-class InvoiceProvider extends ChangeNotifier {
+class InvoiceProvider extends ChangeNotifier with SessionNotifications {
   List<Invoice> invoices = [];
   bool loading = false;
   String? error;

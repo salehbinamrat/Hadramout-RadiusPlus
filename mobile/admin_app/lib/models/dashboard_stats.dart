@@ -10,7 +10,9 @@ class DashboardFinancials {
 
   static DashboardFinancials? read(dynamic data, String month) {
     if (data is! Map || month.isEmpty || data['monthKey'] != month ||
-        data['currency'] != 'YER' || data['timezone'] != 'Asia/Aden') return null;
+        data['currency'] != 'YER' || data['timezone'] != 'Asia/Aden') {
+      return null;
+    }
     final totals = data['totals'];
     if (totals is! Map || totals['collected'] is! num || totals['paymentCount'] is! int) return null;
     final priced = data['voucherSalesAvailable'] == true &&

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { Bell, Check, CheckCheck, Trash2, Loader2, AlertCircle, UserPlus, DollarSign, Clock, AlertTriangle, Briefcase, Wallet, Receipt, CreditCard } from 'lucide-react';
 import { formatWIB } from '@/lib/timezone';
+import { useAdminPermissions, useAdminDestination } from '@/app/admin/admin-context';
 import Link from 'next/link';
 import { useToast } from '@/components/ui/use-toast';
 import { apiAdmin } from '@/lib/api';
@@ -43,6 +44,8 @@ export default function NotificationsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [filter, _setFilter] = useState<'all' | 'unread'>('all');
+  const available = useAdminDestination();
+  const canManage = useAdminPermissions().includes('notifications.manage');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -324,21 +327,21 @@ export default function NotificationsPage() {
         </div>
 
         {/* Tombol Tandai Semua Dibaca (prominent) */}
-        {unreadCount > 0 && (
+        {canManage && unreadCount > 0 && (
           <div className="mt-4 pt-4 border-t border-border">
-            <button
+            {canManage && <button
               onClick={markAllAsRead}
               className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-green-500 hover:bg-green-500/90 text-[#0a0118] text-sm font-bold rounded-lg transition "
             >
               <CheckCheck className="w-5 h-5" />
               {t('notifications.markAllRead')} ({unreadCount})
-            </button>
+            </button>}
           </div>
         )}
       </div>
 
       {/* Bulk Actions Bar */}
-      {selectedIds.length > 0 && (
+      {canManage && selectedIds.length > 0 && (
         <div className="bg-primary/20 rounded-lg border border-primary/30 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -389,7 +392,7 @@ export default function NotificationsPage() {
         ) : (
           <>
             {/* Table Header with Select All */}
-            {notifications.length > 0 && (
+            {canManage && notifications.length > 0 && (
               <div className="p-3 bg-muted/50 border-b border-border flex items-center gap-2">
                 <input
                   type="checkbox"
@@ -413,21 +416,21 @@ export default function NotificationsPage() {
               >
                 <div className="flex items-start gap-2.5">
                   {/* Checkbox */}
-                  <input
+                  {canManage && <input
                     type="checkbox"
                     checked={selectedIds.includes(notif.id)}
                     onChange={() => toggleSelect(notif.id)}
                     className="w-4 h-4 mt-0.5 rounded border-border text-primary focus:ring-primary focus:ring-offset-0 cursor-pointer flex-shrink-0"
-                  />
+                  />}
                   
                   <div className="text-lg flex-shrink-0">{getNotificationIcon(notif.type)}</div>
                   
                   <div className="flex-1 min-w-0">
-                    {notif.link ? (
+                    {notif.link && available(notif.link) ? (
                       <Link
                         href={notif.link}
                         onClick={() => {
-                          if (!notif.isRead) {
+                          if (canManage && !notif.isRead) {
                             markAsRead([notif.id]);
                           }
                         }}
@@ -459,7 +462,7 @@ export default function NotificationsPage() {
                   </div>
 
                   <div className="flex items-center gap-1 flex-shrink-0">
-                    {!notif.isRead && (
+                    {canManage && !notif.isRead && (
                       <button
                         onClick={() => markAsRead([notif.id])}
                         className="p-1 hover:bg-primary/10 rounded transition"
@@ -468,13 +471,13 @@ export default function NotificationsPage() {
                         <Check className="w-3.5 h-3.5 text-primary" />
                       </button>
                     )}
-                    <button
+                    {canManage && <button
                       onClick={() => deleteNotification(notif.id)}
                       className="p-1 hover:bg-destructive/10 rounded transition"
                       title={t('common.delete')}
                     >
                       <Trash2 className="w-3.5 h-3.5 text-destructive" />
-                    </button>
+                    </button>}
                   </div>
                 </div>
               </div>

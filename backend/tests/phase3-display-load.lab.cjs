@@ -40,7 +40,7 @@ async function main(){
   try {
     const list=async i=>{
       const page=1+i%20;
-      const rows=await listPppoeUsers({page,limit:50,scopeWhere:{}});
+      const rows=await listPppoeUsers({page,limit:50,scopeWhere:{},allowFleet:true});
       assert.equal(rows.count,50);assert.equal(rows.total,1000);
       assert.equal(rows.users[0].id,'fixture-'+String(999-(page-1)*50).padStart(4,'0'));
       assert.equal(rows.summary.active,1000);

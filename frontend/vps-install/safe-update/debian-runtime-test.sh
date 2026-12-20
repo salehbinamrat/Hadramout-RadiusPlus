@@ -75,6 +75,8 @@ for part in backend frontend; do
 done
 # The build SHA must come from the candidate build, not a supplied runtime value.
 unset NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT
+export UPLOAD_DIR="$DIR/uploads"
+mkdir "$UPLOAD_DIR"
 PORT=3001 HOSTNAME=127.0.0.1 pm2 start "$ROOT/backend/.next/standalone/backend/server.js" --name hadramout-fixture-backend --cwd "$ROOT/backend/.next/standalone/backend"
 PORT=3000 HOSTNAME=127.0.0.1 pm2 start "$ROOT/frontend/.next/standalone/frontend/server.js" --name hadramout-fixture-frontend --cwd "$ROOT/frontend/.next/standalone/frontend"
 cat >"$DIR/nginx.conf" <<EOF
@@ -85,6 +87,7 @@ http {
   access_log off;
   server {
     listen 127.0.0.1:18080;
+    include "$ROOT/deploy/nginx/uploads.inc";
     location /api/auth/ { proxy_pass http://127.0.0.1:3000; }
     location /api/ { proxy_pass http://127.0.0.1:3001; }
     location / { proxy_pass http://127.0.0.1:3000; }
@@ -113,6 +116,7 @@ route="$origin/api/admin/system/changelog"
 [ "$(curl --noproxy '*' -sS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"action":"update"}' "$route")" = 401 ]
 # Real authenticated authorization using synthetic DB users and short-lived signed fixture sessions.
 node "$ROOT/backend/tests/server-update-auth-fixture.mjs" "$origin"
+node "$ROOT/backend/tests/attachment-proxy-runtime-fixture.mjs" "$origin"
 node "$ROOT/backend/tests/session-export-runtime-fixture.mjs" "$origin"
 node "$ROOT/backend/tests/voucher-list-runtime-fixture.mjs" "$origin"
 node "$ROOT/backend/tests/radius-duration-runtime-fixture.mjs"

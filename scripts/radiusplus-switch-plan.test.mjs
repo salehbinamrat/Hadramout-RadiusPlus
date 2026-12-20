@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 const base = 'a'.repeat(40);
 const target = 'b'.repeat(40);
-const schema = '4f1d7b3fc5433d3e87f6bbdf575a5615853d432b';
+const schema = 'd2be8bdd991988592dbe2d60f2495e73df95bc92';
 const manifest = JSON.parse(readFileSync(new URL('../deploy/migrations-v24.json', import.meta.url)));
 const migrations = Object.keys(manifest).slice(9).map(name => 'backend/prisma/migrations/' + name + '/migration.sql');
 const paths = [...migrations, 'backend/prisma/schema.prisma', 'deploy/check-migration-history.mjs', 'deploy/migrations-v24.json'];
@@ -28,11 +28,43 @@ test('routine rehearsal still requires unchanged protected paths', () => {
 test('maintenance rehearsal does not authorize a panel upgrade', () => {
   const git = fixture(paths);
   assert.equal(routineUpgrade(git, base, target), false);
-  assert.equal(switchPlan(git, base, target), 'maintenance-9-to-17');
+  assert.equal(switchPlan(git, base, target), 'maintenance-9-to-18');
 });
 test('a partial schema, unrelated revision or changed protected files block the rehearsal', () => {
-  for (const git of [fixture(paths.slice(1)), fixture(paths, [], base),
+  for (const git of [fixture(paths.slice(1)), fixture(paths.filter(p => !p.includes('v24_topup_retry'))),
+    fixture(paths, [], base),
     fixture(paths, [paths[0]]), fixture([...paths, 'frontend/vps-install/safe-update/worker.sh'])]) {
     assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
   }
+});
+
+const uploadRevision = 'ec9c1a74bfb5a3c9e72560ab4b80047035ba3cb9';
+const gateway = ['debian-runtime-test.sh','host-readiness-test.sh','host-readiness.sh','nginx-fixture-test.sh']
+  .map(file => 'frontend/vps-install/safe-update/' + file);
+function uploadFixture({ newChanges = [], middle = gateway, linked = true, ancestor = schema } = {}) {
+  return args => {
+    if (args[0] === 'merge-base') {
+      if (args[1] === schema && args[2] === uploadRevision) return ancestor;
+      if (args[1] === uploadRevision && args[2] === target) return linked ? uploadRevision : base;
+      return schema;
+    }
+    const list = args[4] === base ? [...paths, ...gateway] : args[4] === schema ? middle : newChanges;
+    if (args[4] === uploadRevision) {
+      for (const path of [...protectedPaths, 'deploy/nginx', 'backend/tests/attachment-proxy-runtime-fixture.mjs']) {
+        assert.ok(args.includes(path));
+      }
+      assert.equal(args[5], target);
+    }
+    return list.map(p => p + '\0').join('');
+  };
+}
+test('gateway rehearsal requires both pinned ancestors and keeps panel approval blocked', () => {
+  assert.equal(routineUpgrade(uploadFixture(), base, target), false);
+  assert.equal(switchPlan(uploadFixture(), base, target), 'maintenance-9-to-18-uploads');
+});
+test('no gateway rehearsal for missing ancestors, changed mode/content, partial or extra protected inputs', () => {
+  for (const params of [
+    {linked:false}, {ancestor:base}, {newChanges:[gateway[0]]}, {newChanges:['deploy/nginx/uploads.inc']},
+    {newChanges:[paths[0]]}, {middle:gateway.slice(1)}, {middle:[...gateway, 'frontend/vps-install/safe-update/worker.sh']},
+  ]) assert.throws(() => switchPlan(uploadFixture(params), base, target), /separate maintenance/);
 });

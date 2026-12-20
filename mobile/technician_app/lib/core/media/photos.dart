@@ -29,6 +29,6 @@ Future<String?> pickPhoto({bool camera = true}) async {
 Future<String> uploadPhoto(String path, String type) async {
   final res = await ApiClient.instance.postForm('/api/technician/upload', {'type': type}, filePath: path, fileField: 'file');
   final url = res is Map ? res['url'] : null;
-  if (url is! String) throw ApiException('فشل رفع الصورة.');
+  if (url is! String || url.trim().isEmpty) throw ApiException('فشل رفع الصورة.');
   return url;
 }

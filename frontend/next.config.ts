@@ -35,8 +35,13 @@ const nextConfig: NextConfig = {
 
   // Proxy /api/* to backend in local dev only (in production, Nginx handles this)
   async rewrites() {
-    if (process.env.NODE_ENV === 'production') return [];
-    return [
+    // beforeFiles prevents a stale public/uploads symlink bypassing authorization.
+    const beforeFiles = [{
+      source: '/uploads/:path*',
+      destination: (process.env.BACKEND_URL || 'http://127.0.0.1:3001').replace(/\/api\/:path\*$/, '').replace(/\/$/, '') + '/api/uploads/:path*',
+    }];
+    if (process.env.NODE_ENV === 'production') return { beforeFiles, afterFiles: [], fallback: [] };
+    return { beforeFiles, afterFiles: [
       {
         source: '/api/auth/:path*',
         destination: '/api/auth/:path*',
@@ -45,7 +50,7 @@ const nextConfig: NextConfig = {
         source: '/api/:path*',
         destination: process.env.BACKEND_URL || 'http://localhost:3001/api/:path*',
       },
-    ];
+    ], fallback: [] };
   },
   
   // Headers for security

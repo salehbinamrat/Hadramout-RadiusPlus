@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/api/api_client.dart';
+import '../auth/auth_provider.dart';
 import '../../core/crud/crud_list_screen.dart';
 import '../../core/files.dart';
 import '../../core/formatters.dart';
@@ -361,11 +363,15 @@ CrudConfig radiusBackupsConfig() => CrudConfig(
     }, kind: ActionKind.danger),
   ],
   toolbar: [
-    CrudAction('رفع ملف نسخة احتياطية', Icons.upload_file_rounded, (ctx, _) async {
-      final res = await pickAndUpload(ctx, '/api/admin/system/freeradius-backup/upload', extensions: ['gz', 'tgz', 'tar', 'zip']);
+    CrudAction('رفع نسخة احتياطية بصيغة tar.gz', Icons.upload_file_rounded, (ctx, _) async {
+      if (ctx.read<AuthProvider>().user?.isSuperAdmin != true) {
+        showToast(ctx, 'رفع نسخ FreeRADIUS متاح للمدير العام فقط.');
+        return false;
+      }
+      final res = await pickAndUpload(ctx, '/api/admin/system/freeradius-backup/upload', backupFormat: BackupFormat.freeRadius);
       if (res != null && ctx.mounted) showToast(ctx, 'تم الرفع باسم ${_map(res)['savedAs'] ?? 'backup'}.');
       return res != null;
-    }),
+    }, anyPermission: const ['settings.edit']),
     CrudAction('Log backup', Icons.terminal_rounded, (ctx, _) async {
       final res = _map(await _api.get('/api/admin/system/freeradius-backup'));
       if (ctx.mounted) await showResultScreen(ctx, title: 'Log backup', data: {'log': res['log'] ?? ''});

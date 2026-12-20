@@ -1,4 +1,6 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { registrationScope, sameReviewer } from '@/server/auth/registration-scope';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 
@@ -9,13 +11,16 @@ export async function POST(
   try {
     const auth = await requirePermission('registrations.approve');
     if (!auth.authorized) return auth.response;
+    const scope = await resolveSessionOperatorScope(auth.session);
+    if (scope.isDenied) return NextResponse.json({ error: 'غير مصرح.' }, { status: 403 });
+    const visibility = registrationScope(scope);
     const { id } = await params;
 
-    const registration = await prisma.registrationRequest.findUnique({
-      where: { id },
+    const registration = await prisma.registrationRequest.findFirst({
+      where: { id, AND: [visibility] },
       include: {
         profile: true,
-        pppoeUser: true,
+        pppoeUser: { select: { id: true } },
         invoice: true,
       },
     });
@@ -43,12 +48,16 @@ export async function POST(
 
     // Update registration status to INSTALLED
     // Invoice already created during approve — no need to create new one
-    await prisma.registrationRequest.update({
-      where: { id },
-      data: {
-        status: 'INSTALLED',
-      },
-    });
+    const decision = await prisma.$transaction(async tx => {
+      if (!await sameReviewer(tx, scope)) return { count: 0 };
+      return tx.registrationRequest.updateMany({
+        where: { id, AND: [visibility], updatedAt: registration.updatedAt, status: 'APPROVED' },
+        data: {
+          status: 'INSTALLED',
+        },
+      });
+    }, { isolationLevel: 'Serializable' });
+    if (decision.count !== 1) return NextResponse.json({ error: 'تغيّر الطلب.' }, { status: 409 });
 
     return NextResponse.json({
       success: true,
@@ -62,8 +71,8 @@ export async function POST(
         paymentLink: registration.invoice.paymentLink,
       } : null,
     });
-  } catch (error: any) {
-    console.error('Mark installed error:', error);
+  } catch {
+    console.error('Mark installed failed');
     return NextResponse.json(
       { error: 'Failed to mark installation done' },
       { status: 500 }

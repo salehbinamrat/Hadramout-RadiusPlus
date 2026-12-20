@@ -1,26 +1,11 @@
+import { getCustomerSessionFromRequest } from '@/server/auth/customer-session';
 import { customerInvoicePage } from '@/server/finance/customer-invoice-page';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 
 export async function GET(request: NextRequest) {
   try {
-    const token = request.headers.get('authorization')?.replace('Bearer ', '');
-
-    if (!token) {
-      return NextResponse.json(
-        { success: false, error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
-    const session = await prisma.customerSession.findFirst({
-      where: {
-        token,
-        verified: true,
-        expiresAt: { gte: new Date() },
-      },
-    });
-
+    const session = await getCustomerSessionFromRequest(request);
     if (!session) {
       return NextResponse.json(
         { success: false, error: 'Invalid or expired token' },
@@ -45,9 +30,8 @@ export async function GET(request: NextRequest) {
       status: filter === 'PAID' || filter === 'OVERDUE' || filter === 'CANCELLED' ? filter
         : filter === 'PENDING' || filter === 'UNPAID' ? { in: ['PENDING', 'OVERDUE'] } : undefined,
     }), { isolationLevel: 'RepeatableRead' });
-    return NextResponse.json({ success: true, data });
-  } catch (error) {
-    console.error('Get invoices error:', error);
+    return NextResponse.json({ success: true, data }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     return NextResponse.json({ success: false, error: 'تعذر تحميل الفواتير.' }, { status: 500 });
   }
 }

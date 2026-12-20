@@ -40,43 +40,43 @@ function log(level: LogLevel, event: LogEvent): void {
 
 // ─── FreeRADIUS Monitoring ──────────────────────────────────────────────────
 
-export function logRadiusSyncSuccess(username: string, nasIdentifier: string | null): void {
+export function logRadiusSyncSuccess(taskId: string, nasIdentifier: string | null): void {
   log('info', {
     category: 'freeradius',
     event: 'sync_success',
     message: 'RADIUS sync succeeded',
-    username,
+    taskId,
     nasIdentifier: nasIdentifier || 'global',
   });
 }
 
-export function logRadiusSyncFailure(username: string, error: string): void {
+export function logRadiusSyncFailure(taskId: string, error: string): void {
   log('warn', {
     category: 'freeradius',
     event: 'sync_failure',
     message: 'RADIUS sync failed',
-    username,
+    taskId,
     error: error.slice(0, 200), // no secrets, limit length
   });
 }
 
-export function logRadiusRetry(username: string, retryCount: number, nextRetryAt: string): void {
+export function logRadiusRetry(taskId: string, retryCount: number, nextRetryAt: string): void {
   log('info', {
     category: 'freeradius',
     event: 'retry',
     message: 'RADIUS sync queued for retry',
-    username,
+    taskId,
     retryCount,
     nextRetryAt,
   });
 }
 
-export function logRadiusDead(username: string, retryCount: number, error: string): void {
+export function logRadiusDead(taskId: string, retryCount: number, error: string): void {
   log('error', {
     category: 'freeradius',
     event: 'dead_queue',
-    message: 'RADIUS sync exhausted retries — moved to dead queue',
-    username,
+    message: 'RADIUS sync requires review — moved to dead queue',
+    taskId,
     retryCount,
     error: error.slice(0, 200),
   });

@@ -1,3 +1,5 @@
+import { getCustomerUserFromRequest, lockCustomerSession } from '@/server/auth/customer-session';
+import { readReceiptUpload } from '@/server/services/receipt-upload';
 import { SettlementConflict } from '@/server/finance/settle-invoice';
 import { submitManualReceipt } from '@/server/finance/manual-receipt';
 import { NextRequest, NextResponse } from 'next/server';
@@ -5,16 +7,6 @@ import { prisma } from '@/server/db/client';
 import { writeFile, unlink } from 'fs/promises';
 import path from 'path';
 import { getUploadDir } from '@/lib/upload-dir';
-
-async function verifyCustomerToken(request: NextRequest) {
-  const token = request.headers.get('authorization')?.replace('Bearer ', '');
-  if (!token) return null;
-  const session = await prisma.customerSession.findFirst({
-    where: { token, verified: true, expiresAt: { gte: new Date() } },
-  });
-  if (!session) return null;
-  return prisma.pppoeUser.findUnique({ where: { id: session.userId } });
-}
 
 /**
  * POST /api/customer/invoices/[id]/manual-payment
@@ -31,7 +23,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const user = await verifyCustomerToken(request);
+    const user = await getCustomerUserFromRequest(request);
     if (!user) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
@@ -74,7 +66,8 @@ export async function POST(
     const bankName = (formData.get('bankName') as string | null)?.trim();
     const accountName = (formData.get('accountName') as string | null)?.trim();
     const notes = (formData.get('notes') as string | null)?.trim() || null;
-    const file = formData.get('file') as File | null;
+    const file = formData.get('file');
+    if (formData.getAll('file').length > 1) return NextResponse.json({ success: false, error: 'أرفق صورة واحدة.' }, { status: 400 });
 
     if (!bankName) {
       return NextResponse.json({ success: false, error: 'اسم البنك مطلوب' }, { status: 400 });
@@ -85,31 +78,24 @@ export async function POST(
 
     let receiptImage: string | null = null;
     let written: string | null = null;
-    if (file && file.size > 0) {
-      const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-      if (!allowedTypes.includes(file.type)) {
-        return NextResponse.json(
-          { success: false, error: 'يجب أن يكون الملف صورة بصيغة (JPG أو PNG أو WEBP)' },
-          { status: 400 }
-        );
-      }
-      if (file.size > 5 * 1024 * 1024) {
-        return NextResponse.json({ success: false, error: 'الحد الأقصى لحجم الملف 5 ميجابايت' }, { status: 400 });
-      }
-
-      const ext = file.type.split('/')[1];
+    if (file !== null) {
+      const proof = await readReceiptUpload(file);
+      if (!proof) return NextResponse.json({ success: false, error: 'أرفق صورة صالحة حتى 5 ميجابايت.' }, { status: 400 });
+      const ext = proof.extension;
       const filename = `manual-proof-${crypto.randomUUID()}.${ext}`;
       const uploadDir = getUploadDir('payment-proofs');
-      const bytes = await file.arrayBuffer();
       written = path.join(uploadDir, filename);
-      await writeFile(written, Buffer.from(bytes), { flag: 'wx' });
+      await writeFile(written, proof.data, { mode: 0o600, flag: 'wx' });
       receiptImage = `/uploads/payment-proofs/${filename}`;
     }
 
-    const manualPayment = await prisma.$transaction(tx => submitManualReceipt(tx, {
-      userId: user.id, invoiceId, amount: invoice.amount, paymentDate: new Date(),
-      bankName, accountName, notes, receiptImage,
-    }, { id: user.id })).catch(async error => {
+    const manualPayment = await prisma.$transaction(async tx => {
+      if (!await lockCustomerSession(tx, request, user.id)) throw new SettlementConflict('أعد تسجيل الدخول.', 401);
+      return submitManualReceipt(tx, {
+        userId: user.id, invoiceId, amount: invoice.amount, paymentDate: new Date(),
+        bankName, accountName, notes, receiptImage,
+      }, { id: user.id });
+    }).catch(async error => {
       if (written && error instanceof SettlementConflict) await unlink(written).catch(() => {});
       throw error;
     });
@@ -121,8 +107,6 @@ export async function POST(
     });
   } catch (error: unknown) {
     if (error instanceof SettlementConflict) return NextResponse.json({ success: false, error: error.message }, { status: error.status });
-    const msg = error instanceof Error ? error.message : 'Unknown error';
-    console.error('Manual payment submit error:', msg);
     return NextResponse.json({ success: false, error: 'حدث خطأ server' }, { status: 500 });
   }
 }

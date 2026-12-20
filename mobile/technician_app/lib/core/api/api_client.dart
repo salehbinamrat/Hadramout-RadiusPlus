@@ -1,4 +1,5 @@
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show hadramoutApiError, hadramoutTransportAllowed;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed;
+import 'dart:io' show File;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
@@ -32,6 +33,7 @@ class ApiClient {
   static final ApiClient instance = ApiClient._internal();
 
   late final Dio _dio;
+  late final uploads = PrivateUploadSession(() => _dio);
   late final PersistCookieJar _cookieJar;
   bool _ready = false;
 
@@ -59,6 +61,7 @@ class ApiClient {
     }));
     _dio.interceptors.add(CookieManager(_cookieJar));
 
+    uploads.bind();
     final saved = await AppStorage.instance.readServerUrl();
     if (saved != null && saved.isNotEmpty) {
       _dio.options.baseUrl = saved;
@@ -69,6 +72,7 @@ class ApiClient {
   @visibleForTesting
   void initForTest(HttpClientAdapter adapter, {String baseUrl = 'https://isp.test'}) {
     if (!_ready) _dio = Dio(BaseOptions(baseUrl: baseUrl, validateStatus: (_) => true));
+    uploads.bind();
     _dio.httpClientAdapter = adapter;
     _ready = true;
   }
@@ -84,13 +88,26 @@ class ApiClient {
   }
 
   /// Clears the session cookie — used on logout.
-  Future<void> clearSession() => _cookieJar.deleteAll();
+  Future<void> clearSession() async {
+    uploads.invalidate();
+    await _cookieJar.deleteAll();
+    // Remove a previous release's local buffer without starting location
+    // collection or making a request to the disabled tracking service.
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final file = File('${dir.path}/tracking_buffer.json');
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // The old buffer is never read by the running app.
+    }
+  }
 
   // ── Technician auth flow ───────────────────────────────────────────
 
   /// POST /api/technician/auth/login — sets the httpOnly cookie and returns
   /// the user payload. Other accounts are refused server-side.
   Future<Map<String, dynamic>> signIn(String username, String password) async {
+    uploads.invalidate();
     final res = await _dio.post('/api/technician/auth/login', data: {'username': username, 'password': password});
     final data = res.data;
     if (res.statusCode == 200 && data is Map && data['success'] == true) {
@@ -112,10 +129,12 @@ class ApiClient {
   }
 
   Future<void> signOut() async {
+    uploads.invalidate();
+    final generation = uploads.generation;
     try {
       await _dio.post('/api/technician/auth/logout');
     } catch (_) {}
-    await _cookieJar.deleteAll();
+    if (generation == uploads.generation) await clearSession();
   }
 
   // ── Generic helpers ────────────────────────────────────────────────
@@ -131,19 +150,23 @@ class ApiClient {
   Future<dynamic> delete(String path, {Map<String, dynamic>? query}) => _run(() => _dio.delete(path, queryParameters: query));
 
   Future<dynamic> upload(String path, String filePath, {String field = 'file', String? filename, Map<String, dynamic>? fields}) async {
+    final generation = uploads.generation;
     final form = FormData.fromMap({
       ...?fields,
       field: await MultipartFile.fromFile(filePath, filename: filename),
     });
+    if (generation != uploads.generation) throw ApiException('تغيّرت الجلسة. أعد المحاولة.');
     return _run(() => _dio.post(path, data: form));
   }
 
-  /// Multipart POST with plain fields and an optional file (attendance: lat, lng, accuracy, mock + selfie).
+  /// Dio infers the filename and MIME type from the selected photo's path.
   Future<dynamic> postForm(String path, Map<String, dynamic> fields, {String? filePath, String fileField = 'photo'}) async {
+    final generation = uploads.generation;
     final form = FormData.fromMap({
       ...fields,
-      if (filePath != null) fileField: await MultipartFile.fromFile(filePath, filename: 'selfie.jpg'),
+      if (filePath != null) fileField: await MultipartFile.fromFile(filePath),
     });
+    if (generation != uploads.generation) throw ApiException('تغيّرت الجلسة. أعد المحاولة.');
     return _run(() => _dio.post(path, data: form));
   }
 
@@ -160,8 +183,10 @@ class ApiClient {
   String _errorMessage(dynamic res) => hadramoutApiError(res.statusCode as int?);
 
   Future<dynamic> _run(Future<Response> Function() request) async {
+    final generation = uploads.generation;
     try {
       final res = await request();
+      if (generation != uploads.generation) throw ApiException('تغيّرت الجلسة. أعد المحاولة.');
       if (res.statusCode == 401) {
         onUnauthorized?.call();
         throw ApiException('انتهت الجلسة. سجّل الدخول مجددًا.', statusCode: 401);

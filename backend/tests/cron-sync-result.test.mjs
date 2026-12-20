@@ -14,8 +14,15 @@ function post(path, overrides) {
   const dependencies = {
     'next/server': { NextResponse: Response },
     '@/server/network/health-evaluator': { AlertCooldownTracker: class {} },
-    'next-auth': { getServerSession: async () => ({ user: { role: 'SUPER_ADMIN' } }) },
-    '@/server/middleware/api-auth': { requireAnyPermission: async () => ({ authorized: true }) },
+    '@/server/middleware/api-auth': { requirePermission: async (key, scope) => {
+      assert.equal(key, 'settings.cron');
+      assert.equal(scope, 'global');
+      return { authorized: true, session: { user: { role: 'SUPER_ADMIN' } } };
+    }, requireAnyPermission: async () => ({ authorized: true }) },
+    '@/lib/api-response': {
+      safeErrorResponse: () => Response.json({success:false},{status:500}),
+      unauthorized: () => Response.json({success:false},{status:401}),
+    },
     '@/lib/timezone': { nowWIB: () => new Date() },
     '@/server/cron/jobs': { CRON_JOB_MAP: { get: name => ({ name }) } },
     ...overrides,
@@ -35,6 +42,8 @@ async function trigger(type, result) {
     '@/server/services/cron-lock.service': {
       acquireCronLock: async () => 'held', releaseCronLock: async () => { released = true; },
     },
+    '@/server/services/radius/radius-sync-queue.service': { processRetryQueue: run },
+    '@/server/services/external-task-processor.service': { processExternalTasks: run },
     '@/server/cron/additional-jobs': { runHotspotSync: run, runPppoeSessionSync: run, runVoucherStatusSync: run },
   });
   const response = await route({ headers: new Headers(), json: async () => ({ type }) });
@@ -62,4 +71,43 @@ test('partial failures surface in manual history and preserve committed counts',
   assert.equal((await trigger('pppoe_session_sync', { errors: ['timeout'] })).status, 500);
   assert.equal((await trigger('pppoe_session_sync', { errors: [], skipped: 7 })).status, 200);
   assert.equal((await trigger('hotspot_sync', { errors: [], timeoutUpdated: 0, timeoutMissing: 1 })).status, 200);
+});
+
+test('absent or malformed manual command cannot silently isolate a subscriber', async () => {
+  let locked = 0;
+  const route = post('cron', {
+    '@/server/services/cron-lock.service': { acquireCronLock: async () => ++locked },
+  });
+  for (const data of [null, {}, [], { type: 8 }, { type: '  ' }]) {
+    assert.equal((await route({ headers: new Headers(), json: async () => data })).status, 400);
+  }
+  assert.equal((await route(new Request('http://fixture/api/cron', { method:'POST',body:'{' }))).status, 400);
+  assert.equal((await route({ headers:new Headers({ 'x-cron-secret':'invalid-fixture' }) })).status, 401);
+  assert.equal(locked, 0);
+});
+
+test('release manual command lock if history creation fails before execution', async () => {
+  let release;
+  const route = post('cron', {
+    '@/server/db/client': { prisma: { cronHistory: {
+      updateMany: async () => {}, create: async () => { throw Error('disconnected'); },
+    } } },
+    '@/server/services/cron-lock.service': {
+      acquireCronLock: async () => 'token', releaseCronLock: async (...args) => { release = args; },
+    },
+  });
+  const response = await route({ headers: new Headers(), json: async () => ({ type:'radius_sync_retry' }) });
+  assert.equal(response.status,500);
+  assert.deepEqual(release,['radius_sync_retry','token']);
+});
+
+test('manual queue runs keep counts and flag incomplete deliveries both in the response and history',async () => {
+  for (const type of ['external_task_processor', 'radius_sync_retry']) {
+    const partial = await trigger(type,{ processed:3, succeeded:2, failed:1, errors:[] });
+    assert.equal(partial.status,500);
+    assert.equal(partial.body.result.succeeded,2);
+    assert.equal((await trigger(type,{ processed:2, succeeded:2, failed:0 })).status,200);
+  }
+  assert.equal((await trigger('radius_sync_retry',{ dead:1 })).status,500);
+  assert.equal((await trigger('radius_sync_retry',{ paused:true })).status,500);
 });

@@ -20,14 +20,24 @@ console.log(switchPlan(git,process.env.PLUS_BASE,process.env.GITHUB_SHA));
 NODE
 )
 echo "RadiusPlus switch baseline=$baseline candidate=$GITHUB_SHA"
+# Minimal Bookworm lacks the interpreter used by the site migration.
+# The disposable runner has already refreshed its Debian package indexes.
+if [[ "$switch_plan" == maintenance-9-to-18-uploads ]] && ! command -v python3 >/dev/null; then
+  DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3
+fi
 # Reuse the candidate health checks and the PM2, Nginx, MariaDB and FreeRADIUS fixture.
 source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 [ "$target" = "$GITHUB_SHA" ] && [ "$schema_mode" = independent-fresh ] || exit 1
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-17)
-    echo 'Routine update blocked. Running separate 9-to-17 maintenance rehearsal.'
+  maintenance-9-to-18|maintenance-9-to-18-uploads)
+    if [ "$switch_plan" = maintenance-9-to-18-uploads ]; then
+      echo 'Running the pinned gateway maintenance checks after the real attachment access and revocation fixture.'
+      bash frontend/vps-install/safe-update/host-readiness-test.sh
+      node --test scripts/upload-proxy.test.mjs
+    fi
+    echo 'Routine update blocked. Running separate 9-to-18 maintenance rehearsal.'
     bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
     ;;
   *) exit 1 ;;
@@ -55,6 +65,17 @@ mariadb -uroot -e "CREATE DATABASE phase2_print;
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-pdf.lab.cjs
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-access.lab.cjs
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/profile-impact.lab.cjs
+  pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/print-stock.lab.cjs
+)
+
+# Queue claims and reconciliation must start without any existing subscribers.
+mariadb -uroot -e "CREATE DATABASE phase5_radius;
+  GRANT ALL PRIVILEGES ON phase5_radius.* TO 'fixture'@'127.0.0.1';"
+(
+  export DATABASE_URL="${DATABASE_URL%/*}/phase5_radius" V24_DISPOSABLE_DB=yes
+  export TEST_DATABASE_URL="$DATABASE_URL"
+  pnpm --filter @salfanet/backend exec prisma migrate deploy
+  pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/radius-retry.mariadb.lab.mjs
 )
 
 # Run each financial and subscriber scenario against a fresh, separate fixture.

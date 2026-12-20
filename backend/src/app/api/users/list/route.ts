@@ -1,4 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere, canAccessPppoeRecord } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 
@@ -16,7 +18,10 @@ export async function GET(request: NextRequest) {
     const search = searchParams.get('search'); // generic search (name/username/address)
     const odpIds = searchParams.get('odpIds'); // comma-separated ODP IDs
 
-    const where: any = {};
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    const visibility = buildPppoeScopeWhere(scope, routerId);
+    if (!visibility.allowed) return NextResponse.json({ error: 'خارج نطاق الحساب.' }, { status: 403 });
+    const where: Record<string, unknown> = { ...visibility.where };
 
     if (status) {
       where.status = status;
@@ -26,9 +31,6 @@ export async function GET(request: NextRequest) {
       where.profileId = profileId;
     }
 
-    if (routerId) {
-      where.routerId = routerId;
-    }
 
     // Search by name only
     if (name) {
@@ -72,7 +74,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const users = await prisma.pppoeUser.findMany({
+    const rows = await prisma.pppoeUser.findMany({
       where,
       select: {
         id: true,
@@ -83,7 +85,7 @@ export async function GET(request: NextRequest) {
         address: true,
         status: true,
         profileId: true,
-        routerId: true,
+        routerId: true, areaId: true,
         profile: {
           select: {
             name: true,
@@ -99,6 +101,9 @@ export async function GET(request: NextRequest) {
         name: 'asc',
       },
     });
+
+    const users = rows.filter(row => canAccessPppoeRecord(scope, row))
+      .map(({ areaId: _area, ...user }) => user);
 
     // Get ODP assignments separately for users that have them
     const userIds = users.map(u => u.id);
@@ -125,7 +130,7 @@ export async function GET(request: NextRequest) {
     }));
 
     const profiles = await prisma.pppoeProfile.findMany({
-      where: { isActive: true },
+      where: { isActive: true, ...(!scope.isGlobal && { id: { in: [...new Set(users.map(u => u.profileId).filter((id): id is string => !!id))] } }) },
       select: {
         id: true,
         name: true,
@@ -134,7 +139,7 @@ export async function GET(request: NextRequest) {
     });
 
     const routers = await prisma.router.findMany({
-      where: { isActive: true },
+      where: { isActive: true, ...(!scope.isGlobal && { id: { in: [...new Set(users.map(u => u.routerId).filter((id): id is string => !!id))] } }) },
       select: {
         id: true,
         name: true,
@@ -143,7 +148,7 @@ export async function GET(request: NextRequest) {
     });
 
     const odps = await prisma.networkODP.findMany({
-      where: { status: 'active' },
+      where: { status: 'active', ...(!scope.isGlobal && { id: { in: [...new Set(odpAssignments.map(a => a.odp.id))] } }) },
       select: {
         id: true,
         name: true,
@@ -164,7 +169,7 @@ export async function GET(request: NextRequest) {
   } catch (error: any) {
     console.error('Get users list error:', error);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: 'تعذّر جلب قائمة المشتركين.' },
       { status: 500 }
     );
   }

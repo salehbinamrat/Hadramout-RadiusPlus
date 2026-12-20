@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { getCollectorScope, scopeWhere } from '@/server/auth/collector-scope';
 import { verifyCollector } from '@/server/auth/collector-auth';
-import { validSettlementCalendarDay, readSettlementDay } from '@/server/collector-settlement-dates';
+import { dayStamp, validSettlementCalendarDay, readSettlementDay } from '@/server/collector-settlement-dates';
 
 const noStore = { 'Cache-Control': 'private, no-store' };
 import { startOfDayWIBtoUTC, endOfDayWIBtoUTC, refreshTimezoneFromDB, todayWIBStr } from '@/lib/timezone';
@@ -36,7 +37,7 @@ export async function GET(req: NextRequest) {
         invoiceNumber: true,
         amount: true,
         paymentMethod: true,
-        paidAt: true,
+        paidAt: true, settlementConfirmedAt: true, settlementConfirmedById: true,
         customerName: true,
         customerUsername: true,
         collectorProof: true,
@@ -50,7 +51,7 @@ export async function GET(req: NextRequest) {
     const transferAmount = invoices.filter(i => i.paymentMethod && i.paymentMethod !== 'cash' && i.paymentMethod !== 'discount').reduce((s, i) => s + i.amount, 0);
     const discountAmount = invoices.filter(i => i.paymentMethod === 'discount').reduce((s, i) => s + i.amount, 0);
 
-    const confirmation = await prisma.collectorSettlementConfirmation.findUnique({
+    const legacy = await prisma.collectorSettlementConfirmation.findUnique({
       where: {
         collectorId_date: { collectorId: collector.id, date },
       },
@@ -60,6 +61,7 @@ export async function GET(req: NextRequest) {
       },
     });
 
+    const confirmation = dayStamp(invoices, legacy);
     let confirmedByName = null;
     if (confirmation) {
       const admin = await prisma.adminUser.findUnique({
@@ -73,7 +75,7 @@ export async function GET(req: NextRequest) {
     let proofMap = new Map<string, { status: string; rejectReason: string | null }>();
     if (proofInvoiceIds.length > 0) {
       const proofs = await prisma.paymentProof.findMany({
-        where: { invoiceId: { in: proofInvoiceIds } },
+        where: { collectorId: collector.id, invoiceId: { in: proofInvoiceIds } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], // latest decision wins per invoice
         select: { invoiceId: true, status: true, rejectReason: true },
       });
@@ -81,8 +83,11 @@ export async function GET(req: NextRequest) {
     }
 
     const userIds = [...new Set(invoices.map(i => i.userId).filter(Boolean))] as string[];
-    const users = await prisma.pppoeUser.findMany({
-      where: { id: { in: userIds } },
+    // Retain a collector's own financial history without disclosing details
+    // of customers who have since moved to another area or router.
+    const scope = await getCollectorScope(collector.id);
+    const users = !scope ? [] : await prisma.pppoeUser.findMany({
+      where: { id: { in: userIds }, ...scopeWhere(scope) },
       select: {
         id: true,
         customerId: true,
@@ -112,16 +117,16 @@ export async function GET(req: NextRequest) {
           amount: i.amount,
           paymentMethod: i.paymentMethod,
           paidAt: i.paidAt,
-          customerName: i.customerName,
-          customerUsername: i.customerUsername,
+          customerName: u ? i.customerName : null,
+          customerUsername: u ? i.customerUsername : null,
           customerId: u?.customerId || '',
           phone: u?.phone || '',
           profileName: u?.profile?.name || '',
           areaName: u?.area?.name || '',
           address: u?.address || '',
-          has_proof: !!i.collectorProof,
+          has_proof: !!u && !!i.collectorProof,
           proof_status: proof?.status || null,
-          proof_reject_reason: proof?.rejectReason || null,
+          proof_reject_reason: u ? proof?.rejectReason || null : null,
         };
       }),
       confirmation: confirmation

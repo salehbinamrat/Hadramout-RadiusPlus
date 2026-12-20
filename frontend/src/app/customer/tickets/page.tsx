@@ -62,10 +62,11 @@ export default function CustomerTicketsPage() {
       setLoading(true);
       setFailed(false);
       try {
-        const params = new URLSearchParams({ customerId });
-        if (statusFilter !== 'all') params.append('status', statusFilter);
-        const data = await apiCustomer<TicketItem[]>(`/api/tickets?${params.toString()}`);
-        if (!cancelled) setTickets(data);
+        const token = localStorage.getItem('customer_token');
+        const data = await apiCustomer<TicketItem[]>('/api/customer/tickets', { cache: 'no-store' });
+        if (!cancelled && token && token === localStorage.getItem('customer_token')) {
+          setTickets(data.filter(ticket => statusFilter === 'all' || ticket.status === statusFilter));
+        }
       } catch (error) {
         console.error('Failed to fetch tickets:', error);
         if (!cancelled) setFailed(true);

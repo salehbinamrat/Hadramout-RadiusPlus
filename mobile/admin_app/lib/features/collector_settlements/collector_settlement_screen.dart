@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+
+import '../auth/auth_provider.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/formatters.dart';
@@ -12,7 +15,7 @@ import '../../core/guides/guides.dart';
 
 /// Daily cash reconciliation: what each collector took in on a date, broken
 /// down per invoice, confirmed once the money is handed to the office.
-/// The API is limited to SUPER_ADMIN / FINANCE.
+/// This report aggregates the whole installation. Only global admins can open it.
 class CollectorSettlementScreen extends StatefulWidget {
   const CollectorSettlementScreen({super.key});
 
@@ -24,6 +27,12 @@ class _CollectorSettlementScreenState extends State<CollectorSettlementScreen> {
   List<Map<String, dynamic>> _rows = [];
   bool _loading = true;
   String? _error;
+  int _revision = 0;
+
+  bool get _canConfirm {
+    final user = context.read<AuthProvider>().user;
+    return user != null && user.isSuperAdmin && user.can('keuangan.view') && user.can('keuangan.edit');
+  }
   DateTime _date = DateTime.now();
 
   String get _dateParam => DateFormat('yyyy-MM-dd').format(_date);
@@ -36,26 +45,36 @@ class _CollectorSettlementScreenState extends State<CollectorSettlementScreen> {
   }
 
   Future<void> _load() async {
+    final revision = ++_revision;
+    if (context.read<AuthProvider>().user?.isSuperAdmin != true) {
+      setState(() {
+        _loading = false;
+        _rows = [];
+        _error = 'عرض التوريدات غير متاح لحسابك.';
+      });
+      return;
+    }
     setState(() {
       _loading = _rows.isEmpty;
       _error = null;
     });
     try {
       final res = await ApiClient.instance.get('/api/collector/setoran', query: {'date': _dateParam});
+      if (!mounted || revision != _revision) return;
       if (res is List) {
         // Collectors with nothing collected that day are noise here.
         _rows = res.map((e) => (e as Map).cast<String, dynamic>()).where((r) => numOf(r, 'invoice_count') > 0).toList();
       }
     } on ApiException catch (e) {
-      _error = e.message;
+      if (mounted && revision == _revision) _error = e.message;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _revision) setState(() => _loading = false);
     }
   }
 
   Future<void> _pickDate() async {
     final picked = await showDatePicker(context: context, initialDate: _date, firstDate: DateTime(2020), lastDate: DateTime.now());
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     setState(() {
       _date = picked;
       _rows = [];
@@ -64,25 +83,37 @@ class _CollectorSettlementScreenState extends State<CollectorSettlementScreen> {
   }
 
   Future<void> _confirm(BuildContext ctx, Map<String, dynamic> r, {bool fromSheet = false}) async {
+    if (!_canConfirm || !_rows.contains(r)) return;
+    final date = _dateParam;
     final ok = await confirmAction(
       ctx,
       title: 'تأكيد التوريد',
       message: 'هل استلم المكتب مبلغ ${formatCurrency(numOf(r, 'total_amount'))} من ${str(r, 'collector_name')} ليوم ${formatDate(_date)}؟',
       confirmLabel: 'تم الاستلام',
     );
-    if (!ok || !ctx.mounted) return;
+    if (!ok || !mounted || !ctx.mounted || date != _dateParam || !_rows.contains(r) || !_canConfirm) return;
     final done = await runAction(
       ctx,
-      () => ApiClient.instance.post('/api/collector/confirm-settlement', data: {'collectorId': r['collector_id'], 'date': _dateParam}),
+      () async {
+        final result = await ApiClient.instance.post('/api/collector/confirm-settlement', data: {
+          'collectorId': r['collector_id'],
+          'date': date,
+          'expectedCount': r['invoice_count'],
+          'expectedAmount': r['total_amount'],
+        });
+        if (result is! Map || result['success'] != true) throw ApiException('تعذّر تأكيد التسوية. حدّث القائمة.');
+      },
       success: 'تم تأكيد التسوية.',
     );
-    if (done) {
+    if (mounted && done) {
       if (fromSheet && ctx.mounted) Navigator.pop(ctx);
       _load();
     }
   }
 
   Future<void> _unconfirm(BuildContext sheet, Map<String, dynamic> r) async {
+    if (!_canConfirm || !_rows.contains(r)) return;
+    final date = _dateParam;
     final ok = await confirmAction(
       sheet,
       title: 'إلغاء التأكيد؟',
@@ -90,13 +121,21 @@ class _CollectorSettlementScreenState extends State<CollectorSettlementScreen> {
       confirmLabel: 'إلغاء التأكيد',
       destructive: true,
     );
-    if (!ok || !sheet.mounted) return;
+    if (!ok || !mounted || !sheet.mounted || date != _dateParam || !_rows.contains(r) || !_canConfirm) return;
     final done = await runAction(
       sheet,
-      () => ApiClient.instance.delete('/api/collector/confirm-settlement', query: {'collectorId': r['collector_id'], 'date': _dateParam}),
+      () async {
+        final result = await ApiClient.instance.delete('/api/collector/confirm-settlement', query: {
+          'collectorId': r['collector_id'],
+          'date': date,
+          'expectedCount': r['invoice_count'].toString(),
+          'expectedAmount': r['total_amount'].toString(),
+        });
+        if (result is! Map || result['success'] != true) throw ApiException('تعذّر تأكيد التسوية. حدّث القائمة.');
+      },
       success: 'تم إلغاء التأكيد.',
     );
-    if (done) {
+    if (mounted && done) {
       if (sheet.mounted) Navigator.pop(sheet);
       _load();
     }
@@ -138,7 +177,7 @@ class _CollectorSettlementScreenState extends State<CollectorSettlementScreen> {
               .toList(),
         ),
       ],
-      actions: (sheet) => confirmed
+      actions: (sheet) => !_canConfirm ? <ActionSpec>[] : confirmed
           ? [ActionSpec('إلغاء التأكيد', Icons.undo_rounded, () => _unconfirm(sheet, r), kind: ActionKind.danger)]
           : [ActionSpec('تأكيد التوريد', Icons.check_circle_rounded, () => _confirm(sheet, r, fromSheet: true), kind: ActionKind.success)],
     );

@@ -4,7 +4,7 @@ import { requirePermission } from '@/server/middleware/api-auth';
 import { parseRouterIds } from '@/server/auth/collector-scope';
 
 export async function GET(_req: NextRequest) {
-  const authCheck = await requirePermission('users.view');
+  const authCheck = await requirePermission('users.view', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {
@@ -46,7 +46,7 @@ export async function GET(_req: NextRequest) {
       };
     });
 
-    return NextResponse.json({ collectors: enriched });
+    return NextResponse.json({ collectors: enriched }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Collector list error:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

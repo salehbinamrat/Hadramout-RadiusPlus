@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { ManualTopupAttempt } from '@/lib/manual-topup';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, Upload, DollarSign, CreditCard, Smartphone, Banknote, Loader2 } from 'lucide-react';
 import { CyberCard, CyberButton } from '@/components/cyberpunk';
@@ -12,6 +13,7 @@ import { NumberInput } from '@/components/ui/number-input';
 export default function TopUpRequestPage() {
   const { t } = useTranslation();
   const router = useRouter();
+  const [attempt] = useState(() => new ManualTopupAttempt());
   const [submitting, setSubmitting] = useState(false);
   const [formData, setFormData] = useState({
     amount: '',
@@ -22,6 +24,7 @@ export default function TopUpRequestPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (attempt.busy) return;
 
     const amount = Number(formData.amount);
     if (!Number.isSafeInteger(amount) || amount < 10000 || amount > 2147483647) {
@@ -37,23 +40,26 @@ export default function TopUpRequestPage() {
     try {
       setSubmitting(true);
 
-      await customerApi.topupRequest({
+      const status = await attempt.submit({
         amount, paymentMethod: formData.paymentMethod, note: formData.note, proof: formData.proofFile,
-      });
+      }, customerApi.topupRequest);
 
-      showSuccess(
+      if (status === 'FAILED') {
+        showError('سبق رفض طلب الشحن هذا. راجع الإدارة لمعرفة السبب.', 'طلب مرفوض');
+      } else if (status === 'SUCCESS') {
+        showSuccess('سبق اعتماد هذا الطلب وإضافة المبلغ إلى رصيدك.', 'تم الشحن');
+      } else showSuccess(
         `${t('customer.topupRequestSentMsg')} ${amount.toLocaleString('en-US')} ${t('customer.sentToAdmin')}. ${t('customer.waitAdminConfirmation')}`,
         t('customer.requestSent')
       );
 
-      router.push('/customer');
+      router.replace('/customer');
     } catch (error: unknown) {
       if (error instanceof ApiError) {
         showError(error.message || t('customer.requestError'), t('common.failed'));
       } else {
         showError((error instanceof Error ? error.message : String(error)) || t('customer.requestError'), t('common.failed'));
       }
-    } finally {
       setSubmitting(false);
     }
   };
@@ -114,7 +120,8 @@ export default function TopUpRequestPage() {
         {/* Form â€” takes 2/3 on desktop */}
         <div className="lg:col-span-2">
         <CyberCard className="p-6 bg-card border border-border">
-          <form onSubmit={handleSubmit} className="space-y-6">
+          <form onSubmit={handleSubmit}>
+            <fieldset disabled={submitting} className="space-y-6 min-w-0">
             {/* Amount */}
             <div>
               <label className="block text-sm font-bold text-brand-500 mb-2">
@@ -267,6 +274,7 @@ export default function TopUpRequestPage() {
                 )}
               </CyberButton>
             </div>
+            </fieldset>
           </form>
         </CyberCard>
         </div>

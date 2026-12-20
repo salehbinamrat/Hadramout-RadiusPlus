@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { verifyCollector } from '@/server/auth/collector-auth';
-import { readSettlementRange } from '@/server/collector-settlement-dates';
+import { dayStamp, readSettlementRange } from '@/server/collector-settlement-dates';
 
 const noStore = { 'Cache-Control': 'private, no-store' };
 import { startOfDayWIBtoUTC, endOfDayWIBtoUTC, refreshTimezoneFromDB, formatWIB } from '@/lib/timezone';
@@ -34,15 +34,18 @@ export async function GET(req: NextRequest) {
         id: true,
         amount: true,
         paymentMethod: true,
-        paidAt: true,
+        paidAt: true, settlementConfirmedAt: true, settlementConfirmedById: true,
       },
       orderBy: { paidAt: 'desc' },
     });
 
     // Group by date
     const byDate: Record<string, { invoice_count: number; total_amount: number; cash_amount: number; transfer_amount: number }> = {};
+    const batches = new Map<string, typeof invoices>();
     for (const inv of invoices) {
       const d = inv.paidAt ? formatWIB(inv.paidAt, 'yyyy-MM-dd') : 'unknown';
+      if (!batches.has(d)) batches.set(d, []);
+      batches.get(d)!.push(inv);
       if (!byDate[d]) byDate[d] = { invoice_count: 0, total_amount: 0, cash_amount: 0, transfer_amount: 0 };
       byDate[d].invoice_count++;
       byDate[d].total_amount += inv.amount;
@@ -50,7 +53,7 @@ export async function GET(req: NextRequest) {
       else if (inv.paymentMethod !== 'discount') byDate[d].transfer_amount += inv.amount;
     }
 
-    const confirmations = await prisma.collectorSettlementConfirmation.findMany({
+    const records = await prisma.collectorSettlementConfirmation.findMany({
       where: {
         collectorId: collector.id,
         date: { gte: dateFrom, lte: dateTo },
@@ -58,6 +61,11 @@ export async function GET(req: NextRequest) {
       select: { date: true, confirmedBy: true, confirmedAt: true },
     });
 
+    const legacy = new Map(records.map(r => [r.date, r]));
+    const confirmations = [...batches].flatMap(([date, items]) => {
+      const stamp = dayStamp(items, legacy.get(date));
+      return stamp ? [{ date, ...stamp }] : [];
+    });
     const confirmByDate: Record<string, { confirmed_by: string; confirmed_at: Date }> = {};
     // Batch fetch admin names to avoid N+1 queries
     const adminIds = [...new Set(confirmations.map(c => c.confirmedBy))];

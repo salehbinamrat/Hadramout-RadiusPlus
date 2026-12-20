@@ -1,5 +1,7 @@
 'use client';
 
+import { useSession } from 'next-auth/react';
+import { UploadImage } from '@/components/UploadImage';
 import { useState } from 'react';
 import { Check, X, Eye, Loader2, AlertCircle, Clock, CheckCircle2, XCircle } from 'lucide-react';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
@@ -25,6 +27,13 @@ interface TopUpRequest {
 }
 
 export default function TopUpRequestsPage() {
+  const { data, status } = useSession();
+  if (status !== 'authenticated' || !data?.user?.id) return null;
+  const scope = JSON.stringify([data.user.id, data.user.role, data.expires]);
+  return <CurrentAccount key={scope} scope={scope} />;
+}
+
+function CurrentAccount({ scope }: { scope: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [processing, setProcessing] = useState<string | null>(null);
@@ -32,7 +41,7 @@ export default function TopUpRequestsPage() {
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
 
   // ─── React Query: Top-up requests ────────────────────────────────────────────
-  const { data: topupData, isLoading: loading } = useApiQuery<{ requests?: TopUpRequest[] }>('/api/admin/topup-requests', { staleTime: 30000 });
+  const { data: topupData, isLoading: loading } = useApiQuery<{ requests?: TopUpRequest[] }>('/api/admin/topup-requests', { cacheScope: scope, staleTime: 0 });
   const requests = topupData?.requests || [];
 
   const invalidateRequests = () => {
@@ -270,9 +279,7 @@ export default function TopUpRequestsPage() {
              aria-label="إغلاق">
               <X className="w-5 h-5" />
             </button>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={selectedImage}
+            <UploadImage path={selectedImage}
               alt={t('topup.paymentProof')}
               className="max-w-full max-h-[90vh] object-contain"
               loading="lazy"

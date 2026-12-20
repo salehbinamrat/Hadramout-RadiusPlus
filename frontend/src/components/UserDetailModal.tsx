@@ -1,6 +1,8 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { UploadImage, useUploadPreviews } from '@/components/UploadImage';
+import { useState, useEffect, useCallback } from 'react';
+import { useSession } from 'next-auth/react';
 import { useQuery } from '@tanstack/react-query';
 import { useSubscriberBilling } from '@/hooks/useSubscriberBilling';
 import { createPortal } from 'react-dom';
@@ -18,6 +20,7 @@ import { InstallerOptions } from '@/components/InstallerFilter';
 interface User {
   id: string;
   username: string;
+  syncedToRadius?: boolean;
   name: string;
   phone: string;
   email: string | null;
@@ -38,9 +41,6 @@ interface User {
   autoIsolationEnabled?: boolean;
   macAddress?: string | null;
   comment?: string | null;
-  idCardNumber?: string | null;
-  idCardPhoto?: string | null;
-  installationPhotos?: string[] | null;
   createdAt?: string | null;
   discount?: number | null;
   discountNote?: string | null;
@@ -74,19 +74,29 @@ interface AuthLog {
   success: boolean;
 }
 
+interface SubscriberDocuments {
+  idCardNumber: string;
+  idCardPhoto: string;
+  installationPhotos: string[];
+}
+
 interface UserDetailModalProps {
+  canReadDocuments?: boolean;
+  cacheScope?: string;
   isOpen: boolean;
   onClose: () => void;
   user: User | null;
   onSave: (data: Record<string, unknown>) => Promise<void>;
   profiles: Pick<PppoeProfile, 'id' | 'name'>[];
-  routers: Pick<Router, 'id' | 'name'>[];
+  routers: (Pick<Router, 'id' | 'name'> & Partial<Pick<Router, 'authMode' | 'isActive'>>)[];
   areas?: Pick<PppoeArea, 'id' | 'name'>[];
   currentLatLng?: { lat: string; lng: string };
   onLatLngChange?: (lat: string, lng: string) => void;
 }
 
 export default function UserDetailModal({
+  canReadDocuments = false,
+  cacheScope,
   isOpen,
   onClose,
   user,
@@ -99,19 +109,52 @@ export default function UserDetailModal({
 }: UserDetailModalProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState('info');
-  const billing = useSubscriberBilling(user?.id ?? '', isOpen && activeTab === 'invoices');
+  const { data: session, status } = useSession();
+  const operatorId = status === 'authenticated' ? session?.user?.id : undefined;
+  const role = session?.user?.role;
+  const subject = cacheScope ?? JSON.stringify([operatorId, role, session?.expires]);
+  const globalHistory = !!operatorId && role === 'SUPER_ADMIN';
+  const readDocuments = isOpen && !!user && !!operatorId && canReadDocuments;
+  const documents = useQuery({
+    queryKey: ['/api/pppoe/users', user?.id, 'documents', subject],
+    enabled: readDocuments,
+    queryFn: async ({ signal }): Promise<SubscriberDocuments> => {
+      const id = user!.id;
+      const { user: detail } = await apiAdmin<{ user: { id: string; idCardNumber?: unknown;
+        idCardPhoto?: unknown; installationPhotos?: unknown } }>(
+        `/api/pppoe/users/${encodeURIComponent(id)}?includeDocuments=1`, { signal, cache: 'no-store' });
+      const { idCardNumber, idCardPhoto, installationPhotos } = detail;
+      // An omitted field means access was withheld. Never interpret that as an empty record.
+      if (detail.id !== id || (idCardNumber !== null && typeof idCardNumber !== 'string') ||
+          (idCardPhoto !== null && typeof idCardPhoto !== 'string') ||
+          (installationPhotos !== null && (!Array.isArray(installationPhotos) ||
+            !installationPhotos.every(value => typeof value === 'string')))) throw new Error('Documents unavailable');
+      return { idCardNumber: idCardNumber ?? '', idCardPhoto: idCardPhoto ?? '', installationPhotos: installationPhotos ?? [] };
+    },
+    retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
+  const [documentEdits, setDocumentEdits] = useState<Partial<SubscriberDocuments>>({});
+  const docs = readDocuments && !documents.isError && documents.data
+    ? { ...documents.data, ...documentEdits } : null;
+  const previews = useUploadPreviews(docs ? [docs.idCardPhoto, ...docs.installationPhotos] : []);
+  const appendPhoto = (url: string, file: File) => {
+    if (!docs) return;
+    previews.remember(url, file);
+    setDocumentEdits(prev => ({ ...prev, installationPhotos: [...(prev.installationPhotos ?? docs.installationPhotos), url] }));
+  };
+  const billing = useSubscriberBilling(user?.id ?? '', isOpen && !!operatorId && activeTab === 'invoices', subject);
   const invoices = billing.data?.invoices ?? [];
   const activity = useQuery({
-    queryKey: ['/api/pppoe/users', user?.id, 'activity', activeTab],
-    enabled: isOpen && !!user && (activeTab === 'sessions' || activeTab === 'auth'),
-    queryFn: ({ signal }) => apiAdmin<{ data: Session[] | AuthLog[] }>(
-      `/api/pppoe/users/${encodeURIComponent(user!.id)}/activity?type=${activeTab}`, { signal }),
+    queryKey: ['/api/pppoe/users', user?.id, 'activity', activeTab, subject],
+    enabled: isOpen && !!user && !!operatorId && (activeTab === 'sessions' || (activeTab === 'auth' && globalHistory)),
+    queryFn: ({ signal }) => apiAdmin<{ data: Session[] | AuthLog[]; unavailableReason?: 'AUTH_NAS_UNVERIFIABLE' }>(
+      `/api/pppoe/users/${encodeURIComponent(user!.id)}/activity?type=${activeTab}`, { signal, cache: 'no-store' }),
     retry: false, gcTime: 0, staleTime: 0,
   });
   const sessions = (activity.data?.data ?? []) as Session[];
   const authLogs = (activity.data?.data ?? []) as AuthLog[];
   const current = activeTab === 'invoices' ? billing : activity;
-  const loading = current.isPending;
+  const loading = !operatorId || current.isPending || (activeTab !== 'invoices' && activity.isFetching);
   const failed = current.isError ? (
     <p role="alert" className="p-4 text-sm text-destructive">تعذّر تحميل هذا القسم.
       <button type="button" className="mx-2 text-primary" onClick={() => current.refetch()}>إعادة المحاولة</button>
@@ -144,9 +187,6 @@ export default function UserDetailModal({
     subscriptionType: 'PREPAID' as 'PREPAID' | 'POSTPAID',
     macAddress: '',
     comment: '',
-    idCardNumber: '',
-    idCardPhoto: '',
-    installationPhotos: [] as string[],
     autoIsolationEnabled: true,
     registeredAt: '',
     discount: 0,
@@ -177,9 +217,6 @@ export default function UserDetailModal({
         postpaidIsolirMode: user.postpaidIsolirMode ?? 'DUE_DATE',
         macAddress: user.macAddress || '',
         comment: user.comment || '',
-        idCardNumber: user.idCardNumber || '',
-        idCardPhoto: user.idCardPhoto || '',
-        installationPhotos: user.installationPhotos || [],
         autoIsolationEnabled: user.autoIsolationEnabled !== false,
         registeredAt: user.createdAt ? formatWIB(user.createdAt, 'yyyy-MM-dd') : '',
         discount: user.discount || 0,
@@ -201,10 +238,15 @@ export default function UserDetailModal({
     }
   }, [currentLatLng]);
 
+  const canSyncLocal = user?.syncedToRadius === false && formData.connectionType === 'PPPOE' &&
+    user.router?.id === formData.routerId && routers.some(r => r.id === formData.routerId && r.isActive && r.authMode === 'local');
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     // For PPPoE, don't send ipAddress (IP comes from pool)
     const submitData: Record<string, unknown> = { ...formData, id: user?.id };
+    // Do not replace missing or unchanged documents on an unrelated edit.
+    if (docs) Object.assign(submitData, documentEdits);
     if (submitData.connectionType === 'PPPOE') {
       submitData.ipAddress = '';
     }
@@ -214,7 +256,7 @@ export default function UserDetailModal({
       delete submitData.password;
     }
     // Only send forceSyncMikrotik if checked
-    if (!submitData.forceSyncMikrotik) {
+    if (!canSyncLocal || !submitData.forceSyncMikrotik) {
       delete submitData.forceSyncMikrotik;
     }
     await onSave(submitData);
@@ -228,7 +270,7 @@ export default function UserDetailModal({
     try {
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
-      if (result.success && result.url) { setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, result.url!] })); }
+      if (result.success && result.url) { appendPhoto(result.url, file); }
       else { await showError(result.error || 'فشل رفع صورة التركيب'); }
     } catch { await showError('فشل رفع صورة التركيب'); }
     finally { setUploadingInstallation(false); }
@@ -240,7 +282,7 @@ export default function UserDetailModal({
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
       if (result.success && result.url) {
-        setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, result.url!] }));
+        appendPhoto(result.url, file);
         if (navigator.geolocation) {
           navigator.geolocation.getCurrentPosition((p) => {
             setFormData(prev => ({ ...prev, latitude: p.coords.latitude.toFixed(6), longitude: p.coords.longitude.toFixed(6) }));
@@ -324,7 +366,7 @@ export default function UserDetailModal({
               { id: 'invoices', label: t('userModal.invoices') },
               { id: 'addons', label: 'Add-ons' },
               { id: 'promise', label: 'وعد بالسداد' },
-              { id: 'photos', label: 'الصور' },
+              ...(docs ? [{ id: 'photos', label: 'الصور' }] : []),
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -671,7 +713,12 @@ export default function UserDetailModal({
                 </div>
               </section>
 
-              {/* ── Dokumen ── */}
+              {readDocuments && !docs && (
+                <p role="status" className="py-4 text-sm text-muted-foreground">
+                  {documents.isPending ? 'جارٍ تحميل الوثائق…' : 'تعذّر تحميل الوثائق. يمكنك حفظ بقية البيانات دون تغيير الوثائق.'}
+                </p>
+              )}
+              {docs && (
               <section className={sectionCls}>
                 <div className={sectionHeadCls}>
                   <h3 className={sectionTitleCls}>الوثائق</h3>
@@ -686,8 +733,8 @@ export default function UserDetailModal({
                     <label className={labelCls}>رقم الهوية الوطنية</label>
                     <input
                       type="text"
-                      value={formData.idCardNumber}
-                      onChange={(e) => setFormData({ ...formData, idCardNumber: e.target.value })}
+                      value={docs.idCardNumber}
+                      onChange={(e) => setDocumentEdits({ ...documentEdits, idCardNumber: e.target.value })}
                       placeholder="رقم الهوية"
                       maxLength={20}
                       className={`${inputCls} font-mono`}
@@ -696,15 +743,15 @@ export default function UserDetailModal({
                   <div>
                     <label className={labelCls}>صورة الهوية</label>
                     <CameraPhotoInput
-                      photoUrl={formData.idCardPhoto}
-                      onRemove={() => setFormData({ ...formData, idCardPhoto: '' })}
+                      photoUrl={docs.idCardPhoto} previewFile={previews.fileFor(docs.idCardPhoto)}
+                      onRemove={() => setDocumentEdits({ ...documentEdits, idCardPhoto: '' })}
                       uploading={uploadingIdCard}
                       onUploadFile={async (file) => {
                         setUploadingIdCard(true);
                         try {
                           const fd = new FormData(); fd.append('file', file); fd.append('type', 'idCard');
                           const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
-                          if (result.success && result.url) { setFormData(prev => ({ ...prev, idCardPhoto: result.url! })); return result.url; }
+                          if (result.success && result.url) { previews.remember(result.url, file); setDocumentEdits(prev => ({ ...prev, idCardPhoto: result.url! })); return result.url; }
                           await showError(result.error || 'فشل رفع صورة الهوية'); return null;
                         } catch { await showError('فشل رفع صورة الهوية'); return null; }
                         finally { setUploadingIdCard(false); }
@@ -736,13 +783,12 @@ export default function UserDetailModal({
                   )}
                   <p className={hintCls}>يمكن رفع أكثر من صورة بحد أقصى 5 ميجابايت لكل صورة. تحفظ الكاميرا إحداثيات GPS تلقائيًا.</p>
                 </div>
-                {formData.installationPhotos.length > 0 && (
+                {docs.installationPhotos.length > 0 && (
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                    {formData.installationPhotos.map((photo, index) => (
+                    {docs.installationPhotos.map((photo, index) => (
                       <div key={index} className="relative group aspect-square">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={photo} alt={`تركيب ${index + 1}`} className="w-full h-full object-cover rounded-md border border-border" loading="lazy" />
-                        <button type="button" aria-label="حذف الصورة" onClick={() => setFormData(prev => ({ ...prev, installationPhotos: prev.installationPhotos.filter((_, i) => i !== index) }))} className="absolute -top-1.5 -right-1.5 bg-card text-muted-foreground hover:text-red-600 border border-border shadow-sm rounded-full w-5 h-5 flex items-center justify-center transition-colors">
+                        <UploadImage path={photo} file={previews.fileFor(photo)} alt={`تركيب ${index + 1}`} className="w-full h-full object-cover rounded-md border border-border" loading="lazy" />
+                        <button type="button" aria-label="حذف الصورة" onClick={() => setDocumentEdits(prev => ({ ...prev, installationPhotos: (prev.installationPhotos ?? docs.installationPhotos).filter((_, i) => i !== index) }))} className="absolute -top-1.5 -right-1.5 bg-card text-muted-foreground hover:text-red-600 border border-border shadow-sm rounded-full w-5 h-5 flex items-center justify-center transition-colors">
                           <X className="w-3 h-3" />
                         </button>
                       </div>
@@ -752,6 +798,7 @@ export default function UserDetailModal({
               </div>
                 </div>
               </section>
+              )}
 
               {/* ── Pendaftaran ── */}
               <section className={sectionCls}>
@@ -780,7 +827,7 @@ export default function UserDetailModal({
               </section>
 
               {/* Force Sync MikroTik */}
-              {formData.connectionType === 'PPPOE' && formData.routerId && (
+              {canSyncLocal && (
                 <div className="py-5">
                   <label className="flex items-start gap-3 p-3.5 rounded-lg border border-amber-500/30 bg-amber-500/5 cursor-pointer">
                     <input
@@ -857,7 +904,11 @@ export default function UserDetailModal({
 
           {activeTab === 'auth' && (
             <div>
-              {failed || (loading ? (
+              {!globalHistory || activity.data?.unavailableReason === 'AUTH_NAS_UNVERIFIABLE' ? (
+                <p role="status" className="p-4 text-center text-sm text-muted-foreground">
+                  لا يتاح سجل المصادقة ضمن نطاقك لأن بيانات المحاولات لا تحدّد الراوتر.
+                </p>
+              ) : failed || (loading ? (
                 <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin text-brand-500" /></div>
               ) : authLogs.length === 0 ? (
                 <div className="text-center py-12 text-muted-foreground">
@@ -947,34 +998,32 @@ export default function UserDetailModal({
 
           {/* Add-ons Tab */}
           {activeTab === 'addons' && (
-            <CustomerAddonsTab userId={user.id} />
+            <CustomerAddonsTab key={JSON.stringify([subject, user.id])} userId={user.id} />
           )}
 
           {/* Janji Bayar Tab */}
           {activeTab === 'promise' && (
-            <PaymentPromiseTab userId={user.id} userStatus={user.status} />
+            <PaymentPromiseTab key={JSON.stringify([subject, user.id])} userId={user.id} userStatus={user.status} />
           )}
 
-          {activeTab === 'photos' && (
+          {activeTab === 'photos' && !docs && <p role="status">الوثائق غير متاحة.</p>}
+          {activeTab === 'photos' && docs && (
             <div className="space-y-6">
               {/* KTP Section */}
               <div className="border border-border rounded-xl p-4 space-y-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <p className="text-sm font-semibold text-foreground shrink-0 flex items-center gap-1.5"><IdCard className="w-4 h-4 text-brand-500 shrink-0" />صورة الهوية</p>
-                  {formData.idCardNumber && (
+                  {docs.idCardNumber && (
                     <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground font-mono bg-muted px-2 py-0.5 rounded">
-                      رقم الهوية: {formData.idCardNumber}
+                      رقم الهوية: {docs.idCardNumber}
                     </span>
                   )}
                 </div>
-                {formData.idCardPhoto ? (
-                  <div className="relative group cursor-pointer" onClick={() => setLightboxUrl(formData.idCardPhoto)}>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={formData.idCardPhoto}
+                {docs.idCardPhoto ? (
+                  <div className="relative group cursor-pointer" onClick={() => setLightboxUrl(docs.idCardPhoto)}>
+                    <UploadImage path={docs.idCardPhoto} file={previews.fileFor(docs.idCardPhoto)}
                       alt="صورة الهوية"
                       className="w-full max-h-64 object-contain rounded-lg border border-border bg-black/5 dark:bg-black/30"
-                      onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                       loading="lazy"
                     />
                     <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40 rounded-lg">
@@ -995,26 +1044,23 @@ export default function UserDetailModal({
               <div className="border border-border rounded-xl p-4 space-y-3">
                 <div className="flex items-center gap-2">
                   <p className="text-sm font-semibold text-foreground flex items-center gap-1.5"><Wrench className="w-4 h-4 text-brand-500 shrink-0" />صور التركيب</p>
-                  {formData.installationPhotos.length > 0 && (
+                  {docs.installationPhotos.length > 0 && (
                     <span className="ml-auto text-xs bg-primary/10 text-primary px-2 py-0.5 rounded-full">
-                      {formData.installationPhotos.length} صورة
+                      {docs.installationPhotos.length} صورة
                     </span>
                   )}
                 </div>
-                {formData.installationPhotos.length > 0 ? (
+                {docs.installationPhotos.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {formData.installationPhotos.map((photo, index) => (
+                    {docs.installationPhotos.map((photo, index) => (
                       <div
                         key={index}
                         className="relative group cursor-pointer"
                         onClick={() => setLightboxUrl(photo)}
                       >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={photo}
+                        <UploadImage path={photo} file={previews.fileFor(photo)}
                           alt={`تركيب ${index + 1}`}
                           className="w-full aspect-[4/3] object-cover rounded-lg border border-border"
-                          onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                           loading="lazy"
                         />
                         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40 rounded-lg">
@@ -1043,14 +1089,12 @@ export default function UserDetailModal({
           )}
 
           {/* Lightbox */}
-          {lightboxUrl && (
+          {docs && lightboxUrl && (
             <div
               className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm p-4"
               onClick={() => setLightboxUrl(null)}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={lightboxUrl}
+              <UploadImage path={lightboxUrl} file={previews.fileFor(lightboxUrl)}
                 alt="Preview"
                 className="max-w-full max-h-full object-contain rounded-lg shadow-lg"
                 onClick={(e) => e.stopPropagation()}
@@ -1108,22 +1152,22 @@ function CustomerAddonsTab({ userId }: { userId: string }) {
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({ addonTypeId: '', priceOverride: '', startDate: todayWIBStr(), notes: '' });
 
-  const loadAddons = async () => {
+  const loadAddons = useCallback(async () => {
     try {
       const data = await apiAdmin<{ addons?: any[] }>(`/api/pppoe/users/${userId}/addons`);
       setAddons(data.addons || []);
     } catch (e) { console.error('Load addons error:', e); }
     finally { setLoading(false); }
-  };
+  }, [userId]);
 
-  const loadAddonTypes = async () => {
+  const loadAddonTypes = useCallback(async () => {
     try {
       const data = await apiAdmin<{ addons?: any[] }>('/api/addon-types');
       setAddonTypes(data.addons || []);
     } catch (e) { console.error('Load addon types error:', e); }
-  };
+  }, []);
 
-  useEffect(() => { loadAddons(); loadAddonTypes(); }, [userId]);
+  useEffect(() => { void loadAddons(); void loadAddonTypes(); }, [loadAddons, loadAddonTypes]);
 
   const handleAssign = async () => {
     if (!form.addonTypeId) { await showError('اختر نوع الخدمة الإضافية'); return; }
@@ -1295,15 +1339,15 @@ function PaymentPromiseTab({ userId, userStatus: _userStatus }: { userId: string
   const [promiseDate, setPromiseDate] = useState('');
   const [promiseNotes, setPromiseNotes] = useState('');
 
-  const loadPromises = async () => {
+  const loadPromises = useCallback(async () => {
     try {
       const data = await apiAdmin<{ promises?: any[] }>(`/api/pppoe/users/${userId}/promise`);
       setPromises(data.promises || []);
     } catch (e) { console.error('Load promises error:', e); }
     finally { setLoading(false); }
-  };
+  }, [userId]);
 
-  useEffect(() => { loadPromises(); }, [userId]);
+  useEffect(() => { void loadPromises(); }, [loadPromises]);
 
   const getCurrentPosition = (): Promise<{ latitude: number; longitude: number } | null> =>
     new Promise((resolve) => {

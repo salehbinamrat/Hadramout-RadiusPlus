@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireRouterOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
 import { getCidrRange } from '@/server/services/isolation.service';
 
@@ -7,7 +8,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('routers.manage');
+  const authCheck = await requireRouterOperation(requirePermission('routers.manage'), params);
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { id } = await params;
@@ -17,7 +18,7 @@ export async function POST(
       include: { vpnClient: { include: { vpnServer: true } } },
     });
 
-    if (!router) {
+    if (!router || router.id !== id) {
       return NextResponse.json({ error: 'Router not found' }, { status: 404 });
     }
 
@@ -138,11 +139,10 @@ export async function POST(
         rateLimit,
         billingServer: billingServerIp,
       },
-    });
-  } catch (error: any) {
-    console.error('Setup isolir error:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     return NextResponse.json(
-      { error: 'Failed to generate isolir script', details: error.message },
+      { error: 'Failed to generate isolir script' },
       { status: 500 }
     );
   }

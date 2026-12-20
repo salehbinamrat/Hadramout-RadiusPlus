@@ -11,13 +11,13 @@ import net from 'net';
  *
  * Returns independent, decoupled status for each of the 4 NAS connection planes:
  * 1. mikrotikApi       — Management API connectivity (TCP check; NOT required for RADIUS auth)
- * 2. radiusAuth        — FreeRADIUS authentication plane (NAS registered + recent auth activity)
+ * 2. radiusAuth        — FreeRADIUS configuration (no router identifier in radpostauth)
  * 3. radiusAccounting  — FreeRADIUS accounting plane (recent radacct Start/Interim/Stop activity)
  * 4. coaDisconnect     — CoA / Disconnect-Request plane (UDP port 3799 / configured CoA port)
  */
 
 interface PlaneStatus {
-  status: 'online' | 'degraded' | 'offline' | 'unconfigured';
+  status: 'online' | 'degraded' | 'offline' | 'unconfigured' | 'unverified';
   labelAr: string;
   detail?: string;
   lastActivityAt?: string | null;
@@ -53,10 +53,19 @@ export async function GET(request: NextRequest) {
     const skipTcpProbe = request.nextUrl.searchParams.get('probe') === 'false';
 
     const operatorScope = await resolveSessionOperatorScope(authCheck.session);
+    if (operatorScope.isDenied || (!operatorScope.isGlobal && !operatorScope.allowedRouterIds?.length)) {
+      return NextResponse.json({ success: false, error: 'ليست لديك صلاحية عرض اتصالات الراوترات.' }, { status: 403 });
+    }
+
+    const { subscriberRouterEvidence } = await import('@/server/services/radius/access-policy');
     const allRouters = await prisma.router.findMany({
-      where: { isActive: true },
+      where: {
+        isActive: true,
+        ...(!operatorScope.isGlobal && { id: { in: operatorScope.allowedRouterIds ?? [] } }),
+      },
       select: {
         id: true,
+        isActive: true,
         name: true,
         nasname: true,
         ipAddress: true,
@@ -70,11 +79,13 @@ export async function GET(request: NextRequest) {
     });
 
     const routers = allRouters.filter((r) => canAccessRouter(operatorScope, r.id));
+    const evidence = await subscriberRouterEvidence(prisma, routers);
     const recentThreshold = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     const results = await Promise.all(
       routers.map(async (router) => {
         const host = router.ipAddress || router.nasname;
+        const { addresses = [], liveHost } = evidence.get(router.id) ?? {};
         const apiPort = router.port || 8728;
         const resolvedPassword = decryptSecretSafe(router.password);
         const resolvedSecret = decryptSecretSafe(router.secret);
@@ -87,10 +98,12 @@ export async function GET(request: NextRequest) {
             labelAr: 'غير مهيأ',
             detail: 'بيانات اتصال MikroTik API غير مكتملة (لا يؤثر على مصادقة RADIUS)',
           };
+        } else if (!liveHost || liveHost !== host) {
+          mikrotikApi = { status: 'unverified', labelAr: 'لم يُفحص', detail: 'تعذّر التحقق من عنوان الراوتر.' };
         } else if (skipTcpProbe) {
           mikrotikApi = {
-            status: 'online',
-            labelAr: 'مهيأ',
+            status: 'unverified',
+            labelAr: 'لم يُفحص',
             detail: `${host}:${apiPort}`,
           };
         } else {
@@ -104,39 +117,33 @@ export async function GET(request: NextRequest) {
               };
         }
 
-        // 2. RADIUS Auth plane
-        const lastAuth = await prisma.radpostauth.findFirst({
-          orderBy: { authdate: 'desc' },
-          select: { authdate: true, reply: true },
-        });
+        // 2. The configured secret does not prove a successful authentication.
+        // radpostauth has no NAS identity, even when the viewer is a global admin.
         const radiusAuth: PlaneStatus = !resolvedSecret
           ? { status: 'unconfigured', labelAr: 'غير مهيأ', detail: 'مفتاح RADIUS Secret غير محدد' }
           : {
-              status: 'online',
-              labelAr: 'نشط',
-              detail: `NAS: ${router.nasname} (${router.authMode || 'radius'})`,
-              lastActivityAt: lastAuth?.authdate?.toISOString() ?? null,
+              status: 'unverified',
+              labelAr: 'غير مؤكدة',
+              detail: 'لا يحدد سجل المصادقة الراوتر الذي عالج الطلب.',
+              lastActivityAt: null,
             };
 
-        // 3. RADIUS Accounting plane
-        const [activeSessions, lastAcct] = await Promise.all([
+        // 3. Count only addresses owned by this NAS, including outside-scope conflict checks.
+        const [activeSessions, lastAcct] = addresses.length ? await Promise.all([
           prisma.radacct.count({
-            where: {
-              nasipaddress: { in: [router.nasname, router.ipAddress].filter(Boolean) as string[] },
-              acctstoptime: null,
-            },
+            where: { nasipaddress: { in: addresses }, acctstoptime: null },
           }),
           prisma.radacct.findFirst({
-            where: {
-              nasipaddress: { in: [router.nasname, router.ipAddress].filter(Boolean) as string[] },
-            },
+            where: { nasipaddress: { in: addresses } },
             orderBy: { acctupdatetime: 'desc' },
             select: { acctupdatetime: true, acctstarttime: true },
           }),
-        ]);
+        ]) : [0, null] as const;
 
         const lastAcctDate = lastAcct?.acctupdatetime || lastAcct?.acctstarttime || null;
-        const radiusAccounting: PlaneStatus = lastAcctDate
+        const radiusAccounting: PlaneStatus = !addresses.length
+          ? { status: 'unverified', labelAr: 'غير مؤكدة', detail: 'لا يوجد عنوان محاسبة يمكن نسبته إلى هذا الراوتر وحده.', lastActivityAt: null }
+          : lastAcctDate
           ? {
               status: lastAcctDate >= recentThreshold ? 'online' : 'degraded',
               labelAr: lastAcctDate >= recentThreshold ? 'نشط' : 'خامل',
@@ -155,8 +162,8 @@ export async function GET(request: NextRequest) {
         const coaDisconnect: PlaneStatus = !resolvedSecret || !host
           ? { status: 'unconfigured', labelAr: 'غير مهيأ', detail: 'يتطلب عنوان NAS ومفتاح Secret' }
           : {
-              status: 'online',
-              labelAr: 'جاهز',
+              status: 'unverified',
+              labelAr: 'لم يُختبر',
               detail: `UDP ${host}:${coaPort}`,
             };
 
@@ -181,7 +188,7 @@ export async function GET(request: NextRequest) {
       architecture: 'CENTRALIZED_RADIUS',
       checkedAt: new Date().toISOString(),
       routers: results,
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error: any) {
     console.error('[RADIUS_CONNECTION_STATUS] Error:', error);
     return NextResponse.json(

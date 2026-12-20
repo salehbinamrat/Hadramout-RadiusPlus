@@ -1,6 +1,10 @@
-import { NextResponse } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { buildPppoeScopeWhere, canAccessPppoeRecord, canAccessRouter, intersectRouterScope } from '@/server/auth/tenant-scope';
+import { subscriberRouterEvidence } from '@/server/services/radius/access-policy';
+import { decryptSecret } from '@/server/crypto/secret-vault';
+import { readSyncAccounts, syncForbidden, syncJson, syncRouter, syncRouterSelect } from '../_sync';
 import { prisma } from '@/server/db/client';
-import { listPppSecrets, managePppSecret, getMikrotikProfileName, shouldCreatePppSecret } from '@/server/services/mikrotik/ppp-secret.service';
+import { managePppSecret, getMikrotikProfileName, shouldCreatePppSecret } from '@/server/services/mikrotik/ppp-secret.service';
 import { requirePermission } from '@/server/middleware/api-auth';
 
 /**
@@ -14,35 +18,44 @@ export async function GET(_request: Request) {
   if (!authCheck.authorized) return authCheck.response;
 
   try {
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    const filter = intersectRouterScope(scope, null, 'id');
+    if (!filter.allowed) return syncForbidden();
     const routers = await prisma.router.findMany({
       where: {
+        ...filter.where,
         isActive: true,
         type: 'mikrotik',
         authMode: 'local',
         username: { not: null },
         password: { not: null },
       },
-      select: { id: true, name: true, nasname: true, ipAddress: true, authMode: true },
+      select: syncRouterSelect,
     });
+    const evidence = await subscriberRouterEvidence(prisma, routers);
 
     const missing: Array<{ username: string; routerId: string; routerName: string; profile: string; isIsolated: boolean }> = [];
     const nasChecked: Array<{ routerId: string; routerName: string; dbCount: number; mtCount: number; error?: string }> = [];
 
     for (const router of routers) {
+      const users = buildPppoeScopeWhere(scope, router.id);
+      if (!users.allowed || !canAccessRouter(scope, router.id)) continue;
       // Get PPPoE users assigned to this router (non-blocked, non-stopped)
       const dbUsers = await prisma.pppoeUser.findMany({
         where: {
+          ...users.where,
           routerId: router.id,
           status: { in: ['active', 'isolated'] },
         },
         select: { username: true, profileId: true, status: true, profile: { select: { groupName: true } } },
       });
 
-      let mtSecrets: Array<{ name: string; disabled: string; profile: string }> = [];
+      let mtSecrets: Array<{ name: string }>;
       try {
-        mtSecrets = await listPppSecrets(router.id);
-      } catch (e: any) {
-        nasChecked.push({ routerId: router.id, routerName: router.name, dbCount: dbUsers.length, mtCount: 0, error: e?.message || 'Failed to fetch' });
+        if (!router.username || !router.password || !evidence.get(router.id)?.liveHost) throw new Error('Router unavailable');
+        mtSecrets = await readSyncAccounts(router, decryptSecret(router.password), 'name');
+      } catch {
+        nasChecked.push({ routerId: router.id, routerName: router.name, dbCount: dbUsers.length, mtCount: 0, error: 'Failed to fetch' });
         continue;
       }
 
@@ -60,17 +73,17 @@ export async function GET(_request: Request) {
         }
       }
 
-      nasChecked.push({ routerId: router.id, routerName: router.name, dbCount: dbUsers.length, mtCount: mtSecrets.length });
+      nasChecked.push({ routerId: router.id, routerName: router.name, dbCount: dbUsers.length, mtCount: scope.allowedAreaId ? dbUsers.filter(u => mtNames.has(u.username)).length : mtSecrets.length });
     }
 
-    return NextResponse.json({
+    return syncJson({
       success: true,
       missing,
       totalDb: missing.length,
       nasChecked,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || 'Failed sync check' }, { status: 500 });
+  } catch {
+    return syncJson({ error: 'Failed sync check' }, { status: 500 });
   }
 }
 
@@ -86,45 +99,53 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { usernames } = body as { usernames?: string[] };
-    if (!Array.isArray(usernames) || usernames.length === 0) {
-      return NextResponse.json({ error: 'usernames array required' }, { status: 400 });
+    if (!Array.isArray(usernames) || !usernames.length ||
+        usernames.some(name => typeof name !== 'string' || !name.trim())) {
+      return syncJson({ error: 'usernames array required' }, { status: 400 });
     }
+
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    const filter = buildPppoeScopeWhere(scope);
+    if (!filter.allowed || !intersectRouterScope(scope).allowed) return syncForbidden();
 
     const results = { success: 0, failed: 0, details: [] as Array<{ username: string; status: string; reason?: string }> };
 
-    for (const username of usernames) {
+    for (const username of new Set(usernames)) {
       try {
-        const user = await prisma.pppoeUser.findUnique({
-          where: { username },
+        const user = await prisma.pppoeUser.findFirst({
+          where: { ...filter.where, username },
           select: {
-            username: true,
+            id: true, updatedAt: true, username: true,
             password: true,
             profileId: true,
             status: true,
             routerId: true,
-            router: { select: { id: true, authMode: true } },
+            areaId: true,
           },
         });
-        if (!user) {
+        if (!user?.routerId || user.username !== username || !canAccessPppoeRecord(scope, user) ||
+            !canAccessRouter(scope, user.routerId)) {
           results.failed++;
-          results.details.push({ username, status: 'error', reason: 'Not found in DB' });
+          results.details.push({ username, status: 'error', reason: 'User unavailable' });
           continue;
         }
-        if (!user.routerId || !user.router) {
+        const router = await syncRouter(scope, user.routerId);
+        if (!router) {
           results.failed++;
-          results.details.push({ username, status: 'error', reason: 'No router assigned' });
+          results.details.push({ username, status: 'error', reason: 'Router unavailable' });
           continue;
         }
 
-        const { shouldCreate, disabled } = shouldCreatePppSecret(user.router.authMode);
+        const { shouldCreate, disabled } = shouldCreatePppSecret(router.authMode);
         if (!shouldCreate) {
-          results.details.push({ username, status: 'skip', reason: `Router authMode=${user.router.authMode}` });
+          results.details.push({ username, status: 'skip', reason: `Router authMode=${router.authMode}` });
           continue;
         }
 
         const mtProfile = user.profileId ? await getMikrotikProfileName(user.profileId) : null;
         const secretDisabled = disabled || user.status === 'isolated' || user.status === 'blocked' || user.status === 'stop';
         const r = await managePppSecret(user.routerId, 'create', {
+          expected: { id: user.id, updatedAt: user.updatedAt, host: router.ipAddress || router.nasname, port: router.port },
           username: user.username,
           password: user.password,
           profile: mtProfile || undefined,
@@ -135,16 +156,16 @@ export async function POST(request: Request) {
           results.details.push({ username, status: 'ok' });
         } else {
           results.failed++;
-          results.details.push({ username, status: 'error', reason: r.message });
+          results.details.push({ username, status: 'error', reason: 'Failed to sync account' });
         }
-      } catch (e: any) {
+      } catch {
         results.failed++;
-        results.details.push({ username, status: 'error', reason: e?.message || 'Unknown error' });
+        results.details.push({ username, status: 'error', reason: 'Failed to sync account' });
       }
     }
 
-    return NextResponse.json({ ...results, success: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || 'Failed fix' }, { status: 500 });
+    return syncJson({ ...results, success: true });
+  } catch {
+    return syncJson({ error: 'Failed fix' }, { status: 500 });
   }
 }

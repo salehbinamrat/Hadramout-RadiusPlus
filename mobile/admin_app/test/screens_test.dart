@@ -10,6 +10,7 @@ import 'package:admin_app/features/auth/login_screen.dart';
 import 'package:admin_app/features/dashboard/dashboard_provider.dart';
 import 'package:admin_app/features/invoices/invoice_detail_screen.dart';
 import 'package:admin_app/features/invoices/invoice_provider.dart';
+import 'package:admin_app/features/more/more_menu_screen.dart';
 import 'package:admin_app/features/notifications/notifications_provider.dart';
 import 'package:admin_app/features/notifications/notifications_screen.dart';
 import 'package:admin_app/features/pppoe/pppoe_detail_screen.dart';
@@ -116,6 +117,8 @@ class _Fixtures implements HttpClientAdapter {
           'activities': [],
           'systemStatus': {'radius': true, 'database': true, 'api': true},
         };
+      case '/api/pppoe/areas':
+        return {'areas': [{'id': 'a1', 'name': 'منطقة الاختبار', '_count': {'users': 3}}]};
       case '/api/pppoe/users':
         return {
           'users': [_user(1, 'active'), _user(2, 'isolated'), _user(3, 'active'), _user(4, 'stop')],
@@ -311,12 +314,89 @@ void main() {
     expect(find.text('الجلسات النشطة'), findsNothing);
   });
 
+  for (final tools in [false, true]) {
+    for (final role in ['denied', 'branch', 'global']) {
+      testWidgets('PPPoE areas from ${tools ? "tools" : "more"} for $role', (tester) async {
+        final api = _Fixtures();
+        ApiClient.instance.initForTest(api);
+        final global = role == 'global';
+        final user = AdminUser.verified(const {'id': 'u', 'role': 'SUPER_ADMIN'}, {
+          'success': true, 'userId': 'u', 'global': global, 'role': global ? 'SUPER_ADMIN' : 'CUSTOMER_SERVICE',
+          'permissions': [if (role == 'branch') 'customers.view', 'customers.edit', 'customers.delete', 'global'],
+        })!;
+        await pump(tester, tools ? const PppoeListScreen() : const MoreMenuScreen(), false, 390, user: user);
+        if (tools) {
+          await tester.tap(find.byTooltip('الأدوات'));
+          await tester.pumpAndSettle();
+        } else {
+          await _searchMenu(tester, 'المناط');
+        }
+        final areas = find.text('المناطق');
+        final calls = api.requests.where((r) => r.path == '/api/pppoe/areas');
+        if (role == 'denied') {
+          expect(areas, findsNothing);
+          expect(calls, isEmpty);
+          return;
+        }
+        await tester.tap(areas);
+        await tester.pumpAndSettle();
+        expect(find.text('3 مشترك'), findsOneWidget);
+        expect(find.text('إضافة المنطقة'), global ? findsOneWidget : findsNothing);
+        await tester.tap(find.text('منطقة الاختبار'));
+        await tester.pumpAndSettle();
+        expect(find.text('اسم المنطقة'), findsOneWidget);
+        expect(find.text('Edit'), global ? findsOneWidget : findsNothing);
+        expect(find.text('حذف'), global ? findsOneWidget : findsNothing);
+        expect(calls.single.method, 'GET');
+      });
+    }
+  }
+
+  testWidgets('a branch account cannot read the global inbox', (tester) async {
+    final api = _Fixtures();
+    ApiClient.instance.initForTest(api);
+    await pump(tester, const NotificationsScreen(), false, 360, user: staff('VIEWER', {'notifications.view', 'invoices.view'}));
+    expect(find.text('الإشعارات غير متاحة لصلاحيات هذا الحساب.'), findsOneWidget);
+    expect(api.requests, isEmpty);
+  });
+
+  testWidgets('global inbox routes the paid invoice link after reading the notice', (tester) async {
+    final api = _Fixtures();
+    ApiClient.instance.initForTest(api);
+    await pump(tester, const NotificationsScreen(), false, 360);
+    await tester.tap(find.text('دفعة واردة'));
+    await tester.pumpAndSettle();
+    final query = api.requests.singleWhere((r) => r.path == '/api/invoices').queryParameters;
+    expect(query['status'], 'PAID');
+    expect(query['search'], 'INV-20261005-0002');
+  });
+
+  test('the server identity and current role control grants and transfer decisions', () {
+    const cached = {'id': 'u', 'role': 'SUPER_ADMIN'};
+    final grants = <String, dynamic>{
+      'success': true, 'userId': 'u', 'global': false, 'role': 'FINANCE',
+      'permissions': ['invoices.edit', 'invoices.view', 'global'],
+    };
+    final staff = AdminUser.verified(cached, grants)!;
+    expect(staff.isSuperAdmin, isFalse);
+    expect(staff.can('global'), isFalse);
+    expect(staff.canReviewTransfers, isFalse);
+    expect(AdminUser.verified(cached, {...grants, 'userId': 'other'}), isNull);
+    expect(AdminUser.verified(cached, {...grants, 'global': true}), isNull);
+    expect(AdminUser.verified(cached, {...grants, 'warning': 'denied'}), isNull);
+    expect(AdminUser.verified(cached, {...grants, 'permissions': ['invoices.view', 'invoices.approve']})!.canReviewTransfers, isTrue);
+    expect(AdminUser.verified(cached, {...grants, 'permissions': ['invoices.approve']})!.canReviewTransfers, isFalse);
+  });
+
   for (final allowed in [false, true]) {
     testWidgets('invoice notifications honor view access and keep the paid filter (allowed=$allowed)', (tester) async {
       final api = _Fixtures();
       ApiClient.instance.initForTest(api);
       final user = staff('VIEWER', {'notifications.view', if (allowed) 'invoices.view'});
-      await pump(tester, const NotificationsScreen(), false, 360, user: user);
+      await pump(tester, Scaffold(body: Builder(builder: (context) => TextButton(
+        onPressed: () => openAdminNotificationLink(context, '/admin/invoices?status=paid&invoiceNumber=INV-20261005-0002'),
+        child: const Text('دفعة واردة'),
+      ))), false, 360, user: user);
       await tester.tap(find.text('دفعة واردة'));
       await tester.pumpAndSettle();
       final invoices = api.requests.where((r) => r.path == '/api/invoices');

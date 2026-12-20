@@ -1,5 +1,6 @@
 ﻿import { NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { buildRadtestArgs } from '@/lib/radtest-args';
@@ -8,7 +9,7 @@ import { parseRadtestResponse } from '@/lib/radtest-response';
 const execFileAsync = promisify(execFile);
 
 export async function POST(req: Request) {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
     try {
         const { username, password, nasIP, nasPort, secret } = await req.json();

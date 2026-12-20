@@ -1,6 +1,7 @@
 ﻿import { NextResponse } from 'next/server'
 import { localIds, vpnProtocolPatch } from '@/server/network/vpn-directory'
 import { requirePermission } from '@/server/middleware/api-auth'
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client'
 import crypto from 'crypto'
 
@@ -20,7 +21,7 @@ function encryptPassword(text: string): string {
 
 // GET - List all VPN servers
 export async function GET() {
-  const authCheck = await requirePermission('vpn.view')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.view'))
   if (!authCheck.authorized) return authCheck.response
 
   try {
@@ -63,7 +64,7 @@ export async function GET() {
 
 // POST - Create new VPN server
 export async function POST(request: Request) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   try {
@@ -102,7 +103,7 @@ export async function POST(request: Request) {
 
 // PUT - Update VPN server
 export async function PUT(request: Request) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   try {
@@ -147,7 +148,7 @@ export async function PUT(request: Request) {
 
 // DELETE - Delete VPN server
 export async function DELETE(request: Request) {
-  const authCheck = await requirePermission('vpn.manage')
+  const authCheck = await requireGlobalOperation(requirePermission('vpn.manage'))
   if (!authCheck.authorized) return authCheck.response
 
   try {

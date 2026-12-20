@@ -1,6 +1,7 @@
 import { decryptSecretSafe } from '@/server/crypto/secret-vault';
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireRouterOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
 const RouterOSAPI = require('node-routeros').RouterOSAPI;
 
@@ -19,8 +20,9 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('routers.view');
+  const authCheck = await requireRouterOperation(requirePermission('routers.view'), params);
   if (!authCheck.authorized) return authCheck.response;
+  let client: { close(): unknown } | undefined;
   try {
     const { id: routerId } = await params;
 
@@ -28,7 +30,7 @@ export async function GET(
       where: { id: routerId },
     });
 
-    if (!router) {
+    if (!router || router.id !== routerId) {
       return NextResponse.json({ error: 'Router not found' }, { status: 404 });
     }
 
@@ -45,22 +47,17 @@ export async function GET(
       timeout: 10,
       tls: false,
     });
+    client = conn;
 
     try {
       await conn.connect();
-    } catch (connError: any) {
-      return NextResponse.json(
-        { 
-          error: 'Failed to connect to router',
-          details: connError.message,
-        },
-        { status: 503 }
-      );
+    } catch {
+      return NextResponse.json({ error: 'تعذّر الاتصال بالراوتر.' }, { status: 503 });
     }
 
     try {
       const interfaces = await conn.write('/interface/print');
-      
+
       const result: MikrotikInterface[] = interfaces.map((iface: any) => ({
         name: iface.name || '',
         type: iface.type || '',
@@ -73,14 +70,12 @@ export async function GET(
 
       // Filter only ethernet, sfp, vlan, bridge, bonding interfaces (relevant for uplinks)
       const relevantTypes = ['ether', 'sfp', 'sfp-sfpplus', 'vlan', 'bridge', 'bonding', 'combo'];
-      const filtered = result.filter(iface => 
+      const filtered = result.filter(iface =>
         relevantTypes.some(type => iface.type.toLowerCase().includes(type)) ||
         iface.name.toLowerCase().startsWith('ether') ||
         iface.name.toLowerCase().startsWith('sfp') ||
         iface.name.toLowerCase().startsWith('combo')
       );
-
-      conn.close();
 
       return NextResponse.json({
         success: true,
@@ -91,19 +86,13 @@ export async function GET(
         },
         interfaces: filtered,
         allInterfaces: result,
-      });
-    } catch (cmdError: any) {
-      conn.close();
-      return NextResponse.json(
-        { error: 'Failed to get interfaces', details: cmdError.message },
-        { status: 500 }
-      );
+      }, { headers: { 'Cache-Control': 'private, no-store' } });
+    } catch {
+      return NextResponse.json({ error: 'تعذّرت قراءة منافذ الراوتر.' }, { status: 503 });
     }
-  } catch (error: any) {
-    console.error('Get interfaces error:', error);
-    return NextResponse.json(
-      { error: 'Failed to get interfaces', details: error.message },
-      { status: 500 }
-    );
+  } catch {
+    return NextResponse.json({ error: 'تعذّر تحميل بيانات الراوتر.' }, { status: 500 });
+  } finally {
+    try { await client?.close(); } catch { /* already disconnected */ }
   }
 }

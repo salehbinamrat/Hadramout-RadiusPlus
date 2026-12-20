@@ -4,14 +4,15 @@ import { NextRequest } from 'next/server';
 import { prisma as db } from '@/server/db/client';
 import { buildOperatorScope } from '@/server/auth/tenant-scope';
 import { GET, PATCH, POST, PUT } from '@/app/api/network/inventory/route';
-import { DELETE as removeArea } from '@/app/api/pppoe/areas/route';
+import { DELETE as removeArea, GET as listAreas, POST as addArea, PUT as editArea } from '@/app/api/pppoe/areas/route';
 
 vi.mock('server-only', () => ({}));
-vi.mock('@/server/cache/redis', () => ({ invalidateKey: vi.fn(), CACHE_KEYS: {} }));
+vi.mock('@/server/cache/redis', () => ({ invalidateKey: vi.fn(), CACHE_KEYS: { areas: 'areas' }, CACHE_TTL: { static: 60 },
+  cacheAside: vi.fn((_key, _ttl, load) => load()) }));
 vi.mock('@/server/services/activity-log.service', () => ({ logActivity: vi.fn() }));
 vi.mock('@/server/middleware/api-auth', () => ({
-  requirePermission: (key: string) => view && ['routers.view', 'customers.delete'].includes(key)
-    ? { authorized: true, userId: actor, session: { user: { id: actor } } }
+  requirePermission: (key: string) => view && ['routers.view', 'customers.view', 'customers.edit', 'customers.delete'].includes(key)
+    ? { authorized: true, userId: actor, session: { user: { id: actor, role: scope.role } } }
     : { authorized: false, response: new Response(null, { status: 403 }) },
   checkPermission: (_id: string, key: string) => (key === 'routers.manage' ? manage : link)
     ? { authorized: true } : { authorized: false, response: new Response(null, { status: 403 }) },
@@ -103,6 +104,52 @@ test('passive, disconnected, zero and missing values are distinct. Time and sour
   const offline = { id: unit.id, version: 2, status: 'OFFLINE', observedAt: '2025-03-04T13:00:00Z' };
   expect((await send('PATCH', offline)).status).toBe(200);
   expect(await find()).toMatchObject({ lastSeenAt: sample.observedAt, reading: { status: 'OFFLINE', connectedClients: null } });
+});
+
+test('area list and both count fields match the live scope even after a global read', async () => {
+  const extra = uuid(), staff = uuid(), emptyArea = uuid();
+  const readAreas = async () => {
+    const res = await listAreas();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    return res.json();
+  };
+  try {
+    await db.pppoeUser.create({ data: {
+      id: extra, name: 'مشترك', username: extra, phone: '', password: 'fixture', areaId: area, routerId: otherRouter,
+    } });
+    await db.pppoeArea.create({ data: { id: emptyArea, name: emptyArea } });
+    await db.adminUser.create({ data: {
+      id: staff, username: staff, name: 'موظف', role: 'VIEWER', password: 'fixture',
+      areaId: emptyArea, collectorRouterIds: [router],
+    } });
+    const removal = () => removeArea(new NextRequest(url + '?id=' + emptyArea, { method: 'DELETE' }));
+    const all = await readAreas();
+    expect(all.areas).toContainEqual(expect.objectContaining({ id: area, userCount: 2 }));
+    expect((await removal()).status).toBe(409);
+    expect((await db.adminUser.findUniqueOrThrow({where:{id:staff}})).areaId).toBe(emptyArea);
+    scope = scoped;
+    const visible = { count: 1, areas: [{ id: area, userCount: 1, _count: { users: 1 } }] };
+    expect(await readAreas()).toMatchObject(visible);
+    for (const mutation of [addArea, editArea]) {
+      expect((await mutation(new NextRequest(url, { method: 'POST', body: '{}' }))).status).toBe(403);
+    }
+    expect((await removal()).status).toBe(403);
+    scope = buildOperatorScope({ id: actor, role: 'ADMIN', collectorRouterIds: [router] });
+    expect(await readAreas()).toMatchObject(visible);
+    scope = buildOperatorScope({ id: actor, role: 'ADMIN', areaId: emptyArea });
+    expect(await readAreas()).toMatchObject({ count: 1, areas: [{ id: emptyArea, userCount: 0, _count: { users: 0 } }] });
+    scope = buildOperatorScope({ id: actor, role: 'ADMIN' });
+    expect((await listAreas()).status).toBe(403);
+    scope = global;
+    await db.adminUser.delete({ where: { id: staff } });
+    expect((await removal()).status).toBe(200);
+  } finally {
+    scope = global;
+    await db.adminUser.deleteMany({ where: { id: staff } });
+    await db.pppoeUser.deleteMany({ where: { id: extra } });
+    await db.pppoeArea.deleteMany({ where: { id: emptyArea } });
+  }
 });
 
 test('router and area scopes intersect. No cross-scope reads, moves, hidden customer names or secrets', async () => {

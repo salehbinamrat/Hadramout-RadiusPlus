@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import os from 'os';
 
 function getPublicIpFromNetworkInterfaces(): string {
@@ -15,7 +16,7 @@ function getPublicIpFromNetworkInterfaces(): string {
 }
 
 export async function GET() {
-  const authCheck = await requirePermission('network.view');
+  const authCheck = await requireGlobalOperation(requirePermission('network.view'));
   if (!authCheck.authorized) return authCheck.response;
 
   // Priority: VPS_IP env → extract from NEXTAUTH_URL → network interface auto-detect

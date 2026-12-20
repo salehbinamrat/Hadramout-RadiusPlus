@@ -2,12 +2,13 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 // Log file path
 const LOG_FILE = '/var/log/freeradius/radius.log'; // Adjust for your system
 
 export async function GET(req: Request) {
-    const authCheck = await requirePermission('settings.view');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
     if (!authCheck.authorized) return authCheck.response;
     const session = authCheck.session;
     if (session.user.role !== 'SUPER_ADMIN' && session.user.role !== 'ADMIN') {

@@ -14,7 +14,6 @@ import {
   Wallet,
   History,
   Inbox,
-  Unplug,
   LogOut,
   Menu,
   X,
@@ -53,7 +52,6 @@ const SECONDARY: Item[] = [
   { title: 'إيداعاتي', icon: Wallet, href: '/collector/settlements' },
   { title: 'تحصيلاتي', icon: History, href: '/collector/my-collections' },
   { title: 'إثباتات التحويل', icon: Inbox, href: '/collector/proofs' },
-  { title: 'إزالة ONT', icon: Unplug, href: '/collector/ont' },
 ];
 const ALL = [...PRIMARY, ...SECONDARY];
 

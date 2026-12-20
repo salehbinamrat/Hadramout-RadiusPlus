@@ -1,5 +1,6 @@
 'use client';
 
+import { sharedTicketCategories } from '@/lib/ticket-policy';
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -22,9 +23,11 @@ import {
 import { showSuccess, showError } from '@/lib/sweetalert';
 import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB } from '@/lib/timezone';
+import MessageAttachments from '@/components/tickets/MessageAttachments';
 import { apiAgent, ApiError } from '@/lib/api';
 
 interface TicketMessage {
+  attachments?: string | null;
   id: string;
   senderType: string;
   senderName: string;
@@ -33,6 +36,7 @@ interface TicketMessage {
 }
 
 interface Ticket {
+  attachments?: string | null;
   id: string;
   ticketNumber: string;
   subject: string;
@@ -108,7 +112,7 @@ export default function AgentTicketsPage() {
     const data = localStorage.getItem('agentData');
     if (!data) { router.push('/agent'); return; }
     loadTickets();
-    loadCategories();
+    if (sharedTicketCategories) void loadCategories();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
@@ -335,7 +339,7 @@ export default function AgentTicketsPage() {
             </div>
 
             {/* Category */}
-            <div className="space-y-1">
+            {categories.length > 0 && <div className="space-y-1">
               <label className="text-xs font-semibold text-muted-foreground">التصنيف</label>
               <select
                 value={form.categoryId}
@@ -347,7 +351,7 @@ export default function AgentTicketsPage() {
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
-            </div>
+            </div>}
           </div>
 
           {/* Location Tag */}
@@ -503,6 +507,7 @@ export default function AgentTicketsPage() {
                 <div className="border-t border-slate-100 dark:border-slate-700">
                   {/* Messages */}
                   <div className="px-4 py-3 space-y-3 max-h-72 overflow-y-auto" ref={messagesRef}>
+                    <MessageAttachments viewer="AGENT" attachments={ticket.attachments} />
                     {ticket.messages.map(msg => {
                       const isAgent = msg.senderType === 'CUSTOMER';
                       return (
@@ -521,6 +526,7 @@ export default function AgentTicketsPage() {
                                 : 'bg-muted/50 text-foreground border border-border'
                             }`}>
                               {msg.message}
+                              <MessageAttachments viewer="AGENT" attachments={msg.attachments} />
                             </div>
                             <div className={`text-[11px] text-muted-foreground/70 px-1 ${isAgent ? 'text-right' : 'text-left'}`}>
                               {msg.senderType === 'ADMIN' ? '\uD83D\uDC64 الإدارة' : msg.senderType === 'TECHNICIAN' ? '\uD83D\uDD27 الفني' : msg.senderName} · {fmtDate(msg.createdAt)}

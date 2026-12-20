@@ -1,6 +1,7 @@
 import { subscriberColumns, importHeaders, parseCsv, csvTemplate } from '@/lib/subscriber-import';
 import { yemenMobile, yemenPhoneVariants } from '@/lib/yemen-phone';
-import { NextRequest, NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { generateExcelBuffer } from '@/lib/utils/export';
@@ -21,11 +22,11 @@ function generateId(): string {
  */
 async function resolveCustomerId(provided: string, prefix = ''): Promise<string> {
   if (provided) {
-    const conflict = await (prisma as any).pppoeCustomer.findUnique({ where: { customerId: provided } });
+    const conflict = await prisma.pppoeCustomer.findUnique({ where: { customerId: provided }, select: { id: true } });
     if (!conflict) return provided;
   }
   let id = generateCustomerId(prefix);
-  while (await (prisma as any).pppoeCustomer.findUnique({ where: { customerId: id } })) {
+  while (await prisma.pppoeCustomer.findUnique({ where: { customerId: id }, select: { id: true } })) {
     id = generateCustomerId(prefix);
   }
   return id;
@@ -35,6 +36,8 @@ export async function GET(request: NextRequest) {
   const authCheck = await requirePermission('customers.view');
   if (!authCheck.authorized) return authCheck.response;
 
+  const scope = await resolveSessionOperatorScope(authCheck.session);
+  if (scope.isDenied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   const { searchParams } = new URL(request.url);
   const type = searchParams.get('type');
 
@@ -70,6 +73,11 @@ export async function POST(request: NextRequest) {
   if (!authCheck.authorized) return authCheck.response;
 
   try {
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    // This template creates standalone customers, without subscriptions establishing router ownership.
+    if (scope.isDenied || scope.allowedRouterIds?.length || (!scope.isGlobal && !scope.allowedAreaId)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const formData = await request.formData();
     const file = formData.get('file') as File | null;
 
@@ -174,6 +182,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (scope.allowedAreaId && rows.some(row => row.areaid && row.areaid !== scope.allowedAreaId)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const results = {
       success: 0,
       failed: 0,
@@ -206,17 +217,19 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        const existing = await (prisma as any).pppoeCustomer.findFirst({
+        const existing = await prisma.pppoeCustomer.findFirst({
           where: { phone: { in: yemenPhoneVariants(row.phone) } }, select: { id: true },
         });
         if (existing) {
           results.failed++;
-          results.errors.push({ line: i + 2, error: `رقم الهاتف ${row.phone} مسجل مسبقاً` });
+          results.errors.push({ line: i + 2, error: 'رقم الهاتف مسجل مسبقاً' });
           continue;
         }
 
-        await (prisma as any).pppoeCustomer.create({
+        await prisma.pppoeCustomer.create({
+          select: { id: true },
           data: {
+            areaId: scope.allowedAreaId,
             id: generateId(),
             customerId: await resolveCustomerId(row.customerid || '', idPrefix),
             name: row.name,
@@ -229,15 +242,14 @@ export async function POST(request: NextRequest) {
         });
 
         results.success++;
-      } catch (error: any) {
+      } catch {
         results.failed++;
-        results.errors.push({ line: i + 2, error: error.message || 'Unknown error' });
+        results.errors.push({ line: i + 2, error: 'تعذّر حفظ بيانات المشترك' });
       }
     }
 
-    return NextResponse.json({ success: true, results });
-  } catch (error) {
-    console.error('Customer import error:', error);
+    return NextResponse.json({ success: true, results }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     return NextResponse.json({ error: 'تعذّر استيراد البيانات' }, { status: 500 });
   }
 }

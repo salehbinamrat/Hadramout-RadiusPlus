@@ -39,7 +39,7 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   const lock=JSON.parse(readFileSync(new URL('../../deploy/migrations-v24.json',import.meta.url),'utf8'));
   const rows=Object.entries(lock).map(([name,digest],i)=>[name,digest,'1','20260101000000.'+String(i).padStart(6,'0')].join('\t'));
   const text=rows.join('\n')+'\n';
-  assert.equal(verifyMigrationFiles(),17);
+  assert.equal(verifyMigrationFiles(),18);
   assert.equal(checkMigrationHistory(rows.slice(0,6).join('\n'),'23.0.0'),6);
   const published=rows.slice(0,9).join('\n');
   for(const mode of ['24.0.0','24.0.1','24.0.2','24.0.3']) {
@@ -64,7 +64,12 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   assert.throws(()=>checkMigrationHistory(text,'vouchers'));
   assert.equal(checkMigrationHistory(rows.slice(0,16).join('\n'),'starlink'),16);
   assert.throws(()=>checkMigrationHistory(text,'starlink'));
-  assert.equal(checkMigrationHistory(text,'complete'),17);
+  const pause=rows.slice(0,17).join('\n');
+  assert.equal(checkMigrationHistory(pause,'pause'),17);
+  assert.throws(()=>checkMigrationHistory(text,'pause'));
+  assert.throws(()=>checkMigrationHistory(pause,'complete'));
+  assert.equal(checkMigrationHistory(text,'complete'),18);
+  assert.throws(()=>checkMigrationHistory(text.replace(rows[17].split('\t')[1],'0'.repeat(64)),'complete'));
   for (const wrong of [text.replace(rows[0],rows[1]),text.replace('0_init','x_init'),
       text.replace(lock['0_init'],'a'.repeat(64)),text.replace('\t1\t','\t0\t'),text.replace('000000.000000','000000.999999'),
       rows.slice(0,8).join('\n'),text+rows[8],text.replace(/\.000000/,'.x')])
@@ -74,7 +79,7 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   try {
     const dir=join(folder,'backend/prisma/migrations');
     cpSync(new URL('../prisma/migrations/',import.meta.url),dir,{recursive:true});
-    assert.equal(verifyMigrationFiles(folder),17);
+    assert.equal(verifyMigrationFiles(folder),18);
     writeFileSync(join(dir,'0_init/migration.sql'),'-- local fixture');
     assert.throws(()=>verifyMigrationFiles(folder));
   } finally {rmSync(folder,{recursive:true,force:true});}

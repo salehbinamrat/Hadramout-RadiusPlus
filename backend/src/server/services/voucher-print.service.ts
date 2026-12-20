@@ -240,15 +240,29 @@ export async function printVoucherHtml(
       );
     }
 
+    // Keep one copy of the embedded font and backgrounds. Each raster operation
+    // receives one complete card, including legacy templates with multiple roots.
+    if (!jobSlice && body.output === 'thermal-raster' && paper !== 'a4') {
+      const start = html.lastIndexOf(rendered);
+      if (start < 0 || parts.some(part => !part.trim())) {
+        return NextResponse.json({ error: 'تعذّر تجهيز بطاقات الطباعة الحرارية.' }, { status: 409 });
+      }
+      return NextResponse.json({
+        success: true, count: parts.length, paper,
+        prefix: html.slice(0, start), parts, suffix: html.slice(start + rendered.length),
+        times: vouchers.map(v => v.updatedAt.getTime()),
+      }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     return NextResponse.json({
       success: true,
       html,
+      ...(!jobSlice && body.confirmBeforePrint === true ? { times: vouchers.map(v => v.updatedAt.getTime()) } : {}),
       template: usedTemplates.size === 1 ? [...usedTemplates.values()][0] : null,
       templates: [...usedTemplates.values()],
       count: vouchers.length,
       printRun: jobSlice,
     }, { headers: { 'Cache-Control': 'no-store' } });
-  } catch (error) {
+  } catch {
     console.error('تعذر تجهيز الكروت للطباعة');
     return NextResponse.json({ error: 'تعذر تجهيز صفحة الطباعة' }, { status: 500 });
   }

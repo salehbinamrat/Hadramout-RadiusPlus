@@ -6,7 +6,6 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:provider/provider.dart';
 
 import 'core/api/api_client.dart';
-import 'core/location/tracking_controller.dart';
 import 'core/push/push_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
@@ -18,7 +17,6 @@ import 'features/splash/splash_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await initializeDateFormatting('ar', null);
   await initializeDateFormatting('ar', null);
   final themeController = ThemeController();
   await themeController.restore();
@@ -36,26 +34,37 @@ class CollectorApp extends StatelessWidget {
       providers: [
         ChangeNotifierProvider.value(value: themeController),
         ChangeNotifierProvider(create: (_) => AuthProvider()..bootstrap()),
-        ChangeNotifierProvider(create: (_) => NotificationsProvider()),
-        ChangeNotifierProvider(create: (_) => TrackingController()),
       ],
-      child: Consumer<ThemeController>(
-        builder: (context, theme, _) => MaterialApp(
-          title: 'حضرموت راديوس — المحصل',
-          locale: hadramoutLocale,
-          supportedLocales: hadramoutSupportedLocales,
-          localizationsDelegates: hadramoutLocalizationDelegates,
-          navigatorKey: PushService.instance.navigatorKey,
-          debugShowCheckedModeBanner: false,
-          theme: AppTheme.light,
-          darkTheme: AppTheme.dark,
-          themeMode: theme.mode,
-          builder: (context, child) {
-            final mq = MediaQuery.of(context);
-            final s = mq.textScaler.scale(14) / 14;
-            return MediaQuery(data: mq.copyWith(textScaler: TextScaler.linear(s.clamp(0.85, 1.0))), child: child!);
-          },
-          home: const _AuthGate(),
+      // Drop cached account data and every stacked route together, including
+      // detail sheets left open when a session expires.
+      child: Selector<AuthProvider, int?>(
+        selector: (_, auth) => auth.status == AuthStatus.authenticated
+            ? ApiClient.instance.uploads.generation
+            : null,
+        builder: (_, session, _) => MultiProvider(
+          key: ValueKey(session),
+          providers: [
+            ChangeNotifierProvider(create: (_) => NotificationsProvider()),
+          ],
+          child: Consumer<ThemeController>(
+            builder: (context, theme, _) => MaterialApp(
+              title: 'حضرموت راديوس — المحصل',
+              locale: hadramoutLocale,
+              supportedLocales: hadramoutSupportedLocales,
+              localizationsDelegates: hadramoutLocalizationDelegates,
+              navigatorKey: PushService.instance.keyForSession(session),
+              debugShowCheckedModeBanner: false,
+              theme: AppTheme.light,
+              darkTheme: AppTheme.dark,
+              themeMode: theme.mode,
+              builder: (context, child) {
+                final mq = MediaQuery.of(context);
+                final s = mq.textScaler.scale(14) / 14;
+                return MediaQuery(data: mq.copyWith(textScaler: TextScaler.linear(s.clamp(0.85, 1.0))), child: child!);
+              },
+              home: const _AuthGate(),
+            ),
+          ),
         ),
       ),
     );
@@ -78,9 +87,10 @@ class _AuthGateState extends State<_AuthGate> {
   void initState() {
     super.initState();
     ApiClient.instance.onUnauthorized = () {
-      context.read<TrackingController>().reset();
       context.read<AuthProvider>().forceLogout();
     };
+    _splashHeld = context.read<AuthProvider>().status != AuthStatus.unknown;
+    if (_splashHeld) return;
     Timer(const Duration(milliseconds: 1700), () {
       if (mounted) setState(() => _splashHeld = true);
     });

@@ -19,3 +19,40 @@ export function readSettlementRange(params: URLSearchParams): { dateFrom: string
   if (!validSettlementCalendarDay(dateFrom) || !validSettlementCalendarDay(dateTo) || dateFrom > dateTo) return null;
   return { dateFrom, dateTo };
 }
+
+// Administration accepts either one date or a complete, bounded from/to pair.
+export function settlementPeriod(params: URLSearchParams, today: string) {
+  if (params.has('from') || params.has('to')) {
+    if (params.has('date') || params.getAll('from').length !== 1 || params.getAll('to').length !== 1) return null;
+    const first = params.get('from'), last = params.get('to');
+    if (!validSettlementCalendarDay(first) || !validSettlementCalendarDay(last) || first > last ||
+        Date.parse(last) - Date.parse(first) >= 93 * 86_400_000) return null;
+    return { first, last, isRange: true };
+  }
+  const date = readSettlementDay(params);
+  if (!date.ok) return null;
+  const day = date.day ?? today;
+  return validSettlementCalendarDay(day) ? { first: day, last: day, isRange: false } : null;
+}
+
+type Stamp = { confirmedBy: string; confirmedAt: Date };
+type Settled = { paidAt: Date | null; settlementConfirmedById: string | null; settlementConfirmedAt: Date | null };
+
+export function paymentStamp(row: Settled, legacy?: Stamp | null): Stamp | null {
+  if (row.settlementConfirmedAt && row.settlementConfirmedById) {
+    return { confirmedAt: row.settlementConfirmedAt, confirmedBy: row.settlementConfirmedById };
+  }
+  // A day marker cannot confirm a later receipt.
+  return legacy && row.paidAt && row.paidAt <= legacy.confirmedAt ? legacy : null;
+}
+
+export function dayStamp(rows: (Settled & { paymentMethod: string | null })[], legacy?: Stamp | null) {
+  let latest: Stamp | null = null;
+  for (const row of rows) {
+    if (row.paymentMethod === 'discount') continue;
+    const stamp = paymentStamp(row, legacy);
+    if (!stamp) return null;
+    if (!latest || latest.confirmedAt < stamp.confirmedAt) latest = stamp;
+  }
+  return latest;
+}

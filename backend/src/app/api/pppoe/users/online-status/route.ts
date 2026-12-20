@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
-import { ok, serverError } from '@/lib/api-response';
+import { allowFleetStatus } from '@/server/services/subscriber-register';
+import { serverError } from '@/lib/api-response';
 import { prisma } from '@/server/db/client';
+import { onlineRouterSelect } from '@/server/services/radius/access-policy';
 import { resolveOnlineUsernames } from '@/server/services/radius/online-status.service';
 
 /**
@@ -45,17 +47,17 @@ export async function GET(request: NextRequest) {
         ...(routerId === 'global' ? { routerId: null } : {}),
         ...(usernames ? { username: { in: usernames } } : {}),
       },
-      select: { username: true, status: true, router: { select: { id: true, authMode: true } } },
+      select: { username: true, status: true, router: { select: onlineRouterSelect } },
     });
     const statusMap = Object.fromEntries(users.map(row => [row.username, row.status]));
-    const online = [...await resolveOnlineUsernames(users.filter(row => row.status !== 'stop'))];
-    return ok({
+    const online = [...await resolveOnlineUsernames(users.filter(row => row.status !== 'stop'), allowFleetStatus(operator.isGlobal, routerId))];
+    return NextResponse.json({
       online,
       onlineCount: online.length,
       total: users.length,
       statusMap,
       timestamp: new Date().toISOString(),
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Online status error:', error);
     return serverError();

@@ -209,7 +209,12 @@ class _ManualTopupTab extends StatefulWidget {
   State<_ManualTopupTab> createState() => _ManualTopupTabState();
 }
 
-class _ManualTopupTabState extends State<_ManualTopupTab> {
+class _ManualTopupTabState extends State<_ManualTopupTab> with AutomaticKeepAliveClientMixin {
+  final _attempt = ManualTopupAttempt();
+
+  @override
+  bool get wantKeepAlive => true;
+
   final _amountController = TextEditingController();
   final _noteController = TextEditingController();
   final _methodController = TextEditingController(text: 'تحويل بنكي');
@@ -260,6 +265,7 @@ class _ManualTopupTabState extends State<_ManualTopupTab> {
   }
 
   Future<void> _submit() async {
+    if (context.read<TopupProvider>().submitting) return;
     final amount = manualTopupAmount(_amountController.text);
     if (amount == null) {
       setState(() => _error = 'أدخل مبلغًا صحيحًا من 10,000 إلى 2,147,483,647 ر.ي.');
@@ -276,14 +282,15 @@ class _ManualTopupTabState extends State<_ManualTopupTab> {
     }
     setState(() => _error = null);
     try {
-      await context.read<TopupProvider>().topupManual(
+      final status = await context.read<TopupProvider>().topupManual(
+            attempt: _attempt,
             amount: amount,
             paymentMethod: method,
             note: _noteController.text.trim(),
             proof: _proof,
           );
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إرسال طلب شحن الرصيد وهو بانتظار مراجعة الإدارة')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(status.message)));
         Navigator.pop(context);
       }
     } on ApiException catch (e) {
@@ -295,24 +302,28 @@ class _ManualTopupTabState extends State<_ManualTopupTab> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final provider = context.watch<TopupProvider>();
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         TextField(
+          enabled: !provider.submitting,
           controller: _amountController,
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(labelText: 'مبلغ الشحن', prefixText: ''),
         ),
         const SizedBox(height: 12),
         TextField(
+          enabled: !provider.submitting,
           controller: _methodController,
           maxLength: 191,
           decoration: const InputDecoration(labelText: 'طريقة الدفع', hintText: 'تحويل بنكي أو نقدي'),
         ),
         const SizedBox(height: 12),
         TextField(
+          enabled: !provider.submitting,
           controller: _noteController,
           maxLength: 4000,
           decoration: const InputDecoration(labelText: 'ملاحظات (اختياري)'),
@@ -320,7 +331,7 @@ class _ManualTopupTabState extends State<_ManualTopupTab> {
         ),
         const SizedBox(height: 16),
         OutlinedButton.icon(
-          onPressed: _pickImage,
+          onPressed: provider.submitting ? null : _pickImage,
           icon: const Icon(Icons.attach_file),
           label: Text(_proof == null ? 'إرفاق إثبات التحويل' : 'تم إرفاق الإيصال ✓'),
         ),

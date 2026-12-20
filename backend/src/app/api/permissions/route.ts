@@ -7,7 +7,7 @@ import { requirePermission } from '@/server/middleware/api-auth';
  */
 export async function GET(_request: NextRequest) {
   try {
-    const authCheck = await requirePermission('users.permissions');
+    const authCheck = await requirePermission('users.permissions', 'global');
     if (!authCheck.authorized) return authCheck.response;
 
     const grouped = await getAllPermissionsGrouped();
@@ -19,7 +19,7 @@ export async function GET(_request: NextRequest) {
   } catch (error: any) {
     console.error('Get permissions error:', error);
     return NextResponse.json(
-      { success: false, error: error.message },
+      { success: false, error: 'تعذّر تحميل الصلاحيات.' },
       { status: 500 }
     );
   }

@@ -1,7 +1,9 @@
-import 'dart:convert';
+import 'dart:typed_data';
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadView;
+import '../api/api_client.dart';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:provider/provider.dart';
 import '../../features/auth/auth_provider.dart';
 
@@ -299,34 +301,22 @@ Future<T?> showDetailSheet<T>(
   );
 }
 
-/// Receipt / proof image that accepts the three shapes the backend stores:
-/// a data: URI, an absolute URL, or a path relative to the server.
+/// Receipts are retrieved through the authenticated API. An unsaved image
+/// has no readable server reference yet, so the form supplies its own bytes.
 class ProofImage extends StatelessWidget {
-  const ProofImage({super.key, required this.source, required this.baseUrl, this.relativePrefix = '', this.title = 'إثبات التحويل'});
+  const ProofImage({super.key, required this.source, required this.baseUrl, this.relativePrefix = '', this.title = 'إثبات التحويل', this.preview});
   final String title;
   final String? source;
   final String baseUrl;
   final String relativePrefix;
-
-  ImageProvider? get _provider {
-    final raw = source;
-    if (raw == null || raw.isEmpty) return null;
-    if (raw.startsWith('data:image')) {
-      try {
-        return MemoryImage(base64Decode(raw.split(',').last));
-      } catch (_) {
-        return null;
-      }
-    }
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return NetworkImage(raw);
-    final path = raw.startsWith('/') ? raw : '$relativePrefix$raw';
-    return NetworkImage('$baseUrl${path.startsWith('/') ? '' : '/'}$path');
-  }
+  final Uint8List? preview;
 
   @override
   Widget build(BuildContext context) {
-    final provider = _provider;
-    if (provider == null) return const SizedBox.shrink();
+    final raw = source;
+    if (raw == null || raw.isEmpty || baseUrl != ApiClient.instance.baseUrl) return const SizedBox.shrink();
+    final path = raw.contains('/') ? raw : '$relativePrefix$raw';
+    final session = ApiClient.instance.uploads;
     return Padding(
       padding: const EdgeInsets.only(top: Gap.md),
       child: Column(
@@ -334,10 +324,7 @@ class ProofImage extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.only(left: 2, bottom: Gap.sm),
-            child: Text(
-              title,
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: context.colors.onSurfaceVariant),
-            ),
+            child: Text(title, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: context.colors.onSurfaceVariant)),
           ),
           GestureDetector(
             onTap: () => showDialog(
@@ -346,25 +333,13 @@ class ProofImage extends StatelessWidget {
                 insetPadding: const EdgeInsets.all(Gap.md),
                 clipBehavior: Clip.antiAlias,
                 child: InteractiveViewer(
-                  child: Image(image: provider, fit: BoxFit.contain),
+                  child: PrivateUploadView(session: session, source: path, localPreview: preview),
                 ),
               ),
             ),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-              child: Image(
-                image: provider,
-                height: 260,
-                fit: BoxFit.cover,
-                errorBuilder: (context, _, __) => Container(
-                  height: 120,
-                  alignment: Alignment.center,
-                  color: context.colors.surfaceContainerHighest,
-                  child: Text('تعذر تحميل صورة الإيصال', style: TextStyle(color: context.colors.onSurfaceVariant)),
-                ),
-                loadingBuilder: (context, child, progress) =>
-                    progress == null ? child : const SizedBox(height: 160, child: Center(child: CircularProgressIndicator())),
-              ),
+              child: PrivateUploadView(session: session, source: path, localPreview: preview, height: 260, fit: BoxFit.cover),
             ),
           ),
         ],

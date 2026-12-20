@@ -1,10 +1,11 @@
 import type { Prisma, hotspotVoucher } from '@prisma/client';
 import { prisma } from '@/server/db/client';
 import { intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
-import { decryptSecret } from '@/server/crypto/secret-vault';
+import { disconnectSessions, sessionFields } from './radius/verified-disconnect';
 import { voucherCalendarDeadlineMs } from '@/lib/voucher-calendar-validity';
 import { normalizeVoucherCreationMode } from '@/lib/voucher-creation-mode';
 import { sendDisconnectRequest } from './radius/coa.service';
+import { acquireCronLock, releaseCronLock, renewCronLock } from './cron-lock.service';
 import { voucherInputError } from './voucher-deletion';
 
 const conflict = (message = 'تغيّرت حالة الكرت. حدّث القائمة ثم راجع العملية.') => voucherInputError(message, 'CONFLICT');
@@ -40,67 +41,78 @@ async function changeReject(tx: Tx, v: hotspotVoucher, resume: boolean) {
 }
 
 const openSessions = (username: string) => ({ username, acctstoptime: null });
-async function disconnectSessions(v: hotspotVoucher, send: Send, current: () => Promise<boolean>) {
-  const live = openSessions(v.code);
-  const sessions = await prisma.radacct.findMany({ where: live, orderBy: { radacctid: 'asc' }, take: 32,
-    select: { radacctid: true, acctuniqueid: true, username: true, nasipaddress: true, acctsessionid: true, framedipaddress: true, acctstarttime: true } });
-  let confirmed = 0;
-  for (const row of sessions) {
-    if (!row.acctsessionid || row.username !== v.code || (row.acctstarttime && row.acctstarttime < v.createdAt) ||
-        /^(hs-sync-|mt-sync-)/.test(row.acctsessionid)) continue;
-    const ip = row.nasipaddress;
-    const routers = await prisma.router.findMany({
-      where: { OR: [{ nasname: ip }, { ipAddress: ip }] }, take: 2,
-      select: { id: true, authMode: true, isActive: true, secret: true },
-    });
-    const router = routers[0];
-    if (routers.length !== 1 || !router?.secret || !router.isActive || router.authMode !== 'radius' ||
-        (v.routerId && v.routerId !== router.id)) continue;
-    const identity = { ...live, acctsessionid: row.acctsessionid, nasipaddress: ip };
-    if (await prisma.radacct.count({ where: identity }) !== 1 ||
-        !await prisma.radacct.findFirst({ where: { ...identity, radacctid: row.radacctid, acctuniqueid: row.acctuniqueid } })) continue;
-    if (!await current()) break;
-    try {
-      const nasSecret = decryptSecret(router.secret);
-      if (!nasSecret) continue;
-      const result = await send({ username: v.code, acctSessionId: row.acctsessionid, nasIpAddress: ip,
-        nasSecret, framedIpAddress: row.framedipaddress || undefined });
-      if (!result.success) continue;
-      confirmed++;
-      await prisma.radacct.updateMany({ where: { ...identity, radacctid: row.radacctid, acctuniqueid: row.acctuniqueid },
-        data: { acctstoptime: new Date(), acctterminatecause: 'Admin-Reset' } });
-    } catch { /* Keep unconfirmed sessions open for a targeted retry. */ }
-  }
-  return confirmed;
-}
+const expiryPageSize = 500;
+const expiryLock = 'voucher_expiry_disconnect';
 
-// Legacy expiry runner: no fallback NAS, database-only success or synthetic stops.
+// The end of the scan is fixed. Each open row is visited at most once, even when an
+// unacknowledged session stays open or the same voucher spans several pages.
 export async function disconnectExpiredVoucherSessions(send: Send = sendDisconnectRequest) {
-  const names = await prisma.radacct.groupBy({by:['username'], where:{acctstoptime:null}});
+  const cutoff = new Date();
+  const owner = await acquireCronLock(expiryLock, leaseMs);
   let disconnected = 0;
-  for (const {username} of names) {
-    const v = await prisma.hotspotVoucher.findUnique({where:{code:username}});
-    if (!v || v.pausedAt || (v.status !== 'EXPIRED' && (!v.expiresAt || v.expiresAt > new Date()))) continue;
-    if (await prisma.pppoeUser.findUnique({where:{username},select:{id:true}})) continue;
-    if (v.status !== 'EXPIRED') {
-      const expired = await prisma.hotspotVoucher.updateMany({
-        where: {id:v.id, updatedAt:v.updatedAt, pausedAt:null, expiresAt:{lte:new Date()}},
-        data: {status:'EXPIRED'},
+  if (!owner) return { disconnected };
+  let renewedAt = cutoff.getTime();
+  const ensureOwner = async () => {
+    const now = Date.now();
+    if (now - renewedAt < leaseMs / 3) return;
+    if (!await renewCronLock(expiryLock, owner, leaseMs)) throw new Error('Voucher expiry lock lost');
+    renewedAt = now;
+  };
+  try {
+    const last = await prisma.radacct.findFirst({
+      where: { acctstoptime: null }, orderBy: { radacctid: 'desc' }, select: { radacctid: true },
+    });
+    let cursor = 0n;
+    while (last && cursor < last.radacctid) {
+      await ensureOwner();
+      const page = await prisma.radacct.findMany({
+        where: { acctstoptime: null, radacctid: { gt: cursor, lte: last.radacctid } },
+        orderBy: { radacctid: 'asc' }, take: expiryPageSize, select: sessionFields,
       });
-      if (!expired.count) continue;
+      if (!page.length) break;
+      cursor = page[page.length - 1].radacctid;
+      const codes = [...new Set(page.map(row => row.username))];
+      const candidates = await prisma.hotspotVoucher.findMany({
+        where: { code: { in: codes }, pausedAt: null, OR: [{ status: 'EXPIRED' }, { expiresAt: { lte: cutoff } }] },
+        select: { id: true, code: true, createdAt: true, routerId: true, status: true, expiresAt: true, updatedAt: true },
+      });
+      const byCode = new Map(candidates.map(v => [v.code, v]));
+      for (const row of page) {
+        const v = byCode.get(row.username);
+        if (!v) continue;
+        const identity = { id: v.id, code: v.code, routerId: v.routerId, createdAt: v.createdAt, pausedAt: null };
+        const collision = () => prisma.pppoeUser.findUnique({ where: { username: v.code }, select: { id: true } });
+        if (v.status !== 'EXPIRED') {
+          await ensureOwner();
+          if (await collision()) { byCode.delete(v.code); continue; }
+          const expired = await prisma.hotspotVoucher.updateMany({
+            where: { ...identity, updatedAt: v.updatedAt, expiresAt: { lte: cutoff } },
+            data: { status: 'EXPIRED' },
+          });
+          if (!expired.count) { byCode.delete(v.code); continue; }
+          v.status = 'EXPIRED';
+        }
+        disconnected += await disconnectSessions({ username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => {
+          if (await collision()) return false;
+          const current = await prisma.hotspotVoucher.findFirst({
+            where: { ...identity, status: 'EXPIRED', expiresAt: v.expiresAt }, select: { code: true },
+          });
+          await ensureOwner();
+          return current?.code === v.code;
+        }, [row]);
+      }
     }
-    disconnected += await disconnectSessions(v,send,async()=>Boolean(await prisma.hotspotVoucher.findFirst({
-      where:{id:v.id, code:v.code, routerId:v.routerId, pausedAt:null, status:'EXPIRED'},select:{id:true},
-    })));
+    return { disconnected };
+  } finally {
+    await releaseCronLock(expiryLock, owner);
   }
-  return {disconnected};
 }
 
 async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
   const token = v.pauseAttempt;
   if (!token) throw conflict();
   const live = openSessions(v.code);
-  const confirmed = await disconnectSessions(v,send,async()=>Boolean(await prisma.hotspotVoucher.findFirst({
+  const confirmed = await disconnectSessions({ username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => Boolean(await prisma.hotspotVoucher.findFirst({
     where: { id: v.id, pauseAttempt: token, pausedAt: { not: null }, pauseLeaseUntil: { gt: new Date(Date.now() + 25000) } },
     select: { id: true },
   })));

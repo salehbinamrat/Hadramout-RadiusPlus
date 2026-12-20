@@ -20,7 +20,6 @@ import type {
 export interface PppoeUser {
   id: ID;
   username: string;
-  password?: string; // only returned in specific contexts
   profileId: ID;
   areaId: ID | null;
   installerId?: ID | null;
@@ -48,11 +47,7 @@ export interface PppoeUser {
   balance: number;
   autoRenewal: boolean;
   connectionType: PppoeConnectionType;
-  idCardNumber: string | null;
-  idCardPhoto: string | null;
   followRoad: boolean;
-  referralCode: string | null;
-  referredById: ID | null;
   discount: number | null;
   discountNote: string | null;
   installDate: ISODateString | null;
@@ -75,7 +70,7 @@ export interface PppoeUserListResponse {
   totalPages: number;
 }
 
-// GET /api/pppoe/users/[id] returns raw user object (no wrapper)
+// GET /api/pppoe/users/[id] returns { user, activeSession }
 // PUT /api/pppoe/users returns { success: true, user }
 export interface PppoeUserResponse {
   success?: boolean;
@@ -87,7 +82,7 @@ export interface PppoeUserResponse {
 export interface PppoeUserCreateResponse {
   success: boolean;
   user?: PppoeUser;
-  secrets?: Array<{ username: string; password: string; isNew: boolean; disabled: boolean }>;
+  secrets?: Array<{ username: string; isNew: boolean; disabled: boolean }>;
   [key: string]: unknown;
 }
 
@@ -177,7 +172,6 @@ export interface PppoeOnlineStatusResponse {
 // GET /api/pppoe/users/sync-mikrotik?routerId=xxx returns { success, router, data: { total, new, existing, secrets } }
 export interface SyncPreviewSecret {
   username: string;
-  password: string;
   isNew: boolean;
   disabled: boolean;
 }
@@ -228,12 +222,10 @@ export interface SyncAuditDiffEntry {
   /** missing_in_db only: Salfanet made this secret, so it may be deleted. */
   deletable?: boolean;
   db: {
-    password?: string;
     profile?: string;
     status?: string;
   };
   mikrotik: {
-    password?: string;
     profile?: string;
     disabled?: string;
   };

@@ -1,8 +1,9 @@
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show SessionNotifications;
 import 'package:flutter/foundation.dart';
 import '../../core/api/api_client.dart';
 import '../../models/suspend_request.dart';
 
-class SuspendProvider extends ChangeNotifier {
+class SuspendProvider extends ChangeNotifier with SessionNotifications {
   SuspendRequestModel? current;
   bool loading = false;
   bool submitting = false;

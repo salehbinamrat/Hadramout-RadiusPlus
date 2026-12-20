@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { createReadStream, existsSync, statSync } from 'fs';
 import { backupPath } from '@/server/services/freeradius-backup.service';
 
@@ -7,7 +8,7 @@ export const dynamic = 'force-dynamic';
 
 /** Downloads one archive. Super Admin only: it holds the database password and NAS secrets. */
 export async function GET(request: NextRequest) {
-  const authCheck = await requirePermission('settings.view');
+  const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
   if (!authCheck.authorized) return authCheck.response;
   if (authCheck.session.user.role !== 'SUPER_ADMIN') {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });

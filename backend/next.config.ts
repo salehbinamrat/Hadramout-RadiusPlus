@@ -18,6 +18,12 @@ const nextConfig: NextConfig = {
   productionBrowserSourceMaps: false,
   poweredByHeader: false,
   compress: true,
+  async rewrites() {
+    return {
+      beforeFiles: [{ source: '/uploads/:path*', destination: '/api/uploads/:path*' }],
+      afterFiles: [], fallback: [],
+    }
+  },
   // CORS — explicit trusted origin (never '*' with Access-Control-Allow-Credentials: true)
   async headers() {
     return [

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
+import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 import { generateExcelBuffer } from '@/lib/utils/export';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -25,30 +26,21 @@ export async function GET(req: NextRequest) {
     const limit = Math.min(requestedLimit, 5000);
     const skip = (page - 1) * limit;
 
-    const allowedRouterIds = operatorScope.allowedRouterIds;
-    const where =
-      allowedRouterIds === null
-        ? {}
-        : {
-            pppoeUsers: {
-              some: {
-                routerId: { in: allowedRouterIds },
-              },
-            },
-          };
-
-    const customers =
-      allowedRouterIds !== null && allowedRouterIds.length === 0
-        ? []
-        : await (prisma as any).pppoeCustomer.findMany({
-            where,
-            skip,
-            take: limit,
-            include: {
-              _count: { select: { pppoeUsers: true } },
-            },
-            orderBy: { createdAt: 'desc' },
-          });
+    const links = buildPppoeScopeWhere(operatorScope);
+    if (!links.allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    const customers = await prisma.pppoeCustomer.findMany({
+      where: {
+        ...(operatorScope.allowedAreaId && { areaId: operatorScope.allowedAreaId }),
+        ...(operatorScope.allowedRouterIds?.length && { pppoeUsers: { some: links.where } }),
+      },
+      skip,
+      take: limit,
+      select: {
+        customerId: true, name: true, phone: true, email: true, address: true, isActive: true, createdAt: true,
+        _count: { select: { pppoeUsers: { where: links.where } } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
 
     const columns = [
       { key: 'no', header: 'م', width: 6 },
@@ -57,20 +49,18 @@ export async function GET(req: NextRequest) {
       { key: 'phone', header: 'الهاتف', width: 18 },
       { key: 'email', header: 'البريد الإلكتروني', width: 28 },
       { key: 'address', header: 'العنوان', width: 36 },
-      { key: 'idCardNumber', header: 'رقم الهوية', width: 20 },
       { key: 'pppoeCount', header: 'عدد اشتراكات PPPoE', width: 18 },
       { key: 'status', header: 'الحالة', width: 12 },
       { key: 'createdAt', header: 'تاريخ التسجيل', width: 18 },
     ];
 
-    const data = customers.map((c: any, idx: number) => ({
+    const data = customers.map((c, idx) => ({
       no: skip + idx + 1,
       customerId: c.customerId,
       name: c.name,
       phone: c.phone,
       email: c.email || '',
       address: c.address || '',
-      idCardNumber: c.idCardNumber || '',
       pppoeCount: c._count?.pppoeUsers ?? 0,
       status: c.isActive ? 'نشط' : 'غير نشط',
       createdAt: formatWIB(new Date(c.createdAt)),
@@ -83,13 +73,13 @@ export async function GET(req: NextRequest) {
       headers: {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename="${filename}"`,
+        'Cache-Control': 'private, no-store',
         'X-Export-Page': String(page),
         'X-Export-Limit': String(limit),
         'X-Export-Count': String(customers.length),
       },
     });
-  } catch (error) {
-    console.error('Customer export error:', error);
+  } catch {
     return NextResponse.json({ error: 'فشل تصدير بيانات المشتركين' }, { status: 500 });
   }
 }

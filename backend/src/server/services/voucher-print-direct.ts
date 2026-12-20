@@ -8,9 +8,11 @@ import { printVoucherHtml } from './voucher-print.service';
 export async function directVoucherPrint(body: Record<string, unknown>, scope: OperatorScope | { agentId: string }) {
   const { codes, voucherIds } = body;
   const thermal = body.output === 'thermal-text';
-  if (!Array.isArray(codes) || !codes.length || codes.length > 500 || new Set(codes).size !== codes.length ||
+  const check = body.output === 'confirm-print';
+  const raster = body.output === 'thermal-raster';
+  if ((raster && body.paper !== '58' && body.paper !== '80') || !Array.isArray(codes) || !codes.length || codes.length > 500 || new Set(codes).size !== codes.length ||
       codes.some(c => typeof c !== 'string' || !c.trim() || c.length > 255) ||
-      ((thermal || voucherIds !== undefined) && (!Array.isArray(voucherIds) || voucherIds.length !== codes.length))) {
+      ((thermal || check || raster || voucherIds !== undefined) && (!Array.isArray(voucherIds) || voucherIds.length !== codes.length))) {
     return NextResponse.json({ error: 'حدد من 1 إلى 500 كرت متاح من الصفحة الحالية.' }, { status: 400 });
   }
   try {
@@ -18,6 +20,15 @@ export async function directVoucherPrint(body: Record<string, unknown>, scope: O
     const rows = await currentPrintStock(scope, router, codes);
     const outdated = () => NextResponse.json({ error: 'تغيّرت بيانات الكرت. حدّث القائمة قبل الطباعة.' }, { status: 409 });
     if (Array.isArray(voucherIds) && rows.some((v, i) => v.id !== voucherIds[i])) return outdated();
+    // A device can spend time rendering cards or connecting to a printer.
+    // Re-read the live authorized inventory on handoff without returning credentials.
+    if (check) {
+      const times = body.times;
+      if (!Array.isArray(times) || times.length !== rows.length || rows.some((v, i) => v.updatedAt.getTime() !== times[i])) {
+        return outdated();
+      }
+      return NextResponse.json({ success: true, confirmed: true }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     if (thermal) {
       const cards = [];
       for (const v of rows) {
@@ -29,7 +40,7 @@ export async function directVoucherPrint(body: Record<string, unknown>, scope: O
           validity: `${v.profile.validityValue} ${v.profile.validityUnit}`,
         });
       }
-      return NextResponse.json({ success: true, cards }, { headers: { 'Cache-Control': 'private, no-store' } });
+      return NextResponse.json({ success: true, cards, times: rows.map(v => v.updatedAt.getTime()) }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     const result = 'agentId' in scope ? await printVoucherHtml(body, scope.agentId) : await printVoucherHtml(body, undefined, scope);
     if (result.ok) {

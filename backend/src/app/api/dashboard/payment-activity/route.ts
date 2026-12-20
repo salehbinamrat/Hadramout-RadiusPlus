@@ -42,12 +42,12 @@ export async function GET(request: NextRequest) {
     const invoiceFields = {
       id: true,
       invoiceNumber: true,
-      paidById: true,
+      paidById: true, userId: true,
       customerName: true,
       user: { select: { name: true, username: true } },
       manualPayments: {
         where: { status: 'APPROVED' },
-        select: { approvedBy: true, bankName: true },
+        select: { approvedBy: true, bankName: true, userId: true },
         orderBy: { approvedAt: 'desc' },
         take: 1,
       },
@@ -79,7 +79,7 @@ export async function GET(request: NextRequest) {
     const actorIds = new Set<string>();
     for (const inv of invoices) {
       if (inv.paidById) actorIds.add(inv.paidById);
-      const approvedBy = inv.manualPayments[0]?.approvedBy;
+      const approvedBy = inv.userId && inv.manualPayments[0]?.userId === inv.userId ? inv.manualPayments[0].approvedBy : null;
       if (approvedBy) actorIds.add(approvedBy);
     }
     const actors =
@@ -93,7 +93,7 @@ export async function GET(request: NextRequest) {
 
     const activities = invoices.map((inv) => {
       const gatewayPayment = inv.payments[0];
-      const manualPayment = inv.manualPayments[0];
+      const manualPayment = inv.userId && inv.manualPayments[0]?.userId === inv.userId ? inv.manualPayments[0] : null;
 
       let methodLabel: string;
       let actorLabel: string;

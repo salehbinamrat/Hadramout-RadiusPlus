@@ -1,6 +1,7 @@
 import { decryptSecretSafe } from '@/server/crypto/secret-vault';
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireRouterOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
 const RouterOSAPI = require('node-routeros').RouterOSAPI;
 
@@ -15,8 +16,9 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const authCheck = await requirePermission('routers.manage');
+  const authCheck = await requireRouterOperation(requirePermission('routers.manage'), params);
   if (!authCheck.authorized) return authCheck.response;
+  let client: { close(): unknown } | undefined;
   try {
     const { id } = await params;
 
@@ -24,7 +26,7 @@ export async function POST(
       where: { id },
     });
 
-    if (!router) {
+    if (!router || router.id !== id || !router.isActive) {
       return NextResponse.json({ error: 'Router not found' }, { status: 404 });
     }
 
@@ -38,6 +40,7 @@ export async function POST(
       tls: false,
     });
 
+    client = conn;
     await conn.connect();
 
     let publicIp: string | null = null;
@@ -84,11 +87,11 @@ export async function POST(
           '?dst-address=0.0.0.0/0',
           '?active=true',
         ]);
-        
+
         if (routes && routes.length > 0) {
           const _gateway = routes[0].gateway;
           const gatewayInterface = routes[0]['gateway-interface'] || routes[0].interface;
-          
+
           if (gatewayInterface) {
             const ifaceIp = await conn.write('/ip/address/print', [
               '?interface=' + gatewayInterface,
@@ -118,13 +121,13 @@ export async function POST(
           '=output=user',
           '=as-value=',
         ]);
-        
+
         if (fetch && fetch[0] && fetch[0].data) {
           publicIp = fetch[0].data.trim();
           detectionMethod = 'External API (ipify.org)';
         }
-      } catch (e) {
-        console.log('External IP check failed:', e);
+      } catch {
+        console.log('External IP check failed');
       }
     }
 
@@ -145,8 +148,6 @@ export async function POST(
       }
     }
 
-    conn.close();
-
     if (publicIp) {
       return NextResponse.json({
         success: true,
@@ -162,14 +163,9 @@ export async function POST(
         hint: 'تأكد من اتصال جهاز MikroTik بالإنترنت وامتلاكه عنوان IP عام',
       });
     }
-  } catch (error: any) {
-    console.error('Detect public IP error:', error);
-    return NextResponse.json(
-      {
-        error: 'Failed to detect public IP',
-        details: error.message,
-      },
-      { status: 500 }
-    );
+  } catch {
+    return NextResponse.json({ error: 'تعذّر التأكد من عنوان الراوتر.' }, { status: 503 });
+  } finally {
+    try { await client?.close(); } catch { /* already disconnected */ }
   }
 }

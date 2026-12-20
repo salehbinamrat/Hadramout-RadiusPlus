@@ -57,7 +57,13 @@ import { removeRows, toggleRows, type Selection } from './subscriber-selection';
 import { AddPppoeUserModal } from './_components/AddPppoeUserModal';
 
 export default function PppoeUsersPage() {
-  const { hasPermission, loading: permLoading } = usePermissions();
+  const access = usePermissions();
+  return <SubscriberList key={access.operatorKey} access={access} />;
+}
+
+function SubscriberList({ access }: { access: ReturnType<typeof usePermissions> }) {
+  const { hasPermission, loading: permLoading, cacheScope } = access;
+  const canRead = !permLoading && hasPermission('customers.view');
   const { t } = useTranslation();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -169,7 +175,7 @@ export default function PppoeUsersPage() {
 
   const usersQuery = useApiQuery<PppoeUserListResponse>('/api/pppoe/users', {
     params: serverParams,
-    enabled: !permLoading && hasPermission('customers.view'),
+    enabled: canRead, cacheScope,
     staleTime: 0,
     refetchInterval: filterSession || filterStatus || filterPaymentStatus === 'isolated' ? 10000 : undefined,
   });
@@ -189,7 +195,8 @@ export default function PppoeUsersPage() {
     {
       params: { usernames, routerId: filterRouter },
       refetchInterval: 10000,
-      enabled: users.length > 0 && !filterSession && !filterStatus && filterPaymentStatus !== 'isolated',
+      cacheScope,
+      enabled: canRead && !usersQuery.isError && users.length > 0 && !filterSession && !filterStatus && filterPaymentStatus !== 'isolated',
     },
   );
   const onlineSet = useMemo(
@@ -207,8 +214,8 @@ export default function PppoeUsersPage() {
         filterSession || filterStatus || filterPaymentStatus === 'isolated') return users;
     let changed = false;
     const next = users.map(u => {
-      const isOnline = onlineSet.has(u.username);
-      const newStatus = statusMap[u.username];
+      const newStatus = Object.hasOwn(statusMap, u.username) ? statusMap[u.username] : undefined;
+      const isOnline = (newStatus ?? u.status) !== 'stop' && onlineSet.has(u.username);
       const statusChanged = newStatus && newStatus !== u.status;
       if (u.isOnline !== isOnline || statusChanged) {
         changed = true;
@@ -222,18 +229,21 @@ export default function PppoeUsersPage() {
 
   // Profiles - rarely changes, cache for 5 minutes
   const profilesQuery = useApiQuery<PppoeProfileListResponse>('/api/pppoe/profiles', {
+    enabled: canRead, cacheScope,
     staleTime: 300000,
   });
   const profiles: Profile[] = (profilesQuery.data?.profiles as unknown as Profile[]) || [];
 
   // Routers/NAS - rarely changes, cache for 5 minutes
   const routersQuery = useApiQuery<RouterListResponse>('/api/network/routers', {
+    enabled: canRead, cacheScope,
     staleTime: 300000,
   });
   const routers: Router[] = (routersQuery.data?.routers as unknown as Router[]) || [];
 
   // Areas - rarely changes, cache for 5 minutes
   const areasQuery = useApiQuery<PppoeAreaListResponse>('/api/pppoe/areas', {
+    enabled: canRead, cacheScope,
     staleTime: 300000,
   });
   const areas: Area[] = (areasQuery.data?.areas as unknown as Area[]) || [];
@@ -570,7 +580,7 @@ export default function PppoeUsersPage() {
     try {
       await pppoeApi.updateStatus(userId, newStatus);
       // Optimistic update: update user status in list immediately
-      queryClient.setQueryData(buildQueryKey('/api/pppoe/users', serverParams), (old: PppoeUserListResponse | undefined) => {
+      queryClient.setQueryData(buildQueryKey('/api/pppoe/users', serverParams, cacheScope), (old: PppoeUserListResponse | undefined) => {
         if (!old) return old;
         return { ...old, users: (old.users as unknown as PppoeUser[]).map(u => u.id === userId ? { ...u, status: newStatus } : u) };
       });
@@ -993,7 +1003,7 @@ export default function PppoeUsersPage() {
     </div>
   );
 
-  if (!batch && loading) {
+  if (loading) {
     return (
       <div className="space-y-6" aria-busy="true">
         <div className="space-y-2"><Skeleton className="h-7 w-52" /><Skeleton className="h-4 w-40" /></div>
@@ -1751,7 +1761,9 @@ export default function PppoeUsersPage() {
         </SimpleModal>
 
         {/* Edit User Modal */}
-        <UserDetailModal key={editingUser?.id} isOpen={isDialogOpen && !!editingUser} onClose={() => { setIsDialogOpen(false); setEditingUser(null); setModalLatLng(undefined); }} user={editingUser} onSave={handleSaveUser} profiles={profiles} routers={routers} areas={areas} currentLatLng={modalLatLng} onLatLngChange={(lat, lng) => { setMapPickerLat(lat); setMapPickerLon(lng); setShowMapPicker(true); }} />
+        <UserDetailModal key={editingUser?.id} cacheScope={cacheScope}
+          canReadDocuments={canRead && (access.isSuperAdmin || hasPermission('customers.edit'))}
+          isOpen={isDialogOpen && !!editingUser} onClose={() => { setIsDialogOpen(false); setEditingUser(null); setModalLatLng(undefined); }} user={editingUser} onSave={handleSaveUser} profiles={profiles} routers={routers} areas={areas} currentLatLng={modalLatLng} onLatLngChange={(lat, lng) => { setMapPickerLat(lat); setMapPickerLon(lng); setShowMapPicker(true); }} />
 
         {/* Delete Dialog */}
         <SimpleModal isOpen={!!deleteUserId} onClose={() => { setDeleteUserId(null); setDeletePassword(''); }} size="sm">
@@ -1899,15 +1911,11 @@ export default function PppoeUsersPage() {
                             <span className="text-xs font-mono font-medium text-foreground">{diff.username}</span>
                             <span className="text-[11px] px-1.5 py-0.5 bg-muted text-muted-foreground rounded">{diff.type.replace(/_/g, ' ')}</span>
                           </div>
-                          <p className="text-[11px] text-muted-foreground mt-1">{diff.message}</p>
+                          <p className="text-[11px] text-muted-foreground mt-1">
+                            {diff.type === 'password_mismatch' ? 'كلمتا المرور في النظام والراوتر غير متطابقتين.' : diff.message}
+                          </p>
                           {diff.type === 'missing_in_db' && (
                             <p className="text-[11px] mt-1 text-amber-600">{diff.deletable ? 'أُنشئ بواسطة النظام. حدده يدويًا إذا رغبت في حذفه.' : 'لم يُنشأ بواسطة النظام ولا يمكن حذفه من هنا.'}</p>
-                          )}
-                          {(diff.db.password || diff.mikrotik.password) && diff.type === 'password_mismatch' && (
-                            <div className="text-[11px] mt-1 flex gap-3">
-                              <span className="text-foreground">DB: <code className="bg-muted px-1 rounded">{diff.db.password}</code></span>
-                              <span className="text-foreground">MT: <code className="bg-muted px-1 rounded">{diff.mikrotik.password}</code></span>
-                            </div>
                           )}
                           {(diff.db.profile || diff.mikrotik.profile) && diff.type === 'profile_mismatch' && (
                             <div className="text-[11px] mt-1 flex gap-3">

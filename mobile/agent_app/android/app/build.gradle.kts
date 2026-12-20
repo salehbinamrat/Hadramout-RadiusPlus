@@ -8,6 +8,7 @@ plugins {
 }
 
 android {
+    sourceSets.getByName("main").java.srcDir("../../../shared_ui/android/src/main/java")
     namespace = "com.salfanet.agent_app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "27.0.12077973"

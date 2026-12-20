@@ -1,5 +1,6 @@
 'use client';
 
+import { UploadImage } from '@/components/UploadImage';
 import { useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -116,7 +117,7 @@ export default function AdminTicketsPage() {
     routerId: '', oltId: '', odcId: '', odpId: '',
     latitude: '', longitude: '',
   });
-  const [uploadedFiles, setUploadedFiles] = useState<{ url: string; name: string; type: string }[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<{ url: string; name: string; type: string; file: File }[]>([]);
   const [uploading, setUploading] = useState(false);
   const [gpsLoading, setGpsLoading] = useState(false);
 
@@ -231,7 +232,7 @@ export default function AdminTicketsPage() {
           continue;
         }
 
-        setUploadedFiles(prev => [...prev, { url: data.url, name: file.name, type: data.fileType }]);
+        setUploadedFiles(prev => [...prev, { url: data.url, name: file.name, type: data.fileType, file }]);
       }
     } catch {
       showError('تعذر الرفع', 'تعذر رفع الملف');
@@ -645,7 +646,7 @@ export default function AdminTicketsPage() {
                           {file.type === 'pdf' ? (
                             <FileText className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0" />
                           ) : (
-                            <img src={file.url} alt={file.name} className="w-8 h-8 object-cover rounded border border-border flex-shrink-0" />
+                            <UploadImage path={file.url} file={file.file} alt={file.name} className="w-8 h-8 object-cover rounded border border-border flex-shrink-0" />
                           )}
                           <span className="text-xs text-foreground truncate flex-1">{file.name}</span>
                           <button type="button" onClick={() => handleRemoveFile(index)} className="p-1 hover:bg-destructive/10 rounded text-muted-foreground hover:text-destructive flex-shrink-0" aria-label="إغلاق">

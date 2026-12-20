@@ -1,5 +1,7 @@
 'use client';
 
+import { useSession } from 'next-auth/react';
+import { uploadReference } from '@/lib/upload-reference';
 import { useState, useCallback } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
@@ -41,6 +43,13 @@ function formatIDR(n: number) {
 }
 
 export default function ApprovalsPage() {
+  const { data, status } = useSession();
+  if (status !== 'authenticated' || !data?.user?.id) return null;
+  const scope = JSON.stringify([data.user.id, data.user.role, data.expires]);
+  return <CurrentAccount key={scope} scope={scope} />;
+}
+
+function CurrentAccount({ scope }: { scope: string }) {
   const { t: _t } = useTranslation();
   const queryClient = useQueryClient();
   const [rejecting, setRejecting] = useState<string | null>(null);
@@ -48,7 +57,7 @@ export default function ApprovalsPage() {
   const [showRejectModal, setShowRejectModal] = useState(false);
 
   const { data, isLoading, refetch } = useApiQuery<{ users: PendingUser[] }>(
-    '/api/pppoe/approvals',
+    '/api/pppoe/approvals', { cacheScope: scope, staleTime: 0 },
   );
 
   const users = data?.users ?? [];
@@ -56,7 +65,7 @@ export default function ApprovalsPage() {
   const handleApprove = useCallback(async (user: PendingUser) => {
     const confirmed = await showConfirm(
       'الموافقة على التسجيل؟',
-      `سيتم تفعيل المشترك "${user.name}" (${user.username}) ومزامنة RADIUS وMikroTik.`,
+      `سيتم تفعيل المشترك "${user.name}" (${user.username}) وجدولة أي مزامنة لازمة.`,
       'نعم، موافقة',
     );
     if (!confirmed) return;
@@ -212,11 +221,11 @@ export default function ApprovalsPage() {
 
                   {user.idCardPhoto && (
                     <div className="flex gap-2">
-                      <a href={user.idCardPhoto} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">
+                      <a href={uploadReference(user.idCardPhoto)} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">
                         عرض صورة الهوية
                       </a>
                       {Array.isArray(user.installationPhotos) && user.installationPhotos.length > 0 && (
-                        <a href={user.installationPhotos[0]} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">
+                        <a href={uploadReference(user.installationPhotos[0])} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">
                           عرض صور التركيب ({user.installationPhotos.length})
                         </a>
                       )}

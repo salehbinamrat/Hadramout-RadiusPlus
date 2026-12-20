@@ -816,6 +816,7 @@ CrudConfig vouchersConfig() {
           fields: [
             const FieldSpec.note('يحتوي ملف CSV على عمود "code" (كود واحد في كل سطر). يمكنك تنزيل النموذج من هذه القائمة.'),
             FieldSpec('profileId', 'باقات Hotspot', type: FieldType.select, required: true, loadOptions: Lookups.hotspotProfiles),
+            FieldSpec('routerId', 'الراوتر', type: FieldType.select, loadOptions: Lookups.routers, helper: 'اختر الراوتر عند تقييد حسابك بأكثر من شبكة.'),
             const FieldSpec('batchCode', 'رمز الدفعة', hint: 'اتركه فارغًا للإنشاء التلقائي'),
           ],
           onSubmit: (v) async {
@@ -823,7 +824,11 @@ CrudConfig vouchersConfig() {
               ctx,
               '/api/hotspot/voucher/bulk',
               extensions: ['csv'],
-              fields: {'profileId': v['profileId'], if ((v['batchCode'] ?? '').toString().isNotEmpty) 'batchCode': v['batchCode']},
+              fields: {
+                'profileId': v['profileId'],
+                if ((v['routerId'] ?? '').toString().isNotEmpty) 'routerId': v['routerId'],
+                if ((v['batchCode'] ?? '').toString().isNotEmpty) 'batchCode': v['batchCode'],
+              },
             );
             if (res == null) throw ApiException('لم يتم اختيار ملف للاستيراد.');
             out = res is Map ? mapOf(res.cast<String, dynamic>(), 'results') : null;

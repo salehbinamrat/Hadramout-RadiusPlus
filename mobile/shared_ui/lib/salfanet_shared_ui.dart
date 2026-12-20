@@ -20,3 +20,5 @@ export 'src/hadramout_locale.dart';
 export 'src/hadramout_connection.dart';
 export 'src/hadramout_messages.dart';
 export 'src/hadramout_qr_scanner.dart';
+export 'src/voucher_print.dart';
+export 'src/private_upload.dart';

@@ -1,5 +1,6 @@
 import { decryptSecretSafe } from '@/server/crypto/secret-vault';
 import 'server-only'
+import { isIPv4 } from 'node:net'
 import { RouterOSAPI } from 'node-routeros'
 import { prisma } from '@/server/db/client'
 import { evaluateLocalHotspotWriteGuard } from '@/lib/mikrotik-voucher-guard'
@@ -15,7 +16,7 @@ async function safePrint(menu: (...args: any[]) => Promise<any[]>, path: string,
   try {
     return await menu(path, args || [])
   } catch (err: any) {
-    if (err?.errno === 'UNKNOWNREPLY' || String(err?.message || '').includes('!empty')) {
+    if (String(err?.message || '').includes('!empty')) {
       return [] // no results — return empty array
     }
     throw err
@@ -54,116 +55,66 @@ export interface MikrotikResult {
 export interface ArpEntryParams {
   ipAddress: string
   macAddress: string
-  comment?: string
+  ownerId: string
+  host: string
+  port: number
+  current: () => Promise<boolean>
+  oldIpAddress?: string
 }
 
 export type ArpAction = 'create' | 'update' | 'delete'
 
-/**
- * Manage ARP entry on MikroTik router for Static IP customers.
- * Uses /ip/arp to bind MAC address to IP address.
- * Idempotent: create will update if entry exists, delete is safe if absent.
- */
+/** Never adopt an unrelated static/dynamic ARP entry or delete by IP alone. */
 export async function manageArpEntry(
-  routerId: string,
-  action: ArpAction,
-  params: ArpEntryParams & { oldIpAddress?: string },
+  routerId: string, action: ArpAction, params: ArpEntryParams,
 ): Promise<MikrotikResult> {
   const router = await getRouterConfig(routerId)
-  if (!router) {
-    return { success: false, action, message: 'Router not found or missing credentials' }
+  const { ipAddress, oldIpAddress, ownerId, host, port, current } = params
+  if (!router?.isActive || router.id !== routerId || !ownerId || (router.ipAddress || router.nasname) !== host ||
+      router.port !== port || !isIPv4(ipAddress) || (oldIpAddress && !isIPv4(oldIpAddress)) || !await current()) {
+    return { success: false, action, message: 'ARP target unavailable' }
   }
-
-  const host = router.ipAddress || router.nasname
-  const apiPort = router.port || 8728
-  let api: any
-
+  const marker = `hadramout:local:arp:${ownerId}`
+  let api: RouterOSAPI | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     api = new RouterOSAPI({
-      host,
-      port: apiPort,
-      user: router.username || '',
-      password: decryptSecretSafe(router.password),
-      timeout: 15,
+      host, port, user: router.username || '', password: decryptSecretSafe(router.password), timeout: 15,
     })
+    api.on('error', () => console.error('[ARP] Router connection failed'))
     await Promise.race([
       api.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000)
-      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Connection timeout')), 20000)
+      }),
     ])
     const menu = api.write.bind(api)
-
+    async function ownedId(address: string) {
+      const rows = await safePrint(menu, '/ip/arp/print', [`?address=${address}`])
+      if (!rows.length) return null
+      if (rows.length !== 1 || rows[0].address !== address || rows[0].comment !== marker ||
+          !(rows[0]['.id'] || rows[0].id)) throw Error('Unverified ARP ownership')
+      return rows[0]['.id'] || rows[0].id
+    }
+    const id = await ownedId(ipAddress)
+    const old = action === 'update' && oldIpAddress && oldIpAddress !== ipAddress ? await ownedId(oldIpAddress) : null
+    if (!await current()) throw Error('Target changed')
     if (action === 'delete') {
-      const entries = await safePrint(menu, '/ip/arp/print', [`?address=${params.ipAddress}`])
-      if (entries.length === 0) {
-        return { success: true, action, message: `ARP entry for ${params.ipAddress} already absent` }
+      if (id) await menu('/ip/arp/remove', [`=.id=${id}`])
+    } else {
+      const args = [id ? `=.id=${id}` : `=address=${ipAddress}`, `=comment=${marker}`]
+      if (params.macAddress) args.push(`=mac-address=${params.macAddress}`)
+      await menu(id ? '/ip/arp/set' : '/ip/arp/add', args)
+      if (old && oldIpAddress) {
+        if (await ownedId(oldIpAddress) !== old || !await current()) throw Error('Old binding changed')
+        await menu('/ip/arp/remove', [`=.id=${old}`])
       }
-      for (const entry of entries) {
-        const id = entry['.id'] || entry.id
-        if (id) await menu('/ip/arp/remove', [`=.id=${id}`])
-      }
-      return { success: true, action, message: `ARP entry for ${params.ipAddress} deleted` }
     }
-
-    if (action === 'create') {
-      if (!params.ipAddress) {
-        return { success: false, action, message: 'IP address required for ARP create' }
-      }
-      const existing = await safePrint(menu, '/ip/arp/print', [`?address=${params.ipAddress}`])
-      // Only set MAC if a real MAC is provided — don't use fake 00:00:00:00:00:00
-      // MikroTik accepts ARP entries without MAC (for static IP assignment)
-      const macVal = params.macAddress && params.macAddress.trim() !== '' ? params.macAddress : null
-      if (existing.length > 0) {
-        const id = existing[0]['.id'] || existing[0].id
-        const upd: string[] = [`=.id=${id}`]
-        if (macVal) upd.push(`=mac-address=${macVal}`)
-        if (params.comment !== undefined) upd.push(`=comment=${params.comment}`)
-        await menu('/ip/arp/set', upd)
-        return { success: true, action, message: `ARP entry for ${params.ipAddress} updated (was existing)` }
-      }
-      const entry: string[] = [`=address=${params.ipAddress}`]
-      if (macVal) entry.push(`=mac-address=${macVal}`)
-      if (params.comment !== undefined) entry.push(`=comment=${params.comment}`)
-      await menu('/ip/arp/add', entry)
-      return { success: true, action, message: `ARP entry for ${params.ipAddress} created` }
-    }
-
-    if (action === 'update') {
-      // Update: may need to remove old IP entry and create new one
-      const oldIp = params.oldIpAddress
-      const newIp = params.ipAddress
-      if (oldIp && oldIp !== newIp) {
-        const oldEntries = await safePrint(menu, '/ip/arp/print', [`?address=${oldIp}`])
-        for (const entry of oldEntries) {
-          const id = entry['.id'] || entry.id
-          if (id) await menu('/ip/arp/remove', [`=.id=${id}`])
-        }
-      }
-      // Upsert new entry — only set MAC if a real MAC is provided
-      const macVal = params.macAddress && params.macAddress.trim() !== '' ? params.macAddress : null
-      const existing = await safePrint(menu, '/ip/arp/print', [`?address=${newIp}`])
-      if (existing.length > 0) {
-        const id = existing[0]['.id'] || existing[0].id
-        const upd: string[] = [`=.id=${id}`]
-        if (macVal) upd.push(`=mac-address=${macVal}`)
-        if (params.comment !== undefined) upd.push(`=comment=${params.comment}`)
-        await menu('/ip/arp/set', upd)
-        return { success: true, action, message: `ARP entry for ${newIp} updated` }
-      }
-      const entry: string[] = [`=address=${newIp}`]
-      if (macVal) entry.push(`=mac-address=${macVal}`)
-      if (params.comment !== undefined) entry.push(`=comment=${params.comment}`)
-      await menu('/ip/arp/add', entry)
-      return { success: true, action, message: `ARP entry for ${newIp} created (was missing on update)` }
-    }
-
-    return { success: false, action, message: `Unknown action: ${action}` }
-  } catch (e: any) {
-    const msg = e?.message || String(e)
-    console.error(`[ARP] ${action} on router ${router.name}:`, msg)
-    return { success: false, action, message: msg }
+    return { success: true, action, message: 'ARP confirmed' }
+  } catch {
+    return { success: false, action, message: 'ARP change not confirmed' }
   } finally {
+    clearTimeout(timer)
     try { if (api) await api.close() } catch { /* ignore */ }
   }
 }
@@ -171,6 +122,8 @@ export async function manageArpEntry(
 // ─── Hotspot User Management ─────────────────────────────────────────────────
 
 export interface HotspotUserParams {
+  current?: () => Promise<boolean>
+  expected?: { id: string; updatedAt: Date; host: string; port: number }
   /** A billing update may only restore an already managed local record. */
   existingOnly?: boolean
   username: string
@@ -202,8 +155,14 @@ export async function manageHotspotUser(
   const [radiusCheck, voucherCheck, localUser] = await Promise.all([
     prisma.radcheck.findFirst({ where: { username: params.username }, select: { id: true } }),
     prisma.hotspotVoucher.findUnique({ where: { code: params.username }, select: { id: true } }),
-    prisma.pppoeUser.findUnique({ where: { username: params.username }, select: { id: true, routerId: true, syncedToRadius: true, connectionType: true } }),
+    prisma.pppoeUser.findUnique({ where: { username: params.username }, select: { id: true, routerId: true, syncedToRadius: true, connectionType: true, approvalStatus: true, updatedAt: true } }),
   ])
+  const expected = params.expected
+  if ((localUser?.approvalStatus && localUser.approvalStatus !== 'approved') ||
+      (expected && (!localUser || localUser.id !== expected.id || localUser.updatedAt.getTime() !== expected.updatedAt.getTime() ||
+        (router.ipAddress || router.nasname) !== expected.host || router.port !== expected.port))) {
+    return { success: false, action, message: 'Unapproved or changed sync target' }
+  }
   const isRadiusAccount = Boolean(radiusCheck || voucherCheck || localUser?.syncedToRadius || params.accountAuthType === 'radius')
   const explicitlyLocal = localUser?.routerId === routerId && localUser.syncedToRadius === false &&
     localUser.connectionType === 'HOTSPOT'
@@ -214,7 +173,7 @@ export async function manageHotspotUser(
     isRadiusManaged: isRadiusAccount,
   })
   if (!guard.allowed) {
-    console.warn(`[ARP_HOTSPOT_GUARD] ${guard.reason}`)
+    console.warn('[ARP_HOTSPOT_GUARD] Local write rejected')
     return {
       success: false,
       action,
@@ -229,6 +188,7 @@ export async function manageHotspotUser(
   const host = router.ipAddress || router.nasname
   const apiPort = router.port || 8728
   let api: any
+  let timer: ReturnType<typeof setTimeout> | undefined
 
   try {
     api = new RouterOSAPI({
@@ -238,17 +198,21 @@ export async function manageHotspotUser(
       password: decryptSecretSafe(router.password),
       timeout: 15,
     })
+    api.on('error', () => console.error('[HOTSPOT] Router connection failed'))
     await Promise.race([
       api.connect(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`connect timeout for ${host}:${apiPort} after 20s`)), 20000)
-      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Connection timeout')), 20000)
+      }),
     ])
     const menu = api.write.bind(api)
 
     const matched = await safePrint(menu, '/ip/hotspot/user/print', [`?name=${params.username}`])
     if (matched.length > 1 || matched.some(u => u.name !== params.username || u.comment !== ownerMarker)) {
       return { success: false, action, message: 'Local account collision or unverified ownership' }
+    }
+    if (params.current && !await params.current()) {
+      return { success: false, action, message: 'Sync target changed' }
     }
     if (action === 'delete') {
       const users = matched
@@ -322,11 +286,10 @@ export async function manageHotspotUser(
     }
 
     return { success: false, action, message: `Unknown action: ${action}` }
-  } catch (e: any) {
-    const msg = e?.message || String(e)
-    console.error(`[HOTSPOT] ${action} on router ${router.name}:`, msg)
-    return { success: false, action, message: msg }
+  } catch {
+    return { success: false, action, message: 'Hotspot change not confirmed' }
   } finally {
+    clearTimeout(timer)
     try { if (api) await api.close() } catch { /* ignore */ }
   }
 }

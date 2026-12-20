@@ -41,7 +41,7 @@ import { SessionObservations } from './_components/session-observations';
 import type { MonthlyFinancials } from '@/lib/dashboard-measures';
 import { RevenueTrendChart, StatusDonut } from './_components/dashboard-charts';
 import { StatCard, SectionCard, QuickActionCard, StatusPill, EmptyState, SkeletonRows, type Tone } from '@/components/ao';
-import { useAdminPermissions } from './admin-context';
+import { useAdminPermissions, useGlobalOperator } from './admin-context';
 
 /** Display label + colour for the raw PPPoE status names the analytics API returns. */
 const STATUS_DISPLAY: Record<string, { label: string; color: string }> = {
@@ -433,12 +433,13 @@ export default function AdminDashboard() {
 
   const { data: session } = useSession();
   const permissions = useAdminPermissions();
+  const global = useGlobalOperator();
   const can = (p: string) => permissions.includes(p);
 
   // FreeRADIUS status only for accounts allowed to read it (settings.view).
   const radiusQuery = useApiQuery<FreeradiusStatusResponse>('/api/freeradius/status', {
     refetchInterval: 60000,
-    enabled: can('settings.view'),
+    enabled: can('settings.view') && global,
     queryOptions: { retry: false, refetchIntervalInBackground: false },
   });
   const radius = radiusQuery.data?.status;
@@ -484,7 +485,7 @@ export default function AdminDashboard() {
     { label: 'جلسات الهوتسبوت', href: '/admin/sessions/hotspot', icon: <Wifi />, tone: 'emerald', perm: 'sessions.view' },
     { label: 'إضافة مشترك', href: '/admin/pppoe/users/new', icon: <UserPlus />, tone: 'blue', perm: 'customers.create' },
     { label: 'الفواتير', href: '/admin/invoices', icon: <FilePlus2 />, tone: 'violet', perm: 'invoices.view' },
-    { label: 'المدفوعات اليدوية', href: '/admin/manual-payments', icon: <CreditCard />, tone: 'emerald', perm: 'invoices.edit' },
+    { label: 'المدفوعات اليدوية', href: '/admin/manual-payments', icon: <CreditCard />, tone: 'emerald', perm: 'invoices.view' },
     { label: 'طلبات التسجيل', href: '/admin/pppoe/registrations', icon: <ClipboardCheck />, tone: 'amber', perm: 'registrations.view' },
     { label: 'جلسات PPPoE', href: '/admin/sessions/pppoe', icon: <Activity />, tone: 'sky', perm: 'sessions.view' },
     { label: 'التقارير', href: '/admin/laporan', icon: <BarChart3 />, tone: 'violet', perm: 'reports.view' },
@@ -498,7 +499,7 @@ export default function AdminDashboard() {
     newCustomersQuery.refetch();
     paymentActivityQuery.refetch();
     if (trendPeriod !== 'months') dailyTrendQuery.refetch();
-    if (can('settings.view')) radiusQuery.refetch();
+    if (global && can('settings.view')) radiusQuery.refetch();
   };
   const isCurrentMonth = dashboardMonth >= formatWIB(nowWIB(), 'yyyy-MM');
 
@@ -816,7 +817,7 @@ export default function AdminDashboard() {
               <span className="flex-1 text-sm font-medium text-foreground">المشتركون المعزولون</span>
               <span className="text-sm tabular-nums text-muted-foreground">{missing('users') ? 'غير متاح' : fmtNum(stats?.isolatedCount, statsError)}</span>
             </li>
-            {can('settings.view') && (
+            {global && can('settings.view') && (
               <li className="flex items-center gap-3 py-2.5 last:pb-0">
                 <span className="ao-tone-blue ao-tone-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"><Server className="h-4 w-4" /></span>
                 <span className="flex-1 text-sm font-medium text-foreground">FreeRADIUS</span>
@@ -833,7 +834,7 @@ export default function AdminDashboard() {
           <div className="mt-3 flex flex-wrap gap-2">
             {can('routers.view') && <Link href="/admin/network/routers" className="ao-focus inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><RouterIcon className="h-3.5 w-3.5" />الراوترات / NAS</Link>}
             {can('network.view') && <Link href="/admin/network/health" className="ao-focus inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><Activity className="h-3.5 w-3.5" />مركز الصحة</Link>}
-            {can('settings.view') && <Link href="/admin/freeradius/status" className="ao-focus inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><Server className="h-3.5 w-3.5" />FreeRADIUS</Link>}
+            {global && can('settings.view') && <Link href="/admin/freeradius/status" className="ao-focus inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-foreground hover:border-primary/40 hover:text-primary"><Server className="h-3.5 w-3.5" />FreeRADIUS</Link>}
           </div>
         </SectionCard>
 

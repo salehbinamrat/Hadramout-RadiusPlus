@@ -1,4 +1,4 @@
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show hadramoutApiError, hadramoutTransportAllowed;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed;
 import 'package:dio/dio.dart';
 
 import '../storage/app_storage.dart';
@@ -26,6 +26,7 @@ class ApiClient {
   static final ApiClient instance = ApiClient._internal();
 
   late final Dio _dio;
+  late final uploads = PrivateUploadSession(() => _dio);
   bool _ready = false;
   String? _token;
 
@@ -53,6 +54,7 @@ class ApiClient {
       handler.next(options);
     }));
 
+    uploads.bind();
     final saved = await AppStorage.instance.readServerUrl();
     if (saved != null && saved.isNotEmpty) {
       _dio.options.baseUrl = saved;
@@ -71,11 +73,13 @@ class ApiClient {
   }
 
   Future<void> setToken(String token) async {
+    uploads.invalidate();
     _token = token;
     await AppStorage.instance.saveToken(token);
   }
 
   Future<void> clearSession() async {
+    uploads.invalidate();
     _token = null;
     await AppStorage.instance.clearToken();
   }
@@ -97,10 +101,12 @@ class ApiClient {
   }
 
   Future<void> signOut() async {
+    uploads.invalidate();
+    final generation = uploads.generation;
     try {
       await _dio.post('/api/agent/logout');
     } catch (_) {}
-    await clearSession();
+    if (generation == uploads.generation) await clearSession();
   }
 
   // ── Generic helpers ────────────────────────────────────────────────
@@ -118,8 +124,10 @@ class ApiClient {
   String _errorMessage(dynamic res) => hadramoutApiError(res.statusCode as int?);
 
   Future<dynamic> _run(Future<Response> Function() request) async {
+    final generation = uploads.generation;
     try {
       final res = await request();
+      if (generation != uploads.generation) throw ApiException('تغيّرت الجلسة. أعد المحاولة.');
       if (res.statusCode == 401) {
         onUnauthorized?.call();
         throw ApiException('انتهت الجلسة. سجّل الدخول مجددًا.', statusCode: 401);

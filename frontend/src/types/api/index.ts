@@ -161,6 +161,7 @@ export type {
   CustomerUpgradePayload,
   CustomerTopupDirectPayload,
   CustomerTopupRequestPayload,
+  CustomerTopupRequestResponse,
   CustomerNotification,
   CustomerNotificationListResponse,
 } from './customer';

@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+import { paymentStamp } from '@/server/collector-settlement-dates';
 import { prisma } from '@/server/db/client';
 import { startOfDayWIBtoUTC, endOfDayWIBtoUTC, formatWIB, refreshTimezoneFromDB } from '@/lib/timezone';
 import { notifyCollectorsOfPayments, fmtRupiah } from '@/server/services/collector-notification.service';
@@ -15,87 +17,89 @@ const unconfirmedNotice = (count: number, amount: number) => ({
   link: '/collector/settlements',
 });
 
-/**
- * Finance's check of collector payments, one invoice at a time.
- *
- * Older confirmations were one row per collector and day
- * (collector_settlement_confirmations). That row still counts for every
- * payment of the day, and the admin app still writes it. Taking one payment
- * out of a confirmed day first spreads the day's confirmation onto its
- * payments, so the others stay confirmed.
- */
-export async function setInvoiceConfirmation(invoiceIds: string[], confirm: boolean, adminId: string): Promise<number> {
-  await refreshTimezoneFromDB();
+const methods = [{ paymentMethod: null }, { paymentMethod: { in: ['cash', 'transfer'] } }];
+const bounds = (date: string) => ({ gte: startOfDayWIBtoUTC(date), lte: endOfDayWIBtoUTC(date) });
+type Target = ({ ids: string[] } | { collectorId: string; date: string }) & { expected?: { count: number; amount: number } };
 
-  const rows = await prisma.invoice.findMany({
-    where: {
-      id: { in: invoiceIds },
-      status: 'PAID',
-      paidById: { not: null },
-      paymentMethod: { not: 'discount' },
-    },
-    select: { id: true, paidById: true, paidAt: true, amount: true, settlementConfirmedAt: true },
-  });
-  if (rows.length === 0) return 0;
-  const ids = rows.map((r) => r.id);
-  // Whom to tell: only payments whose state actually changes.
-  const changing = confirm ? rows.filter((r) => !r.settlementConfirmedAt) : rows;
-
-  await prisma.$transaction(async (tx) => {
-    if (!confirm) {
-      const days = new Map<string, { collectorId: string; date: string }>();
-      for (const r of rows) {
-        if (!r.paidById || !r.paidAt) continue;
-        const date = formatWIB(r.paidAt, 'yyyy-MM-dd');
-        days.set(`${r.paidById}|${date}`, { collectorId: r.paidById, date });
-      }
-      const records = await tx.collectorSettlementConfirmation.findMany({
-        where: { OR: [...days.values()].map((d) => ({ collectorId: d.collectorId, date: d.date })) },
-      });
-      for (const rec of records) {
-        await tx.invoice.updateMany({
-          where: {
-            paidById: rec.collectorId,
-            status: 'PAID',
-            settlementConfirmedAt: null,
-            paidAt: { gte: startOfDayWIBtoUTC(rec.date), lte: endOfDayWIBtoUTC(rec.date) },
-          },
-          data: { settlementConfirmedById: rec.confirmedBy, settlementConfirmedAt: rec.confirmedAt },
-        });
-        await tx.collectorSettlementConfirmation.delete({ where: { collectorId_date: { collectorId: rec.collectorId, date: rec.date } } });
-      }
-      await tx.invoice.updateMany({ where: { id: { in: ids } }, data: { settlementConfirmedById: null, settlementConfirmedAt: null } });
-    } else {
-      await tx.invoice.updateMany({
-        where: { id: { in: ids }, status: 'PAID', settlementConfirmedAt: null },
-        data: { settlementConfirmedById: adminId, settlementConfirmedAt: new Date() },
-      });
-    }
-  });
-
-  await notifyCollectorsOfPayments(changing, confirm ? confirmedNotice : unconfirmedNotice);
-  return ids.length;
+export async function activeSettlementAdmin(tx: Prisma.TransactionClient, id: string) {
+  const admin = await tx.adminUser.findUnique({ where: { id }, select: { id: true, role: true, isActive: true } });
+  return admin?.id === id && admin.isActive && admin.role === 'SUPER_ADMIN';
 }
 
-/** The day-level confirmation, written onto that collector's payments of the day too. */
-export async function setDayConfirmation(collectorId: string, date: string, confirm: boolean, adminId: string) {
+// A serializable transaction binds the exact receipt set and previous state
+// to this decision. Materialize legacy days once, never write an open-ended
+// day marker that could auto-confirm a receipt arriving after the decision.
+async function change(target: Target, confirm: boolean, adminId: string) {
   await refreshTimezoneFromDB();
-  const dayWhere = {
-    paidById: collectorId,
-    status: 'PAID' as const,
-    paidAt: { gte: startOfDayWIBtoUTC(date), lte: endOfDayWIBtoUTC(date) },
-  };
-  const affected = await prisma.invoice.findMany({
-    where: confirm ? { ...dayWhere, settlementConfirmedAt: null } : dayWhere,
-    select: { paidById: true, amount: true },
-  });
-  if (confirm) {
-    await prisma.invoice.updateMany({
-      where: { ...dayWhere, settlementConfirmedAt: null },
-      data: { settlementConfirmedById: adminId, settlementConfirmedAt: new Date() },
+  const run = () => prisma.$transaction(async tx => {
+    if (!await activeSettlementAdmin(tx, adminId)) return null;
+    const rows = await tx.invoice.findMany({
+      where: {
+        status: 'PAID', OR: methods,
+        ...('ids' in target ? { id: { in: target.ids }, paidAt: { not: null }, paidById: { not: null } }
+          : { paidById: target.collectorId, paidAt: bounds(target.date) }),
+      },
+      select: { id: true, paidById: true, paidAt: true, amount: true, settlementConfirmedAt: true, settlementConfirmedById: true },
+      orderBy: { id: 'asc' },
     });
-  } else {
-    await prisma.invoice.updateMany({ where: dayWhere, data: { settlementConfirmedById: null, settlementConfirmedAt: null } });
+    if (!rows.length || (target.expected && (target.expected.count !== rows.length ||
+        target.expected.amount !== rows.reduce((sum, row) => sum + row.amount, 0)))) return null;
+    if ('ids' in target) {
+      const actual = new Set(rows.map(row => row.id));
+      if (rows.length !== target.ids.length || target.ids.some(id => !actual.has(id))) return null;
+    } else if (rows.some(row => row.paidById !== target.collectorId)) return null;
+    const ids = [...new Set(rows.map(row => row.paidById!))];
+    const collectors = await tx.adminUser.findMany({
+      where: { id: { in: ids }, role: 'COLLECTOR' }, select: { id: true },
+    });
+    if (ids.some(id => !collectors.some(c => c.id === id))) return null;
+    const dates = [...new Set(rows.map(row => formatWIB(row.paidAt!, 'yyyy-MM-dd')))];
+    const records = await tx.collectorSettlementConfirmation.findMany({
+      where: { collectorId: { in: ids }, date: { in: dates } },
+    });
+    const key = (id: string, day: string) => JSON.stringify([id, day]);
+    const seen = new Set<string>();
+    const stamps = new Map(records.map(r => [key(r.collectorId, r.date), r]));
+    const changing = rows.filter(row => {
+      const k = key(row.paidById!, formatWIB(row.paidAt!, 'yyyy-MM-dd'));
+      seen.add(k);
+      return !!paymentStamp(row, stamps.get(k)) !== confirm;
+    });
+    for (const rec of records) {
+      if (!seen.has(key(rec.collectorId, rec.date))) continue;
+      const range = bounds(rec.date);
+      await tx.invoice.updateMany({
+        where: { paidById: rec.collectorId, status: 'PAID', OR: methods, settlementConfirmedAt: null,
+          paidAt: { gte: range.gte, lte: rec.confirmedAt < range.lte ? rec.confirmedAt : range.lte } },
+        data: { settlementConfirmedById: rec.confirmedBy, settlementConfirmedAt: rec.confirmedAt },
+      });
+      await tx.collectorSettlementConfirmation.delete({ where: { id: rec.id } });
+    }
+    if (changing.length) {
+      const write = await tx.invoice.updateMany({
+        where: { id: { in: changing.map(row => row.id) }, status: 'PAID', OR: methods },
+        data: { settlementConfirmedById: confirm ? adminId : null, settlementConfirmedAt: confirm ? new Date() : null },
+      });
+      if (write.count !== changing.length) throw new Error('Settlement changed');
+    }
+    return { id: rows[0].id, changing };
+  }, { isolationLevel: 'Serializable', timeout: 15000 });
+  const result = await run().catch(error => {
+    if (error?.code === 'P2034') return run();
+    throw error;
+  });
+  if (!result) return null;
+  if (result.changing.length) {
+    await notifyCollectorsOfPayments(result.changing, confirm ? confirmedNotice : unconfirmedNotice).catch(() => {});
   }
-  await notifyCollectorsOfPayments(affected, confirm ? confirmedNotice : unconfirmedNotice);
+  return { id: result.id, updated: result.changing.length };
+}
+
+export async function setInvoiceConfirmation(ids: string[], confirm: boolean, adminId: string, expected?: Target['expected']) {
+  return (await change({ ids, expected }, confirm, adminId))?.updated ?? null;
+}
+
+export function setDayConfirmation(collectorId: string, date: string, confirm: boolean, adminId: string,
+  expected?: { count: number; amount: number }) {
+  return change({ collectorId, date, expected }, confirm, adminId);
 }

@@ -1,9 +1,10 @@
+import { validSubscriberFilters, unpaid } from '@/server/services/subscriber-register';
 import { buildPppoeScopeWhere, canAccessPppoeRecord } from '@/server/auth/tenant-scope';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { accountColumns, importHeaders, parseCsv, csvTemplate, csvCell } from '@/lib/subscriber-import';
 import { yemenMobile } from '@/lib/yemen-phone';
 import { NextRequest, NextResponse } from 'next/server';
-import { requirePermission } from '@/server/middleware/api-auth';
+import { checkPermission, requirePermission } from '@/server/middleware/api-auth';
 import { defaultPostpaidIsolirMode } from '@/server/services/billing/postpaid-isolir.service';
 import { prisma } from '@/server/db/client';
 import { randomUUID } from 'crypto';
@@ -51,16 +52,30 @@ export async function GET(request: NextRequest) {
       const paymentStatus = searchParams.get('paymentStatus');
       // P0 security: passwords excluded by default; require includePassword=true
       const includePassword = searchParams.get('includePassword') === 'true';
-      const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session), searchParams.get('routerId'));
-      if (!scope.allowed) return NextResponse.json({ error: 'لا تملك صلاحية التصدير لهذه الشبكة.' }, { status: 403 });
-      const exportWhere: any = { AND: [scope.where] };
-      if (paymentStatus === 'unpaid') {
-        exportWhere.invoices = { some: { status: { in: ['PENDING', 'OVERDUE'] } } };
-      } else if (paymentStatus === 'paid') {
-        exportWhere.NOT = { invoices: { some: { status: { in: ['PENDING', 'OVERDUE'] } } } };
-      } else if (paymentStatus === 'isolated') {
-        exportWhere.status = 'isolated';
+      const operator = await resolveSessionOperatorScope(authCheck.session);
+      const router = searchParams.get('routerId');
+      const area = searchParams.get('areaId');
+      const scope = buildPppoeScopeWhere(operator, router === 'global' ? null : router);
+      if (!scope.allowed || ((includePassword || router === 'global') && !operator.isGlobal) ||
+          (area && area !== 'all' && operator.allowedAreaId && area !== operator.allowedAreaId)) {
+        return NextResponse.json({ error: 'لا تملك صلاحية تصدير هذه البيانات.' }, { status: 403 });
       }
+      if (!validSubscriberFilters(null, paymentStatus)) {
+        return NextResponse.json({ error: 'مرشّح غير صالح.' }, { status: 400 });
+      }
+      if (paymentStatus === 'paid' || paymentStatus === 'unpaid') {
+        const permission = await checkPermission(authCheck.userId, 'invoices.view');
+        if (!permission.authorized) return permission.response;
+      }
+      // A backup may include stopped accounts, unlike the paginated register.
+      const exportWhere = {
+        AND: [scope.where],
+        ...(router === 'global' && { routerId: null }),
+        ...(area && area !== 'all' && { areaId: area }),
+        ...(paymentStatus === 'unpaid' && { invoices: { some: unpaid } }),
+        ...(paymentStatus === 'paid' && { invoices: { none: unpaid } }),
+        ...(paymentStatus === 'isolated' && { status: 'isolated' }),
+      };
       const users = await prisma.pppoeUser.findMany({
         where: exportWhere,
         select: {
@@ -117,6 +132,7 @@ export async function GET(request: NextRequest) {
 
       return new NextResponse(csv, {
         headers: {
+          'Cache-Control': 'private, no-store',
           'Content-Type': 'text/csv; charset=utf-8',
           'Content-Disposition': `attachment; filename="pppoe-users-export-${new Date().toISOString().split('T')[0]}.csv"`,
         },
@@ -124,8 +140,8 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({ error: 'Invalid type parameter' }, { status: 400 });
-  } catch (error) {
-    console.error('Bulk operation error:', error);
+  } catch {
+    console.error('Subscriber export failed');
     return NextResponse.json(
       { error: 'Failed to process request' },
       { status: 500 }
@@ -140,8 +156,7 @@ export async function POST(request: NextRequest) {
     const formData = await request.formData();
     const file = formData.get('file') as File;
 
-    if (!file) {
-      console.error('Bulk import: No file in formData. Keys:', Array.from(formData.keys()));
+    if (!file || typeof file === 'string' || formData.getAll('file').length !== 1) {
       return NextResponse.json(
         { error: 'File is required' },
         { status: 400 }
@@ -242,7 +257,6 @@ export async function POST(request: NextRequest) {
 
     if (isExcel) {
       const arrayBuffer = await file.arrayBuffer();
-      console.error('Bulk import: Excel file:', file.name, 'size:', file.size, 'bytes, arrayBuffer:', arrayBuffer.byteLength);
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(arrayBuffer as any);
       const worksheet = workbook.worksheets[0];
@@ -251,7 +265,6 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Excel file has no worksheets' }, { status: 400 });
       }
 
-      console.error('Bulk import: Excel worksheet:', worksheet.name, 'rowCount:', worksheet.rowCount, 'actualRowCount:', worksheet.actualRowCount);
 
       const headerRow = worksheet.getRow(1);
       headerRow.eachCell((cell, colNumber) => {
@@ -295,7 +308,6 @@ export async function POST(request: NextRequest) {
         if (hasData) rows.push(rowData);
       });
 
-      console.error('Bulk import: Excel parsed rows:', rows.length, rows.length > 0 ? 'First row:' : '', rows.length > 0 ? JSON.stringify(rows[0]) : '');
     } else {
       const text = await file.text();
       let records: string[][];
@@ -316,7 +328,6 @@ export async function POST(request: NextRequest) {
     // Limit max rows to prevent timeout/memory issues
     const MAX_IMPORT_ROWS = 1000;
     if (rows.length > MAX_IMPORT_ROWS) {
-      console.error('Bulk import: Too many rows:', rows.length);
       return NextResponse.json(
         { error: `الحد الأقصى هو ${MAX_IMPORT_ROWS} صفاً لكل عملية استيراد، والملف يحتوي على ${rows.length} صفاً. يرجى تقسيمه إلى عدة ملفات.` },
         { status: 400 }
@@ -330,7 +341,6 @@ export async function POST(request: NextRequest) {
     const requiredColumns = ['username', 'name', 'phone'];
     const missingColumns = requiredColumns.filter(col => !headers.includes(col));
     if (missingColumns.length > 0) {
-      console.error('Bulk import: Missing required columns:', missingColumns, 'Headers found:', headers);
       return NextResponse.json(
         { error: `الأعمدة المطلوبة غير موجودة: ${missingColumns.join(', ')}. أعمدة الملف: ${headers.join(', ')}` },
         { status: 400 }
@@ -415,7 +425,7 @@ export async function POST(request: NextRequest) {
           // Check if username already exists → upsert (update existing user for backup/restore workflow)
           const existingUser = await tx.pppoeUser.findUnique({
             where: { username: rowData.username },
-            select: { id: true, username: true, password: true, email: true, address: true, areaId: true,
+            select: { id: true, username: true, password: true, updatedAt: true, status: true, approvalStatus: true, connectionType: true, email: true, address: true, areaId: true,
               routerId: true, profileId: true, profile: { select: { id: true, price: true, groupName: true } } },
           });
 
@@ -432,6 +442,18 @@ export async function POST(request: NextRequest) {
           if ((existingUser && !canAccessPppoeRecord(operator, existingUser)) || !canAccessPppoeRecord(operator, destination)) {
             results.failed++;
             results.errors.push({ line: i + 2, error: 'الحساب أو المنطقة أو الراوتر خارج نطاق الصلاحية.' });
+            continue;
+          }
+          if ((existingUser && (existingUser.status !== 'active' || existingUser.connectionType !== 'PPPOE' ||
+              (existingUser.approvalStatus && existingUser.approvalStatus !== 'approved'))) ||
+              (rowData._status && rowData._status.toLowerCase() !== 'active')) {
+            results.failed++;
+            results.errors.push({ line: i + 2, error: 'لا يمكن تفعيل الحساب أو تغيير نوعه من ملف الاستيراد.' });
+            continue;
+          }
+          if (existingUser && existingUser.routerId !== destination.routerId) {
+            results.failed++;
+            results.errors.push({ line: i + 2, error: 'استخدم إجراء نقل المشترك لتغيير الراوتر.' });
             continue;
           }
           const password = rowData.password || existingUser?.password || randomUUID().replace(/-/g, '').slice(0, 16);
@@ -481,7 +503,11 @@ export async function POST(request: NextRequest) {
             if (rowData.comment && rowData.comment.trim()) updateData.comment = rowData.comment.trim();
             if (rowData.macaddress && rowData.macaddress.trim()) updateData.macAddress = rowData.macaddress.trim();
 
-            await tx.pppoeUser.update({ where: { username: rowData.username }, data: updateData });
+            await tx.pppoeUser.update({
+              where: { id: existingUser.id, updatedAt: existingUser.updatedAt,
+                areaId: existingUser.areaId, routerId: existingUser.routerId },
+              data: updateData,
+            });
 
             // Sync RADIUS: update password and profile — with nas_identifier for multi-tenant isolation
             const upsertNasId = rowRouterId !== null ? rowRouterId : (existingUser.routerId || null);
@@ -679,20 +705,17 @@ export async function POST(request: NextRequest) {
                   createdAt: new Date(),
                 },
               });
-            } catch (invoiceErr) {
-              console.error(`Invoice creation failed for row ${i + 2}:`, invoiceErr);
+            } catch {
+              // Avoid committing a subscriber without the requested first invoice.
+              throw new Error('Initial invoice failed');
             }
           }
 
           results.success++;
-        } catch (error: any) {
-          console.error(`Error processing row ${i + 2}:`, error);
-          results.failed++;
-          results.errors.push({
-            line: i + 2,
-            username: rowData.username || 'unknown',
-            error: error.message || 'Unknown error',
-          });
+        } catch {
+          // Validation errors above may skip individual rows. A failed database
+          // write must roll back its subscription, RADIUS and invoice together.
+          throw new Error(`Import failed at row ${i + 2}`);
         }
       }
 
@@ -705,8 +728,8 @@ export async function POST(request: NextRequest) {
       success: true,
       results,
     });
-  } catch (error) {
-    console.error('Import error:', error);
+  } catch {
+    console.error('Subscriber import rolled back');
     return NextResponse.json(
       { error: 'Failed to import users' },
       { status: 500 }

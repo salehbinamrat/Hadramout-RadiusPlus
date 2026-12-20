@@ -12,6 +12,7 @@ import type {
   CustomerUpgradePayload,
   CustomerTopupDirectPayload,
   CustomerTopupRequestPayload,
+  CustomerTopupRequestResponse,
   CustomerNotificationListResponse,
 } from '@/types/api';
 
@@ -56,13 +57,14 @@ export const customerApi = {
   },
 
   /** Topup request */
-  topupRequest(payload: CustomerTopupRequestPayload): Promise<CustomerActionResponse> {
+  topupRequest(payload: CustomerTopupRequestPayload): Promise<CustomerTopupRequestResponse> {
     const body = new FormData();
+    body.append('requestId', payload.requestId);
     body.append('amount', String(payload.amount));
     body.append('paymentMethod', payload.paymentMethod);
     body.append('note', payload.note ?? '');
     if (payload.proof && payload.paymentMethod !== 'CASH') body.append('proof', payload.proof);
-    return apiCustomer<CustomerActionResponse>('/api/customer/topup-request', { method: 'POST', body });
+    return apiCustomer<CustomerTopupRequestResponse>('/api/customer/topup-request', { method: 'POST', body });
   },
 
   /** Get notifications */

@@ -1,59 +1,85 @@
 #!/bin/bash
-# Adds the /uploads/ location to an installed nginx site.
-#
-# Uploaded files (payment proofs, KTP and installation photos, ticket
-# photos, registration documents) are written to the persistent upload dir
-# (/var/data/salfanet/uploads unless UPLOAD_DIR says otherwise) and linked as
-# /uploads/... . The installer's nginx site had no /uploads/ location, so
-# those links went to the frontend and answered 404 on every install made
-# with it. Older installs were set up by hand and already have the block.
-#
-# Only images are served; script and page files are refused. The site file
-# is generated at install time and not tracked by git, so updates never
-# changed it. Safe to run again: it does nothing when the block is there,
-# and puts the old file back if nginx rejects the new one.
-
-CONF="${NGINX_SITE:-/etc/nginx/sites-available/salfanet}"
-APP_DIR="${APP_DIR:-/var/www/salfanet-radius}"
-
-[ -f "$CONF" ] || exit 0
-command -v nginx >/dev/null 2>&1 || exit 0
-
-if grep -q 'location /uploads/' "$CONF"; then
-    echo "[nginx] /uploads/ already served"
+# Operator-run from a reviewed checkout, never from the application update worker.
+# Replace the installer’s old aliases in place. Leave custom sites for review.
+set -Eeuo pipefail
+umask 077
+site="${NGINX_SITE:-/etc/nginx/sites-available/salfanet}"
+if [[ ! -f "$site" ]] || ! command -v nginx >/dev/null; then
+    echo '[nginx] No installed site or Nginx, skipped.'
     exit 0
 fi
+site=$(realpath "$site")
+snippet=$(dirname -- "${BASH_SOURCE[0]}")/nginx/uploads.inc
+# Dot files stay outside the sites-enabled/* glob, even for a non-symlink site.
+dir=$(dirname -- "$site")
+temp=$(mktemp "$dir/.uploads-new.XXXXXXXX")
+trap 'rm -f -- "$temp"' EXIT
+cp -p -- "$site" "$temp"
+python3 -I - "$site" "$snippet" >"$temp" <<'PY'
+from pathlib import Path
+import re, sys, textwrap
 
-UPLOAD_DIR=$(grep -E '^UPLOAD_DIR=' "$APP_DIR/backend/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"'"'")
-UPLOAD_DIR="${UPLOAD_DIR:-/var/data/salfanet/uploads}"
-mkdir -p "$UPLOAD_DIR"
+old, snippet = [Path(name).read_text() for name in sys.argv[1:]]
+proxy = textwrap.indent(snippet, '    ')
+redirect = """    location ~ ^/(api/)?uploads/ {
+        access_log off;
+        error_log /dev/null;
+        add_header Cache-Control "private, no-store" always;
+        return 301 https://$host$request_uri;
+    }
+"""
+include = '    include /etc/nginx/snippets/salfanet-uploads.conf;'
+custom = '[nginx] Unrecognised site or upload policy, inspect manually. No changes.'
+# Match only the layout emitted by the installer and distributed site files.
+def update(match):
+    server = match.group()
+    if '    location /api/ {' in server and 'http://127.0.0.1:3001' in server:
+        target = proxy
+    elif 'return 301 https://$host$request_uri;' in server:
+        target = redirect
+    else:
+        if 'uploads/' in server:
+            raise SystemExit(custom)
+        return server
+    if target in server or (target == proxy and include in server):
+        rest = server.replace(target, '').replace(include, '')
+        if re.search(r'(?m)^\s*(?:alias|location|root)\s+[^\n]*uploads/', rest):
+            raise SystemExit(custom)
+        return server
+    def remove_alias(block):
+        body = block.group()
+        if not re.search(r'(?m)^ +alias /[^ ;]+/;\s*$', body):
+            raise SystemExit(custom)
+        for line in body.splitlines()[1:]:
+            if line.strip() and not line.strip().startswith((
+                '#', 'alias ', 'access_log off;', 'try_files $uri =404;', 'location ~* ',
+                'expires ', 'add_header Cache-Control ', 'add_header X-Content-Type-Options ',
+                'deny all;', '}')):
+                raise SystemExit(custom)
+        return ''
+    server = re.sub(r'(?ms)^    location /uploads/ \{\n.*?^    \}\n', remove_alias, server)
+    if re.search(r'(?m)^\s*(?:alias|location|root)\s+[^\n]*uploads/', server):
+        raise SystemExit(custom)
+    catch = '    location / {'
+    if server.count(catch) != 1:
+        raise SystemExit(custom)
+    return server.replace(catch, target + '\n' + catch)
 
-BACKUP="$CONF.bak-uploads"
-cp -p "$CONF" "$BACKUP"
-
-# One block in front of each server's catch-all "location / {".
-awk -v dir="${UPLOAD_DIR%/}/" '
-  /^[[:space:]]*location \/ \{/ {
-    match($0, /^[[:space:]]*/); pad = substr($0, 1, RLENGTH)
-    print pad "# Uploaded files: images only, straight from the upload dir"
-    print pad "location /uploads/ {"
-    print pad "    alias " dir ";"
-    print pad "    access_log off;"
-    print pad "    try_files $uri =404;"
-    print pad "    location ~* \\.(php|js|mjs|html|htm|xhtml|svg|exe|sh|css)$ { deny all; }"
-    print pad "    expires 30d;"
-    print pad "    add_header X-Content-Type-Options \"nosniff\" always;"
-    print pad "}"
-    print ""
-  }
-  { print }
-' "$BACKUP" > "$CONF"
-
-if nginx -t >/dev/null 2>&1; then
-    systemctl reload nginx 2>/dev/null || nginx -s reload
-    echo "[nginx] /uploads/ now served from $UPLOAD_DIR"
-else
-    cp -p "$BACKUP" "$CONF"
-    echo "[nginx] new site config rejected by nginx -t; old one restored"
+result, count = re.subn(r'(?ms)^server \{\n.*?^\}', update, old)
+if not count or count != len(re.findall(r'(?m)^\s*server\s*\{', old)):
+    raise SystemExit(custom)
+sys.stdout.write(result)
+PY
+if cmp -s -- "$temp" "$site"; then
+    echo '[nginx] No changes needed.'
+    exit 0
+fi
+backup=$(mktemp "$dir/.uploads-backup.XXXXXXXX")
+cp -p -- "$site" "$backup"
+mv -fT -- "$temp" "$site"
+if ! nginx -t >/dev/null 2>&1 || ! nginx -s reload >/dev/null 2>&1; then
+    mv -fT -- "$backup" "$site"
+    echo '[nginx] Validation or reload failed. Restored original site.' >&2
     exit 1
 fi
+echo "[nginx] Uploads now go through the backend. Previous site stored at $backup"

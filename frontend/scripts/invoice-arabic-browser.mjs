@@ -3,7 +3,7 @@ import {build} from 'esbuild';
 import {chromium} from 'playwright';
 import {createServer} from 'node:http';
 import {readFile,readdir} from 'node:fs/promises';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import path from 'node:path';
 const root=process.argv[2],frontend=path.join(root,'frontend');
 const tmp=path.dirname(fileURLToPath(import.meta.url));
@@ -58,6 +58,9 @@ const server=createServer((req,res)=>{if(req.url==='/bundle.js'){res.writeHead(2
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined});
 try{
+ // CI copies this entry point into a temporary tool directory.
+ const {checkSubscriberInvoice} = await import(pathToFileURL(path.join(frontend,'scripts/subscriber-invoice-browser.mjs')).href);
+ await checkSubscriberInvoice({frontend,browser,build,css});
  for(const width of [393,1440]){
   const page=await browser.newPage({viewport:{width,height:900}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base+'/?state=error');

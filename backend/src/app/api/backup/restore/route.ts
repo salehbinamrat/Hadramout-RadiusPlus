@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { restoreBackup } from '@/server/services/backup.service';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { workloadGuard } from '@/server/runtime/workload-guard';
 import { unlink, mkdir } from 'fs/promises';
 import { createWriteStream } from 'fs';
@@ -15,7 +16,7 @@ export const maxDuration = 300;
 export async function POST(request: NextRequest) {
   let lease: ReturnType<typeof workloadGuard.acquire> | null = null;
   try {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
     const session = authCheck.session;
     const operatorKey = String((session.user as any)?.id || (session.user as any)?.username || 'admin');

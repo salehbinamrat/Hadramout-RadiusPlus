@@ -27,6 +27,7 @@ const required = [
   'VERSION', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
   'README.md', 'INSTALLATION_GUIDE.md', 'UPGRADE_GUIDE.md', 'ROLLBACK_GUIDE.md',
   'packages/shared-types/package.json', 'packages/shared-types/src/index.ts',
+  'deploy/nginx/uploads.inc', 'deploy/fix-nginx-uploads.sh',
   'deploy/migrations-v24.json', 'deploy/check-migration-history.mjs', 'deploy/ecosystem.config.js',
   'deploy/mikrotik-hotspot-login/login.html', 'scripts/test-local.mjs', 'scripts/sync-readme-changelog.mjs',
   'scripts/check-source.mjs', 'scripts/source-completeness.test.mjs', 'CHANGELOG.md',

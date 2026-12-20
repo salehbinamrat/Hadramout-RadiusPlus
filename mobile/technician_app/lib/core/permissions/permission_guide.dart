@@ -17,9 +17,8 @@ PermissionItem _item(IconData icon, String title, String reason, Permission p) =
 /// Izin yang dipakai aplikasi ini beserta alasannya, ditampilkan ke pengguna.
 List<PermissionItem> _items() => [
       _item(Icons.notifications_outlined, 'الإشعارات', 'استقبال البلاغات الجديدة والمهام حتى عند إغلاق التطبيق', Permission.notification),
-      _item(Icons.location_on_outlined, 'الموقع', 'الحضور وتتبع موقع العمل وفتح المسار إلى المشترك', Permission.locationWhenInUse),
-      _item(Icons.photo_camera_outlined, 'الكاميرا', 'تصوير إثبات العمل والحضور', Permission.camera),
-      _item(Icons.battery_charging_full_outlined, 'استثناء التطبيق من توفير البطارية', 'حتى لا تتوقف الإشعارات والتتبع في الخلفية', Permission.ignoreBatteryOptimizations),
+      _item(Icons.location_on_outlined, 'الموقع', 'تحديد موقع المشترك عند تسجيله وفتح المسار إليه', Permission.locationWhenInUse),
+      _item(Icons.photo_camera_outlined, 'الكاميرا', 'تصوير إثبات العمل', Permission.camera),
     ];
 
 /// Menampilkan pop-up izin bila ada yang belum diberikan. Paling sering sekali

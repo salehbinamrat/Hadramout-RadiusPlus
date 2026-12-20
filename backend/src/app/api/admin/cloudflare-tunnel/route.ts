@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
 import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
@@ -21,7 +22,7 @@ const execAsync = promisify(exec);
  */
 export async function GET() {
   try {
-    const authCheck = await requirePermission('settings.view');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.view'));
     if (!authCheck.authorized) return authCheck.response;
     const [company,status] = await Promise.all([
       prisma.company.findFirst({ select:{baseUrl:true} }),
@@ -39,7 +40,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requirePermission('settings.edit');
+  const auth = await requireGlobalOperation(requirePermission('settings.edit'));
   if (!auth.authorized) return auth.response;
   const body = await req.json().catch(() => null);
   if (!body || typeof body.action !== 'string') return NextResponse.json({error:'طلب غير صالح.'},{status:400});

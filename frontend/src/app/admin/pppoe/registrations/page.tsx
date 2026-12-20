@@ -86,7 +86,7 @@ interface RegistrationsListResponse {
 }
 
 interface ApproveResponse {
-  pppoeUser: { username: string; password: string };
+  pppoeUser: { username: string };
   invoice: { invoiceNumber: string; amount: number } | null;
   prorata?: { applied: boolean; notice: string | null };
 }
@@ -167,6 +167,11 @@ export default function RegistrationsPage() {
     setApproveModalOpen(true);
   };
 
+  const closeApproval = () => {
+    setCustomPassword('');
+    setApproveModalOpen(false);
+  };
+
   const handleApprove = async () => {
     if (!selectedRegistration) return;
     // Validate: IP address required for STATIC_IP and HOTSPOT
@@ -192,20 +197,18 @@ export default function RegistrationsPage() {
           password: customPassword.trim() || null,
         }),
       });
+      closeApproval();
       await showSuccess(
-        `Approved!\n` +
-        `Username: ${data.pppoeUser.username}\n` +
-        `Password: ${data.pppoeUser.password}\n\n` +
+        `تمت الموافقة على التسجيل وإنشاء الحساب ${data.pppoeUser.username}.\n\n` +
         (data.invoice
           ? `تم إنشاء الفاتورة (تظهر للإدارة فقط):\n${data.invoice.invoiceNumber}\nالإجمالي: ${data.invoice.amount.toLocaleString('en-US')}`
           : 'لا توجد فاتورة أولية؛ ستُصدر أول فاتورة تلقائيًا الشهر القادم.') +
         (data.invoice
-          ? `\n\nستُرسل بيانات الحساب للمشترك تلقائيًا بعد سداد هذه الفاتورة.`
-          : `\n\nتم إرسال بيانات الحساب للمشترك.`) +
+          ? `\n\nتُرسل بيانات الحساب للمشترك بعد سداد هذه الفاتورة عبر قنوات الإشعار المفعّلة.`
+          : `\n\nتُرسل بيانات الحساب للمشترك عبر قنوات الإشعار المفعّلة.`) +
         (data.prorata?.applied ? '\nتم احتساب الفاتورة تناسبيًا.' : '') +
         (data.prorata?.notice ? `\n\n${data.prorata.notice}` : '')
       );
-      setApproveModalOpen(false);
       queryClient.invalidateQueries({ queryKey: registrationsQueryKey });
     } catch (error: unknown) {
       await showError((error instanceof Error ? error.message : String(error)) || t('pppoe.failedApprove'));
@@ -582,7 +585,7 @@ export default function RegistrationsPage() {
         </div>
 
         {/* Approve Modal */}
-        <SimpleModal isOpen={approveModalOpen && !!selectedRegistration} onClose={() => setApproveModalOpen(false)} size="md">
+        <SimpleModal isOpen={approveModalOpen && !!selectedRegistration} onClose={closeApproval} size="md">
           <ModalHeader>
             <ModalTitle>{t('pppoe.approveRegistration')}</ModalTitle>
             <ModalDescription>{t('pppoe.setInstallFee')}</ModalDescription>
@@ -620,7 +623,7 @@ export default function RegistrationsPage() {
                     </div>
                     <div>
                       <ModalLabel>كلمة المرور (اختياري)</ModalLabel>
-                      <ModalInput type="text" placeholder="تلقائيًا حسب اسم المستخدم" value={customPassword} onChange={(e) => setCustomPassword(e.target.value)} />
+                      <ModalInput type="password" autoComplete="new-password" placeholder="توليد كلمة مرور عشوائية" value={customPassword} onChange={(e) => setCustomPassword(e.target.value)} />
                       <p className="text-[11px] text-muted-foreground mt-1">اتركه فارغًا للتوليد التلقائي</p>
                     </div>
                   </div>
@@ -694,7 +697,7 @@ export default function RegistrationsPage() {
                 />
               </ModalBody>
               <ModalFooter>
-                <ModalButton type="button" variant="secondary" onClick={() => setApproveModalOpen(false)}>{t('common.cancel')}</ModalButton>
+                <ModalButton type="button" variant="secondary" onClick={closeApproval}>{t('common.cancel')}</ModalButton>
                 <ModalButton type="button" variant="primary" onClick={handleApprove} disabled={approving}>{approving ? t('pppoe.approving') : t('pppoe.approve')}</ModalButton>
               </ModalFooter>
             </>

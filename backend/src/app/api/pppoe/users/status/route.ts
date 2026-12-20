@@ -1,8 +1,10 @@
 ﻿import { NextResponse } from 'next/server';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
-import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
+import { buildPppoeScopeWhere, canAccessPppoeRecord, canAccessRouter } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
-import { disconnectPPPoEUser } from '@/server/services/radius/coa-handler.service';
+import { onlineRouterSelect, subscriberRouterEvidence } from '@/server/services/radius/access-policy';
+import { sendDisconnectRequest } from '@/server/services/radius/coa.service';
+import { disconnectSessions } from '@/server/services/radius/verified-disconnect';
 import { logActivity } from '@/server/services/activity-log.service';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { managePppSecret, shouldManagePppSecretForSuspend, kickPppoeSession } from '@/server/services/mikrotik/ppp-secret.service';
@@ -29,7 +31,8 @@ export async function PUT(request: Request) {
       );
     }
 
-    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(session));
+    const operator = await resolveSessionOperatorScope(session);
+    const scope = buildPppoeScopeWhere(operator);
     if (!scope.allowed) return NextResponse.json({ error: 'لا يمكنك تعديل هذا المشترك.' }, { status: 403 });
     const currentUser = await prisma.pppoeUser.findFirst({
       where: { id: userId, ...scope.where },
@@ -37,26 +40,33 @@ export async function PUT(request: Request) {
         id: true, 
         username: true, 
         name: true, 
-        status: true,
-        updatedAt: true,
+        status: true, approvalStatus: true, areaId: true, routerId: true,
+        createdAt: true, updatedAt: true,
         password: true,
         ipAddress: true,
-        phone: true,
-        email: true,
-        expiredAt: true,
         connectionType: true,
         profile: { select: { groupName: true } },
-        router: { select: { id: true, nasname: true, authMode: true } },
+        router: { select: onlineRouterSelect },
       },
     });
 
-    if (!currentUser) {
+    if (!currentUser || currentUser.id !== userId || !canAccessPppoeRecord(operator, currentUser)) {
       return NextResponse.json(
         { error: 'User not found' },
         { status: 404 }
       );
     }
 
+    if (currentUser.approvalStatus !== null && currentUser.approvalStatus !== 'approved') {
+      return NextResponse.json({ error: 'لا يمكن تغيير حالة هذا التسجيل.' }, { status: 409 });
+    }
+    if (currentUser.routerId !== null) {
+      const router = currentUser.router;
+      if (!router || router.id !== currentUser.routerId || !canAccessRouter(operator, router.id) ||
+          !(await subscriberRouterEvidence(prisma, [router])).get(router.id)?.liveHost) {
+        return NextResponse.json({ error: 'لا يمكنك تعديل هذا المشترك.' }, { status: 403 });
+      }
+    }
     const oldStatus = currentUser.status;
     if (expectedStatus && oldStatus !== expectedStatus) {
       return NextResponse.json({ error: 'تغيّرت حالة المشترك. حدّث القائمة.' }, { status: 409 });
@@ -64,13 +74,15 @@ export async function PUT(request: Request) {
 
     // Use current user data for RADIUS operations
     const user = currentUser;
-    const nasIdentifier = user.router?.id || null;
+    const nasIdentifier = user.routerId;
 
     // Update DB status + RADIUS tables in a single transaction (atomic)
     const updatedUser = await prisma.$transaction(async (tx) => {
       const updated = await tx.pppoeUser.update({
-        where: { id: userId, ...scope.where, status: oldStatus, updatedAt: user.updatedAt },
+        where: { id: userId, ...scope.where, status: oldStatus, updatedAt: user.updatedAt,
+          routerId: user.routerId, areaId: user.areaId, approvalStatus: user.approvalStatus },
         data: { status },
+        select: { id: true, username: true, status: true, updatedAt: true },
       });
 
       if (status === 'active') {
@@ -78,7 +90,7 @@ export async function PUT(request: Request) {
           where: {
             username: user.username,
             attribute: 'Auth-Type',
-            ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
+            nas_identifier: nasIdentifier,
           },
         });
         // Remove NAS-IP-Address restriction (can prevent login if NAS-IP differs)
@@ -86,14 +98,14 @@ export async function PUT(request: Request) {
           where: {
             username: user.username,
             attribute: 'NAS-IP-Address',
-            ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
+            nas_identifier: nasIdentifier,
           },
         });
         await tx.radreply.deleteMany({
           where: {
             username: user.username,
             attribute: 'Reply-Message',
-            ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
+            nas_identifier: nasIdentifier,
           },
         });
 
@@ -107,7 +119,7 @@ export async function PUT(request: Request) {
 
         // 3. Restore to original group
         await tx.$executeRaw`
-          DELETE FROM radusergroup WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radusergroup WHERE username = ${user.username} AND nas_identifier <=> ${nasIdentifier}
         `;
         if (user.profile) {
           await tx.$executeRaw`
@@ -133,21 +145,21 @@ export async function PUT(request: Request) {
           where: {
             username: user.username,
             attribute: 'Auth-Type',
-            ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
+            nas_identifier: nasIdentifier,
           },
         });
         await tx.radcheck.deleteMany({
           where: {
             username: user.username,
             attribute: 'NAS-IP-Address',
-            ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
+            nas_identifier: nasIdentifier,
           },
         });
         await tx.radreply.deleteMany({
           where: {
             username: user.username,
             attribute: 'Reply-Message',
-            ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}),
+            nas_identifier: nasIdentifier,
           },
         });
 
@@ -160,7 +172,7 @@ export async function PUT(request: Request) {
 
         // 3. Move to isolir group (this maps to MikroTik profile 'isolir')
         await tx.$executeRaw`
-          DELETE FROM radusergroup WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radusergroup WHERE username = ${user.username} AND nas_identifier <=> ${nasIdentifier}
         `;
         await tx.$executeRaw`
           INSERT INTO radusergroup (username, groupname, priority, nas_identifier)
@@ -169,30 +181,30 @@ export async function PUT(request: Request) {
 
         // 4. DELETE Framed-IP so user gets IP from MikroTik pool-isolir
         await tx.$executeRaw`
-          DELETE FROM radreply WHERE username = ${user.username} AND attribute = 'Framed-IP-Address' AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radreply WHERE username = ${user.username} AND attribute = 'Framed-IP-Address' AND nas_identifier <=> ${nasIdentifier}
         `;
       } else if (status === 'blocked') {
         // Block: Remove from all RADIUS tables
         await tx.$executeRaw`
-          DELETE FROM radcheck WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radcheck WHERE username = ${user.username} AND nas_identifier <=> ${nasIdentifier}
         `;
         await tx.$executeRaw`
-          DELETE FROM radusergroup WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radusergroup WHERE username = ${user.username} AND nas_identifier <=> ${nasIdentifier}
         `;
         await tx.$executeRaw`
-          DELETE FROM radreply WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radreply WHERE username = ${user.username} AND nas_identifier <=> ${nasIdentifier}
         `;
       } else if (status === 'stop') {
         // Stop subscription: Remove from all RADIUS tables (same as blocked but different intent)
         // User has voluntarily stopped subscription
         await tx.$executeRaw`
-          DELETE FROM radcheck WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radcheck WHERE username = ${user.username} AND nas_identifier <=> ${nasIdentifier}
         `;
         await tx.$executeRaw`
-          DELETE FROM radusergroup WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radusergroup WHERE username = ${user.username} AND nas_identifier <=> ${nasIdentifier}
         `;
         await tx.$executeRaw`
-          DELETE FROM radreply WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
+          DELETE FROM radreply WHERE username = ${user.username} AND nas_identifier <=> ${nasIdentifier}
         `;
       }
 
@@ -204,45 +216,42 @@ export async function PUT(request: Request) {
     // - isolated: enable + change profile to 'isolir' (PPPoE) / disable (Hotspot)
     // - blocked:  disable (prevent local fallback auth)
     // - stop:     disable (prevent local fallback auth)
-    if (user.router?.id && shouldManagePppSecretForSuspend(user.router.authMode)) {
+    if (user.routerId && user.router?.id === user.routerId && shouldManagePppSecretForSuspend(user.router.authMode)) {
       const connType = user.connectionType || 'PPPOE';
       if (connType === 'HOTSPOT') {
         const { manageHotspotUser, kickHotspotSession } = await import('@/server/services/mikrotik/arp-hotspot.service');
         const disabled = status === 'blocked' || status === 'stop';
         try {
-          const r = await manageHotspotUser(user.router.id, 'update', {
+          await manageHotspotUser(user.router.id, 'update', {
             username: user.username,
             password: user.password,
             disabled,
             comment: `Salfanet-${user.id.slice(0, 8)}`,
           });
-          console.log(`[HOTSPOT] ${disabled ? 'disabled' : 'enabled'} for "${user.username}" (status=${status}): ${r.message}`);
-        } catch (e: any) {
-          console.error(`[HOTSPOT] Failed for "${user.username}":`, e?.message || e);
+        } catch {
+          console.error('[Status Change] Device operation failed');
         }
 
         if (status === 'isolated' || status === 'blocked' || status === 'stop' ||
             (status === 'active' && (oldStatus === 'isolated' || oldStatus === 'blocked' || oldStatus === 'stop'))) {
           try {
-            const kicked = await kickHotspotSession(user.router.id, user.username);
-            console.log(`[HOTSPOT_KICK] Kicked ${kicked} session(s) for "${user.username}" (status=${status}, oldStatus=${oldStatus})`);
-          } catch (e: any) {
-            console.error(`[HOTSPOT_KICK] Failed for "${user.username}":`, e?.message || e);
+            await kickHotspotSession(user.router.id, user.username);
+          } catch {
+            console.error('[Status Change] Device operation failed');
           }
         }
       } else {
         const action = (status === 'active' || status === 'isolated') ? 'enable' : 'disable';
         const profile = status === 'isolated' ? 'isolir' : (status === 'active' ? (user.profile?.groupName || undefined) : undefined);
         try {
-          const r = await managePppSecret(user.router.id, action, {
+          await managePppSecret(user.router.id, action, {
             username: user.username,
             password: user.password,
             profile,
             comment: `Salfanet-${user.id.slice(0, 8)}`,
           });
-          console.log(`[PPP_SECRET] ${action} profile=${profile || 'unchanged'} for "${user.username}" (status=${status}): ${r.message}`);
-        } catch (e: any) {
-          console.error(`[PPP_SECRET] ${action} failed for "${user.username}":`, e?.message || e);
+        } catch {
+          console.error('[Status Change] Device operation failed');
         }
 
         // Kick active session via MikroTik API (critical for local — CoA doesn't work on local-auth sessions)
@@ -253,31 +262,37 @@ export async function PUT(request: Request) {
         if (status === 'isolated' || status === 'blocked' || status === 'stop' ||
             (status === 'active' && wasSuspended)) {
           try {
-            const kicked = await kickPppoeSession(user.router.id, user.username);
-            console.log(`[PPP_KICK] Kicked ${kicked} session(s) for "${user.username}" (status=${status}, oldStatus=${oldStatus})`);
-          } catch (e: any) {
-            console.error(`[PPP_KICK] Failed for "${user.username}":`, e?.message || e);
+            await kickPppoeSession(user.router.id, user.username);
+          } catch {
+            console.error('[Status Change] Device operation failed');
           }
         }
       }
     }
 
-    // Send CoA disconnect to force user to re-authenticate with new config
-    const coaResult = await disconnectPPPoEUser(user.username).catch(() => ({ success: false }));
-    console.log(`[Status Change] CoA disconnect result for ${user.username}:`, coaResult);
+    // No fallback for an unassigned router, a changed subscriber, or an unconfirmed session.
+    const confirmed = user.routerId && user.router?.authMode === 'radius'
+      ? await disconnectSessions(user, sendDisconnectRequest, async () => {
+          const current = await prisma.pppoeUser.findFirst({
+            where: { ...scope.where, id: user.id, username: user.username, routerId: user.routerId,
+              areaId: user.areaId, status, approvalStatus: user.approvalStatus, updatedAt: updatedUser.updatedAt },
+            select: { username: true },
+          });
+          return current?.username === user.username;
+        }).catch(() => 0)
+      : 0;
+    const coaResult = { success: confirmed > 0 };
 
     // Log activity
     await logActivity({
       username: session.user?.email || 'system',
       userRole: session.user?.role || 'unknown',
       action: 'status_change',
-      description: `Changed user ${user.username} status from ${oldStatus} to ${status}`,
+      description: `Changed subscriber status from ${oldStatus} to ${status}`,
       module: 'pppoe',
       status: 'success',
       metadata: {
         userId: user.id,
-        username: user.username,
-        name: user.name,
         oldStatus,
         newStatus: status,
       },
@@ -312,8 +327,8 @@ export async function PUT(request: Request) {
             newStatus: status
           });
         }
-      } catch (notifError: any) {
-        console.error(`[Status Change] Failed to create notification for ${user.username}:`, notifError.message);
+      } catch {
+        console.error('[Status Change] Notification failed');
       }
     }
 
@@ -326,7 +341,7 @@ export async function PUT(request: Request) {
     if ((error as { code?: string })?.code === 'P2025') {
       return NextResponse.json({ error: 'تغيّرت بيانات المشترك. حدّث القائمة.' }, { status: 409 });
     }
-    console.error('Status change error:', error);
+    console.error('[Status Change] Update failed');
     return NextResponse.json(
       { error: 'Failed to change status' },
       { status: 500 }

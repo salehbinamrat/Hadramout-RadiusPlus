@@ -9,6 +9,7 @@ import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
 import '../../models/manual_payment.dart';
 import 'manual_payment_provider.dart';
+import '../auth/auth_provider.dart';
 import '../../core/guides/guides.dart';
 
 class ManualPaymentDetailScreen extends StatefulWidget {
@@ -24,6 +25,8 @@ class _ManualPaymentDetailScreenState extends State<ManualPaymentDetailScreen> {
   ManualPayment get p => widget.payment;
 
   Future<void> _approve() async {
+    final account = context.read<AuthProvider>().user;
+    if (account == null || !account.canReviewTransfers || _acting) return;
     final ok = await confirmAction(
       context,
       title: 'اعتماد الدفعة',
@@ -32,6 +35,7 @@ class _ManualPaymentDetailScreenState extends State<ManualPaymentDetailScreen> {
       confirmLabel: 'اعتماد',
     );
     if (!ok || !mounted) return;
+    if (!identical(account, context.read<AuthProvider>().user) || !account.canReviewTransfers || _acting) return;
     setState(() => _acting = true);
     final provider = context.read<ManualPaymentProvider>();
     final done = await runAction(context, () => provider.approve(p.id), success: 'تمت الموافقة على الدفع.');
@@ -41,8 +45,11 @@ class _ManualPaymentDetailScreenState extends State<ManualPaymentDetailScreen> {
   }
 
   Future<void> _reject() async {
+    final account = context.read<AuthProvider>().user;
+    if (account == null || !account.canReviewTransfers || _acting) return;
     final reason = await askReason(context, title: 'رفض الدفعة', label: 'السبب (يُرسل للمشترك)');
     if (reason == null || !mounted) return;
+    if (!identical(account, context.read<AuthProvider>().user) || !account.canReviewTransfers || _acting) return;
     setState(() => _acting = true);
     final provider = context.read<ManualPaymentProvider>();
     final done = await runAction(context, () => provider.reject(p.id, reason), success: 'تم رفض الدفع.');
@@ -53,7 +60,7 @@ class _ManualPaymentDetailScreenState extends State<ManualPaymentDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final pending = p.status == 'PENDING';
+    final pending = p.status == 'PENDING' && context.watch<AuthProvider>().user?.canReviewTransfers == true;
     return Scaffold(
       appBar: AppBar(
         title: const Text('تفاصيل الدفع'),

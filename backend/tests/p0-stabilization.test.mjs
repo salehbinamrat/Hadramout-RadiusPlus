@@ -99,7 +99,7 @@ test('template selection is per voucher; replacements escape HTML and cannot exp
 });
 
 test('admin and agent print rendering use independent profile templates and local QR dependency; agent scope is passed to database', async () => {
-  const mk = (code, id, mode) => ({ code, password: 'secret', voucherType: mode, batchCode: 'b', profile: { name: id, sellingPrice: 100, usageQuota: 1000n, validityValue: 1, validityUnit: 'DAYS', voucherTemplate: { id, name: id, isActive: true, htmlTemplate: `<div class="hr-voucher-card">${id} {{username}} {{password}} {{qr}}</div>` } }, router: null });
+  const mk = (code, id, mode) => ({ code, updatedAt: new Date(code === 'v1' ? 10 : 20), password: 'secret', voucherType: mode, batchCode: 'b', profile: { name: id, sellingPrice: 100, usageQuota: 1000n, validityValue: 1, validityUnit: 'DAYS', voucherTemplate: { id, name: id, isActive: true, htmlTemplate: `<div class="hr-voucher-card">${id} {{username}} {{password}} {{qr}}</div>` } }, router: null });
   const calls = [];
   let scope;
   const service = load('backend/src/server/services/voucher-print.service.ts', {
@@ -126,7 +126,22 @@ test('admin and agent print rendering use independent profile templates and loca
     assert.match(thermal.body.html, /@page \{ size: auto; margin: 0; \}/);
     assert.match(thermal.body.html, /:last-child \{ page-break-after: auto/);
     assert.match(thermal.body.html, /lang="ar" dir="rtl"/);
+    const raster = await service.printVoucherHtml({ codes: ['v1', 'v2'], paper: mm, output: 'thermal-raster' }, 'agent-1');
+    assert.equal(raster.status, 200);
+    assert.equal(raster.body.paper, mm);
+    assert.equal(raster.body.count, 2);
+    assert.deepEqual([...raster.body.times], [10, 20]);
+    assert.equal(raster.headers['Cache-Control'], 'private, no-store');
+    const { prefix, parts, suffix } = raster.body;
+    assert.equal(prefix + parts.join('\n') + suffix, thermal.body.html);
+    assert.match(prefix + parts[0] + suffix, /template-a v1  <img/);
+    assert.doesNotMatch(prefix + parts[0] + suffix, /template-b|secret/);
+    assert.match(prefix + parts[1] + suffix, /template-b v2 secret <img/);
+    assert.doesNotMatch(prefix + parts[1] + suffix, /template-a/);
   }
+  const a4 = await service.printVoucherHtml({ codes: ['v1', 'v2'], paper: 'a4', confirmBeforePrint: true }, 'agent-1');
+  assert.equal(a4.body.html, result.body.html);
+  assert.deepEqual([...a4.body.times], [10, 20]);
   assert.equal(result.body.count, 2);
   assert.equal(result.headers['Cache-Control'], 'no-store');
 });
@@ -265,6 +280,8 @@ test('external task ownership prevents reset during processing and stale complet
   assert.equal(await service.markTaskSuccess(row.id,new Date(100),'stale'),false);
   assert.equal(await service.manualRetryTask(row.id),false);
   row.status='DEAD';
+  assert.equal(await service.manualRetryTask(row.id),false, 'unbound dead task must not replay');
+  row.payload={ pppoeUserId:'u', username:'subscriber', routerId:'r', routerRevision:new Date(1).toISOString() };
   assert.equal(await service.manualRetryTask(row.id),true);
   assert.equal(row.status,'PENDING');
 });

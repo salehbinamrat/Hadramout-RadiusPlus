@@ -12,9 +12,6 @@ export interface PppoeUser {
   billingDay?: number | null;
   macAddress?: string | null;
   comment?: string | null;
-  idCardNumber?: string | null;
-  idCardPhoto?: string | null;
-  installationPhotos?: string[] | null;
   followRoad?: boolean;
   isOnline?: boolean;
   profile: { id: string; name: string; groupName: string };
@@ -72,7 +69,6 @@ export interface MarkPaidResult { success: boolean; message?: string; invoicesCo
 export interface ExtendResult { success: boolean; message?: string; profileChanged?: boolean; extended?: string; amount?: number; }
 export interface SyncPreviewSecretExtended {
   username: string;
-  password: string;
   isNew: boolean;
   disabled: boolean;
   profile?: string;
@@ -103,8 +99,8 @@ export interface SyncAuditDiff {
   routerName: string;
   type: 'missing_in_mikrotik' | 'missing_in_db' | 'password_mismatch' | 'profile_mismatch' | 'status_mismatch';
   deletable?: boolean;
-  db: { password?: string; profile?: string; status?: string };
-  mikrotik: { password?: string; profile?: string; disabled?: string };
+  db: { profile?: string; status?: string };
+  mikrotik: { profile?: string; disabled?: string };
   message: string;
 }
 export interface SyncAuditResult {

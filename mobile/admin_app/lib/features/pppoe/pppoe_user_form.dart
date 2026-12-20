@@ -2,6 +2,7 @@ import 'dart:math' show Random, max;
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/crud/lookups.dart';
@@ -11,6 +12,7 @@ import '../../core/forms/form_screen.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
 import '../../core/widgets/entity_tile.dart';
+import '../auth/auth_provider.dart';
 import 'customer_notice.dart';
 
 final _api = ApiClient.instance;
@@ -30,18 +32,22 @@ const _isolirModes = [('DUE_DATE', 'مطابق لتاريخ الفاتورة'), 
 
 bool _needsIp(Map<String, dynamic> v) => v['connectionType'] == 'STATIC_IP' || v['connectionType'] == 'HOTSPOT';
 
-List<FieldSpec> _fields({required bool editing, Map<String, dynamic>? installer}) => [
+List<FieldSpec> _fields({required bool editing, Map<String, dynamic>? source}) => [
   const FieldSpec.section('Data مشترك'),
   const FieldSpec('name', 'الاسم الكامل', required: true),
   const FieldSpec('phone', 'رقم الهاتف / واتساب', type: FieldType.phone, required: true, hint: '+967 7XX XXX XXX'),
   const FieldSpec('email', 'Email', type: FieldType.email),
   const FieldSpec('address', 'العنوان', type: FieldType.multiline),
   FieldSpec('areaId', 'Area', type: FieldType.select, loadOptions: Lookups.areas),
-  FieldSpec('installerId', 'فني التركيب', type: FieldType.select, loadOptions: () => Lookups.installers(keep: installer), helper: 'اختياري. يُستخدم لتصنيف المشتركين والإيرادات حسب فني التركيب.'),
-  const FieldSpec('idCardNumber', 'رقم الهوية', type: FieldType.phone),
-  FieldSpec('idCardPhoto', 'صورة الهوية', type: FieldType.image, required: !editing, uploader: customerPhotoUploader('idCard')),
+  FieldSpec('installerId', 'فني التركيب', type: FieldType.select, loadOptions: () => Lookups.installers(keep: mapOf(source, 'installer')), helper: 'اختياري. يُستخدم لتصنيف المشتركين والإيرادات حسب فني التركيب.'),
+  // An omitted document is outside the response scope. Do not submit a blank replacement.
+  if (!editing || source?.containsKey('idCardNumber') == true)
+    const FieldSpec('idCardNumber', 'رقم الهوية', type: FieldType.phone),
+  if (!editing || source?.containsKey('idCardPhoto') == true)
+    FieldSpec('idCardPhoto', 'صورة الهوية', type: FieldType.image, required: !editing, uploader: customerPhotoUploader('idCard')),
   FieldSpec('latitude', 'موقع المنزل (GPS)', type: FieldType.location, pairKey: 'longitude', required: !editing),
-  FieldSpec('installationPhotos', 'صور التركيب', type: FieldType.images, max: 5, uploader: customerPhotoUploader('installation')),
+  if (!editing || source?.containsKey('installationPhotos') == true)
+    FieldSpec('installationPhotos', 'صور التركيب', type: FieldType.images, max: 5, uploader: customerPhotoUploader('installation')),
   const FieldSpec.section('الباقة والفوترة'),
   FieldSpec('profileId', 'الباقة', type: FieldType.select, required: true, loadOptions: Lookups.pppoeProfiles),
   const FieldSpec('subscriptionType', 'نوع الاشتراك', type: FieldType.select, options: _subscriptionTypes, initial: 'POSTPAID', required: true),
@@ -110,13 +116,12 @@ List<FieldSpec> _fields({required bool editing, Map<String, dynamic>? installer}
     visibleIf: (v) => editing || v['hasPppoeAccount'] != false,
   ),
   FieldSpec('routerId', 'Router / NAS', type: FieldType.select, loadOptions: Lookups.routers),
-  if (!editing) FieldSpec('createPppSecret', 'إنشاء حساب PPP أيضاً في MikroTik', type: FieldType.toggle, visibleIf: (v) => v['hasPppoeAccount'] != false),
-  if (editing)
+  if (editing && source?['syncedToRadius'] == false && source?['router'] is Map && source?['router']['authMode'] == 'local')
     FieldSpec(
       'forceSyncMikrotik',
       'إجبار إعادة المزامنة مع MikroTik',
       type: FieldType.toggle,
-      visibleIf: (v) => v['connectionType'] == 'PPPOE' && v['routerId'] != null,
+      visibleIf: (v) => v['connectionType'] == 'PPPOE' && v['routerId'] != null && v['routerId'] == source?['router']['id'],
     ),
   FieldSpec(
     'ipAddress',
@@ -149,7 +154,6 @@ Future<bool> openCreateCustomer(BuildContext context) {
           'username': hasAccount ? v['username'] : '',
           'password': hasAccount ? v['password'] : '',
           'noPppoeAccount': !hasAccount,
-          'createPppSecret': hasAccount && v['createPppSecret'] == true,
           'discount': v['discount'] ?? 0,
           'installationPhotos': v['installationPhotos'] ?? const [],
           if (v['expiredAt'] != null) 'expiredAt': '${v['expiredAt']}T20:59:59.999Z', // نهاية اليوم بتوقيت عدن
@@ -161,7 +165,29 @@ Future<bool> openCreateCustomer(BuildContext context) {
 
 /// Opens the edit form for a customer record as returned by
 /// GET /api/pppoe/users/:id (`user`).
-Future<bool> openEditCustomer(BuildContext context, Map<String, dynamic> user) {
+Future<bool> openEditCustomer(BuildContext context, String userId) async {
+  final auth = context.read<AuthProvider>();
+  final account = auth.user;
+  if (auth.status != AuthStatus.authenticated || auth.loading || account == null || !account.can('customers.edit')) return false;
+  // Fetch scoped documents only for this edit. Never merge them into the detail.
+  final Map<String, dynamic> user;
+  try {
+    final res = await _api.get('/api/pppoe/users/${Uri.encodeComponent(userId)}', query: {'includeDocuments': 1});
+    if (res is! Map || res['success'] == false || res['user'] is! Map || res['user']['id'] != userId) {
+      throw ApiException('تعذّر التحقق من بيانات المشترك.');
+    }
+    user = Map<String, dynamic>.from(res['user'] as Map)
+      ..remove('password')
+      ..remove('fcmTokens');
+  } catch (_) {
+    if (context.mounted) showToast(context, 'تعذّر تحميل بيانات التعديل. أعد المحاولة.');
+    return false;
+  }
+  if (!context.mounted || !identical(context.read<AuthProvider>().user, account) ||
+      auth.status != AuthStatus.authenticated || auth.loading || !account.can('customers.edit') ||
+      ModalRoute.isCurrentOf(context) != true || !TickerMode.valuesOf(context).enabled) {
+    return false;
+  }
   final initial = <String, dynamic>{
     ...user,
     'areaId': mapOf(user, 'area')?['id'] ?? user['areaId'],
@@ -178,13 +204,19 @@ Future<bool> openEditCustomer(BuildContext context, Map<String, dynamic> user) {
   return openForm(
     context,
     title: 'تعديل مشترك',
-    fields: _fields(editing: true, installer: mapOf(user, 'installer')),
+    fields: _fields(editing: true, source: user),
     initial: initial,
     success: 'تم حفظ بيانات المشترك.',
     onSubmit: (v) async {
-      final data = {...v, 'id': user['id']};
+      if (auth.status != AuthStatus.authenticated || auth.loading || !identical(auth.user, account) || !account.can('customers.edit')) {
+        throw ApiException('تغيّرت صلاحيات الحساب. أعد فتح المشترك.');
+      }
+      final data = {...v, 'id': userId};
       if (data['connectionType'] == 'PPPOE') data['ipAddress'] = '';
-      if (data['forceSyncMikrotik'] != true) data.remove('forceSyncMikrotik');
+      if (data['forceSyncMikrotik'] != true || user['syncedToRadius'] != false || user['router'] is! Map ||
+          user['router']['authMode'] != 'local' || data['connectionType'] != 'PPPOE' || data['routerId'] != user['router']['id']) {
+        data.remove('forceSyncMikrotik');
+      }
       if (data['expiredAt'] != null) data['expiredAt'] = '${data['expiredAt']}T16:59:59.000Z';
       data['discount'] = data['discount'] ?? 0;
       await _api.put('/api/pppoe/users', data: data);
@@ -192,12 +224,24 @@ Future<bool> openEditCustomer(BuildContext context, Map<String, dynamic> user) {
   );
 }
 
-/// Delete needs the SUPER_ADMIN's own password, exactly as on the web.
-Future<bool> deleteCustomer(BuildContext context, Map<String, dynamic> user) async {
+/// Never send an admin password if the session changed during confirmation.
+Future<String?> confirmCustomerDeletion(BuildContext context, String message) async {
+  final auth = context.read<AuthProvider>();
+  final account = auth.user;
+  if (auth.status != AuthStatus.authenticated || auth.loading || account?.isSuperAdmin != true) return null;
   final password = await showDialog<String>(
     context: context,
-    builder: (_) => _PasswordConfirmDialog(name: str(user, 'name') ?? str(user, 'username') ?? ''),
+    builder: (_) => _PasswordConfirmDialog(message: message),
   );
+  if (!context.mounted || auth.status != AuthStatus.authenticated || auth.loading || !identical(context.read<AuthProvider>().user, account)) {
+    return null;
+  }
+  return password;
+}
+
+Future<bool> deleteCustomer(BuildContext context, Map<String, dynamic> user) async {
+  final name = str(user, 'name') ?? str(user, 'username') ?? '';
+  final password = await confirmCustomerDeletion(context, 'سيتم حذف $name مع حساب RADIUS والجلسات والسجل نهائيًا.');
   if (password == null || !context.mounted) return false;
   return runAction(
     context,
@@ -207,8 +251,8 @@ Future<bool> deleteCustomer(BuildContext context, Map<String, dynamic> user) asy
 }
 
 class _PasswordConfirmDialog extends StatefulWidget {
-  const _PasswordConfirmDialog({required this.name});
-  final String name;
+  const _PasswordConfirmDialog({required this.message});
+  final String message;
 
   @override
   State<_PasswordConfirmDialog> createState() => _PasswordConfirmDialogState();
@@ -227,16 +271,18 @@ class _PasswordConfirmDialogState extends State<_PasswordConfirmDialog> {
   Widget build(BuildContext context) {
     final danger = context.tone(Tone.danger);
     return AlertDialog(
-      title: const Text('حذف المشترك?'),
+      title: const Text('تأكيد الحذف'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('سيتم حذف ${widget.name} مع حساب RADIUS والجلسات والسجل نهائيًا. المدير العام فقط يملك صلاحية الحذف.'),
+          Text(widget.message),
           const SizedBox(height: Gap.md),
           TextField(
             controller: _c,
             obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
             autofocus: true,
             onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(labelText: 'كلمة مرور حسابك'),
@@ -531,6 +577,7 @@ class _CustomerAddonsSheetState extends State<CustomerAddonsSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final canEdit = context.watch<AuthProvider>().user?.can('customers.edit') == true;
     final list = _addons;
     return DraggableScrollableSheet(
       expand: false,
@@ -545,7 +592,7 @@ class _CustomerAddonsSheetState extends State<CustomerAddonsSheet> {
               const Expanded(
                 child: Text('Add-on المشترك', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
               ),
-              FilledButton.icon(onPressed: _add, icon: const Icon(Icons.add_rounded, size: 18), label: const Text('إضافة')),
+              if (canEdit) FilledButton.icon(onPressed: _add, icon: const Icon(Icons.add_rounded, size: 18), label: const Text('إضافة')),
             ],
           ),
           const SizedBox(height: Gap.md),
@@ -571,7 +618,7 @@ class _CustomerAddonsSheetState extends State<CustomerAddonsSheet> {
                 title: str(mapOf(a, 'addonType'), 'name') ?? '-',
                 subtitle: '${formatCurrency(numOf(a, 'effective_price'))}${mapOf(a, 'addonType')?['isRecurring'] == true ? ' شهريًا' : ' مرة واحدة'}',
                 meta: [str(a, 'notes'), formatDateOrNull(dateOf(a, 'startDate'))].whereType<String>().join(' · '),
-                trailing: IconButton(
+                trailing: !canEdit ? null : IconButton(
                   tooltip: 'حذف',
                   icon: Icon(Icons.delete_outline_rounded, color: context.tone(Tone.danger)),
                   onPressed: () => _remove(a),

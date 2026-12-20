@@ -92,6 +92,13 @@ git merge-base --is-ancestor "$starlink_schema" HEAD
 git archive "$starlink_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
 prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
 check_history starlink
+readonly pause_schema=4f1d7b3fc5433d3e87f6bbdf575a5615853d432b
+git merge-base --is-ancestor "$pause_schema" HEAD
+git archive "$pause_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history pause
+sql "INSERT INTO topup_requests (id,pppoeUsername,requestedBy,amount,paymentMethod,status,decidedBy,decidedAt)
+     VALUES ('decided-request','lab','lab',12000,'CASH','FAILED','reviewer','2026-01-02 12:00:00')"
 prisma migrate deploy
 check_history complete
 [[ $(sql "SELECT COUNT(*) FROM hotspot_vouchers WHERE id='lab-card' AND pausedAt IS NULL AND pauseRevision=0") = 1 ]]
@@ -101,7 +108,10 @@ check_history complete
 [[ $(sql "SELECT COUNT(*) FROM voucher_code_history WHERE digest=SHA2('labcode1',256)") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM hotspot_vouchers WHERE code='LabCode1'") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM network_devices") = 0 ]]
-[[ $(sql "SELECT COUNT(*) FROM topup_requests WHERE id='sample-request' AND status='PENDING' AND amount=10000") = 1 ]]
+[[ $(sql "SELECT COUNT(*) FROM topup_requests WHERE id='sample-request' AND status='PENDING' AND amount=10000
+          AND requestKey IS NULL AND requestHash IS NULL") = 1 ]]
+[[ $(sql "SELECT COUNT(*) FROM topup_requests WHERE id='decided-request' AND status='FAILED' AND amount=12000
+          AND decidedBy='reviewer' AND decidedAt='2026-01-02 12:00:00' AND requestKey IS NULL AND requestHash IS NULL") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM transactions WHERE id='txn-lab' AND amount=10000 AND notes='{}' AND reference='TOPUP-lab-1'") = 1 ]]
 prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
 [[ $(sql "SELECT COUNT(*) FROM radreply WHERE username='maintenance_lab' AND attribute='Reply-Message' AND value='retained'") = 1 ]]
@@ -115,4 +125,4 @@ sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,ac
 [[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
           AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
           AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
-echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 17 migrations, schema parity, retained data and both accounting triggers.'
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 18 migrations, schema parity, retained data and both accounting triggers.'

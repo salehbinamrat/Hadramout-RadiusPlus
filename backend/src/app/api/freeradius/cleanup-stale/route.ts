@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 
 /**
  * POST /api/freeradius/cleanup-stale
@@ -9,7 +10,7 @@ import { requirePermission } from '@/server/middleware/api-auth';
  * (e.g. duplicate packet caused auth but session never established, or NAS rebooted).
  */
 export async function POST() {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
 
     try {

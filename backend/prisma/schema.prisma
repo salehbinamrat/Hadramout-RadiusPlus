@@ -1160,6 +1160,8 @@ model topupRequest {
   paymentMethod String
   note          String?            @db.Text
   proofPath     String?            @db.VarChar(500)
+  requestKey    String?            @unique @db.Char(64)
+  requestHash   String?            @db.Char(64)
   status        topupRequestStatus @default(PENDING)
   createdAt     DateTime           @default(now())
   decidedAt     DateTime?

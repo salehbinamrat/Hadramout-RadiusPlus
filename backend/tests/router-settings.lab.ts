@@ -8,7 +8,7 @@ import { GET, POST, PUT, DELETE } from '@/app/api/network/routers/route';
 import { routerForm, routerPayload } from '../../frontend/src/app/admin/network/routers/router-form';
 
 const fixture = vi.hoisted(() => ({
-  probes: 0, closed: 0, reloads: 0, writes: 0, fail: false, denied: false, leaked: false,
+  probes: 0, closed: 0, reloads: 0, writes: 0, fail: false, denied: false, scoped: false, leaked: false,
   password: crypto.randomUUID(), secret: crypto.randomUUID(), community: crypto.randomUUID(),
   row: {} as Record<string, unknown>, keys: [] as string[],
 }));
@@ -26,7 +26,7 @@ vi.mock('@/server/middleware/api-auth', () => ({
 }));
 vi.mock('@/server/auth/permissions', () => ({ isSuperAdmin: () => true }));
 vi.mock('@/server/auth/resolve-operator-scope', () => ({
-  resolveSessionOperatorScope: () => ({ isGlobal: !fixture.denied, isDenied: fixture.denied }),
+  resolveSessionOperatorScope: () => ({ isGlobal: !fixture.denied && !fixture.scoped, isDenied: fixture.denied, allowedRouterIds: fixture.scoped ? ['r'] : null }),
 }));
 vi.mock('@/server/cache/redis', () => ({
   cacheAside: (_key: string, _ttl: number, read: () => unknown) => read(),
@@ -71,7 +71,7 @@ function metadataPreserved(before: Record<string, unknown>, allowed: string[]) {
 }
 beforeEach(() => {
   vi.stubEnv("RADIUS_SERVER_IP", "192.0.2.111");
-  Object.assign(fixture, { probes: 0, closed: 0, reloads: 0, writes: 0, fail: false, denied: false, leaked: false, keys: [] });
+  Object.assign(fixture, { probes: 0, closed: 0, reloads: 0, writes: 0, fail: false, denied: false, scoped: false, leaked: false, keys: [] });
   fixture.row = {
     id: 'r', name: 'fixture', shortname: 'legacy', description: 'original',
     type: 'mikrotik', authMode: 'radius', ipAddress: '192.0.2.1', nasname: '192.0.2.2',
@@ -160,4 +160,28 @@ test('scope, unsupported device, invalid fields, stale form and linked device de
   fixture.denied = true;
   expect((await PUT(make('PUT', { id: 'r', name: 'x' }))).status).toBe(403);
   expect(fixture.probes + fixture.writes + fixture.reloads).toBe(0);
+});
+
+test('a router mode change cannot implicitly migrate credentials or disconnect subscribers', async () => {
+  const response = await PUT(make('PUT', { id: 'r', authMode: 'local' }));
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.authModeMigration).toEqual({ triggered: false, mode: 'radius→local', usersAffected: 0 });
+  expect(fixture.keys).toEqual(['authMode']);
+  expect(fixture.probes).toBe(0);
+  expect(fixture.reloads).toBe(1);
+  expect(sensitive(body) || fixture.leaked).toBe(false);
+});
+
+test('delegated management cannot redirect a saved router or attach a different VPN client', async () => {
+  fixture.scoped = true;
+  for (const edit of [
+    { ipAddress: '192.0.2.8' }, { nasIpAddress: '192.0.2.7' }, { vpnClientId: 'other' },
+    { port: 8729 }, { type: 'gateway' },
+  ]) {
+    expect((await PUT(make('PUT', { id: 'r', ...edit }))).status).toBe(403);
+  }
+  expect(fixture.probes + fixture.writes + fixture.reloads).toBe(0);
+  expect((await PUT(make('PUT', { id: 'r', description: 'ok' }))).status).toBe(200);
+  expect(fixture.keys).toEqual(['description']);
 });

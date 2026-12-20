@@ -12,7 +12,7 @@ import { TECHNICIAN_PUBLIC_SELECT, toPublicTechnician, checkUsername, checkPassw
 // GET - list all technicians (the `technician` model used by the /technician
 // portal; older technician accounts from Admin & Role live in admin_users)
 export async function GET() {
-  const authCheck = await requirePermission('users.view');
+  const authCheck = await requirePermission('users.view', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {
@@ -32,7 +32,7 @@ export async function GET() {
 
 // POST - add a technician with the username + password they sign in with.
 export async function POST(req: NextRequest) {
-  const authCheck = await requirePermission('users.create');
+  const authCheck = await requirePermission('users.create', 'global');
   if (!authCheck.authorized) return authCheck.response;
 
   try {

@@ -12,6 +12,7 @@ import '../../core/widgets/entity_tile.dart';
 import '../../core/widgets/state_views.dart';
 import '../auth/auth_provider.dart';
 import 'subscriber_billing.dart';
+import 'subscriber_password.dart';
 import '../../models/pppoe_user.dart';
 import '../invoices/invoice_detail_screen.dart';
 import 'online_status.dart';
@@ -21,7 +22,7 @@ import '../../core/guides/guides.dart';
 /// Mirrors the web panel's customer detail (admin/pppoe/users/[id]): full
 /// field set, active session, invoice history and session history, plus the
 /// status / billing actions staff take from there.
-class PppoeDetailScreen extends StatefulWidget {
+class PppoeDetailScreen extends StatelessWidget {
   const PppoeDetailScreen({super.key, required this.userId, this.onClose});
   final String userId;
 
@@ -29,10 +30,23 @@ class PppoeDetailScreen extends StatefulWidget {
   final VoidCallback? onClose;
 
   @override
-  State<PppoeDetailScreen> createState() => _PppoeDetailScreenState();
+  Widget build(BuildContext context) {
+    final account = context.watch<AuthProvider>().user;
+    // A different session or tablet selection must discard the entire old detail.
+    return _Detail(key: ValueKey((account, userId)), userId: userId, onClose: onClose);
+  }
 }
 
-class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
+class _Detail extends StatefulWidget {
+  const _Detail({super.key, required this.userId, this.onClose});
+  final String userId;
+  final VoidCallback? onClose;
+
+  @override
+  State<_Detail> createState() => _PppoeDetailScreenState();
+}
+
+class _PppoeDetailScreenState extends State<_Detail> {
   PppoeUser? _user;
   Map<String, dynamic>? _raw;
   Map<String, dynamic>? _activeSession;
@@ -44,7 +58,6 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
   List<Map<String, dynamic>> _sessions = [];
   bool _loading = true;
   bool _acting = false;
-  bool _showPassword = false;
   String? _error;
 
   bool get _hasUnpaid => (_billing?.unpaidAmount ?? 0) > 0;
@@ -73,7 +86,12 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
       if (res is! Map || res['user'] is! Map || res['user']['id'] != widget.userId) {
         throw ApiException('تعذر التحقق من بيانات المشترك.');
       }
-      final raw = (res['user'] as Map).cast<String, dynamic>();
+      final raw = Map<String, dynamic>.from(res['user'] as Map)
+        ..remove('password')
+        ..remove('fcmTokens')
+        ..remove('idCardNumber')
+        ..remove('idCardPhoto')
+        ..remove('installationPhotos');
       final user = PppoeUser.fromJson(raw);
       final active = (res['activeSession'] as Map?)?.cast<String, dynamic>();
       setState(() {
@@ -134,23 +152,39 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
   }
 
   Future<void> _changeStatus(String status) async {
+    final account = context.read<AuthProvider>().user;
+    if (account == null || !account.can('customers.edit')) return;
     final u = _user!;
     final copy = {
       'active': ('تفعيل المشترك', 'ستتم استعادة اتصال ${u.name} إلى الباقة الاعتيادية.', false),
       'isolated': ('عزل المشترك', 'سيتم تقييد اتصال ${u.name} إلى باقة العزل حتى سداد الفاتورة.', true),
-      'blocked': ('حظر المشترك', 'سيتم حظر حساب ${u.name} وفصل جلسته النشطة.', true),
+      'blocked': ('حظر المشترك', 'سيُحظر حساب ${u.name} ويُطلب فصل جلسته النشطة.', true),
       'stop': ('إيقاف الخدمة', 'سيتم إيقاف خدمة ${u.name} بالكامل وتعطيل حساب PPPoE.', true),
     }[status]!;
     final ok = await confirmAction(context, title: copy.$1, message: copy.$2, confirmLabel: 'نعم، متابعة', destructive: copy.$3);
-    if (!ok || !mounted) return;
+    if (!ok || !mounted || !identical(account, context.read<AuthProvider>().user) ||
+        !account.can('customers.edit') || !identical(u, _user)) {
+      return;
+    }
     setState(() => _acting = true);
-    final done = await runAction(
-      context,
-      () => ApiClient.instance.put('/api/pppoe/users/status', data: {'userId': widget.userId, 'status': status}),
-      success: 'تم تغيير الحالة إلى ${statusLabel(status)}.',
-    );
-    if (mounted) setState(() => _acting = false);
-    if (done) _load();
+    try {
+      final res = await ApiClient.instance.put('/api/pppoe/users/status', data: {'userId': widget.userId, 'status': status});
+      if (!mounted) return;
+      final saved = res is Map ? res['user'] : null;
+      if (res is! Map || res['success'] != true || saved is! Map || saved['id'] != widget.userId || saved['status'] != status) {
+        throw ApiException('لم يؤكّد الخادم التغيير.');
+      }
+      final coa = res['coa'];
+      final detail = coa is Map && coa['success'] == true ? 'وصل تأكيد فصل جلسة.' : 'لم يصل تأكيد فصل. راجع الجلسات.';
+      showToast(context, 'حُفظت الحالة ${statusLabel(status)}. $detail');
+    } on ApiException catch (e) {
+      if (mounted) showToast(context, e.message);
+    } finally {
+      if (mounted) {
+        setState(() => _acting = false);
+        await _load();
+      }
+    }
   }
 
   Future<void> _markPaid() async {
@@ -199,6 +233,16 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
   /// Reloads after an action that reported success.
   Future<void> _after(Future<bool> action) async {
     if (await action && mounted) _load();
+  }
+
+  Future<void> _edit() async {
+    if (_acting) return;
+    setState(() => _acting = true);
+    try {
+      await _after(openEditCustomer(context, widget.userId));
+    } finally {
+      if (mounted) setState(() => _acting = false);
+    }
   }
 
   Future<void> _onMenu(String v) async {
@@ -250,36 +294,41 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
     final u = _user;
     final account = context.watch<AuthProvider>().user;
     final canNotify = account?.can('notifications.manage') == true;
+    final canEdit = account?.can('customers.edit') == true;
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: widget.onClose == null,
         title: const Text('تفاصيل المشترك'),
         actions: [
           const GuideAction(),
-          if (u != null)
-            IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit_rounded), onPressed: _acting ? null : () => _after(openEditCustomer(context, _raw!))),
+          if (u != null && canEdit)
+            IconButton(tooltip: 'تعديل المشترك', icon: const Icon(Icons.edit_rounded), onPressed: _acting ? null : _edit),
           if (u != null)
             PopupMenuButton<String>(
               tooltip: 'إجراءات أخرى',
               enabled: !_acting,
               onSelected: _onMenu,
               itemBuilder: (_) => [
-                if (u.status != 'active') _item('active', Icons.play_circle_outline_rounded, 'تفعيل'),
-                if (u.status != 'isolated') _item('isolated', Icons.pause_circle_outline_rounded, 'معزول'),
-                if (u.status != 'blocked') _item('blocked', Icons.block_rounded, 'حظر'),
-                if (u.status != 'stop') _item('stop', Icons.stop_circle_outlined, 'إيقاف الخدمة'),
-                const PopupMenuDivider(),
-                _item('extend', Icons.update_rounded, 'تجديد'),
-                _item('topup', Icons.account_balance_wallet_rounded, 'شحن الرصيد'),
-                _item('promise', Icons.event_available_rounded, 'وعد بالسداد'),
-                _item('cancelPromise', Icons.event_busy_rounded, 'إلغاء وعد السداد'),
+                if (canEdit) ...[
+                  if (u.status != 'active') _item('active', Icons.play_circle_outline_rounded, 'تفعيل'),
+                  if (u.status != 'isolated') _item('isolated', Icons.pause_circle_outline_rounded, 'معزول'),
+                  if (u.status != 'blocked') _item('blocked', Icons.block_rounded, 'حظر'),
+                  if (u.status != 'stop') _item('stop', Icons.stop_circle_outlined, 'إيقاف الخدمة'),
+                  const PopupMenuDivider(),
+                  if (account?.can('invoices.edit') == true) _item('extend', Icons.update_rounded, 'تجديد'),
+                  _item('topup', Icons.account_balance_wallet_rounded, 'شحن الرصيد'),
+                  _item('promise', Icons.event_available_rounded, 'وعد بالسداد'),
+                  _item('cancelPromise', Icons.event_busy_rounded, 'إلغاء وعد السداد'),
+                  _item('sync', Icons.sync_rounded, 'مزامنة مع RADIUS'),
+                  const PopupMenuDivider(),
+                ],
                 _item('addons', Icons.extension_rounded, 'Add-on'),
-                _item('sync', Icons.sync_rounded, 'مزامنة مع RADIUS'),
-                const PopupMenuDivider(),
                 if (_hasUnpaid && canNotify && account?.can('invoices.view') == true) _item('remind', Icons.send_outlined, 'إرسال تفاصيل الفاتورة'),
                 if (canNotify) _item('notify', Icons.campaign_outlined, 'إرسال إشعار'),
-                const PopupMenuDivider(),
-                _item('delete', Icons.delete_outline_rounded, 'حذف المشترك', danger: true),
+                if (account?.isSuperAdmin == true) ...[
+                  const PopupMenuDivider(),
+                  _item('delete', Icons.delete_outline_rounded, 'حذف المشترك', danger: true),
+                ],
               ],
             ),
         ],
@@ -341,24 +390,9 @@ class _PppoeDetailScreenState extends State<PppoeDetailScreen> {
           ),
           DetailSection(
             title: 'حساب PPPoE',
+            trailing: _acting ? null : SubscriberPassword.forAccount(context, u.id, _version),
             rows: [
               InfoRow('Username', u.username, copyable: true),
-              InfoRow(
-                'Password',
-                u.password == null ? null : (_showPassword ? u.password : '••••••••'),
-                copyable: _showPassword,
-                trailing: u.password == null
-                    ? null
-                    : InkResponse(
-                        radius: 18,
-                        onTap: () => setState(() => _showPassword = !_showPassword),
-                        child: Icon(
-                          _showPassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                          size: 18,
-                          color: context.colors.onSurfaceVariant,
-                        ),
-                      ),
-              ),
               InfoRow('الباقة', u.profilePrice != null ? '${u.profileName ?? '-'} · ${formatCurrency(u.profilePrice!)}' : u.profileName),
               InfoRow('النوع', u.subscriptionType == 'PREPAID' ? 'مسبق الدفع' : (u.subscriptionType == 'POSTPAID' ? 'آجل الدفع' : u.subscriptionType)),
               InfoRow('يوم الفاتورة', u.subscriptionType == 'POSTPAID' && u.billingDay != null ? 'يوم ${u.billingDay} من كل شهر' : null),

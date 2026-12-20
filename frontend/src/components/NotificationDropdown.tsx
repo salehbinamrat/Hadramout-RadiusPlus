@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { AlertTriangle, Banknote, Bell, Check, CheckCheck, CreditCard, FileText, Megaphone, Trash2, User, UserX, Wallet, X } from 'lucide-react';
 import { formatWIB } from '@/lib/timezone';
+import { useAdminPermissions, useAdminDestination } from '@/app/admin/admin-context';
 import Link from 'next/link';
 import { apiAdmin } from '@/lib/api';
 
@@ -18,6 +19,8 @@ interface Notification {
 
 export default function NotificationDropdown() {
   const [isOpen, setIsOpen] = useState(false);
+  const available = useAdminDestination();
+  const canManage = useAdminPermissions().includes('notifications.manage');
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [_loading, _setLoading] = useState(false);
@@ -149,7 +152,7 @@ export default function NotificationDropdown() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              {unreadCount > 0 && (
+              {canManage && unreadCount > 0 && (
                 <button
                   onClick={markAllAsRead}
                   className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 flex items-center gap-1"
@@ -185,11 +188,11 @@ export default function NotificationDropdown() {
                   <div className="flex items-start gap-3">
                     <div className="mt-1">{getNotificationIcon(notif.type)}</div>
                     <div className="flex-1 min-w-0">
-                      {notif.link ? (
+                      {notif.link && available(notif.link) ? (
                         <Link
                           href={notif.link}
                           onClick={() => {
-                            if (!notif.isRead) {
+                            if (canManage && !notif.isRead) {
                               markAsRead([notif.id]);
                             }
                             setIsOpen(false);
@@ -221,7 +224,7 @@ export default function NotificationDropdown() {
                       )}
                     </div>
                     <div className="flex items-center gap-1">
-                      {!notif.isRead && (
+                      {canManage && !notif.isRead && (
                         <button
                           onClick={() => markAsRead([notif.id])}
                           className="p-1 hover:bg-muted rounded"
@@ -230,13 +233,13 @@ export default function NotificationDropdown() {
                           <Check className="w-3 h-3 text-muted-foreground" />
                         </button>
                       )}
-                      <button
+                      {canManage && <button
                         onClick={() => deleteNotification(notif.id)}
                         className="p-1 hover:bg-destructive/10 rounded"
                         title="حذف"
                       >
                         <Trash2 className="w-3 h-3 text-muted-foreground hover:text-destructive" />
-                      </button>
+                      </button>}
                     </div>
                   </div>
                 </div>

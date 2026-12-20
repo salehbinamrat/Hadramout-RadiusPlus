@@ -1,5 +1,6 @@
 'use client';
 
+import { sharedTicketMessages } from '@/lib/ticket-policy';
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -62,49 +63,57 @@ export default function TicketDetailPage() {
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [loading, setLoading] = useState(true);
-  const [messagesLoading, setMessagesLoading] = useState(true);
+  // The shared thread service is retired. Keep the scoped ticket status readable.
+  const [messagesDisabled, setMessagesDisabled] = useState(!sharedTicketMessages);
+  const [messagesLoading, setMessagesLoading] = useState(sharedTicketMessages);
 
   const fail = useCallback(
     (msg: string) => addToast({ type: 'error', title: 'فشل', description: msg, duration: 8000 }),
     [addToast],
   );
 
-  const fetchTicket = useCallback(async () => {
+  const fetchMessages = useCallback(async (signal?: AbortSignal) => {
+    const token = localStorage.getItem('customer_token');
     try {
-      const data = await apiCustomer<TicketDetail[]>(`/api/tickets?id=${encodeURIComponent(ticketId)}`);
-      setTicket(data.length > 0 ? data[0] : null);
+      const data = await apiCustomer<ThreadMessage[]>(`/api/tickets/messages?ticketId=${encodeURIComponent(ticketId)}&includeInternal=false`, { cache: 'no-store', signal });
+      if (!signal?.aborted && token && token === localStorage.getItem('customer_token')) {
+        setMessages(data.filter(message => message.isInternal === false));
+      }
     } catch (error) {
-      console.error('Failed to fetch ticket:', error);
+      if (!signal?.aborted) {
+        setMessages([]);
+        if (error instanceof ApiError && error.status === 410) setMessagesDisabled(true);
+      }
     } finally {
-      setLoading(false);
-    }
-  }, [ticketId]);
-
-  const fetchMessages = useCallback(async () => {
-    try {
-      const data = await apiCustomer<ThreadMessage[]>(`/api/tickets/messages?ticketId=${encodeURIComponent(ticketId)}&includeInternal=false`);
-      setMessages(data);
-    } catch (error) {
-      console.error('Failed to fetch messages:', error);
-    } finally {
-      setMessagesLoading(false);
+      if (!signal?.aborted) setMessagesLoading(false);
     }
   }, [ticketId]);
 
   useEffect(() => {
-    if (!localStorage.getItem('customer_token')) {
-      router.push('/customer/login');
-      return;
-    }
-    if (!ticketId) return;
-    void fetchTicket();
-    void fetchMessages();
-    // A reply from staff, with its photos, shows up without reloading the page; the status can change with it.
-    const timer = setInterval(() => { void fetchMessages(); void fetchTicket(); }, 20000);
-    return () => clearInterval(timer);
-  }, [ticketId, router, fetchTicket, fetchMessages]);
+    const token = localStorage.getItem('customer_token');
+    if (!token) { router.push('/customer/login'); return; }
+    const controller = new AbortController();
+    const { signal } = controller;
+    void apiCustomer<TicketDetail[]>('/api/customer/tickets', { cache: 'no-store', signal }).then(data => {
+      if (signal.aborted || token !== localStorage.getItem('customer_token')) return;
+      const item = data.find(row => row.id === ticketId);
+      setTicket(item ?? null);
+    }).catch(() => {
+      if (!signal.aborted) setTicket(null);
+    }).finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [ticketId, router]);
+
+  useEffect(() => {
+    if (messagesDisabled || ticket?.id !== ticketId) return;
+    const controller = new AbortController();
+    void fetchMessages(controller.signal);
+    const timer = setInterval(() => { void fetchMessages(controller.signal); }, 20000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [messagesDisabled, ticket?.id, ticketId, fetchMessages]);
 
   const sendReply = async ({ text, files }: ReplyPayload) => {
+    if (messagesDisabled) return false;
     let senderName = ticket?.customerName || 'المشترك';
     try {
       const user = JSON.parse(localStorage.getItem('customer_user') || '{}');
@@ -136,7 +145,7 @@ export default function TicketDetailPage() {
     );
   }
 
-  if (!ticket) {
+  if (!ticket || ticket.id !== ticketId) {
     return (
       <div className="mx-auto max-w-md px-4 py-16 text-center">
         <h1 className="text-lg font-semibold text-foreground">{t('ticket.ticketNotFound')}</h1>
@@ -169,7 +178,7 @@ export default function TicketDetailPage() {
           <PriorityBadge priority={ticket.priority} withPrefix />
           {ticket.category && <CategoryBadge name={ticket.category.name} color={ticket.category.color} />}
         </div>
-        <p className="text-sm text-muted-foreground">{STATUS_HINT[ticket.status]}</p>
+        <p className="text-sm text-muted-foreground">{messagesDisabled ? 'يمكنك متابعة حالة البلاغ هنا. المحادثة غير متاحة.' : STATUS_HINT[ticket.status]}</p>
         {ticket.estimatedRepair && !isClosed && ticket.status !== 'RESOLVED' && (
           <p className="text-sm text-foreground">
             الوقت التقديري للإصلاح: <span className="font-medium">{ticket.estimatedRepair}</span>
@@ -187,7 +196,7 @@ export default function TicketDetailPage() {
               opening={{ name: ticket.customerName, text: ticket.description, attachments: ticket.attachments, createdAt: ticket.createdAt }}
             />
           </Panel>
-          {isClosed ? (
+          {messagesDisabled || messagesLoading ? null : isClosed ? (
             <p className="rounded-xl border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">{t('ticket.ticketClosed')}</p>
           ) : (
             <ReplyComposer onSend={sendReply} onReject={fail} />

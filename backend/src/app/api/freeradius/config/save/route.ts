@@ -1,5 +1,6 @@
 ﻿import { NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
+import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import fs from 'fs/promises';
 import { exec } from 'child_process';
 import { promisify } from 'util';
@@ -22,7 +23,7 @@ const ALLOWED_DIRS = [
 ];
 
 export async function POST(req: Request) {
-    const authCheck = await requirePermission('settings.edit');
+    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
     if (!authCheck.authorized) return authCheck.response;
     try {
         const { filename, content } = await req.json();
