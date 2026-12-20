@@ -32,6 +32,22 @@ jobs:
             lab: voucher-issue
           - database: phase3_job
             lab: voucher-minute
+          - database: phase4_reconcile
+            lab: audit-finance
+          - database: phase4_stock
+            lab: agent-stock
+          - database: phase4_radius
+            lab: subscriber-holds
+          - database: phase4_radius
+            lab: subscriber-billing-load
+          - database: phase4_audit
+            lab: sector-delivery
+          - database: phase1_admin
+            lab: settlement-admin
+          - database: phase2_collect
+            lab: collector-selection
+          - database: phase5b_b02
+            lab: payment-receipts
     services:
       mariadb:
         image: mariadb:11.4
