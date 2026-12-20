@@ -7,6 +7,20 @@ import { syncHotspotProfileToAllLocalRouters, deleteHotspotProfileFromAllLocalRo
 import { requirePermission } from '@/server/middleware/api-auth'
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope'
 
+function validProfile(body: Record<string, unknown>) {
+  const whole = (value: unknown, min: number, max = 2147483647) =>
+    (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) &&
+    Number.isSafeInteger(Number(value)) && Number(value) >= min && Number(value) <= max
+  const fee = body.resellerFee === '' ? 0 : body.resellerFee ?? 0
+  return typeof body.name === 'string' && !!body.name.trim() && body.name.trim().length <= 191 &&
+    whole(body.costPrice, 0) && whole(fee, 0) && Number(body.costPrice) + Number(fee) <= 2147483647 &&
+    whole(body.sharedUsers ?? 1, 1) && whole(body.validityValue, 1) &&
+    typeof body.validityUnit === 'string' && ['MINUTES','HOURS','DAYS','MONTHS'].includes(body.validityUnit) &&
+    (body.usageQuota == null || whole(body.usageQuota, 1, Number.MAX_SAFE_INTEGER)) &&
+    (body.voucherTemplateId == null || typeof body.voucherTemplateId === 'string') &&
+    ['isActive','agentAccess','eVoucherAccess'].every(k => body[k] === undefined || typeof body[k] === 'boolean')
+}
+
 export async function GET() {
   try {
     const authCheck = await requirePermission('hotspot.view');
@@ -73,18 +87,19 @@ export async function POST(request: Request) {
     if (!usage) return NextResponse.json({ error: 'مدة الاستخدام أو وحدتها غير صالحة' }, { status: 400 })
     const speed = parseHotspotSpeed(speedMode, requestedSpeed)
     // Validation
-    if (speed === null || !name || !costPrice || !validityValue || !validityUnit) {
+    if (speed === null) {
       return NextResponse.json(
         { error: 'تحقق من الحقول المطلوبة وإعدادات السرعة' },
         { status: 400 }
       )
     }
 
+    if (!validProfile(body)) return NextResponse.json({ error: 'راجع اسم الباقة والأسعار الصحيحة غير السالبة وعدد الأجهزة والصلاحية والحصة.' }, { status: 400 })
     const sellingPrice = parseInt(costPrice) + (parseInt(resellerFee) || 0)
 
     const cleanVoucherTemplateId = typeof voucherTemplateId === 'string' && voucherTemplateId.trim() ? voucherTemplateId.trim() : null;
     if (cleanVoucherTemplateId) {
-      const existingTpl = await prisma.voucherTemplate.findUnique({ where: { id: cleanVoucherTemplateId }, select: { id: true } });
+      const existingTpl = await prisma.voucherTemplate.findUnique({ where: { id: cleanVoucherTemplateId, isActive: true }, select: { id: true } });
       if (!existingTpl) {
         return NextResponse.json({ error: 'قالب الكرت المحدد غير موجود. حدّث قائمة القوالب وأعد المحاولة.' }, { status: 400 });
       }
@@ -92,7 +107,7 @@ export async function POST(request: Request) {
     const profile = await prisma.hotspotProfile.create({
       data: {
         id: crypto.randomUUID(),
-        name,
+        name: name.trim(),
         costPrice: parseInt(costPrice),
         resellerFee: parseInt(resellerFee) || 0,
         sellingPrice,
@@ -104,6 +119,7 @@ export async function POST(request: Request) {
         usageQuota: usageQuota ? BigInt(usageQuota) : null,
         usageDuration: usage.duration,
         usageDurationUnit: usage.unit,
+        isActive: body.isActive ?? true,
         agentAccess: agentAccess ?? true,
         eVoucherAccess: eVoucherAccess ?? true,
         voucherTemplateId: cleanVoucherTemplateId,
@@ -184,6 +200,7 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: 'Profile ID required' }, { status: 400 })
     }
 
+    if (!validProfile(body)) return NextResponse.json({ error: 'راجع اسم الباقة والأسعار الصحيحة غير السالبة وعدد الأجهزة والصلاحية والحصة.' }, { status: 400 })
     const sellingPrice = parseInt(costPrice) + (parseInt(resellerFee) || 0)
 
     const usage = parseProfileUsageDuration(usageDuration, usageDurationUnit)
@@ -196,7 +213,7 @@ export async function PUT(request: Request) {
     if (voucherTemplateId !== undefined) {
       cleanVoucherTemplateId = typeof voucherTemplateId === 'string' && voucherTemplateId.trim() ? voucherTemplateId.trim() : null;
       if (cleanVoucherTemplateId) {
-        const existingTpl = await prisma.voucherTemplate.findUnique({ where: { id: cleanVoucherTemplateId }, select: { id: true } });
+        const existingTpl = await prisma.voucherTemplate.findUnique({ where: { id: cleanVoucherTemplateId, isActive: true }, select: { id: true } });
         if (!existingTpl) {
           return NextResponse.json({ error: 'قالب الكرت المحدد غير موجود. حدّث قائمة القوالب وأعد المحاولة.' }, { status: 400 });
         }
@@ -205,7 +222,7 @@ export async function PUT(request: Request) {
     const profile = await prisma.hotspotProfile.update({
       where: { id },
       data: {
-        name,
+        name: name.trim(),
         costPrice: parseInt(costPrice),
         resellerFee: parseInt(resellerFee) || 0,
         sellingPrice,

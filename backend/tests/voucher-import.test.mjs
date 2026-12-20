@@ -8,13 +8,16 @@ function fixture() {
   const db = { async $transaction(fn, opts) {
     assert.equal(opts.isolationLevel, 'Serializable');
     const staged = new Map(saved);
+    const empty = { count: async () => 0 };
     const result = await fn({
+      voucherCodeHistory: { findUnique: async () => null, createMany: async ({ data }) => ({ count: data.length }) },
+      pppoeUser: empty, radcheck: empty, radreply: empty, radusergroup: empty, radacct: empty, radacctUsageArchive: empty,
       voucherIssueBatch: { async findUnique() { return null } },
       hotspotVoucher: {
         async findUnique({ where }) { return staged.get(where.code) },
         async create({ data }) { staged.set(data.code, data); return data },
       },
-      hotspotProfile: { async findUniqueOrThrow() { return { costPrice: 1, sellingPrice: 2, resellerFee: 0 } } },
+      hotspotProfile: { async findUniqueOrThrow() { return { isActive: true, costPrice: 1, sellingPrice: 2, resellerFee: 0 } } },
       staged,
     });
     for (const [key, value] of staged) saved.set(key, value);

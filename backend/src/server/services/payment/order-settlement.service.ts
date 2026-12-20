@@ -9,6 +9,7 @@ import { createAdminNotification } from '@/server/services/notifications/admin-n
 import { logActivity } from '@/server/services/activity-log.service';
 import { handleInvoicePayment } from '@/server/services/payment/invoice-payment.service';
 import crypto from 'crypto';
+import { reserveFreeCodes, retryVoucherIssue } from '../voucher-issue';
 import { nanoid } from 'nanoid';
 
 /**
@@ -83,7 +84,7 @@ async function handleVoucherOrder(
   }
 
   // One commit for payment, issuance, FreeRADIUS and ledger. Any exception leaves the callback retryable.
-  const vouchers = await prisma.$transaction(async tx => {
+  const vouchers = await retryVoucherIssue(() => prisma.$transaction(async tx => {
     const claimed = await tx.voucherOrder.updateMany({
       where: { id: order.id, status: 'PENDING', totalAmount: order.totalAmount, updatedAt: order.updatedAt },
       data: { status: 'PAID', paidAt: paidAt || new Date() },
@@ -97,10 +98,13 @@ async function handleVoucherOrder(
       where: { orderId: order.id }, select: { id: true, code: true }, take: order.quantity + 1,
     });
     if (issued.length > order.quantity) throw new Error('ORDER_QUANTITY_CONFLICT');
-    for (let i = issued.length; i < order.quantity; i++) {
+    const choices = new Map<string, string>();
+    const group = 'hotspot-' + order.profile.name.toLowerCase().replace(/[^a-z0-9]/g, '') + '-';
+    await reserveFreeCodes(tx, choices, order.quantity - issued.length, group, () => generateVoucherCode(8));
+    for (const code of choices.values()) {
       const voucher = await tx.hotspotVoucher.create({
         data: {
-          id: crypto.randomUUID(), code: generateVoucherCode(8), batchCode: order.orderNumber,
+          id: crypto.randomUUID(), code, batchCode: order.orderNumber,
           profileId: order.profileId, orderId: order.id, status: 'WAITING',
           snapshotSellingPrice: unit, snapshotCostPrice: order.snapshotCostPrice,
           snapshotResellerFee: order.snapshotResellerFee,
@@ -117,7 +121,7 @@ async function handleVoucherOrder(
       date: paidAt || new Date(), reference: order.orderNumber,
     } });
     return issued;
-  }, { timeout: 30000 });
+  }, { timeout: 30000 }));
   if (!vouchers) return;
   try {
     const { NotificationService } = await import('@/server/services/notifications/dispatcher.service');
@@ -133,7 +137,7 @@ function generateVoucherCode(length: number = 8): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';
   for (let i = 0; i < length; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
+    code += chars.charAt(crypto.randomInt(chars.length));
   }
   return code;
 }

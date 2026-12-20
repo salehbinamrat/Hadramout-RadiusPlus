@@ -26,8 +26,8 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-14)
-    echo 'Routine update blocked. Running separate 9-to-14 maintenance rehearsal.'
+  maintenance-9-to-15)
+    echo 'Routine update blocked. Running separate 9-to-15 maintenance rehearsal.'
     bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
     ;;
   *) exit 1 ;;
@@ -43,6 +43,16 @@ SQL
   pnpm --filter @salfanet/backend exec prisma migrate deploy
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-import-mariadb.lab.ts
   pnpm --filter @salfanet/backend exec tsx tests/payment-concurrency-db.test.ts
+)
+
+# Validate the image PDF from real generated stock in an isolated print database.
+mariadb -uroot -e "CREATE DATABASE phase2_print;
+  GRANT ALL PRIVILEGES ON phase2_print.* TO 'fixture'@'127.0.0.1';"
+(
+  export DATABASE_URL="${DATABASE_URL%/*}/phase2_print" V24_DISPOSABLE_DB=yes
+  export TEST_DATABASE_URL="$DATABASE_URL"
+  pnpm --filter @salfanet/backend exec prisma migrate deploy
+  pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-pdf.lab.cjs
 )
 
 # Run each financial and subscriber scenario against a fresh, separate fixture.

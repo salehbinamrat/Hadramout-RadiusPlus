@@ -1,5 +1,17 @@
+import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { voucherInputError } from './voucher-deletion.ts';
+
+// The transaction that commits a card also owns its permanent reservation.
+export const codeDigest = (code: string) =>
+  createHash('sha256').update(code.trim().toLowerCase()).digest('hex');
+
+export async function claimCodes(tx: Prisma.TransactionClient, codes: string[]) {
+  if (!codes.length) return;
+  const data = codes.map(codeDigest).sort().map(digest => ({ digest }));
+  const claim = await tx.voucherCodeHistory.createMany({ data });
+  if (claim.count !== codes.length) throw voucherInputError('تعذّر حجز كل الرموز.');
+}
 
 // Compare the ASCII codes as MariaDB's case-insensitive unique index does.
 // Query the names, not just whether a conflict exists. A collision discards only
@@ -27,6 +39,9 @@ export async function reserveFreeCodes(
     }
     for (let i = 0; i < pending.length; i += 2000) {
       const codes = pending.slice(i, i + 2000);
+      const byDigest = new Map(codes.map(code => [codeDigest(code), code]));
+      const reserved = await tx.voucherCodeHistory.findMany({ where: { digest: { in: [...byDigest.keys()] } } });
+      for (const row of reserved) choices.delete(byDigest.get(row.digest)!.toLowerCase());
       const where = { username: { in: codes } };
       const groups = { groupname: { in: codes.map(code => groupPrefix + code) } };
       const conflicts = await Promise.all([
@@ -50,7 +65,7 @@ export async function reserveFreeCodes(
         choices.delete(row.groupname.slice(groupPrefix.length).toLowerCase().trimEnd());
       }
     }
-    if (choices.size === count) return;
+    if (choices.size === count) return claimCodes(tx, [...choices.values()]);
     pending = [];
   }
   throw exhausted();
