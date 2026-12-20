@@ -2,7 +2,7 @@
 
 [الفحص والجدول](FUNCTIONAL-AUDIT-AR.md) · [صفحات الويب](OPTIONS-MATRIX-AR.md) · [نسخة الفحص 970f453](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/970f4535297cb9b0158792abeb4bdf4e58328e89)
 
-أضافت 5B.1 مسار [نسخ المصروفات](../backend/src/app/api/keuangan/expenses/repeat/route.ts) بالفعل `POST` للويب وتطبيق الإدارة مع مرجع ثابت لكل بند. الأرقام أدناه تخص نسخة الفحص الأصلية.
+أضافت 5B.1 مسار [نسخ المصروفات](../backend/src/app/api/keuangan/expenses/repeat/route.ts) بالفعل `POST` للويب وتطبيق الإدارة مع مرجع ثابت لكل بند. أضافت 5B.2 مسار [كشف مشترك](../backend/src/app/api/pppoe/users/%5Bid%5D/billing/route.ts) بالفعل `GET` للويب وتطبيق الإدارة، ومعاينة في [الإشعارات](../backend/src/app/api/pppoe/users/send-notification/route.ts) بالفعل `POST`. الأرقام أدناه تخص نسخة الفحص الأصلية.
 
 يضم الفهرس 467 مسارًا و692 زوجًا مختلفًا من الفعل والمسار في 464 ملف خادم وثلاثة ملفات ضمن واجهة الويب. افتح رابط المسار لمراجعة معالجه. رمز **ويب** يشير لاستدعاء مباشر من مصدر الويب، وتشير الرموز **إ** للإدارة و**و** للوكيل و**ح** للمحصّل و**ع** للعميل و**ف** للفني في تطبيقات الهاتف.
 
