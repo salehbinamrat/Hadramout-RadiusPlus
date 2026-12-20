@@ -147,9 +147,12 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     await decide('pause',2,pending.id);
     assert.equal((await access(cold))['control:Auth-Type'],'Reject');
     await assert.rejects(decide('pause',2,pending.id),{code:'CONFLICT'});
+    const priorResumes=await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}});
+    assert.equal(priorResumes,2);
     const resume=await ask('resume',cold,3);
     await decide('resume',3,resume.id);
     assert.equal((await access(cold))['control:Auth-Type'],'Accept');
+    assert.equal(await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}}),priorResumes+1);
     const hold=await ask('stop',cold,4);
     await decide('stop',4,hold.id,true);
     assert.equal((await ask('stop',cold,4)).status,'REJECTED');
@@ -178,7 +181,9 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     assert.equal(await live(user),0);
     assert.equal(await live(foreign),1);
     assert.deepEqual(attempts,['s4','s4']);
-    assert.equal(await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}}),3);
+    assert.equal(await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}}),4);
+    assert.equal(await db.activityLog.count({where:{userId:root,action:'ACCESS_APPROVED'}}),2);
+    assert.equal(await db.activityLog.count({where:{userId:root,action:'ACCESS_REJECTED'}}),1);
     console.log('PASS scoped reject, two sessions, partial ACK, pending retry, stale/concurrent resume, freeze, unused credential, independent ban, foreign NAS.');
   } finally {
     for(const model of ['radacct','radcheck']) await db[model].deleteMany({where:{username:{in:names}}});
