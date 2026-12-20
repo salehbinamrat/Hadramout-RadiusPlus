@@ -17,6 +17,7 @@ import '../../core/widgets/underline_tabs.dart';
 import '../auth/auth_provider.dart';
 import '../print/voucher_print.dart';
 import 'agent_quote.dart';
+import 'batch_history.dart';
 
 /// Daftar voucher agen dengan tab status (Semua / Menunggu / Aktif / Kedaluwarsa),
 /// pencarian kode, dan tombol Buat Voucher — sama dengan halaman voucher portal agen.
@@ -399,7 +400,10 @@ class _VouchersScreenState extends State<VouchersScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('الكروت')),
+      appBar: AppBar(title: const Text('الكروت'), actions: [
+        IconButton(tooltip: 'دفعات الإصدار', icon: const Icon(Icons.history),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BatchHistory()))),
+      ]),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _profiles.isEmpty && _loading ? null : _generate,
         icon: const Icon(Icons.add_rounded),
