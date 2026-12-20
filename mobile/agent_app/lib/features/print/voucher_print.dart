@@ -3,29 +3,44 @@ import 'package:esc_pos_utils_plus/esc_pos_utils_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
-import 'package:pdf/pdf.dart' show PdfPageFormat;
 import 'package:permission_handler/permission_handler.dart';
-import 'package:printing/printing.dart';
+import 'package:provider/provider.dart';
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show VoucherPrintJob;
 
 import '../../core/api/api_client.dart';
+import '../auth/auth_provider.dart';
 import '../../core/formatters.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
 
 /// Buka sheet cetak untuk daftar voucher (A4 biasa atau thermal Bluetooth).
 Future<void> showVoucherPrintSheet(BuildContext context, List<Map<String, dynamic>> vouchers) {
+  final auth = context.read<AuthProvider>();
+  final user = auth.user;
+  final server = ApiClient.instance.baseUrl;
+  final generation = ApiClient.instance.uploads.generation;
+  if (user == null || user.id.isEmpty) return Future<void>.value();
+  bool canPrint() => auth.status == AuthStatus.authenticated && identical(auth.user, user) &&
+      generation == ApiClient.instance.uploads.generation && ApiClient.instance.baseUrl == server;
+  if (!canPrint()) return Future<void>.value();
+  final selection = [for (final v in vouchers) <String, dynamic>{'id': v['id'], 'code': v['code']}];
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (_) => _PrintSheet(vouchers: vouchers),
+    builder: (_) => _PrintSheet(
+      vouchers: selection,
+      owner: user, canPrint: canPrint,
+    ),
   );
 }
 
 enum _Mode { a4, thermalTheme, thermalText }
 
 class _PrintSheet extends StatefulWidget {
-  const _PrintSheet({required this.vouchers});
+  const _PrintSheet({required this.vouchers, required this.owner, required this.canPrint});
+  final Object owner;
+  final bool Function() canPrint;
   final List<Map<String, dynamic>> vouchers;
 
   @override
@@ -33,7 +48,13 @@ class _PrintSheet extends StatefulWidget {
 }
 
 class _PrintSheetState extends State<_PrintSheet> {
-  static String? _lastMac;
+  static final _lastMac = Expando<String>();
+
+  void _checkSession() {
+    if (!mounted || !widget.canPrint() || ModalRoute.of(context)?.isCurrent != true) {
+      throw ApiException('تغيّرت الجلسة أو صلاحيات الطباعة. افتح قائمة الكروت مجددًا.');
+    }
+  }
 
   List<Map<String, dynamic>> _templates = [];
   String? _templateId;
@@ -49,7 +70,7 @@ class _PrintSheetState extends State<_PrintSheet> {
   @override
   void initState() {
     super.initState();
-    _mac = _lastMac;
+    _mac = _lastMac[widget.owner];
     _loadTemplates();
   }
 
@@ -57,7 +78,7 @@ class _PrintSheetState extends State<_PrintSheet> {
     try {
       final res = await ApiClient.instance.get('/api/agent/voucher-templates');
       final list = ((res is Map ? res['templates'] : null) as List?)?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ?? [];
-      if (!mounted) return;
+      if (!mounted || !widget.canPrint()) return;
       setState(() {
         _templates = list;
         final def = list.where((t) => t['isDefault'] == true);
@@ -121,7 +142,7 @@ class _PrintSheetState extends State<_PrintSheet> {
     final picked = await showDialog<String>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: const Text('اختر printer'),
+        title: const Text('اختر الطابعة'),
         children: [
           for (final d in list)
             SimpleDialogOption(
@@ -150,82 +171,82 @@ class _PrintSheetState extends State<_PrintSheet> {
 
   List<String> get _codes => [for (final v in widget.vouchers) if (v['code'] != null) v['code'].toString()];
 
-  Future<String> _fetchHtml(String paper) async {
-    final res = await ApiClient.instance.post('/api/agent/vouchers/print-html', data: {
-      'codes': _codes,
-      'voucherIds': [for (final v in widget.vouchers) v['id']],
-      if (_templateId != null) 'templateId': _templateId,
-      'paper': paper,
-    });
-    final html = res is Map ? res['html']?.toString() : null;
-    if (res is! Map || res['count'] != widget.vouchers.length) throw ApiException('تغيّرت الكروت. حدّث القائمة.');
-    if (html == null || html.isEmpty) throw ApiException('قالب الكرت فارغ.');
-    return html;
-  }
-
   Future<void> _print() async {
-    if (_codes.isEmpty) return;
+    if (_busy || _loadingDev || _loadingTpl) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      _checkSession();
+      final paper = _mode == _Mode.a4 ? 'a4' : _paper;
+      if (_mode != _Mode.a4 && _mac == null) throw ApiException('اختر طابعة بلوتوث أولًا.');
+      final selection = {
+        'codes': _codes,
+        'voucherIds': [for (final v in widget.vouchers) v['id']],
+      };
+      const path = '/api/agent/vouchers/print-html';
+      final res = await ApiClient.instance.post(path, data: {
+        ...selection,
+        'paper': paper,
+        if (_templateId != null) 'templateId': _templateId,
+        if (_mode == _Mode.a4) 'confirmBeforePrint': true,
+        if (_mode == _Mode.thermalTheme) 'output': 'thermal-raster',
+        if (_mode == _Mode.thermalText) 'output': 'thermal-text',
+      });
+      _checkSession();
+      if (res is! Map) throw const FormatException();
+      final job = VoucherPrintJob(
+        response: res, count: widget.vouchers.length, paper: paper,
+        checkSession: _checkSession,
+        confirmStock: (times) => ApiClient.instance.post(path, data: {
+          ...selection, 'output': 'confirm-print', 'times': times,
+        }),
+      );
       switch (_mode) {
         case _Mode.a4:
-          final html = await _fetchHtml('a4');
-          await Printing.layoutPdf(
-            name: 'كرت واي فاي',
-            onLayout: (format) => Printing.convertHtml(format: format, html: html),
-          );
+          await job.printA4();
         case _Mode.thermalTheme:
-          if (_mac == null) throw ApiException('اختر طابعة بلوتوث أولًا.');
-          final bytes = await _themeBytes();
-          await _send(bytes);
+          await _send(job, await _themeBytes(job));
         case _Mode.thermalText:
-          if (_mac == null) throw ApiException('اختر طابعة بلوتوث أولًا.');
-          final bytes = await _textBytes();
-          await _send(bytes);
+          await _send(job, await _textBytes(res['cards']));
       }
-      if (mounted && _mode != _Mode.a4) showToast(context, 'تم الإرسال إلى الطابعة');
+      if (mounted && widget.canPrint() && _mode != _Mode.a4) showToast(context, 'تم الإرسال إلى الطابعة');
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
-    } catch (e) {
-      if (mounted) setState(() => _error = 'فشل الطباعة: $e');
+    } on FormatException {
+      if (mounted) setState(() => _error = 'تعذّر تأكيد الكروت. تحقّق من إصدار الخادم وحدّث قائمة الكروت.');
+    } catch (_) {
+      if (mounted) setState(() => _error = 'تعذّرت الطباعة. تحقّق من القالب والطابعة.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _send(List<int> bytes) async {
-    _lastMac = _mac;
+  Future<void> _send(VoucherPrintJob job, List<int> bytes) async {
+    _checkSession();
     final ok = await PrintBluetoothThermal.connect(macPrinterAddress: _mac!);
     if (!ok) throw ApiException('تعذر الاتصال بالطابعة. تأكد من تشغيلها وقربها من الجهاز.');
     try {
+      await job.confirm();
+      _checkSession();
       final sent = await PrintBluetoothThermal.writeBytes(bytes);
       if (!sent) throw ApiException('تعذر إرسال البيانات إلى الطابعة.');
+      _lastMac[widget.owner] = _mac;
     } finally {
       await PrintBluetoothThermal.disconnect;
     }
   }
 
-  /// Tema voucher admin → PDF → raster → ESC/POS.
-  Future<List<int>> _themeBytes() async {
-    final html = await _fetchHtml(_paper);
-    final mm = _paper == '58' ? 58.0 : 80.0;
-    final pdf = await Printing.convertHtml(
-      format: PdfPageFormat(mm * PdfPageFormat.mm, 300 * PdfPageFormat.mm, marginAll: 0),
-      html: html,
-    );
+  Future<List<int>> _themeBytes(VoucherPrintJob job) async {
     final profile = await CapabilityProfile.load();
     final gen = Generator(_paper == '58' ? PaperSize.mm58 : PaperSize.mm80, profile);
     final targetW = _paper == '58' ? 384 : 576;
     final out = <int>[...gen.reset()];
-    await for (final page in Printing.raster(pdf, dpi: 203)) {
-      final png = await page.toPng();
+    await for (final png in job.thermalCards()) {
       var image = img.decodeImage(png);
-      if (image == null) throw ApiException('تعذر تجهيز صورة الكرت للطباعة.');
+      if (image == null || image.width != targetW || image.height > 2600) throw ApiException('تعذر تجهيز صورة الكرت للطباعة.');
       image = _trimBottom(image);
-      if (image.width != targetW) image = img.copyResize(image, width: targetW);
       out.addAll(gen.imageRaster(image, align: PosAlign.center));
       out.addAll(gen.feed(1));
     }
@@ -246,21 +267,16 @@ class _PrintSheetState extends State<_PrintSheet> {
     while (last > 0 && rowBlank(last)) {
       last--;
     }
+    if (last == 0 && rowBlank(0)) throw ApiException('أعاد القالب صورة فارغة. راجع التصميم.');
     final h = (last + 12).clamp(1, im.height);
     return img.copyCrop(im, x: 0, y: 0, width: im.width, height: h);
   }
 
   /// نص polos ESC/POS (cepat, tidak butuh rendering).
-  Future<List<int>> _textBytes() async {
+  Future<List<int>> _textBytes(Object? cards) async {
     final profile = await CapabilityProfile.load();
     final gen = Generator(_paper == '58' ? PaperSize.mm58 : PaperSize.mm80, profile);
     final out = <int>[...gen.reset()];
-    final checked = await ApiClient.instance.post('/api/agent/vouchers/print-html', data: {
-      'output': 'thermal-text',
-      'codes': _codes,
-      'voucherIds': [for (final v in widget.vouchers) v['id']],
-    });
-    final cards = checked is Map ? checked['cards'] : null;
     if (cards is! List || cards.length != widget.vouchers.length) {
       throw ApiException('تعذّر تأكيد الكروت. حدّث القائمة قبل الطباعة.');
     }
@@ -321,7 +337,7 @@ class _PrintSheetState extends State<_PrintSheet> {
               isExpanded: true,
               decoration: const InputDecoration(labelText: 'تصميم الكرت'),
               items: [for (final t in _templates) DropdownMenuItem(value: t['id'].toString(), child: Text('${t['name']}${t['isDefault'] == true ? ' (افتراضي)' : ''}', overflow: TextOverflow.ellipsis))],
-              onChanged: (v) => setState(() => _templateId = v),
+              onChanged: _busy ? null : (v) => setState(() => _templateId = v),
             )
           else
             Text('لا يوجد تصميم كرت نشط؛ سيتم استخدام العرض القياسي.', style: TextStyle(fontSize: 12.5, color: c.onSurfaceVariant)),
@@ -334,7 +350,7 @@ class _PrintSheetState extends State<_PrintSheet> {
               ButtonSegment(value: _Mode.thermalText, label: Text('نصي'), icon: Icon(Icons.text_snippet_outlined, size: 18)),
             ],
             selected: {_mode},
-            onSelectionChanged: (s) {
+            onSelectionChanged: _busy || _loadingDev ? null : (s) {
               setState(() => _mode = s.first);
               if (s.first != _Mode.a4 && _mac == null) _loadDevices();
             },
@@ -354,12 +370,12 @@ class _PrintSheetState extends State<_PrintSheet> {
               showSelectedIcon: false,
               segments: const [ButtonSegment(value: '58', label: Text('ورق 58 مم')), ButtonSegment(value: '80', label: Text('ورق 80 مم'))],
               selected: {_paper},
-              onSelectionChanged: (s) => setState(() => _paper = s.first),
+              onSelectionChanged: _busy ? null : (s) => setState(() => _paper = s.first),
             ),
             const SizedBox(height: Gap.md),
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48), alignment: Alignment.centerLeft),
-              onPressed: _loadingDev ? null : _loadDevices,
+              onPressed: _loadingDev || _busy ? null : _loadDevices,
               icon: _loadingDev ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.bluetooth_searching_rounded, size: 20),
               label: Text(
                 _mac == null ? 'اختر طابعة بلوتوث' : 'الطابعة ${_devices.where((d) => d.macAdress == _mac).map((d) => d.name).firstOrNull ?? _mac}',
@@ -373,7 +389,7 @@ class _PrintSheetState extends State<_PrintSheet> {
           ],
           const SizedBox(height: Gap.lg),
           FilledButton.icon(
-            onPressed: _busy || _loadingTpl ? null : _print,
+            onPressed: _busy || _loadingDev || _loadingTpl ? null : _print,
             icon: _busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.print_rounded, size: 20),
             label: Text(_busy ? 'جاري التحضير…' : 'طباعة'),
           ),

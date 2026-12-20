@@ -1,5 +1,7 @@
 'use client';
 
+import { useSession } from 'next-auth/react';
+import { uploadReference } from '@/lib/upload-reference';
 import { useState } from 'react';
 import { showConfirm, showError, showSuccess } from '@/lib/sweetalert';
 import { RefreshCw } from 'lucide-react';
@@ -42,6 +44,13 @@ interface AgentDepositActionResponse {
 }
 
 export default function AgentDepositsPage() {
+  const { data, status } = useSession();
+  if (status !== 'authenticated' || !data?.user?.id) return null;
+  const scope = JSON.stringify([data.user.id, data.user.role, data.expires]);
+  return <CurrentAccount key={scope} scope={scope} />;
+}
+
+function CurrentAccount({ scope }: { scope: string }) {
   const queryClient = useQueryClient();
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [filter, setFilter] = useState<DepositFilter>('ALL');
@@ -49,7 +58,7 @@ export default function AgentDepositsPage() {
   // ─── React Query: Deposits list (auto-refetches on filter change) ────────────
   const depositsQueryKey = buildQueryKey('/api/admin/agent-deposits', { status: filter });
   const { data: depositsData, isLoading: loading, refetch: refetchDeposits } = useApiQuery<AgentDepositsListResponse>('/api/admin/agent-deposits', {
-    params: { status: filter },
+    cacheScope: scope, params: { status: filter },
   });
   const deposits = depositsData?.deposits || [];
 
@@ -177,7 +186,7 @@ export default function AgentDepositsPage() {
                 <div className="flex gap-2 pt-1">
                   {deposit.receiptImage && (
                     <a
-                      href={deposit.receiptImage}
+                      href={uploadReference(deposit.receiptImage, true)}
                       target="_blank"
                       rel="noreferrer"
                       className="flex-1 text-center py-1.5 text-xs rounded border border-primary/40 text-primary hover:bg-primary/10"
@@ -270,7 +279,7 @@ export default function AgentDepositsPage() {
                     <td className="px-4 py-3 text-sm">
                       {deposit.receiptImage ? (
                         <a
-                          href={deposit.receiptImage}
+                          href={uploadReference(deposit.receiptImage, true)}
                           target="_blank"
                           rel="noreferrer"
                           className="px-2.5 py-1.5 text-xs rounded border border-primary/40 text-primary hover:bg-primary/10"

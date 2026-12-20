@@ -2,6 +2,7 @@
 
 export const dynamic = 'force-dynamic';
 
+import { UploadImage, useUploadPreviews } from '@/components/UploadImage';
 import { useState, useEffect } from 'react';
 import { UserPlus, User, Phone, Mail, MapPin, Package, FileText, Loader2, CheckCircle, AlertCircle, Wifi, ChevronDown, Key, Globe, Calendar, Hash, Monitor, CreditCard, X, Gift } from 'lucide-react';
 import { useToast } from '@/components/cyberpunk/CyberToast';
@@ -75,6 +76,7 @@ export default function TechnicianRegisterPage() {
     idCardPhoto: '',
     installationPhotos: [] as string[],
   });
+  const previews = useUploadPreviews([form.idCardPhoto, ...form.installationPhotos]);
   const [gpsLoading, setGpsLoading] = useState(false);
 
   useEffect(() => {
@@ -531,7 +533,7 @@ export default function TechnicianRegisterPage() {
                   <div>
                     <label className={labelClass}>صورة الهوية</label>
                     <CameraPhotoInput
-                      photoUrl={form.idCardPhoto}
+                      photoUrl={form.idCardPhoto} previewFile={previews.fileFor(form.idCardPhoto)}
                       onRemove={() => setForm((f) => ({ ...f, idCardPhoto: '' }))}
                       uploading={uploadingKtp}
                       onUploadFile={async (file) => {
@@ -541,7 +543,7 @@ export default function TechnicianRegisterPage() {
                           fd.append('file', file);
                           fd.append('type', 'idCard');
                           const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/technician/upload', { method: 'POST', body: fd });
-                          if (result.success) { setForm((f) => ({ ...f, idCardPhoto: result.url ?? '' })); return result.url ?? null; }
+                          if (result.success && result.url) { previews.remember(result.url, file); setForm((f) => ({ ...f, idCardPhoto: result.url ?? '' })); return result.url ?? null; }
                           addToast({ type: 'error', title: result.error || 'فشل رفع صورة الهوية' }); return null;
                         } catch { addToast({ type: 'error', title: 'فشل رفع صورة الهوية' }); return null; }
                         finally { setUploadingKtp(false); }
@@ -560,8 +562,7 @@ export default function TechnicianRegisterPage() {
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                           {form.installationPhotos.map((photo, index) => (
                             <div key={index} className="relative">
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={photo} alt={`تركيب ${index + 1}`} className="w-full h-20 object-cover rounded-lg border border-border" loading="lazy" />
+                              <UploadImage path={photo} file={previews.fileFor(photo)} alt={`تركيب ${index + 1}`} className="w-full h-20 object-cover rounded-lg border border-border" loading="lazy" />
                               <button
                                 type="button"
                                 onClick={() => setForm((f) => ({ ...f, installationPhotos: f.installationPhotos.filter((_, i) => i !== index) }))}
@@ -587,6 +588,7 @@ export default function TechnicianRegisterPage() {
                             const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/technician/upload', { method: 'POST', body: fd });
                             if (result.success && result.url) {
                               const url = result.url;
+                              previews.remember(url, file);
                               setForm((f) => ({ ...f, installationPhotos: [...f.installationPhotos, url] }));
                               return url;
                             }

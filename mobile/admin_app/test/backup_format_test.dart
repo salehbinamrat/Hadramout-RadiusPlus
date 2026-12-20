@@ -1,7 +1,14 @@
+import 'package:admin_app/core/api/api_client.dart';
 import 'package:admin_app/core/files.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('reject unsafe backup names before touching the filesystem', () async {
+    for (final name in ['', '..', '../outside', 'subdir/file', r'subdir\file', 'invalid\x00.zip']) {
+      await expectLater(ApiClient.instance.download('/api/backup/download/test', name), throwsA(isA<ApiException>()));
+    }
+  });
+
   test('database accepts plain, compressed and encrypted backups only', () {
     final check = BackupFormat.database.validationError;
     for (final name in ['db.sql', 'db.SQL.GZ', 'db.sql.gz.enc', 'db.ENC']) {

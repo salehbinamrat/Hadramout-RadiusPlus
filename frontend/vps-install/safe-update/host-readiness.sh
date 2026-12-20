@@ -38,6 +38,18 @@ layout_ok() {
     fi
   done
 }
+# Never print the expanded site configuration. This detects legacy aliases,
+# not arbitrary custom access policies, which still need operator review.
+no_static_uploads() {
+  nginx -T 2>/dev/null | awk '
+    { sub(/#.*/, "") }
+    /(^|[;{])[[:space:]]*(alias|root)[[:space:]]+[^;]*\/var\/data\/salfanet\/uploads(\/|;|[[:space:]])/ { exposed=1 }
+    /location[[:space:]]+([~^*]+[[:space:]]+)?\/uploads\/[[:space:]]*\{/ { upload=1 }
+    upload && /(^|[;{])[[:space:]]*(alias|root)[[:space:]]/ { exposed=1 }
+    /}/ { upload=0 }
+    END { exit exposed ? 1 : 0 }
+  '
+}
 disk_required_kb() {
   [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 1
   printf '%s\n' "$((10#$1 * 2 + 10#$2 * 3 + 10#$3 * 5 + 4194304))"
@@ -89,6 +101,7 @@ main() {
   check PM2_UNIT systemctl is-active --quiet "pm2-$app_user.service"
   for service in mariadb nginx freeradius; do check "SERVICE_$service" systemctl is-active --quiet "$service";done
   check NGINX_CONFIG nginx -t
+  check NO_STATIC_UPLOADS no_static_uploads
   check RADIUS_CONFIG freeradius -XC
   # Health helper performs bounded loopback reads, never follows redirects.
   if source "$dir/http-health.sh";then

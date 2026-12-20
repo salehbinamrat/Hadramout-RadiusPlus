@@ -161,3 +161,14 @@ test('scope, unsupported device, invalid fields, stale form and linked device de
   expect((await PUT(make('PUT', { id: 'r', name: 'x' }))).status).toBe(403);
   expect(fixture.probes + fixture.writes + fixture.reloads).toBe(0);
 });
+
+test('a router mode change cannot implicitly migrate credentials or disconnect subscribers', async () => {
+  const response = await PUT(make('PUT', { id: 'r', authMode: 'local' }));
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.authModeMigration).toEqual({ triggered: false, mode: 'radius→local', usersAffected: 0 });
+  expect(fixture.keys).toEqual(['authMode']);
+  expect(fixture.probes).toBe(0);
+  expect(fixture.reloads).toBe(1);
+  expect(sensitive(body) || fixture.leaked).toBe(false);
+});

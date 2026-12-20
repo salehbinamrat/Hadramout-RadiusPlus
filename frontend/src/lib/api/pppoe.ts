@@ -35,7 +35,6 @@ export interface CreatePppoeUserPayload {
   longitude?: number | string;
   expiredAt?: string;
   firstInvoice?: 'none' | 'full' | 'prorate';
-  createPppSecret?: boolean;
   discount?: number;
   connectionType?: 'PPPOE' | 'HOTSPOT' | 'STATIC_IP';
   [key: string]: unknown;

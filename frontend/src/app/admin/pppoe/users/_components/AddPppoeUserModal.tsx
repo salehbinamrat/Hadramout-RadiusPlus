@@ -1,5 +1,6 @@
 'use client';
 
+import { UploadImage, useUploadPreviews } from '@/components/UploadImage';
 import { useState, useEffect, useRef } from 'react';
 import {
   Eye,
@@ -58,6 +59,7 @@ export function AddPppoeUserModal({ isOpen, onClose, onSuccess, profiles, router
     followRoad: false,
     registeredAt: todayWIBStr(),
   });
+  const previews = useUploadPreviews([formData.idCardPhoto, ...formData.installationPhotos]);
   const [showPassword, setShowPassword] = useState(false);
   const [uploadingIdCard, setUploadingIdCard] = useState(false);
   const [uploadingInstallation, setUploadingInstallation] = useState(false);
@@ -96,7 +98,7 @@ export function AddPppoeUserModal({ isOpen, onClose, onSuccess, profiles, router
     try {
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const result = await pppoeApi.uploadFile(fd) as FileUploadResponse;
-      if (result.success) { setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, result.url] })); }
+      if (result.success) { previews.remember(result.url, file); setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, result.url] })); }
       else { await showError(result.error || 'فشل رفع صورة التركيب'); }
     } catch (e: unknown) { await showError(e instanceof Error ? e.message : 'فشل رفع صورة التركيب'); }
     finally { setUploadingInstallation(false); }
@@ -108,6 +110,7 @@ export function AddPppoeUserModal({ isOpen, onClose, onSuccess, profiles, router
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const result = await pppoeApi.uploadFile(fd) as FileUploadResponse;
       if (result.success) {
+        previews.remember(result.url, file);
         setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, result.url] }));
         if (navigator.geolocation) {
           navigator.geolocation.getCurrentPosition((p) => {
@@ -213,7 +216,7 @@ export function AddPppoeUserModal({ isOpen, onClose, onSuccess, profiles, router
               <div>
                 <ModalLabel>صورة الهوية</ModalLabel>
                 <CameraPhotoInput
-                  photoUrl={formData.idCardPhoto}
+                  photoUrl={formData.idCardPhoto} previewFile={previews.fileFor(formData.idCardPhoto)}
                   onRemove={() => setFormData(prev => ({ ...prev, idCardPhoto: '' }))}
                   uploading={uploadingIdCard}
                   onUploadFile={async (file) => {
@@ -221,7 +224,7 @@ export function AddPppoeUserModal({ isOpen, onClose, onSuccess, profiles, router
                     try {
                       const fd = new FormData(); fd.append('file', file); fd.append('type', 'idCard');
                       const result = await pppoeApi.uploadFile(fd) as FileUploadResponse;
-                      if (result.success) { setFormData(prev => ({ ...prev, idCardPhoto: result.url })); return result.url; }
+                      if (result.success) { previews.remember(result.url, file); setFormData(prev => ({ ...prev, idCardPhoto: result.url })); return result.url; }
                       await showError(result.error || 'فشل رفع صورة الهوية'); return null;
                     } catch (e: unknown) { await showError(e instanceof Error ? e.message : 'فشل رفع صورة الهوية'); return null; }
                     finally { setUploadingIdCard(false); }
@@ -259,8 +262,7 @@ export function AddPppoeUserModal({ isOpen, onClose, onSuccess, profiles, router
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {formData.installationPhotos.map((photo, index) => (
                     <div key={index} className="relative">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={photo} alt={`صورة تركيب ${index + 1}`} className="w-full h-20 object-cover rounded border border-border dark:border-brand-500/20" loading="lazy" />
+                      <UploadImage path={photo} file={previews.fileFor(photo)} alt={`صورة تركيب ${index + 1}`} className="w-full h-20 object-cover rounded border border-border dark:border-brand-500/20" loading="lazy" />
                       <button type="button" onClick={() => handleRemoveInstallationPhoto(index)} className="absolute top-0.5 right-0.5 bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center text-[11px] hover:bg-red-600" aria-label="إغلاق"><X className="w-2.5 h-2.5" /></button>
                     </div>
                   ))}

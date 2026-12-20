@@ -8,6 +8,7 @@ plugins {
 }
 
 android {
+    sourceSets.getByName("main").java.srcDir("../../../shared_ui/android/src/main/java")
     namespace = "com.salfanet.admin_app"
     compileSdk = flutter.compileSdkVersion
     // Pinned above flutter.ndkVersion: the Firebase and local-notification

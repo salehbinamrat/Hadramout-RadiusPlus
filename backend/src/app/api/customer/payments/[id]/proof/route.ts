@@ -1,3 +1,5 @@
+import { getUploadDir } from '@/lib/upload-dir';
+import { readReceiptUpload } from '@/server/services/receipt-upload';
 import { SettlementConflict } from '@/server/finance/settle-invoice';
 import { attachManualProof } from '@/server/finance/manual-receipt';
 import { NextRequest, NextResponse } from 'next/server';
@@ -13,18 +15,18 @@ import path from 'path';
 // Helper to verify customer token
 async function verifyCustomerToken(request: NextRequest) {
   try {
-    const token = request.headers.get('authorization')?.replace('Bearer ', '');
+    const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
     if (!token) return null;
 
     const session = await prisma.customerSession.findFirst({
       where: {
         token,
         verified: true,
-        expiresAt: { gte: new Date() },
+        expiresAt: { gt: new Date() },
       },
     });
 
-    if (!session) return null;
+    if (!session || session.token !== token) return null;
 
     return await prisma.pppoeUser.findUnique({
       where: { id: session.userId },
@@ -74,41 +76,14 @@ export async function POST(
       return NextResponse.json({ success: false, message: 'عولجت الدفعة أو أرفق إثبات مسبقًا.' }, { status: 409 });
     }
     const formData = await request.formData();
-    const file = formData.get('file') as File;
-
-    if (!file) {
-      return NextResponse.json(
-        { success: false, message: 'File غير موجود' },
-        { status: 400 }
-      );
-    }
-
-    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      return NextResponse.json(
-        { success: false, message: 'يجب أن يكون الملف صورة بصيغة (JPG أو PNG أو WEBP)' },
-        { status: 400 }
-      );
-    }
-
-    // Validate file size (max 5MB)
-    if (file.size > 5 * 1024 * 1024) {
-      return NextResponse.json(
-        { success: false, message: 'الحد الأقصى لحجم الملف 5 ميجابايت' },
-        { status: 400 }
-      );
-    }
-
-    // Generate unique filename
-    const ext = file.type.split('/')[1];
+    const proof = formData.getAll('file').length === 1 ? await readReceiptUpload(formData.get('file')) : null;
+    if (!proof) return NextResponse.json({ success: false, error: 'أرفق صورة صالحة حتى 5 ميجابايت.' }, { status: 400 });
+    const ext = proof.extension;
     const filename = `payment-proof-${crypto.randomUUID()}.${ext}`;
-    const { getUploadDir } = require('@/lib/upload-dir');
     const uploadDir = getUploadDir('payments');
     const filepath = path.join(uploadDir, filename);
 
-    const bytes = await file.arrayBuffer();
-    const buffer = Buffer.from(bytes);
-    await writeFile(filepath, buffer, { flag: 'wx' });
+    await writeFile(filepath, proof.data, { mode: 0o600, flag: 'wx' });
 
     const proofUrl = `/uploads/payments/${filename}`;
     await prisma.$transaction(tx => attachManualProof(tx, {
@@ -124,12 +99,11 @@ export async function POST(
       data: {
         id: paymentId, proofUrl, status: 'pending',
       },
-    });
-  } catch (error: any) {
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch (error: unknown) {
     if (error instanceof SettlementConflict) return NextResponse.json({ success: false, message: error.message }, { status: error.status });
-    console.error('Upload payment proof error:', error);
     return NextResponse.json(
-      { success: false, message: 'حدث خطأ', error: error.message },
+      { success: false, message: 'حدث خطأ' },
       { status: 500 }
     );
   }

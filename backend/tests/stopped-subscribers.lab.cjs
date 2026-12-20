@@ -33,6 +33,7 @@ test('M20 | stopped subscribers, financial references and scope', async t => {
     '@/server/services/radius/coa-handler.service': { disconnectPPPoEUser: async () => { throw Error('offline'); } },
     '@/server/services/notifications/dispatcher.service': { NotificationService: { notifyUserStatusChange: noop } },
     '@/server/cache/redis': { CACHE_KEYS: {}, invalidateKey: noop },
+    './upload-claim': require('../src/server/services/upload-claim.ts'),
     './external-task.service': require('../src/server/services/external-task.service.ts'),
   };
   // Exercise the actual route, service, Prisma relations, transaction and outbox.

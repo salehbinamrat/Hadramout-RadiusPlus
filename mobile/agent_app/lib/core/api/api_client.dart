@@ -1,4 +1,4 @@
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show hadramoutApiError, hadramoutTransportAllowed;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed;
 import 'package:dio/dio.dart';
 
 import '../storage/app_storage.dart';
@@ -26,6 +26,7 @@ class ApiClient {
   static final ApiClient instance = ApiClient._internal();
 
   late final Dio _dio;
+  late final uploads = PrivateUploadSession(() => _dio);
   bool _ready = false;
   String? _token;
 
@@ -71,11 +72,13 @@ class ApiClient {
   }
 
   Future<void> setToken(String token) async {
+    uploads.invalidate();
     _token = token;
     await AppStorage.instance.saveToken(token);
   }
 
   Future<void> clearSession() async {
+    uploads.invalidate();
     _token = null;
     await AppStorage.instance.clearToken();
   }

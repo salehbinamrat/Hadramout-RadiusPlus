@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:salfanet_shared_ui/salfanet_shared_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
@@ -775,14 +776,21 @@ class _ImagesField extends StatefulWidget {
 }
 
 class _ImagesFieldState extends State<_ImagesField> {
+  final _previews = <String, Uint8List>{};
   bool _uploading = false;
 
   Future<void> _add() async {
+    final session = ApiClient.instance.uploads;
+    final generation = session.generation;
     final file = await _pickImage(context);
-    if (file == null || widget.spec.uploader == null) return;
+    if (!mounted || generation != session.generation || file == null || widget.spec.uploader == null) return;
     setState(() => _uploading = true);
     try {
+      final bytes = await file.readAsBytes();
+      if (!mounted || generation != session.generation) return;
       final url = await widget.spec.uploader!(file);
+      if (!mounted || generation != session.generation) return;
+      _previews[url] = bytes;
       widget.onChanged([...widget.value, url]);
     } on ApiException catch (e) {
       if (mounted) showToast(context, e.message);
@@ -794,7 +802,6 @@ class _ImagesFieldState extends State<_ImagesField> {
   @override
   Widget build(BuildContext context) {
     final max = widget.spec.max?.toInt() ?? 10;
-    final base = ApiClient.instance.baseUrl;
     return FormField<Object?>(
       validator: (_) => widget.validator(widget.value),
       builder: (state) => Column(
@@ -814,20 +821,20 @@ class _ImagesFieldState extends State<_ImagesField> {
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-                      child: Image.network(
-                        url.startsWith('http') ? url : '$base${url.startsWith('/') ? '' : '/'}$url',
+                      child: PrivateUploadView(
+                        source: url,
+                        session: ApiClient.instance.uploads,
+                        localPreview: _previews[url],
                         width: 88,
                         height: 88,
                         fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
-                            Container(width: 88, height: 88, color: context.colors.surfaceContainerHighest, child: const Icon(Icons.broken_image_rounded)),
                       ),
                     ),
                     Positioned(
                       right: 2,
                       top: 2,
                       child: InkWell(
-                        onTap: () => widget.onChanged([...widget.value]..remove(url)),
+                        onTap: () { _previews.remove(url); widget.onChanged([...widget.value]..remove(url)); },
                         child: const CircleAvatar(
                           radius: 12,
                           backgroundColor: Colors.black54,
@@ -880,14 +887,24 @@ class _ImageField extends StatefulWidget {
 }
 
 class _ImageFieldState extends State<_ImageField> {
+  Uint8List? _preview;
+  String? _uploaded;
   bool _uploading = false;
 
   Future<void> _pick() async {
+    final session = ApiClient.instance.uploads;
+    final generation = session.generation;
     final file = await _pickImage(context);
-    if (file == null || widget.spec.uploader == null) return;
+    if (!mounted || generation != session.generation || file == null || widget.spec.uploader == null) return;
     setState(() => _uploading = true);
     try {
-      widget.onChanged(await widget.spec.uploader!(file));
+      final bytes = await file.readAsBytes();
+      if (!mounted || generation != session.generation) return;
+      final url = await widget.spec.uploader!(file);
+      if (!mounted || generation != session.generation) return;
+      _uploaded = url;
+      _preview = bytes;
+      widget.onChanged(url);
     } on ApiException catch (e) {
       if (mounted) showToast(context, e.message);
     } finally {
@@ -907,7 +924,7 @@ class _ImageFieldState extends State<_ImageField> {
             widget.spec.required ? '${widget.spec.label} *' : widget.spec.label,
             style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: context.colors.onSurfaceVariant),
           ),
-          if (v != null && v.isNotEmpty) ProofImage(source: v, baseUrl: ApiClient.instance.baseUrl, title: 'معاينة'),
+          if (v != null && v.isNotEmpty) ProofImage(source: v, preview: _uploaded == v ? _preview : null, baseUrl: ApiClient.instance.baseUrl, title: 'معاينة'),
           const SizedBox(height: Gap.sm),
           Row(
             children: [

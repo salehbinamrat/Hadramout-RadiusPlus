@@ -1,59 +1,41 @@
+import { isSecureRequest } from '@/server/auth/portal-cookie';
 import { NextRequest, NextResponse } from 'next/server';
-import { writeFile } from 'fs/promises';
-import { join } from 'path';
-import { randomBytes } from 'crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { getUploadDir } from '@/lib/upload-dir';
+import { claimedFilename } from '@/server/services/upload-claim';
+import { readMobilePhoto } from '@/server/services/mobile-photo-upload';
+import { rateLimit } from '@/server/middleware/rate-limit';
 
-// POST - Public upload for registration ID card photos (no auth required)
-// Rate-limited by file size and type checks only
+const limit = 3 * 1024 * 1024;
+const invalid = (status = 400) => NextResponse.json(
+  { success: false, error: 'أرفق صورة هوية JPG أو PNG أو WebP صالحة لا تتجاوز 3 ميجابايت.' }, { status },
+);
+
 export async function POST(request: NextRequest) {
   try {
-    const formData = await request.formData();
-    const file = formData.get('file') as File;
+    const limited = await rateLimit(request, { max: 10, windowMs: 60000 });
+    if (limited) return limited;
+    if (Number(request.headers.get('content-length')) > limit + 65536) return invalid(413);
+    const form = await request.formData().catch(() => null);
+    const input = form?.get('file');
+    if (!form || !input || typeof input === 'string' || input.size > limit) return invalid();
+    form.set('type', 'idCard');
+    const photo = await readMobilePhoto(form, 'admin');
+    if ('error' in photo || photo.data.length > limit) return invalid();
 
-    if (!file) {
-      return NextResponse.json({ success: false, error: 'No file uploaded' }, { status: 400 });
-    }
-
-    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      return NextResponse.json(
-        { success: false, error: 'نوع الملف غير صالح. يُسمح فقط بـ JPG و PNG و WebP.' },
-        { status: 400 }
-      );
-    }
-
-    // Validate file size (max 3MB for public endpoint)
-    const maxSize = 3 * 1024 * 1024;
-    if (file.size > maxSize) {
-      return NextResponse.json(
-        { success: false, error: 'حجم الملف يتجاوز الحد الأقصى 3 ميجابايت.' },
-        { status: 400 }
-      );
-    }
-
-    const bytes = await file.arrayBuffer();
-    const buffer = Buffer.from(bytes);
-
-    const uniqueId = randomBytes(10).toString('hex');
-    const timestamp = Date.now();
-    const extension = file.name.split('.').pop()?.toLowerCase() || 'jpg';
-    const filename = `reg-ktp-${timestamp}-${uniqueId}.${extension}`;
-
-    const uploadDir = getUploadDir('registrations');
-
-    const filepath = join(uploadDir, filename);
-    await writeFile(filepath, buffer);
-
-    return NextResponse.json({
-      success: true,
-      url: `/uploads/registrations/${filename}`,
+    const ticket = randomBytes(24).toString('hex');
+    const filename = claimedFilename('registration:' + ticket, 'registrations', photo.extension);
+    await writeFile(join(getUploadDir('registrations'), filename), photo.data, { flag: 'wx', mode: 0o600 });
+    const response = NextResponse.json({ success: true, url: '/uploads/registrations/' + filename },
+      { headers: { 'Cache-Control': 'private, no-store' } });
+    response.cookies.set('registration-upload', ticket, {
+      httpOnly: true, sameSite: 'strict', secure: isSecureRequest(request),
+      path: '/api/registrations', maxAge: 86400,
     });
-  } catch (error: any) {
-    console.error('Public registration upload error:', error);
-    return NextResponse.json(
-      { success: false, error: 'فشل الرفع' },
-      { status: 500 }
-    );
+    return response;
+  } catch {
+    return NextResponse.json({ success: false, error: 'تعذر رفع الصورة.' }, { status: 500 });
   }
 }

@@ -1,4 +1,6 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+﻿import { encodeAttachments, parseAttachmentInput } from '@/lib/ticket-attachments';
+import { validUploadClaim } from '@/server/services/upload-claim';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { createAdminNotification } from '@/server/services/notifications/admin-notification.service';
 
@@ -6,16 +8,18 @@ import { createAdminNotification } from '@/server/services/notifications/admin-n
  * Helper: get authenticated customer session from Bearer token
  */
 async function getSession(request: NextRequest) {
-  const token = request.headers.get('authorization')?.replace('Bearer ', '');
+  const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
   if (!token) return null;
 
-  return prisma.customerSession.findFirst({
+  const session = await prisma.customerSession.findFirst({
     where: {
       token,
       verified: true,
-      expiresAt: { gte: new Date() },
+      expiresAt: { gt: new Date() },
     },
+    select: { userId: true, token: true },
   });
+  return session?.token === token ? session : null;
 }
 
 /**
@@ -50,11 +54,8 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // ticket.customerId is a FK to pppoeUser.id; phone covers older tickets
-    // created before the link was set.
-    const where = {
-      OR: [{ customerId: user.id }, ...(user.phone ? [{ customerId: null, customerPhone: user.phone }] : [])],
-    };
+    // Phone numbers can be shared or recycled. Require the customer link.
+    const where = { customerId: user.id };
 
     const tickets = await prisma.ticket.findMany({
       where,
@@ -75,9 +76,9 @@ export async function GET(request: NextRequest) {
       ],
     });
 
-    return NextResponse.json(tickets);
-  } catch (error) {
-    console.error('Error fetching customer tickets:', error);
+    return NextResponse.json(tickets, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Error fetching customer tickets:');
     return NextResponse.json(
       { error: 'Failed to fetch tickets' },
       { status: 500 }
@@ -131,15 +132,11 @@ export async function POST(request: NextRequest) {
     const lat = latitude ? parseFloat(latitude) : null;
     const lng = longitude ? parseFloat(longitude) : null;
 
-    // Parse attachments (JSON array of file URLs)
-    let attachmentJson: string | null = null;
-    if (attachments) {
-      if (typeof attachments === 'string') {
-        attachmentJson = attachments;
-      } else if (Array.isArray(attachments) && attachments.length > 0) {
-        attachmentJson = JSON.stringify(attachments);
-      }
+    const files = parseAttachmentInput(attachments);
+    if (files === null || files.some(path => !validUploadClaim(path, 'customer:' + user.id, 'tickets'))) {
+      return NextResponse.json({ error: 'المرفقات غير صالحة.' }, { status: 400 });
     }
+    const attachmentJson = encodeAttachments(files);
 
     // Generate unique ticket number
     function generateTicketNumber() {
@@ -206,9 +203,9 @@ export async function POST(request: NextRequest) {
       console.error('[Ticket] Technician push error:', pushErr);
     }
 
-    return NextResponse.json(ticket, { status: 201 });
-  } catch (error) {
-    console.error('Error creating customer ticket:', error);
+    return NextResponse.json(ticket, { status: 201, headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Error creating customer ticket:');
     return NextResponse.json(
       { error: 'Failed to create ticket' },
       { status: 500 }

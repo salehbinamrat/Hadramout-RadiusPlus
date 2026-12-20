@@ -10,7 +10,8 @@ import { Prisma } from '@prisma/client';
  *
  * State machine:
  *   PENDING → PROCESSING → SUCCESS (done)
- *   PENDING → PROCESSING → FAILED → PENDING (retry with backoff)
+ *   PENDING → PROCESSING → PENDING (transient failure with backoff)
+ *   PENDING → PROCESSING → FAILED (unverified target, requires review)
  *   PENDING → PROCESSING → FAILED → DEAD (max retries exceeded)
  *
  * Idempotency:
@@ -61,6 +62,41 @@ export interface ExternalTaskPayload {
   [key: string]: unknown;
 }
 
+type OriginalOwner = { username: string; routerId: string | null; createdAt: Date };
+type ExpectedOwner = {
+  username: string; routerId: string | null; areaId: string | null; updatedAt: Date;
+};
+
+/** Snapshot only the open sessions of the original NAS in the transaction
+ * changing the account. Never discover new sessions on a later retry. */
+export async function snapshotDisconnect(
+  tx: Prisma.TransactionClient,
+  original: OriginalOwner,
+  expected: ExpectedOwner | null,
+): Promise<ExternalTaskPayload> {
+  const { username, routerId, createdAt } = original;
+  const target = { username, routerId, createdAt: createdAt.toISOString(),
+    expected: expected && { username: expected.username, routerId: expected.routerId, areaId: expected.areaId,
+      updatedAt: expected.updatedAt.toISOString() } };
+  const router = routerId ? await tx.router.findUnique({
+    where: { id: routerId }, select: { id: true, updatedAt: true, nasname: true, ipAddress: true, authMode: true },
+  }) : null;
+  const rows = await tx.radacct.findMany({
+    where: { username, acctstoptime: null,
+      ...(router && { nasipaddress: { in: [router.nasname, router.ipAddress].filter(Boolean) } }) },
+    select: { radacctid: true, acctuniqueid: true, acctsessionid: true, username: true, nasipaddress: true,
+      acctstarttime: true, framedipaddress: true },
+    orderBy: { radacctid: 'asc' }, take: 33,
+  });
+  if (!rows.length) return { ...target, sessions: [] };
+  if (!router || router.id !== routerId || router.authMode !== 'radius' || rows.length > 32 ||
+      rows.some(row => !row.acctstarttime || row.acctstarttime < createdAt || row.username !== username)) {
+    return { ...target, requiresReview: true };
+  }
+  return { ...target, routerRevision: router.updatedAt.toISOString(),
+    sessions: rows.map(row => ({ ...row, radacctid: String(row.radacctid), acctstarttime: row.acctstarttime!.toISOString() })) };
+}
+
 /**
  * Enqueue an external task. Uses upsert to enforce idempotency:
  * if a task for the same (entityType, entityId, operation) already exists,
@@ -76,6 +112,12 @@ export async function enqueueTask(
   operation: TaskOperation,
   payload: ExternalTaskPayload
 ): Promise<void> {
+  if (entityType === 'pppoe_user' && operation.startsWith('sync_mikrotik_') &&
+      typeof payload.routerId === 'string' && !payload.routerRevision) {
+    const router = await tx.router.findUnique({ where: { id: payload.routerId }, select: { id: true, updatedAt: true } });
+    if (!router || router.id !== payload.routerId) throw new Error('Device target changed');
+    payload = { ...payload, routerRevision: router.updatedAt.toISOString() };
+  }
   const id = `${entityType}:${entityId}:${operation}`;
   const now = new Date();
   const nextRetryAt = new Date(now.getTime() + BACKOFF_SCHEDULE_MS[0]);
@@ -174,6 +216,15 @@ export async function markTaskSuccess(taskId: string, claimAt: Date, result?: st
   return updated.count === 1;
 }
 
+/** A stale identity cannot be repaired by repeatedly issuing a command. */
+export async function markTaskForReview(id: string, claimAt: Date, reason: string): Promise<boolean> {
+  const updated = await prisma.externalTask.updateMany({
+    where: { id, entityType: 'pppoe_user', status: 'PROCESSING', lastAttemptAt: claimAt },
+    data: { status: 'FAILED', lastError: reason, failedAt: new Date(), nextRetryAt: null },
+  });
+  return updated.count === 1;
+}
+
 /**
  * Mark a task as failed. Schedules retry with exponential backoff
  * or marks as DEAD if max retries exceeded.
@@ -250,6 +301,24 @@ export async function recoverStalePaymentClaims(): Promise<number> {
   let recovered = 0;
   for (const task of expired) {
     if (task.lastAttemptAt && await markTaskFailed(task.id, task.lastAttemptAt, 'PAYMENT_WORKER_INTERRUPTED')) recovered++;
+  }
+  return recovered;
+}
+
+// Replay only guarded, idempotent device commands after a worker crash.
+// Notifications do not provide an exactly-once delivery guarantee.
+export async function recoverStaleDeviceClaims(): Promise<number> {
+  const expired = await prisma.externalTask.findMany({
+    where: {
+      entityType: 'pppoe_user', status: 'PROCESSING', lastAttemptAt: { lt: new Date(Date.now() - 10 * 60_000) },
+      OR: [{ operation: { startsWith: 'sync_mikrotik_' } }, { operation: { in: ['sync_radius', 'coa_disconnect'] } }],
+    },
+    orderBy: { lastAttemptAt: 'asc' }, take: 20,
+    select: { id: true, lastAttemptAt: true },
+  });
+  let recovered = 0;
+  for (const row of expired) {
+    if (row.lastAttemptAt && await markTaskFailed(row.id, row.lastAttemptAt, 'DEVICE_WORKER_INTERRUPTED')) recovered++;
   }
   return recovered;
 }

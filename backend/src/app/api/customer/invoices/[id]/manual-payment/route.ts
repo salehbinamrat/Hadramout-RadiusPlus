@@ -1,3 +1,4 @@
+import { readReceiptUpload } from '@/server/services/receipt-upload';
 import { SettlementConflict } from '@/server/finance/settle-invoice';
 import { submitManualReceipt } from '@/server/finance/manual-receipt';
 import { NextRequest, NextResponse } from 'next/server';
@@ -7,12 +8,12 @@ import path from 'path';
 import { getUploadDir } from '@/lib/upload-dir';
 
 async function verifyCustomerToken(request: NextRequest) {
-  const token = request.headers.get('authorization')?.replace('Bearer ', '');
+  const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
   if (!token) return null;
   const session = await prisma.customerSession.findFirst({
-    where: { token, verified: true, expiresAt: { gte: new Date() } },
+    where: { token, verified: true, expiresAt: { gt: new Date() } },
   });
-  if (!session) return null;
+  if (!session || session.token !== token) return null;
   return prisma.pppoeUser.findUnique({ where: { id: session.userId } });
 }
 
@@ -74,7 +75,8 @@ export async function POST(
     const bankName = (formData.get('bankName') as string | null)?.trim();
     const accountName = (formData.get('accountName') as string | null)?.trim();
     const notes = (formData.get('notes') as string | null)?.trim() || null;
-    const file = formData.get('file') as File | null;
+    const file = formData.get('file');
+    if (formData.getAll('file').length > 1) return NextResponse.json({ success: false, error: 'أرفق صورة واحدة.' }, { status: 400 });
 
     if (!bankName) {
       return NextResponse.json({ success: false, error: 'اسم البنك مطلوب' }, { status: 400 });
@@ -85,24 +87,14 @@ export async function POST(
 
     let receiptImage: string | null = null;
     let written: string | null = null;
-    if (file && file.size > 0) {
-      const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-      if (!allowedTypes.includes(file.type)) {
-        return NextResponse.json(
-          { success: false, error: 'يجب أن يكون الملف صورة بصيغة (JPG أو PNG أو WEBP)' },
-          { status: 400 }
-        );
-      }
-      if (file.size > 5 * 1024 * 1024) {
-        return NextResponse.json({ success: false, error: 'الحد الأقصى لحجم الملف 5 ميجابايت' }, { status: 400 });
-      }
-
-      const ext = file.type.split('/')[1];
+    if (file !== null) {
+      const proof = await readReceiptUpload(file);
+      if (!proof) return NextResponse.json({ success: false, error: 'أرفق صورة صالحة حتى 5 ميجابايت.' }, { status: 400 });
+      const ext = proof.extension;
       const filename = `manual-proof-${crypto.randomUUID()}.${ext}`;
       const uploadDir = getUploadDir('payment-proofs');
-      const bytes = await file.arrayBuffer();
       written = path.join(uploadDir, filename);
-      await writeFile(written, Buffer.from(bytes), { flag: 'wx' });
+      await writeFile(written, proof.data, { mode: 0o600, flag: 'wx' });
       receiptImage = `/uploads/payment-proofs/${filename}`;
     }
 
@@ -121,8 +113,6 @@ export async function POST(
     });
   } catch (error: unknown) {
     if (error instanceof SettlementConflict) return NextResponse.json({ success: false, error: error.message }, { status: error.status });
-    const msg = error instanceof Error ? error.message : 'Unknown error';
-    console.error('Manual payment submit error:', msg);
     return NextResponse.json({ success: false, error: 'حدث خطأ server' }, { status: 500 });
   }
 }

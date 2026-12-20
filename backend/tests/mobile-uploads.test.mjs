@@ -14,7 +14,7 @@ function load(file, dependencies) {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true,
   }});
   const exports = {};
-  vm.runInNewContext(outputText, {exports, Buffer, require(name) {
+  vm.runInNewContext(outputText, {exports, Buffer, process: {env: {NEXTAUTH_SECRET:'test-only'}}, require(name) {
     assert.ok(Object.hasOwn(dependencies, name), 'Unmocked dependency: ' + name);
     return dependencies[name];
   }});
@@ -48,6 +48,7 @@ function fixture(profile) {
     'next/server': {NextResponse: Response}, crypto, path,
     '@/server/db/client': db,
     '@/server/auth/technician-auth': auth,
+    '@/server/services/upload-claim': load('server/services/upload-claim', {'node:crypto':crypto}),
     '@/server/services/mobile-photo-upload': photo,
     '@/server/middleware/api-auth': {requirePermission: async key => {
       assert.equal(key, permission);

@@ -641,3 +641,102 @@ test('payment promises reject a foreign branch and serialize two concurrent subm
     await db.radusergroup.deleteMany({ where: { username } });
   }
 });
+
+test('the same attachment URL follows live ownership, account state, branch changes and revocation', async () => {
+  const fs = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = await fs.mkdtemp(join(tmpdir(), 'subscriber-files-'));
+  vi.stubEnv('NEXTAUTH_SECRET', 'isolated-tests-only-ownership-key');
+  vi.doMock('@/lib/upload-dir', () => ({ UPLOAD_DIR: root }));
+  const card = 'pppoe-customers/id-cards', photo = 'pppoe-customers/installations';
+  const { claimedFilename } = await import('@/server/services/upload-claim');
+  const attachment = (dir: string) => '/uploads/' + dir + '/' + claimedFilename('admin:' + admin, dir, 'jpg');
+  const identity = attachment(card), picture = attachment(photo), proof = '/uploads/topup-proofs/test-' + tag + '.jpg';
+  const path = (value: string) => value.slice('/uploads/'.length).split('/');
+  try {
+    const { GET } = await import('@/app/api/uploads/[...path]/route');
+    const get = (value: string) => GET(new NextRequest('http://localhost' + value),
+      { params: Promise.resolve({ path: path(value) }) });
+    for (const value of [identity, picture, proof]) {
+      const parts = path(value);
+      await fs.mkdir(join(root, ...parts.slice(0, -1)), { recursive: true });
+      await fs.writeFile(join(root, ...parts), 'isolated-fixture');
+      expect((await get(value)).status).toBe(404);
+    }
+    const save = (newCard: string) => editOne(mutate({ idCardPhoto: newCard, installationPhotos:[picture] }), reqId(8));
+    const wrong = '/uploads/' + card + '/' + claimedFilename('admin:someone-else', card, 'jpg');
+    expect((await save(wrong)).status).toBe(400);
+    expect((await save(identity)).status).toBe(200);
+    await db.topupRequest.create({ data: { id:id(995), pppoeUserId:id(8), pppoeUsername:id(8), requestedBy:'fixture',
+      amount:10000, paymentMethod:'TRANSFER', proofPath:proof } });
+    for (const value of [identity, picture, proof]) {
+      const res = await get(value);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toContain('no-store');
+      expect(await res.text()).toBe('isolated-fixture');
+    }
+    await asCollector(1);
+    expect((await get(identity)).status).toBe(200);
+    expect((await get(proof)).status).toBe(404);
+    counters.edit = false;
+    expect((await get(identity)).status).toBe(404);
+    counters.edit = true;
+    await db.adminUser.update({where:{id:admin},data:{role:'FINANCE'}});
+    expect((await get(proof)).status).toBe(200);
+    await db.pppoeUser.update({where:{id:id(8)},data:{routerId:id(2)}});
+    for (const value of [identity, picture, proof]) expect((await get(value)).status).toBe(404);
+    await asCollector(2);
+    expect((await get(picture)).status).toBe(200);
+    await db.adminUser.update({where:{id:admin},data:{isActive:false}});
+    expect((await get(identity)).status).toBe(404);
+    await db.adminUser.update({where:{id:admin},data:{isActive:true}});
+    await db.pppoeUser.update({where:{id:id(9)},data:{idCardPhoto:identity}});
+    expect((await get(identity)).status).toBe(404);
+  } finally {
+    await db.adminUser.update({ where:{id:admin}, data:{isActive:true} });
+    await db.topupRequest.deleteMany({where:{id:id(995)}});
+    await db.pppoeUser.updateMany({where:{id:{in:[id(8),id(9)]}},data:{idCardPhoto:null, installationPhotos:[], routerId:id(1)}});
+    counters.edit = true;
+    await restoreGlobal();
+    await fs.rm(root, {recursive:true,force:true});
+    vi.doUnmock('@/lib/upload-dir');
+    vi.unstubAllEnvs();
+  }
+});
+
+test('registration inbox, totals, documents and cleanup follow the current subscriber assignment', async () => {
+  const { GET: inbox } = await import('@/app/api/admin/registrations/route');
+  const { DELETE: remove } = await import('@/app/api/admin/registrations/[id]/route');
+  const listing = async () => {
+    const response = await inbox(request('?search=' + tag));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    return response.json();
+  };
+  try {
+    await db.pppoeProfile.create({data:{id:id(993), name:id(993), price:10000, groupName:tag, downloadSpeed:1, uploadSpeed:1}});
+    for (const user of [8,81]) {
+      await db.registrationRequest.create({data:{id:id(900+user), name:tag, phone:id(900+user),
+        address:'fixture', profileId:id(993), pppoeUserId:id(user), idCardPhoto:'hidden', status:'APPROVED'}});
+    }
+    await asCollector(1);
+    const branch = await listing();
+    expect(branch.stats.approved).toBe(1);
+    expect(branch.registrations.map((r: {id:string})=>r.id)).toEqual([id(908)]);
+    expect(branch.registrations[0]).not.toHaveProperty('idCardPhoto');
+    expect((await remove(request(''),reqId(981))).status).toBe(404);
+    expect((await remove(request(''),reqId(908))).status).toBe(409);
+    await db.pppoeUser.update({where:{id:id(8)},data:{routerId:id(2)}});
+    expect((await listing()).stats.approved).toBe(0);
+    await restoreGlobal();
+    const all = await listing();
+    expect(all.stats.approved).toBe(2);
+    expect(all.registrations[0].idCardPhoto).toBe('hidden');
+  } finally {
+    await db.registrationRequest.deleteMany({where:{profileId:id(993)}});
+    await db.pppoeProfile.deleteMany({where:{id:id(993)}});
+    await db.pppoeUser.update({where:{id:id(8)},data:{routerId:id(1)}});
+    await restoreGlobal();
+  }
+});

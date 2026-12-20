@@ -10,6 +10,15 @@ import { Shield, Smartphone, Lock, ArrowRight, Loader2, ChevronLeft, Wifi, Alert
 import { ThemeSwitcher } from '@/components/ao';
 import { useApkRelease } from '@/hooks/useApkRelease';
 
+function customerDestination() {
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get('invoiceId');
+  if (params.get('from') === 'invoices' && id && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+    return '/customer/invoices?' + new URLSearchParams({ invoiceId: id });
+  }
+  return params.get('from') === 'isolated' ? '/isolated' : '/customer';
+}
+
 export default function CustomerLoginPage() {
   const router = useRouter();
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
@@ -31,7 +40,7 @@ export default function CustomerLoginPage() {
     // If already logged in as customer, redirect to customer portal
     const existingToken = localStorage.getItem('customer_token');
     if (existingToken && new URLSearchParams(window.location.search).get('from') !== 'isolated') {
-      router.replace('/customer');
+      router.replace(customerDestination());
       return;
     }
 
@@ -78,7 +87,7 @@ export default function CustomerLoginPage() {
         setPassword('');
         localStorage.setItem('customer_token', checkData.token);
         localStorage.setItem('customer_user', JSON.stringify(checkData.user));
-        router.push(new URLSearchParams(window.location.search).get('from') === 'isolated' ? '/isolated' : '/customer');
+        router.push(customerDestination());
         return;
       }
 
@@ -124,7 +133,7 @@ export default function CustomerLoginPage() {
       if (data.success) {
         localStorage.setItem('customer_token', data.token);
         localStorage.setItem('customer_user', JSON.stringify(data.user));
-        router.push(new URLSearchParams(window.location.search).get('from') === 'isolated' ? '/isolated' : '/customer');
+        router.push(customerDestination());
       } else {
         setError(data.error || 'رمز التحقق غير صحيح');
       }

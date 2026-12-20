@@ -1,5 +1,7 @@
 'use client';
 
+import { useSession } from 'next-auth/react';
+import { UploadImage } from '@/components/UploadImage';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Inbox, Search, Eye, ChevronDown, Loader2, X, Check, AlertCircle } from 'lucide-react';
 import { apiAdmin, ApiError } from '@/lib/api';
@@ -31,6 +33,13 @@ interface ProofItem {
 const STEP = 50;
 
 export default function AdminPaymentProofsPage() {
+  const { data, status } = useSession();
+  if (status !== 'authenticated' || !data?.user?.id) return null;
+  const scope = JSON.stringify([data.user.id, data.user.role, data.expires]);
+  return <CurrentAccount key={scope} />;
+}
+
+function CurrentAccount() {
   const gate = useRef(createMonitorRequestGate()).current;
   const actionLock = useRef(false);
   const [result, setResult] = useState<{ filter: string; proofs: ProofItem[] } | null>(null);
@@ -278,8 +287,7 @@ export default function AdminPaymentProofsPage() {
               <X className="w-6 h-6" />
             </button>
             {/* Receipts may be inline data URLs. Keep them out of the image optimizer. */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={viewImage} alt="إثبات التحويل" className="w-full rounded-lg" />
+            <UploadImage path={viewImage} alt="إثبات التحويل" className="w-full rounded-lg" />
           </div>
         </div>
       )}

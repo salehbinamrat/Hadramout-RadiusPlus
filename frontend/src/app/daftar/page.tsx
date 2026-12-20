@@ -48,6 +48,7 @@ function DaftarPageInner() {
     latitude: null as number | null,
     longitude: null as number | null,
   });
+  const [previewFile, setPreviewFile] = useState<File>();
   const [idCardPhoto, setIdCardPhoto] = useState<string>('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [mapPickerOpen, setMapPickerOpen] = useState(false);
@@ -179,6 +180,7 @@ function DaftarPageInner() {
               setSuccess(false);
               setFormData({ name: '', phone: '', email: '', address: '', areaId: '', profileId: '', notes: '', referralCode: '', idCardNumber: '', latitude: null, longitude: null });
               setIdCardPhoto('');
+              setPreviewFile(undefined);
             }}
             className="w-full px-4 py-3 bg-primary hover:bg-primary text-white text-sm font-bold rounded-xl transition duration-300 "
           >
@@ -476,8 +478,8 @@ function DaftarPageInner() {
                   صورة الهوية <span className="text-pink-500">*</span>
                 </label>
                 <CameraPhotoInput
-                  photoUrl={idCardPhoto}
-                  onRemove={() => setIdCardPhoto('')}
+                  photoUrl={idCardPhoto} previewFile={previewFile}
+                  onRemove={() => { setPreviewFile(undefined); setIdCardPhoto(''); }}
                   uploading={uploadingPhoto}
                   onUploadFile={async (file) => {
                     setUploadingPhoto(true);
@@ -487,6 +489,7 @@ function DaftarPageInner() {
                       const res = await fetch('/api/public/upload-registration', { method: 'POST', body: fd });
                       const data = await res.json();
                       if (data.success) {
+                        setPreviewFile(file);
                         setIdCardPhoto(data.url);
                         return data.url;
                       }

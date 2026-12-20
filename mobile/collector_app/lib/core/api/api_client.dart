@@ -1,4 +1,4 @@
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show hadramoutApiError, hadramoutTransportAllowed;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
@@ -32,6 +32,7 @@ class ApiClient {
   static final ApiClient instance = ApiClient._internal();
 
   late final Dio _dio;
+  late final uploads = PrivateUploadSession(() => _dio);
   late final PersistCookieJar _cookieJar;
   bool _ready = false;
 
@@ -84,13 +85,17 @@ class ApiClient {
   }
 
   /// Clears the session cookie — used on logout.
-  Future<void> clearSession() => _cookieJar.deleteAll();
+  Future<void> clearSession() {
+    uploads.invalidate();
+    return _cookieJar.deleteAll();
+  }
 
   // ── Collector auth flow ────────────────────────────────────────────
 
   /// POST /api/collector/auth/login — sets the httpOnly cookie and returns
   /// the user payload. Non-collector accounts are refused server-side.
   Future<Map<String, dynamic>> signIn(String username, String password) async {
+    uploads.invalidate();
     final res = await _dio.post('/api/collector/auth/login', data: {'username': username, 'password': password});
     final data = res.data;
     if (res.statusCode == 200 && data is Map && data['success'] == true) {
@@ -112,10 +117,11 @@ class ApiClient {
   }
 
   Future<void> signOut() async {
+    uploads.invalidate();
     try {
       await _dio.post('/api/collector/auth/logout');
     } catch (_) {}
-    await _cookieJar.deleteAll();
+    await clearSession();
   }
 
   // ── Generic helpers ────────────────────────────────────────────────

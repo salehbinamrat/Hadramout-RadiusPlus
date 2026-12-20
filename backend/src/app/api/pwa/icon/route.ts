@@ -76,7 +76,7 @@ async function fetchExternalImage(url: string): Promise<Buffer | null> {
 
 function getLogoPath(logoValue: string): string | null {
   // Logo stored as /api/uploads/... (DB format), /uploads/..., or uploads/...
-  const match = logoValue.match(/^\/?(?:api\/)?uploads\/(.+)$/);
+  const match = logoValue.match(/^\/?(?:api\/)?uploads\/(logos\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(?:jpe?g|png|webp|svg))$/);
   if (!match) return null;
   const uploadDir = process.env.UPLOAD_DIR || '/var/data/salfanet/uploads';
   const rel = match[1];

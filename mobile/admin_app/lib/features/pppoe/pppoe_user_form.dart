@@ -116,13 +116,12 @@ List<FieldSpec> _fields({required bool editing, Map<String, dynamic>? source}) =
     visibleIf: (v) => editing || v['hasPppoeAccount'] != false,
   ),
   FieldSpec('routerId', 'Router / NAS', type: FieldType.select, loadOptions: Lookups.routers),
-  if (!editing) FieldSpec('createPppSecret', 'إنشاء حساب PPP أيضاً في MikroTik', type: FieldType.toggle, visibleIf: (v) => v['hasPppoeAccount'] != false),
-  if (editing)
+  if (editing && source?['syncedToRadius'] == false && source?['router'] is Map && source?['router']['authMode'] == 'local')
     FieldSpec(
       'forceSyncMikrotik',
       'إجبار إعادة المزامنة مع MikroTik',
       type: FieldType.toggle,
-      visibleIf: (v) => v['connectionType'] == 'PPPOE' && v['routerId'] != null,
+      visibleIf: (v) => v['connectionType'] == 'PPPOE' && v['routerId'] != null && v['routerId'] == source?['router']['id'],
     ),
   FieldSpec(
     'ipAddress',
@@ -155,7 +154,6 @@ Future<bool> openCreateCustomer(BuildContext context) {
           'username': hasAccount ? v['username'] : '',
           'password': hasAccount ? v['password'] : '',
           'noPppoeAccount': !hasAccount,
-          'createPppSecret': hasAccount && v['createPppSecret'] == true,
           'discount': v['discount'] ?? 0,
           'installationPhotos': v['installationPhotos'] ?? const [],
           if (v['expiredAt'] != null) 'expiredAt': '${v['expiredAt']}T20:59:59.999Z', // نهاية اليوم بتوقيت عدن
@@ -215,7 +213,10 @@ Future<bool> openEditCustomer(BuildContext context, String userId) async {
       }
       final data = {...v, 'id': userId};
       if (data['connectionType'] == 'PPPOE') data['ipAddress'] = '';
-      if (data['forceSyncMikrotik'] != true) data.remove('forceSyncMikrotik');
+      if (data['forceSyncMikrotik'] != true || user['syncedToRadius'] != false || user['router'] is! Map ||
+          user['router']['authMode'] != 'local' || data['connectionType'] != 'PPPOE' || data['routerId'] != user['router']['id']) {
+        data.remove('forceSyncMikrotik');
+      }
       if (data['expiredAt'] != null) data['expiredAt'] = '${data['expiredAt']}T16:59:59.000Z';
       data['discount'] = data['discount'] ?? 0;
       await _api.put('/api/pppoe/users', data: data);

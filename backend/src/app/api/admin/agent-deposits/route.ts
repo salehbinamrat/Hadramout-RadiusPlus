@@ -1,3 +1,6 @@
+import { manualDepositScope } from '@/server/auth/agent-deposit-scope';
+import { buildOperatorScope, canAccessRouter } from '@/server/auth/tenant-scope';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { nowWIB } from '@/lib/timezone';
@@ -18,9 +21,8 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const status = (searchParams.get('status') || 'ALL').toUpperCase();
 
-    const where: Prisma.agentDepositWhereInput = {
-      paymentGateway: 'manual',
-    };
+    const where = manualDepositScope(await resolveSessionOperatorScope(auth.session));
+    if (!where) return NextResponse.json({ error: 'لا توجد صلاحية لهذا النطاق.' }, { status: 403 });
 
     if (status !== 'ALL') {
       where.status = status;
@@ -44,9 +46,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       deposits,
-    });
-  } catch (error) {
-    console.error('Get admin agent deposits error:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Get admin agent deposits failed');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
@@ -63,7 +65,7 @@ export async function PATCH(request: NextRequest) {
     const body = await request.json();
     const { depositId, action } = body as { depositId?: string; action?: 'approve' | 'reject' };
 
-    if (!depositId || !action) {
+    if (typeof depositId !== 'string' || !depositId || !action) {
       return NextResponse.json({ error: 'depositId and action are required' }, { status: 400 });
     }
 
@@ -71,12 +73,15 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
     }
 
-    const deposit = await prisma.agentDeposit.findUnique({
-      where: { id: depositId },
-      include: { agent: true },
+    const scope = await resolveSessionOperatorScope(auth.session);
+    const where = manualDepositScope(scope);
+    if (!where) return NextResponse.json({ error: 'لا توجد صلاحية لهذا النطاق.' }, { status: 403 });
+    const deposit = await prisma.agentDeposit.findFirst({
+      where: { id: depositId, ...where },
+      include: { agent: { select: { name: true, routerId: true } } },
     });
 
-    if (!deposit || deposit.paymentGateway !== 'manual') {
+    if (!deposit || !canAccessRouter(scope, deposit.agent.routerId)) {
       return NextResponse.json({ error: 'الإيداع اليدوي غير موجود' }, { status: 404 });
     }
 
@@ -86,18 +91,31 @@ export async function PATCH(request: NextRequest) {
 
     const targetBankLabel = deposit.targetBankName || 'manual';
 
+    // Serialize with actor/agent transfers, then compare the reviewed amount
+    // and attachment again before either decision changes the deposit.
+    const claim = async (tx: Prisma.TransactionClient, data: Prisma.agentDepositUpdateManyMutationInput) => {
+      await tx.$queryRaw`SELECT id FROM admin_users WHERE id = ${auth.userId} LOCK IN SHARE MODE`;
+      await tx.$queryRaw`SELECT id FROM agents WHERE id = ${deposit.agentId} FOR UPDATE`;
+      const actor = await tx.adminUser.findUnique({
+        where: { id: auth.userId },
+        select: { id: true, role: true, isActive: true, areaId: true, collectorRouterIds: true },
+      });
+      if (!actor || actor.role !== scope.role) return { count: 0 };
+      const live = manualDepositScope(buildOperatorScope(actor));
+      if (!live) return { count: 0 };
+      return tx.agentDeposit.updateMany({
+        where: { ...live, id: depositId, status: 'PENDING', agentId: deposit.agentId,
+          amount: deposit.amount, receiptImage: deposit.receiptImage, updatedAt: deposit.updatedAt },
+        data,
+      });
+    };
+
     if (action === 'approve') {
       // ─── ATOMIC: updateMany with status condition + balance increment ─────────
       // Prevents double-approval under concurrent requests.
       const result = await prisma.$transaction(async (tx) => {
         // Atomic conditional update — only succeeds if status is still PENDING
-        const claimResult = await tx.agentDeposit.updateMany({
-          where: { id: depositId, status: 'PENDING' },
-          data: {
-            status: 'PAID',
-            paidAt: nowWIB(),
-          },
-        });
+        const claimResult = await claim(tx, { status: 'PAID', paidAt: nowWIB() });
 
         if (claimResult.count === 0) {
           return { alreadyProcessed: true as const };
@@ -137,7 +155,7 @@ export async function PATCH(request: NextRequest) {
             reference: `AGENT-DEPOSIT-ADMIN-${depositId}`,
             notes: `Agent: ${deposit.agent.name}, Bank: ${targetBankLabel}`,
             createdAt: nowWIB(),
-            createdBy: 'admin',
+            createdBy: auth.userId,
           },
         });
 
@@ -156,7 +174,7 @@ export async function PATCH(request: NextRequest) {
         type: 'deposit_success',
         title: 'تمت الموافقة على الإيداع',
         message: `شحن رصيد يدوي ${deposit.amount.toLocaleString('en-US')} تمت الموافقة. الرصيد الجديد: ${result.updatedAgent!.balance.toLocaleString('en-US')}`,
-      });
+      }).catch(() => console.error('Agent notice unavailable'));
 
       // Admin bell + FCM to the admin app, sent after the transaction commits so the push never blocks it
       await createAdminNotification({
@@ -168,7 +186,7 @@ export async function PATCH(request: NextRequest) {
           link: '/admin/hotspot/agent/deposits',
           createdAt: nowWIB(),
         },
-      });
+      }).catch(() => console.error('Admin notice unavailable'));
 
       return NextResponse.json({
         success: true,
@@ -178,10 +196,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     // ─── REJECT: atomic conditional update ─────────────────────────────────────
-    const claimResult = await prisma.agentDeposit.updateMany({
-      where: { id: depositId, status: 'PENDING' },
-      data: { status: 'CANCELLED' },
-    });
+    const claimResult = await prisma.$transaction(tx => claim(tx, { status: 'CANCELLED' }));
 
     if (claimResult.count === 0) {
       return NextResponse.json(
@@ -194,7 +209,7 @@ export async function PATCH(request: NextRequest) {
       type: 'deposit_rejected',
       title: 'تم رفض الإيداع',
       message: `تم رفض طلب الشحن اليدوي بمبلغ ${deposit.amount.toLocaleString('en-US')} ر.ي من قبل الإدارة`,
-    });
+    }).catch(() => console.error('Agent notice unavailable'));
 
     await createAdminNotification({
       data: {
@@ -205,15 +220,15 @@ export async function PATCH(request: NextRequest) {
         link: '/admin/hotspot/agent/deposits',
         createdAt: nowWIB(),
       },
-    });
+    }).catch(() => console.error('Admin notice unavailable'));
 
     return NextResponse.json({
       success: true,
       message: 'تم رفض الإيداع',
       deposit: { id: depositId, status: 'CANCELLED' },
     });
-  } catch (error) {
-    console.error('Update admin agent deposit status error:', error);
+  } catch {
+    console.error('Update admin agent deposit status failed');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

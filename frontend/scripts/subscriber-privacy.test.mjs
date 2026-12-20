@@ -11,7 +11,7 @@ test('the offline worker never serves or stores API data, even on direct navigat
   const cached = [], deleted = [];
   const cache = {
     put: req => cached.push(req.url),
-    keys: async () => [{url: origin + '/api/pppoe/users'}, {url: origin + '/offline'}],
+    keys: async () => [{url: origin + '/api/pppoe/users'}, {url: origin + '/uploads/registrations/old.jpg'}, {url: origin + '/offline'}],
     delete: req => deleted.push(req.url),
   };
   const self = { location: { origin }, clients: { claim() {} }, addEventListener: (key, fn) => { listeners[key] = fn; } };
@@ -24,13 +24,13 @@ test('the offline worker never serves or stores API data, even on direct navigat
     listeners.fetch({ request: { url: origin + path, method: 'GET', mode }, respondWith: value => { response = value; } });
     return response;
   }
-  for (const url of ['/api/pppoe/users/a/password','/api/pppoe/users/a?includeDocuments=1','/api/pppoe/users']) {
+  for (const url of ['/uploads/topup-proofs/test.jpg','/api/uploads/pppoe-customers/id-cards/test.jpg','/api/pppoe/users/a/password','/api/pppoe/users/a?includeDocuments=1','/api/pppoe/users']) {
     for (const mode of ['navigate','cors']) assert.equal(intercept(url, mode), undefined);
   }
   let activated;
   listeners.activate({waitUntil: task => { activated = task; }});
   await activated;
-  assert.deepEqual(deleted, [origin + '/api/pppoe/users']);
+  assert.deepEqual(deleted, [origin + '/api/pppoe/users', origin + '/uploads/registrations/old.jpg']);
   await intercept('/offline');
   assert.deepEqual(cached, [origin + '/offline']);
 });

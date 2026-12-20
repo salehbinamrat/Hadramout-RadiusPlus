@@ -1,55 +1,48 @@
-import { NextRequest } from 'next/server';
-import { ok, badRequest, serverError } from '@/lib/api-response';
+import type { NextRequest } from 'next/server';
+import { badRequest, conflict, forbidden, serverError } from '@/lib/api-response';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { getFailedSyncs, manualRetry } from '@/server/services/radius/radius-sync-queue.service';
 import { runReconciliation } from '@/server/services/radius/radius-reconciliation.service';
 
-// GET /api/admin/pppoe/radius-sync/status
-// View failed/dead syncs and run reconciliation
+function privateJson(body: unknown) {
+  return Response.json(body, { headers: { 'Cache-Control': 'private, no-store' } });
+}
+
+// Both queue status and reconciliation combine subscribers from all branches.
 export async function GET(request: NextRequest) {
   const auth = await requirePermission('customers.view');
   if (!auth.authorized) return auth.response;
+  const scope = await resolveSessionOperatorScope(auth.session);
+  if (!scope.isGlobal || scope.isDenied) return forbidden();
 
   try {
-    const { searchParams } = new URL(request.url);
-    const action = searchParams.get('action');
-
-    if (action === 'reconcile') {
-      // Run full reconciliation report
-      const report = await runReconciliation();
-      return ok(report);
+    if (new URL(request.url).searchParams.get('action') === 'reconcile') {
+      return privateJson(await runReconciliation());
     }
-
-    // Default: return failed syncs
     const failedSyncs = await getFailedSyncs(100);
-    return ok({
-      failedSyncs,
-      count: failedSyncs.length,
-    });
-  } catch (error) {
-    console.error('[radius-sync-status] error:', error);
+    return privateJson({ failedSyncs, count: failedSyncs.length });
+  } catch {
     return serverError();
   }
 }
 
-// POST /api/admin/pppoe/radius-sync/retry
-// Manually retry a dead/failed sync entry
 export async function POST(request: NextRequest) {
   const auth = await requirePermission('customers.edit');
   if (!auth.authorized) return auth.response;
+  const scope = await resolveSessionOperatorScope(auth.session);
+  if (!scope.isGlobal || scope.isDenied) return forbidden();
 
   try {
-    const body = await request.json();
-    const { queueId } = body as { queueId?: string };
-
-    if (!queueId) {
-      return badRequest('queueId is required');
+    const queueId = (await request.json().catch(() => null))?.queueId;
+    if (typeof queueId !== 'string' || !queueId || queueId.trim() !== queueId || queueId.length > 191) {
+      return badRequest('Invalid queueId');
     }
-
-    await manualRetry(queueId);
-    return ok({ success: true, message: 'Sync entry reset for immediate retry' });
-  } catch (error) {
-    console.error('[radius-sync-retry] error:', error);
+    if (!await manualRetry(queueId)) {
+      return conflict('الطلب غير متاح للمحاولة. راجع الحالة والتعيين وأعد المزامنة من سجل المشترك الحالي.');
+    }
+    return privateJson({ success: true, queued: true, message: 'أُدرج الطلب للمحاولة ولم يتأكد التنفيذ بعد.' });
+  } catch {
     return serverError();
   }
 }

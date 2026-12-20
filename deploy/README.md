@@ -53,7 +53,7 @@ Rute `/api/auth/*` (NextAuth) dilayani frontend; semua `/api/*` lainnya dilayani
 | `salfanet-subdomains.conf` | Contoh server block per subdomain portal |
 | `deploy.sh` | Deploy manual dari sumber di server (lihat di bawah) |
 | `fix-pm2-limits.sh` | Menaikkan `max_memory_restart` backend di server yang sudah terpasang. Dijalankan oleh `deploy.sh` dan Update Sekarang |
-| `fix-nginx-uploads.sh` | Menambahkan blok `/uploads/` ke site Nginx yang sudah ada. Dijalankan oleh Update Sekarang |
+| `fix-nginx-uploads.sh` | Migrasi manual [akses lampiran](UPLOADS-AR.md) dari alias lama ke backend. Tidak dijalankan otomatis oleh panel |
 | `frontend.env.example` | Contoh variabel lingkungan frontend |
 | `freeradius/` | Konfigurasi FreeRADIUS: modul `sqlippool`, `cui`, query, dan skrip perbaikan |
 | `REGRESSION_TEST_CHECKLIST.md` | Daftar uji sebelum menyatakan sebuah rilis siap |
@@ -81,6 +81,7 @@ pm2 start deploy/ecosystem.config.js
 pm2 save
 
 # 5. Nginx
+sudo install -D -m 0644 deploy/nginx/uploads.inc /etc/nginx/snippets/salfanet-uploads.conf
 sudo cp deploy/nginx-salfanet.conf /etc/nginx/sites-available/salfanet
 sudo ln -s /etc/nginx/sites-available/salfanet /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
@@ -113,5 +114,5 @@ pm2 logs salfanet-wa         # WhatsApp
 |--------|---------------|
 | `/api/auth/*` | Frontend (NextAuth) |
 | `/api/*` | Backend |
-| `/uploads/*` | Folder unggahan (gambar saja). Ditulis oleh installer dan `fix-nginx-uploads.sh`; **belum ada** di `nginx-salfanet.conf`, jadi pemasangan manual dengan berkas itu harus menambahkannya |
+| `/uploads/*`, `/api/uploads/*` | Backend melalui [aturan Nginx](nginx/uploads.inc). Jangan mengaktifkan alias statis untuk direktori unggahan |
 | `/*` | Frontend |

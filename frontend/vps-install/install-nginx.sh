@@ -112,6 +112,7 @@ _proxy_locations() {
     }
 
     # API routes — handled by backend (port 3001), no cache, return JSON not HTML on error
+    include /etc/nginx/snippets/salfanet-uploads.conf;
     location /api/ {
         proxy_pass         http://127.0.0.1:3001;
         proxy_http_version 1.1;
@@ -127,18 +128,6 @@ _proxy_locations() {
         proxy_hide_header X-Frame-Options;
         proxy_hide_header X-XSS-Protection;
         proxy_hide_header X-Content-Type-Options;
-    }
-
-    # Uploaded files (payment proofs, KTP, ticket photos): images only,
-    # straight from the persistent upload dir. Without this block every
-    # /uploads/ link went to the frontend and answered 404.
-    location /uploads/ {
-        alias /var/data/salfanet/uploads/;
-        access_log off;
-        try_files $uri =404;
-        location ~* \.(php|js|mjs|html|htm|xhtml|svg|exe|sh|css)$ { deny all; }
-        expires 30d;
-        add_header X-Content-Type-Options "nosniff" always;
     }
 
     location / {
@@ -249,6 +238,7 @@ _proxy_locations_https_domain() {
     }
 
     # API routes — handled by backend (port 3001), NO cache, bypass Cloudflare CDN
+    include /etc/nginx/snippets/salfanet-uploads.conf;
     location /api/ {
         proxy_pass         http://127.0.0.1:3001;
         proxy_http_version 1.1;
@@ -410,6 +400,13 @@ server {
     listen [::]:80;
     server_name ${VPS_DOMAIN};
 
+    # Keep sensitive URLs out of the HTTP redirect log too.
+    location ~ ^/(api/)?uploads/ {
+        access_log off;
+        error_log /dev/null;
+        add_header Cache-Control "private, no-store" always;
+        return 301 https://\$host\$request_uri;
+    }
     location /.well-known/acme-challenge/ {
         root /var/www/html;
     }
@@ -563,6 +560,13 @@ server {
     listen [::]:80;
     server_name ${VPS_DOMAIN};
 
+    # Keep sensitive URLs out of the HTTP redirect log too.
+    location ~ ^/(api/)?uploads/ {
+        access_log off;
+        error_log /dev/null;
+        add_header Cache-Control "private, no-store" always;
+        return 301 https://\$host\$request_uri;
+    }
     location /.well-known/acme-challenge/ {
         root /var/www/html;
     }
@@ -737,6 +741,18 @@ install_nginx() {
     # Pastikan dnsutils tersedia untuk verifikasi DNS domain
     if ! command -v dig &>/dev/null; then
         apt-get install -y dnsutils 2>/dev/null || true
+    fi
+
+    # Only from the reviewed installer checkout, never from a mutable upload folder.
+    local uploads="$SCRIPT_DIR/../../deploy/nginx/uploads.inc"
+    local snippet=/etc/nginx/snippets/salfanet-uploads.conf
+    if [ -e "$snippet" ] || [ -L "$snippet" ]; then
+        if [ -L "$snippet" ] || ! cmp -s "$uploads" "$snippet"; then
+            print_error "Review the existing Nginx upload configuration before continuing."
+            return 1
+        fi
+    else
+        install -D -m 0644 "$uploads" "$snippet" || return 1
     fi
 
     tune_nginx_global

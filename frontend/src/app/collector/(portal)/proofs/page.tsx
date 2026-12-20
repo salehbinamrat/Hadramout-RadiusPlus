@@ -1,5 +1,6 @@
 'use client';
 
+import { UploadImage } from '@/components/UploadImage';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Inbox, Search, Eye, X } from 'lucide-react';
 import { apiAdmin } from '@/lib/api';
@@ -171,8 +172,7 @@ export default function CollectorProofsPage() {
             <button type="button" onClick={() => setViewImage(null)} aria-label="إغلاق" className="absolute -top-12 end-0 h-[40px] pointer-coarse:h-[44px] w-[40px] pointer-coarse:w-[44px] flex items-center justify-center rounded-xl text-white hover:bg-white/10">
               <X className="w-6 h-6" />
             </button>
-            {/* eslint-disable-next-line @next/next/no-img-element -- proof is a data URL or upload path of any size */}
-            <img src={viewImage} alt="إثبات التحويل" className="w-full max-h-[80dvh] object-contain rounded-xl bg-black" />
+            <UploadImage path={viewImage} alt="إثبات التحويل" className="w-full max-h-[80dvh] object-contain rounded-xl bg-black" />
           </div>
         </div>
       )}

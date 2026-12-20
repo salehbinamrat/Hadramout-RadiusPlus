@@ -1,3 +1,6 @@
+import type { Prisma } from '@prisma/client';
+import { encodeAttachments, parseAttachmentInput } from '@/lib/ticket-attachments';
+import { validUploadClaim } from '@/server/services/upload-claim';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requireAgentAuth } from '@/server/middleware/agent-auth';
@@ -26,7 +29,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 });
     }
 
-    const where: any = {
+    const where: Prisma.ticketWhereInput = {
+      customerId: null,
       customerEmail: `agent:${agentId}`,
     };
     if (status) where.status = status;
@@ -36,16 +40,17 @@ export async function GET(request: NextRequest) {
       include: {
         category: true,
         messages: {
+          where: { isInternal: false },
           orderBy: { createdAt: 'asc' },
         },
-        _count: { select: { messages: true } },
+        _count: { select: { messages: { where: { isInternal: false } } } },
       },
       orderBy: { createdAt: 'desc' },
     });
 
-    return NextResponse.json({ success: true, tickets });
-  } catch (error) {
-    console.error('Agent GET tickets error:', error);
+    return NextResponse.json({ success: true, tickets }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Agent GET tickets error:');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
@@ -61,7 +66,11 @@ export async function POST(request: NextRequest) {
     const { subject, description, categoryId, priority, latitude, longitude, locationTag, attachments } = body;
     const lat = latitude != null && latitude !== '' ? parseFloat(latitude) : null;
     const lng = longitude != null && longitude !== '' ? parseFloat(longitude) : null;
-    const attachmentJson = Array.isArray(attachments) && attachments.length > 0 ? JSON.stringify(attachments.filter((a: unknown) => typeof a === 'string' && a.startsWith('/uploads/tickets/'))) : null;
+    const files = parseAttachmentInput(attachments);
+    if (files === null || files.some(path => !validUploadClaim(path, 'agent:' + agentId, 'tickets'))) {
+      return NextResponse.json({ error: 'المرفقات غير صالحة.' }, { status: 400 });
+    }
+    const attachmentJson = encodeAttachments(files);
 
     if (!subject?.trim() || !description?.trim()) {
       return NextResponse.json({ error: 'subject and description are required' }, { status: 400 });
@@ -138,9 +147,9 @@ export async function POST(request: NextRequest) {
       console.error('[AgentTicket] Technician push error:', pushErr);
     }
 
-    return NextResponse.json({ success: true, ticket });
-  } catch (error) {
-    console.error('Agent POST tickets error:', error);
+    return NextResponse.json({ success: true, ticket }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Agent POST tickets error:');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

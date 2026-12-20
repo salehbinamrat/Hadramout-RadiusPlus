@@ -255,7 +255,7 @@ describe('Phase 3 — FreeRADIUS Synchronization Hardening', () => {
       const content = readFile('server/services/radius/radius-sync-queue.service.ts');
       const syncSection = content.substring(
         content.indexOf('syncSingleUserToRadius'),
-        content.indexOf('syncSingleUserDeleteToRadius')
+        content.indexOf('export async function processRetryQueue')
       );
       // All deleteMany in sync section must include nas_identifier
       const deleteManyBlocks = syncSection.match(/\.deleteMany\(\{[\s\S]*?\}\)/g);
@@ -265,16 +265,12 @@ describe('Phase 3 — FreeRADIUS Synchronization Hardening', () => {
       }
     });
 
-    it('syncSingleUserDeleteToRadius intentionally deletes ALL NAS entries (user deletion)', () => {
+    it('legacy unscoped deletion is quarantined without changing accounting or credentials', () => {
       const content = readFile('server/services/radius/radius-sync-queue.service.ts');
-      const deleteSection = content.substring(
-        content.indexOf('syncSingleUserDeleteToRadius'),
-        content.indexOf('Close any open accounting')
-      );
-      // Full user deletion — should delete across all NAS (intentional)
-      expect(deleteSection).toContain('deleteMany({ where: { username } })');
-      // Should have a comment explaining why
-      expect(deleteSection).toContain('across all NAS');
+      expect(content).not.toMatch(/\.radacct\.(updateMany|deleteMany)|deleteMany\(\{ where: \{ username \}/);
+      expect(content).toContain("entry.syncType !== 'full'");
+      expect(content).toContain("entry.syncType === 'delete' ? UNSCOPED_DELETE");
+      expect(content).toContain("terminal ? 'DEAD'");
     });
   });
 

@@ -19,13 +19,15 @@ function load(file, deps, log) {
   return exports;
 }
 
-async function approve({ password, billed = false, failed = false } = {}) {
+async function approve({ password, billed = false, failed = false, assigned = true, claimed = true, current = true, routerId = null } = {}) {
   const notices = [], log = [];
-  let account, radius;
+  let account, radius, nas;
   const prisma = {
+    $transaction: fn => fn(prisma),
     company: { findFirst: () => ({ baseUrl: 'https://example.invalid' }) },
     registrationRequest: {
-      findUnique: () => ({ status: 'PENDING', name: 'Fixture', phone: 'customer-phone', email: 'customer@example.invalid',
+      updateMany: () => ({count: claimed ? 1 : 0}),
+      findFirst: () => ({ status: 'PENDING', name: 'Fixture', phone: 'customer-phone', email: 'customer@example.invalid',
         profile: { id: 'plan', groupName: 'group', price: 5 } }),
       update: () => {},
     },
@@ -38,7 +40,7 @@ async function approve({ password, billed = false, failed = false } = {}) {
       },
       update: () => {},
     },
-    radcheck: { findFirst: () => null, create: ({ data }) => { radius = data.value; } },
+    radcheck: { findFirst: () => null, create: ({ data }) => { radius = data.value; nas = data.nas_identifier; } },
     radusergroup: { findFirst: () => null, create: () => {} },
     invoice: { create: ({ data }) => data },
   };
@@ -46,6 +48,9 @@ async function approve({ password, billed = false, failed = false } = {}) {
     crypto,
     'next/server': { NextResponse: { json: (body, options) => ({ body, ...options }) } },
     '@/server/db/client': { prisma },
+    '@/server/auth/registration-scope': { registrationScope: () => ({}), sameReviewer: () => current },
+    '@/server/auth/tenant-scope': { canAccessPppoeRecord: () => assigned },
+    '@/server/auth/resolve-operator-scope': { resolveSessionOperatorScope: () => ({isGlobal: true}) },
     '@/lib/utils': { genCustomerId: () => 'customer' },
     '@/lib/timezone': { nowWIB: () => new Date() },
     '@/server/middleware/api-auth': { requirePermission: key => ({ authorized: key === 'registrations.approve' }) },
@@ -60,8 +65,8 @@ async function approve({ password, billed = false, failed = false } = {}) {
   deps['@/server/services/notifications/first-activation.service'] =
     load('server/services/notifications/first-activation.service.ts', deps, log);
   const { POST } = load('app/api/admin/registrations/[id]/approve/route.ts', deps, log);
-  const response = await POST({ json: async () => ({ password }) }, { params: Promise.resolve({ id: 'new' }) });
-  return { account, radius, notices, log, response };
+  const response = await POST({ json: async () => ({ password, routerId }) }, { params: Promise.resolve({ id: 'new' }) });
+  return { account, radius, notices, log, response, nas };
 }
 
 test('approval generates an independent password and passes it only to RADIUS and immediate customer channels', async () => {
@@ -88,4 +93,15 @@ test('approval preserves explicit passwords, defers billed notifications and red
   const failed = await approve({ password, failed: true });
   assert.equal(failed.response.status, 500);
   assert.equal(JSON.stringify([response, failed.response, failed.log]).includes(password), false);
+});
+
+test('registration approval binds RADIUS to the destination and claims the decision before any writes', async () => {
+  assert.equal((await approve({routerId:'branch'})).nas, 'branch');
+  for (const [params, status] of [[{assigned:false},403], [{claimed:false},409], [{current:false},409]]) {
+    const result = await approve(params);
+    assert.equal(result.response.status, status);
+    assert.equal(result.account, undefined);
+    assert.equal(result.radius, undefined);
+    assert.equal(result.notices.length, 0);
+  }
 });

@@ -9,6 +9,7 @@ class TicketProvider extends ChangeNotifier {
   List<Ticket> tickets = [];
   List<TicketCategory> categories = [];
   bool loading = false;
+  bool messagesDisabled = false;
   String? error;
 
   Future<void> loadTickets() async {
@@ -84,16 +85,25 @@ class TicketProvider extends ChangeNotifier {
   }
 
   Future<Ticket?> fetchTicketDetail(String ticketId) async {
-    final res = await ApiClient.instance.get('/api/tickets', query: {'id': ticketId});
+    final res = await ApiClient.instance.get('/api/customer/tickets');
     final list = res['data'] as List? ?? const [];
-    if (list.isEmpty) return null;
-    return Ticket.fromJson(list.first as Map<String, dynamic>);
+    for (final row in list.whereType<Map<String, dynamic>>()) {
+      if (row['id'] == ticketId) return Ticket.fromJson(row);
+    }
+    return null;
   }
 
   Future<List<TicketMessage>> fetchMessages(String ticketId) async {
-    final res = await ApiClient.instance.get('/api/tickets/messages', query: {'ticketId': ticketId});
-    final list = res['data'] as List? ?? const [];
-    return list.map((e) => TicketMessage.fromJson(e as Map<String, dynamic>)).toList();
+    if (messagesDisabled) return const [];
+    try {
+      final res = await ApiClient.instance.get('/api/tickets/messages', query: {'ticketId': ticketId, 'includeInternal': 'false'});
+      final list = res['data'] as List? ?? const [];
+      return list.whereType<Map<String, dynamic>>().where((e) => e['isInternal'] == false).map(TicketMessage.fromJson).toList();
+    } on ApiException catch (error) {
+      if (error.statusCode != 410) rethrow;
+      messagesDisabled = true;
+      return const [];
+    }
   }
 
   Future<TicketMessage> sendMessage({

@@ -22,6 +22,7 @@ export interface PppSecretParams {
   comment?: string
   /** For 'delete': only remove a secret whose comment starts with this (e.g. 'Salfanet-'). Anything else is left alone. */
   requireCommentPrefix?: string
+  current?: () => Promise<boolean>
   /** When a scoped sync selected a row, reject changes to its owner, revision or endpoint. */
   expected?: { id: string; updatedAt: Date; host: string; port: number }
 }
@@ -145,6 +146,9 @@ export async function managePppSecret(
     if (allSecrets.filter(s => s.name === params.username).length > 1 || (existing && existing.comment !== ownerMarker)) {
       return { success: false, action, username: params.username, message: 'Local account collision or unverified ownership' }
     }
+    if (params.current && !await params.current()) {
+      return { success: false, action, username: params.username, message: 'Sync target changed' }
+    }
     const disabledVal = params.disabled ? 'yes' : 'no'
     const service = params.service || 'pppoe'
 
@@ -248,9 +252,15 @@ export async function managePppSecret(
  * Kick active PPPoE session for a user via RouterOS API.
  * Returns number of sessions kicked.
  */
-export async function kickPppoeSession(routerId: string, username: string): Promise<number> {
+export async function kickPppoeSession(
+  routerId: string, username: string,
+  expected?: { host: string; port: number; current: () => Promise<boolean> },
+): Promise<number> {
   const router = await getRouterConfig(routerId)
   if (!router) return 0
+  if (expected && (!router.isActive || router.authMode !== 'local' ||
+      (router.ipAddress || router.nasname) !== expected.host || router.port !== expected.port ||
+      !await expected.current())) return 0
 
   const host = router.ipAddress || router.nasname
   const apiPort = router.port || 8728
@@ -282,6 +292,7 @@ export async function kickPppoeSession(routerId: string, username: string): Prom
         }
         let kicked = 0
         for (const session of active) {
+          if (expected && (session.name !== username || !await expected.current())) continue
           const id = session['.id'] || session.id
           if (id) {
             try {
@@ -311,8 +322,14 @@ export async function kickPppoeSession(routerId: string, username: string): Prom
  * List all PPP secrets from a MikroTik router.
  * Used by sync-check feature.
  */
-export async function listPppSecrets(routerId: string): Promise<Array<{ name: string; disabled: string; profile: string }>> {
+export async function listPppSecrets(
+  routerId: string, expected?: { host: string; port: number },
+): Promise<Array<{ name: string; disabled: string; profile: string }>> {
   const router = await getRouterConfig(routerId)
+  if (expected && (!router?.isActive || router.authMode !== 'local' ||
+      (router.ipAddress || router.nasname) !== expected.host || router.port !== expected.port)) {
+    throw Error('Router changed before local profile audit')
+  }
   if (!router) return []
 
   const host = router.ipAddress || router.nasname
@@ -339,6 +356,7 @@ export async function listPppSecrets(routerId: string): Promise<Array<{ name: st
       profile: s.profile || '',
     }))
   } catch {
+    if (expected) throw Error('Local profile audit unavailable')
     console.error('[PPP_SECRET] Failed to list router accounts')
     return []
   } finally {

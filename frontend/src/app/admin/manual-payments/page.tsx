@@ -1,5 +1,7 @@
 'use client';
 
+import { useSession } from 'next-auth/react';
+import { UploadImage } from '@/components/UploadImage';
 import { useState, useMemo } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { showSuccess, showError } from '@/lib/sweetalert';
@@ -70,6 +72,13 @@ interface ManualPayment {
 }
 
 export default function ManualPaymentsPage() {
+  const { data, status } = useSession();
+  if (status !== 'authenticated' || !data?.user?.id) return null;
+  const scope = JSON.stringify([data.user.id, data.user.role, data.expires]);
+  return <CurrentAccount key={scope} scope={scope} />;
+}
+
+function CurrentAccount({ scope }: { scope: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -98,7 +107,7 @@ export default function ManualPaymentsPage() {
   // ─── React Query: Manual payments (month filter) ─────────────────────────────
   const { data: paymentsData, isLoading: paymentsLoading, refetch: refetchPayments } = useApiQuery<{ data: ManualPayment[] }>(
     '/api/manual-payments',
-    { params: paymentMonth ? { month: paymentMonth } : undefined, staleTime: 30000 }
+    { cacheScope: scope, params: paymentMonth ? { month: paymentMonth } : undefined, staleTime: 30000 }
   );
   const payments = useMemo(() => paymentsData?.data || [], [paymentsData?.data]);
   const loading = paymentsLoading;
@@ -554,9 +563,7 @@ export default function ManualPaymentsPage() {
                 <div className="border-t-2 border-primary/20 pt-4">
                   <Label className="text-[13px] font-semibold text-foreground">{t('manualPayment.transferReceipt')}</Label>
                   <div className="mt-3">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={selectedPayment.receiptImage}
+                    <UploadImage path={selectedPayment.receiptImage} receiptFilename
                       alt={t('manualPayment.transferReceipt')}
                       className="max-w-full h-auto rounded-lg border border-accent/30 "
                       loading="lazy"

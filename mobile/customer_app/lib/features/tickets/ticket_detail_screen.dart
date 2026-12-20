@@ -62,12 +62,13 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
         provider.fetchTicketDetail(widget.ticketId),
         provider.fetchMessages(widget.ticketId),
       ]);
+      if (!mounted) return;
       setState(() {
         _ticket = results[0] as Ticket?;
         _messages = results[1] as List<TicketMessage>;
       });
     } catch (_) {
-      setState(() => _error = 'تعذر تحميل تفاصيل التذكرة.');
+      if (mounted) setState(() => _error = 'تعذر تحميل تفاصيل التذكرة.');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -80,7 +81,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
       final results = await Future.wait([provider.fetchTicketDetail(widget.ticketId), provider.fetchMessages(widget.ticketId)]);
       if (!mounted) return;
       setState(() {
-        _ticket = (results[0] as Ticket?) ?? _ticket;
+        _ticket = results[0] as Ticket?;
         _messages = results[1] as List<TicketMessage>;
       });
     } catch (_) {
@@ -92,6 +93,10 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
     if (!mounted || _loading || _sending) return;
     try {
       final provider = context.read<TicketProvider>();
+      if (provider.messagesDisabled) {
+        _refreshTimer?.cancel();
+        return;
+      }
       final latest = await provider.fetchMessages(widget.ticketId);
       // The status can change with a reply (for example to waiting for the customer).
       final ticket = await provider.fetchTicketDetail(widget.ticketId);
@@ -242,6 +247,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final ticket = _ticket;
+    final messagesDisabled = context.read<TicketProvider>().messagesDisabled;
     return Scaffold(
       appBar: AppBar(title: Text(ticket == null ? 'تفاصيل التذكرة' : 'تذكرة #${ticket.ticketNumber}')),
       body: SafeArea(
@@ -282,7 +288,7 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
                                 Padding(
                                   padding: const EdgeInsets.only(top: 4),
                                   child: Text(
-                                    'لا يوجد رد من الدعم بعد. سيتم إشعارك فور وصول الرد.',
+                                    messagesDisabled ? 'خدمة المحادثة غير متاحة حاليًا.' : 'لا يوجد رد من الدعم بعد. سيتم إشعارك فور وصول الرد.',
                                     style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant),
                                   ),
                                 ),
@@ -290,7 +296,9 @@ class _TicketDetailScreenState extends State<TicketDetailScreen> {
                           ),
                         ),
                       ),
-                      if (ticket.canReply)
+                      if (messagesDisabled)
+                        const SizedBox.shrink()
+                      else if (ticket.canReply)
                         _Composer(
                           controller: _messageController,
                           sending: _sending,

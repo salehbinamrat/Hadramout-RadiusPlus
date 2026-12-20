@@ -1,5 +1,6 @@
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show hadramoutApiError, hadramoutTransportAllowed;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed;
 import 'dart:convert';
+import 'dart:io' show Directory, File, FileSystemException;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -40,6 +41,7 @@ class ApiClient {
   static final ApiClient instance = ApiClient._internal();
 
   late final Dio _dio;
+  late final uploads = PrivateUploadSession(() => _dio);
   late final PersistCookieJar _cookieJar;
   bool _ready = false;
 
@@ -94,7 +96,10 @@ class ApiClient {
   }
 
   /// Clears the session cookie — used on logout.
-  Future<void> clearSession() => _cookieJar.deleteAll();
+  Future<void> clearSession() {
+    uploads.invalidate();
+    return _cookieJar.deleteAll();
+  }
 
   // ── NextAuth credential flow ─────────────────────────────────────────
 
@@ -112,6 +117,7 @@ class ApiClient {
   /// with different form fields, exactly like the web login page's two
   /// `signIn('credentials', {...})` calls.
   Future<void> _submitCredentials(Map<String, String> fields) async {
+    uploads.invalidate();
     final csrfToken = await _fetchCsrfToken();
     final res = await _dio.post(
       '/api/auth/callback/credentials',
@@ -178,6 +184,7 @@ class ApiClient {
   }
 
   Future<void> signOut() async {
+    uploads.invalidate();
     try {
       final csrfToken = await _fetchCsrfToken();
       await _dio.post(
@@ -228,22 +235,47 @@ class ApiClient {
   /// Downloads a file (exports, templates, backups) into the temp dir and
   /// returns its path, for sharing/saving.
   Future<String> download(String path, String filename, {Map<String, dynamic>? query}) async {
-    final dir = await getTemporaryDirectory();
-    final target = '${dir.path}/$filename';
+    if (filename.trim().isEmpty || filename == '.' || filename == '..' ||
+        RegExp(r'[\\/\x00-\x1f]').hasMatch(filename)) {
+      throw ApiException('اسم ملف غير صالح.');
+    }
+    final generation = uploads.generation;
+    void checkSession() {
+      if (generation != uploads.generation) throw ApiException('تغيّرت جلسة التنزيل.');
+    }
+    Directory? dir;
+    var complete = false;
     try {
+      // Isolate simultaneous exports with the same name, including retries.
+      dir = await (await getTemporaryDirectory()).createTemp('export-');
+      checkSession();
+      final target = '${dir.path}/$filename';
       final res = await _dio.download(
         path,
         target,
         queryParameters: query,
         options: Options(receiveTimeout: const Duration(minutes: 3)),
       );
+      checkSession();
       if (res.statusCode == 401) onUnauthorized?.call();
-      if (res.statusCode != null && res.statusCode! >= 300) {
-        throw ApiException('فشل التنزيل (${res.statusCode})', statusCode: res.statusCode);
+      if (res.statusCode != 200 || await File(target).length() == 0) {
+        throw ApiException('فشل التنزيل.', statusCode: res.statusCode);
       }
+      checkSession();
+      complete = true;
       return target;
     } on DioException {
       throw ApiException('فشل التنزيل. تحقق من الاتصال.');
+    } on FileSystemException {
+      throw ApiException('تعذّر حفظ الملف مؤقتًا.');
+    } finally {
+      if (!complete && dir != null) {
+        try {
+          await dir.delete(recursive: true);
+        } on FileSystemException {
+          // Android may have already reclaimed the temporary directory.
+        }
+      }
     }
   }
 

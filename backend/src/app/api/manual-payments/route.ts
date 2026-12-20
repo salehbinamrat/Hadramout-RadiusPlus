@@ -1,6 +1,7 @@
+import { validUploadClaim } from '@/server/services/upload-claim';
 import { SettlementConflict } from '@/server/finance/settle-invoice';
 import { submitManualReceipt } from '@/server/finance/manual-receipt';
-import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
+import { buildOperatorScope, buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { parsePaymentAmount } from '@/server/finance/payment-amount';
 import { NextRequest, NextResponse } from 'next/server';
@@ -72,8 +73,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       data: manualPayments, pagination: {page,limit,total:await prisma.manualPayment.count({where})},
-    });
-  } catch (error) {
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
     console.error('Get manual payments error:');
     return NextResponse.json(
       { success: false, error: 'Failed to fetch manual payments' },
@@ -100,7 +101,8 @@ export async function POST(request: NextRequest) {
       notes,
     } = body;
     
-    if (!invoiceId || !userId || !amount || !bankName || !accountName || !paymentDate || !receiptImage) {
+    if (!invoiceId || !userId || !amount || !bankName || !accountName || !paymentDate ||
+        !validUploadClaim(receiptImage, 'admin:' + authCheck.userId, 'payment-proofs')) {
       return NextResponse.json(
         { success: false, error: 'يرجى استكمال جميع الحقول المطلوبة لإثبات الدفع' },
         { status: 400 }
@@ -108,7 +110,6 @@ export async function POST(request: NextRequest) {
     }
 
     const rawReference = typeof body.transferReference === 'string' ? body.transferReference : '';
-    const normalizedReference = rawReference ? normalizePaymentReference(rawReference) : '';
     if (rawReference) {
       const refCheck = validateYemenPaymentReference(rawReference, typeof body.providerCode === 'string' ? body.providerCode : undefined);
       if (!refCheck.valid) {
@@ -124,13 +125,27 @@ export async function POST(request: NextRequest) {
     if (!paid || !Number.isFinite(Date.parse(paymentDate)) || typeof invoiceId !== 'string' || typeof userId !== 'string') {
       return NextResponse.json({error:'المبلغ أو التاريخ أو المعرّف غير صالح'}, {status:400});
     }
-    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
-    if (!scope.allowed) return NextResponse.json({error:'الدفعة خارج النطاق'}, {status:403});
-    const manualPayment = await prisma.$transaction(tx => submitManualReceipt(tx, {
-      userId, invoiceId, amount: paid, bankName, accountName,
-      accountNumber: normalizedAccountNumber || null, paymentDate: new Date(paymentDate),
-      receiptImage, notes,
-    }, scope.where));
+    const actor = await resolveSessionOperatorScope(authCheck.session);
+    if (actor.isDenied) return NextResponse.json({ error: 'الدفعة خارج النطاق' }, { status: 403 });
+    const manualPayment = await prisma.$transaction(async tx => {
+      // The signed claim belongs to this submitting operator. Serialize all
+      // uses of that claim even when the target invoices are different.
+      await tx.$queryRaw`SELECT id FROM admin_users WHERE id = ${authCheck.userId} FOR UPDATE`;
+      const row = await tx.adminUser.findUnique({
+        where: { id: authCheck.userId },
+        select: { id: true, role: true, isActive: true, areaId: true, collectorRouterIds: true },
+      });
+      if (!row || row.role !== actor.role) throw new SettlementConflict('تغيرت الصلاحيات.', 403);
+      const scope = buildPppoeScopeWhere(buildOperatorScope(row));
+      if (!scope.allowed) throw new SettlementConflict('الدفعة خارج النطاق.', 403);
+      const duplicate = await tx.manualPayment.findFirst({ where: { receiptImage }, select: { id: true } });
+      if (duplicate) throw new SettlementConflict('سبق إرفاق هذا الإثبات.');
+      return submitManualReceipt(tx, {
+        userId, invoiceId, amount: paid, bankName, accountName,
+        accountNumber: normalizedAccountNumber || null, paymentDate: new Date(paymentDate),
+        receiptImage, notes,
+      }, scope.where);
+    }, { isolationLevel: 'ReadCommitted' });
 
     await createAdminNotification({
       data: {
@@ -159,7 +174,7 @@ export async function POST(request: NextRequest) {
       success: true,
       message: 'Manual payment submitted successfully',
       data: manualPayment,
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     if (error instanceof SettlementConflict) return NextResponse.json({ success: false, error: error.message }, { status: error.status });
     console.error('Submit manual payment error:');

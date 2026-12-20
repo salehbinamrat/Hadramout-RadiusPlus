@@ -1,4 +1,5 @@
 'use client';
+import { UploadImage, useUploadPreviews } from '@/components/UploadImage';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { showSuccess, showError } from '@/lib/sweetalert';
@@ -37,7 +38,6 @@ export default function NewPppoeUserPage() {
   const [firstInvoice, setFirstInvoice] = useState<'none' | 'prorate' | 'full'>('none');
   const [installationFee, setInstallationFee] = useState('');
   const [formWarnings, setFormWarnings] = useState<{ nik: string; phone: string }>({ nik: '', phone: '' });
-  const [createPppSecret, setCreatePppSecret] = useState(false);
 
   const [formData, setFormData] = useState({
     username: '',
@@ -112,6 +112,7 @@ export default function NewPppoeUserPage() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [formData.idCardNumber, formData.phone]);
 
+  const previews = useUploadPreviews([formData.idCardPhoto, ...formData.installationPhotos]);
   const handleUploadIdCard = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -120,7 +121,7 @@ export default function NewPppoeUserPage() {
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'idCard');
       const res = await fetch(buildUrl('/api/upload/pppoe-customer'), { method: 'POST', body: fd, credentials: 'include' });
       const data = await res.json();
-      if (data.url) setFormData(prev => ({ ...prev, idCardPhoto: data.url }));
+      if (data.url) { previews.remember(data.url, file); setFormData(prev => ({ ...prev, idCardPhoto: data.url })); }
       else await showError('فشل رفع صورة الهوية');
     } catch { await showError('فشل رفع صورة الهوية'); }
     finally { setUploadingIdCard(false); }
@@ -134,7 +135,7 @@ export default function NewPppoeUserPage() {
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const res = await fetch(buildUrl('/api/upload/pppoe-customer'), { method: 'POST', body: fd, credentials: 'include' });
       const data = await res.json();
-      if (data.url) setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, data.url] }));
+      if (data.url) { previews.remember(data.url, file); setFormData(prev => ({ ...prev, installationPhotos: [...prev.installationPhotos, data.url] })); }
       else await showError('فشل رفع صورة التركيب');
     } catch { await showError('فشل رفع صورة التركيب'); }
     finally { setUploadingInstallation(false); }
@@ -189,7 +190,6 @@ export default function NewPppoeUserPage() {
         noPppoeAccount: !hasPppoeAccount,
         firstInvoice,
         installationFee: feeApplies ? Math.max(0, parseInt(installationFee) || 0) : 0,
-        createPppSecret: hasPppoeAccount && createPppSecret,
         discount: formData.discount ? parseInt(formData.discount) : 0,
         ...(formData.expiredAt && {
           expiredAt: (() => {
@@ -227,8 +227,6 @@ export default function NewPppoeUserPage() {
     field('phone', val.replace(/[٠-٩۰-۹]/g, d => String(d.charCodeAt(0) & 15)));
   };
 
-  const selectedRouter = routers.find(r => r.id === formData.routerId);
-  const showPppSecretCheckbox = selectedRouter?.authMode === 'radius' && hasPppoeAccount && formData.connectionType === 'PPPOE';
 
   return (
     <div className="flex flex-col min-h-dvh p-4 max-w-2xl mx-auto gap-3">
@@ -304,8 +302,7 @@ export default function NewPppoeUserPage() {
                 <p className="text-[11px] font-semibold text-muted-foreground">صورة الهوية <span className="text-destructive">*</span></p>
                 {formData.idCardPhoto ? (
                   <div className="relative">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={formData.idCardPhoto} alt="صورة الهوية" className="w-full max-w-xs h-32 object-cover rounded-lg border border-emerald-500" loading="lazy" />
+                    <UploadImage path={formData.idCardPhoto} file={previews.fileFor(formData.idCardPhoto)} alt="صورة الهوية" className="w-full max-w-xs h-32 object-cover rounded-lg border border-emerald-500" loading="lazy" />
                     <button type="button" onClick={() => field('idCardPhoto', '')}
                       className="absolute top-1 right-1 bg-red-500 text-white rounded-full w-5 h-5 flex items-center justify-center hover:bg-red-600" aria-label="إغلاق">
                       <X className="w-3 h-3" />
@@ -368,8 +365,7 @@ export default function NewPppoeUserPage() {
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {formData.installationPhotos.map((photo, i) => (
                       <div key={i} className="relative">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={photo} alt={`تركيب ${i + 1}`} className="w-full h-16 object-cover rounded border" loading="lazy" />
+                        <UploadImage path={photo} file={previews.fileFor(photo)} alt={`تركيب ${i + 1}`} className="w-full h-16 object-cover rounded border" loading="lazy" />
                         <button type="button" onClick={() => setFormData(prev => ({ ...prev, installationPhotos: prev.installationPhotos.filter((_, idx) => idx !== i) }))}
                           className="absolute top-0.5 right-0.5 bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center" aria-label="إغلاق">
                           <X className="h-2.5 w-2.5" />
@@ -621,19 +617,6 @@ export default function NewPppoeUserPage() {
                   </div>
                 </div>
               </div>
-
-              {/* PPP Secret Checkbox - conditional on router auth_mode */}
-              {showPppSecretCheckbox && (
-                <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-400/50 rounded-xl p-3">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={createPppSecret} onChange={() => setCreatePppSecret(!createPppSecret)} className="w-4 h-4 accent-amber-500" />
-                    <div>
-                      <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">إنشاء حساب PPP على MikroTik</p>
-                      <p className="text-[11px] text-amber-600 dark:text-amber-500">يعتمد هذا الراوتر على وضع RADIUS. فعّل هذا الخيار فقط عند الرغبة في إنشاء PPP Secret محلي أيضًا.</p>
-                    </div>
-                  </label>
-                </div>
-              )}
 
               {/* Pengaturan Tambahan */}
               <div className="bg-card border border-border rounded-xl p-4 space-y-3">

@@ -1,5 +1,6 @@
 'use client';
 
+import { UploadImage, useUploadPreviews } from '@/components/UploadImage';
 import { useState, useEffect, useCallback } from 'react';
 import { useSession } from 'next-auth/react';
 import { useQuery } from '@tanstack/react-query';
@@ -19,6 +20,7 @@ import { InstallerOptions } from '@/components/InstallerFilter';
 interface User {
   id: string;
   username: string;
+  syncedToRadius?: boolean;
   name: string;
   phone: string;
   email: string | null;
@@ -86,7 +88,7 @@ interface UserDetailModalProps {
   user: User | null;
   onSave: (data: Record<string, unknown>) => Promise<void>;
   profiles: Pick<PppoeProfile, 'id' | 'name'>[];
-  routers: Pick<Router, 'id' | 'name'>[];
+  routers: (Pick<Router, 'id' | 'name'> & Partial<Pick<Router, 'authMode' | 'isActive'>>)[];
   areas?: Pick<PppoeArea, 'id' | 'name'>[];
   currentLatLng?: { lat: string; lng: string };
   onLatLngChange?: (lat: string, lng: string) => void;
@@ -134,8 +136,10 @@ export default function UserDetailModal({
   const [documentEdits, setDocumentEdits] = useState<Partial<SubscriberDocuments>>({});
   const docs = readDocuments && !documents.isError && documents.data
     ? { ...documents.data, ...documentEdits } : null;
-  const appendPhoto = (url: string) => {
+  const previews = useUploadPreviews(docs ? [docs.idCardPhoto, ...docs.installationPhotos] : []);
+  const appendPhoto = (url: string, file: File) => {
     if (!docs) return;
+    previews.remember(url, file);
     setDocumentEdits(prev => ({ ...prev, installationPhotos: [...(prev.installationPhotos ?? docs.installationPhotos), url] }));
   };
   const billing = useSubscriberBilling(user?.id ?? '', isOpen && !!operatorId && activeTab === 'invoices', subject);
@@ -234,6 +238,9 @@ export default function UserDetailModal({
     }
   }, [currentLatLng]);
 
+  const canSyncLocal = user?.syncedToRadius === false && formData.connectionType === 'PPPOE' &&
+    user.router?.id === formData.routerId && routers.some(r => r.id === formData.routerId && r.isActive && r.authMode === 'local');
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     // For PPPoE, don't send ipAddress (IP comes from pool)
@@ -249,7 +256,7 @@ export default function UserDetailModal({
       delete submitData.password;
     }
     // Only send forceSyncMikrotik if checked
-    if (!submitData.forceSyncMikrotik) {
+    if (!canSyncLocal || !submitData.forceSyncMikrotik) {
       delete submitData.forceSyncMikrotik;
     }
     await onSave(submitData);
@@ -263,7 +270,7 @@ export default function UserDetailModal({
     try {
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
-      if (result.success && result.url) { appendPhoto(result.url); }
+      if (result.success && result.url) { appendPhoto(result.url, file); }
       else { await showError(result.error || 'فشل رفع صورة التركيب'); }
     } catch { await showError('فشل رفع صورة التركيب'); }
     finally { setUploadingInstallation(false); }
@@ -275,7 +282,7 @@ export default function UserDetailModal({
       const fd = new FormData(); fd.append('file', file); fd.append('type', 'installation');
       const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
       if (result.success && result.url) {
-        appendPhoto(result.url);
+        appendPhoto(result.url, file);
         if (navigator.geolocation) {
           navigator.geolocation.getCurrentPosition((p) => {
             setFormData(prev => ({ ...prev, latitude: p.coords.latitude.toFixed(6), longitude: p.coords.longitude.toFixed(6) }));
@@ -736,7 +743,7 @@ export default function UserDetailModal({
                   <div>
                     <label className={labelCls}>صورة الهوية</label>
                     <CameraPhotoInput
-                      photoUrl={docs.idCardPhoto}
+                      photoUrl={docs.idCardPhoto} previewFile={previews.fileFor(docs.idCardPhoto)}
                       onRemove={() => setDocumentEdits({ ...documentEdits, idCardPhoto: '' })}
                       uploading={uploadingIdCard}
                       onUploadFile={async (file) => {
@@ -744,7 +751,7 @@ export default function UserDetailModal({
                         try {
                           const fd = new FormData(); fd.append('file', file); fd.append('type', 'idCard');
                           const result = await apiAdmin<{ success: boolean; url?: string; error?: string }>('/api/upload/pppoe-customer', { method: 'POST', body: fd });
-                          if (result.success && result.url) { setDocumentEdits(prev => ({ ...prev, idCardPhoto: result.url! })); return result.url; }
+                          if (result.success && result.url) { previews.remember(result.url, file); setDocumentEdits(prev => ({ ...prev, idCardPhoto: result.url! })); return result.url; }
                           await showError(result.error || 'فشل رفع صورة الهوية'); return null;
                         } catch { await showError('فشل رفع صورة الهوية'); return null; }
                         finally { setUploadingIdCard(false); }
@@ -780,8 +787,7 @@ export default function UserDetailModal({
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                     {docs.installationPhotos.map((photo, index) => (
                       <div key={index} className="relative group aspect-square">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={photo} alt={`تركيب ${index + 1}`} className="w-full h-full object-cover rounded-md border border-border" loading="lazy" />
+                        <UploadImage path={photo} file={previews.fileFor(photo)} alt={`تركيب ${index + 1}`} className="w-full h-full object-cover rounded-md border border-border" loading="lazy" />
                         <button type="button" aria-label="حذف الصورة" onClick={() => setDocumentEdits(prev => ({ ...prev, installationPhotos: (prev.installationPhotos ?? docs.installationPhotos).filter((_, i) => i !== index) }))} className="absolute -top-1.5 -right-1.5 bg-card text-muted-foreground hover:text-red-600 border border-border shadow-sm rounded-full w-5 h-5 flex items-center justify-center transition-colors">
                           <X className="w-3 h-3" />
                         </button>
@@ -821,7 +827,7 @@ export default function UserDetailModal({
               </section>
 
               {/* Force Sync MikroTik */}
-              {formData.connectionType === 'PPPOE' && formData.routerId && (
+              {canSyncLocal && (
                 <div className="py-5">
                   <label className="flex items-start gap-3 p-3.5 rounded-lg border border-amber-500/30 bg-amber-500/5 cursor-pointer">
                     <input
@@ -1015,12 +1021,9 @@ export default function UserDetailModal({
                 </div>
                 {docs.idCardPhoto ? (
                   <div className="relative group cursor-pointer" onClick={() => setLightboxUrl(docs.idCardPhoto)}>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={docs.idCardPhoto}
+                    <UploadImage path={docs.idCardPhoto} file={previews.fileFor(docs.idCardPhoto)}
                       alt="صورة الهوية"
                       className="w-full max-h-64 object-contain rounded-lg border border-border bg-black/5 dark:bg-black/30"
-                      onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                       loading="lazy"
                     />
                     <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40 rounded-lg">
@@ -1055,12 +1058,9 @@ export default function UserDetailModal({
                         className="relative group cursor-pointer"
                         onClick={() => setLightboxUrl(photo)}
                       >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={photo}
+                        <UploadImage path={photo} file={previews.fileFor(photo)}
                           alt={`تركيب ${index + 1}`}
                           className="w-full aspect-[4/3] object-cover rounded-lg border border-border"
-                          onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
                           loading="lazy"
                         />
                         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40 rounded-lg">
@@ -1094,9 +1094,7 @@ export default function UserDetailModal({
               className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm p-4"
               onClick={() => setLightboxUrl(null)}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={lightboxUrl}
+              <UploadImage path={lightboxUrl} file={previews.fileFor(lightboxUrl)}
                 alt="Preview"
                 className="max-w-full max-h-full object-contain rounded-lg shadow-lg"
                 onClick={(e) => e.stopPropagation()}

@@ -88,6 +88,7 @@ class AuthProvider extends ChangeNotifier {
       if (res['success'] != true || token == null || token.isEmpty || res['user'] is! Map<String, dynamic>) throw ApiException('فشل تسجيل الدخول؛ لم يصل رمز الجلسة.');
       final profile = CustomerProfile.fromJson(res['user'] as Map<String, dynamic>);
       if (profile.id.isEmpty) throw ApiException('لم يؤكد الخادم هوية المشترك.');
+      ApiClient.instance.uploads.invalidate();
       await SecureStorage.instance.saveToken(token);
       _readCapabilities(null);
       customer = profile;
@@ -127,6 +128,7 @@ class AuthProvider extends ChangeNotifier {
       if (res['success'] != true || token == null || token.isEmpty || res['user'] is! Map<String, dynamic>) throw ApiException('فشل التحقق؛ لم يصل رمز الجلسة.');
       final profile = CustomerProfile.fromJson(res['user'] as Map<String, dynamic>);
       if (profile.id.isEmpty) throw ApiException('لم يؤكد الخادم هوية المشترك.');
+      ApiClient.instance.uploads.invalidate();
       await SecureStorage.instance.saveToken(token);
       _readCapabilities(null);
       customer = profile;
@@ -148,6 +150,7 @@ class AuthProvider extends ChangeNotifier {
     } catch (_) {
       // Best-effort — don't block logout on a push-token cleanup failure.
     }
+    ApiClient.instance.uploads.invalidate();
     await SecureStorage.instance.clearToken();
     _readCapabilities(null);
     customer = null;
@@ -158,6 +161,7 @@ class AuthProvider extends ChangeNotifier {
   /// Called by ApiClient when any request comes back 401 (expired/revoked session).
   void forceLogout() {
     if (status != AuthStatus.authenticated) return;
+    ApiClient.instance.uploads.invalidate();
     SecureStorage.instance.clearToken();
     _readCapabilities(null);
     customer = null;

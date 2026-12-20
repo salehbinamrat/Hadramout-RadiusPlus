@@ -1,11 +1,13 @@
 'use client';
 
+import { UploadImage } from '@/components/UploadImage';
 import { useId, useRef, useState, useCallback, useEffect } from 'react';
 import { Camera, ImageIcon, X, MapPin, Loader2, SwitchCamera, Circle, CheckCircle2 } from 'lucide-react';
 import { compressImage } from '@/lib/utils';
 
 interface CameraPhotoInputProps {
   photoUrl: string;
+  previewFile?: File;
   onRemove: () => void;
   /** Called when user selects a file - handles upload & state update. Returns URL on success or null on failure. */
   onUploadFile: (file: File) => Promise<string | null>;
@@ -21,6 +23,7 @@ interface CameraPhotoInputProps {
 
 export function CameraPhotoInput({
   photoUrl,
+  previewFile,
   onRemove,
   onUploadFile,
   uploading,
@@ -255,14 +258,11 @@ export function CameraPhotoInput({
     return (
       <div className="space-y-1.5">
         <div className="relative rounded-xl overflow-hidden">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={photoUrl}
+          <UploadImage path={photoUrl} file={previewFile}
             alt="Preview"
             className={`w-full ${previewClassName} object-cover rounded-xl border-2 ${
               isDark ? 'border-cyber-green/60' : 'border-green-400/60 dark:border-cyber-green/60'
             }`}
-            onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
             loading="lazy"
           />
           {/* Success badge */}

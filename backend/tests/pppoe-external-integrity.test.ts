@@ -128,7 +128,10 @@ describe('Phase 4 — PPPoE Workflow & External Side Effect Hardening', () => {
       expect(createSection).not.toContain('await prisma.pppoeUser.create(');
       expect(createSection).not.toContain('catch (syncError)');
       expect(createSection).toContain('enqueueTask');
-      expect(createSection).toContain('sync_mikrotik_create');
+      // New credentials are RADIUS-owned. Only a static ARP binding may be queued here.
+      expect(createSection).toContain('sync_mikrotik_arp_create');
+      expect(createSection).not.toContain('sync_mikrotik_create');
+      expect(createSection).not.toContain('sync_mikrotik_hotspot_create');
       expect(createSection).toContain('send_wa');
       expect(createSection).toContain('reload_radius');
     });
@@ -169,6 +172,8 @@ describe('Phase 4 — PPPoE Workflow & External Side Effect Hardening', () => {
       expect(updateSection).toContain('enqueueTask');
       expect(updateSection).toContain('reload_radius');
       expect(updateSection).toContain('coa_disconnect');
+      expect(updateSection).toContain('snapshotDisconnect(tx, currentUser, user)');
+      expect(updateSection).toMatch(/currentUser\.syncedToRadius === false[\s\S]*target\.authMode === 'local'[\s\S]*'sync_mikrotik_create'/);
     });
 
     it('must NOT use fire-and-forget managePppSecret().then().catch() in update', () => {
@@ -182,9 +187,13 @@ describe('Phase 4 — PPPoE Workflow & External Side Effect Hardening', () => {
       // Find the delete section
       const deleteSection = content.substring(
         content.indexOf('ATOMIC: RADIUS cleanup + user delete'),
-        content.indexOf('Invalidate profiles cache')
+        content.indexOf('Invalidate profiles cache', content.indexOf('ATOMIC: RADIUS cleanup + user delete'))
       );
       expect(deleteSection).toContain('$transaction');
+      expect(deleteSection).toContain('snapshotDisconnect(tx, user, null)');
+      expect(deleteSection).not.toContain('radacct.updateMany');
+      expect(deleteSection).not.toContain('tx.router.findMany');
+      expect(deleteSection).toContain('nas_identifier: user.routerId');
       expect(deleteSection).toContain('enqueueTask');
       expect(deleteSection).toContain('sync_mikrotik_delete');
       expect(deleteSection).toContain('coa_disconnect');
@@ -194,7 +203,7 @@ describe('Phase 4 — PPPoE Workflow & External Side Effect Hardening', () => {
       const content = readFile('server/services/pppoe.service.ts');
       const deleteSection = content.substring(
         content.indexOf('ATOMIC: RADIUS cleanup + user delete'),
-        content.indexOf('Invalidate profiles cache')
+        content.indexOf('Invalidate profiles cache', content.indexOf('ATOMIC: RADIUS cleanup + user delete'))
       );
       // Should enqueue via outbox, not call managePppSecret directly
       expect(deleteSection).not.toMatch(/await managePppSecret\(/);
@@ -204,7 +213,7 @@ describe('Phase 4 — PPPoE Workflow & External Side Effect Hardening', () => {
       const content = readFile('server/services/pppoe.service.ts');
       const deleteSection = content.substring(
         content.indexOf('ATOMIC: RADIUS cleanup + user delete'),
-        content.indexOf('Invalidate profiles cache')
+        content.indexOf('Invalidate profiles cache', content.indexOf('ATOMIC: RADIUS cleanup + user delete'))
       );
       // Should enqueue CoA disconnect via outbox, not call kickPppoeSession directly
       expect(deleteSection).not.toMatch(/await kickPppoeSession\(/);

@@ -1,3 +1,4 @@
+import { validSubscriberDocuments } from './upload-claim';
 import type { Prisma } from '@prisma/client';
 import { subscriberFields, subscriberReceipt, filterBySession, subscriberWhere, unpaid, type SubscriberFilters } from './subscriber-register';
 import { parseAdenMonthRange } from '@/server/finance/aden-period';
@@ -12,7 +13,7 @@ import { installerIdForTechnician, validateInstallerId } from '@/server/services
 import { prisma } from '@/server/db/client';
 import { logActivity } from '@/server/services/activity-log.service';
 import { onlineRouterSelect, subscriberRouterEvidence } from '@/server/services/radius/access-policy';
-import { listPppActive, shouldCreatePppSecret, getMikrotikProfileName } from '@/server/services/mikrotik/ppp-secret.service';
+import { listPppActive } from '@/server/services/mikrotik/ppp-secret.service';
 import { resolveOnlineUsernames } from '@/server/services/radius/online-status.service';
 import { invalidateKey, CACHE_KEYS } from '@/server/cache/redis';
 import { generateUniqueReferralCode } from '@/server/services/referral.service';
@@ -93,7 +94,6 @@ export interface CreatePppoeUserInput {
   discountNote?: string;
   installDate?: string;
   connectionType?: string;
-  createPppSecret?: boolean;
   registeredByTechnicianId?: string;
   /** Instalatur; empty = "Belum ditentukan". Defaults to the PSB technician's installer. */
   installerId?: string | null;
@@ -348,6 +348,10 @@ export async function createPppoeUser(
     registeredByTechnicianId,
   } = data;
 
+  if (!session?.user?.id || !validSubscriberDocuments((operator ? 'admin:' : 'technician:') + session.user.id, data)) {
+    throw Object.assign(new Error('أعد رفع صور المشترك من الحساب الحالي.'), { code: 'VALIDATION' });
+  }
+
   // Instalatur: chosen in the form, else the installer of the technician who
   // registered this customer (PSB), else "Belum ditentukan".
   const installerError = await validateInstallerId(data.installerId);
@@ -566,46 +570,12 @@ export async function createPppoeUser(
     // â”€â”€â”€ Enqueue external tasks (same transaction) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const { enqueueTask } = await import('./external-task.service');
 
-    // MikroTik sync — based on connectionType
-    if (routerId) {
-      const router = await tx.router.findUnique({
-        where: { id: routerId },
-        select: { authMode: true },
+    // A RADIUS-owned account cannot be copied to a local PPP or Hotspot
+    // database. ARP is a separate device binding, not a credential.
+    if (routerId && connectionType === 'STATIC_IP' && ipAddress) {
+      await enqueueTask(tx, 'pppoe_user', user.id, 'sync_mikrotik_arp_create', {
+        routerId, areaId: user.areaId, ipAddress,
       });
-      const { shouldCreate, disabled } = shouldCreatePppSecret(router?.authMode);
-      const mtProfile = await getMikrotikProfileName(profileId);
-      const effectiveConnType = connectionType || 'PPPOE';
-
-      if (effectiveConnType === 'PPPOE' && shouldCreate) {
-        // PPPoE: create PPP secret
-        await enqueueTask(tx, 'pppoe_user', user.id, 'sync_mikrotik_create', {
-          routerId,
-          username,
-          password,
-          profile: mtProfile || undefined,
-          disabled,
-          comment: `Salfanet-${user.id.slice(0, 8)}`,
-        });
-      } else if (effectiveConnType === 'STATIC_IP') {
-        // Static IP: create ARP entry on MikroTik
-        await enqueueTask(tx, 'pppoe_user', user.id, 'sync_mikrotik_arp_create', {
-          routerId,
-          ipAddress: ipAddress || '',
-          macAddress: macAddress || '',
-          comment: `Salfanet-${user.id.slice(0, 8)}`,
-        });
-      } else if (effectiveConnType === 'HOTSPOT') {
-        // Hotspot: create hotspot user on MikroTik
-        await enqueueTask(tx, 'pppoe_user', user.id, 'sync_mikrotik_hotspot_create', {
-          routerId,
-          username,
-          password,
-          profile: mtProfile || undefined,
-          ipAddress: ipAddress || '',
-          disabled,
-          comment: `Salfanet-${user.id.slice(0, 8)}`,
-        });
-      }
     }
 
     // FreeRADIUS reload
@@ -651,17 +621,11 @@ export async function createPppoeUser(
     // The customer hears from us once the service is on. With a first invoice (for the admin only)
     // that is when it is paid; without one the account is on now.
     // WhatsApp notification
-    if (!initialInvoiceFollows) await enqueueTask(tx, 'pppoe_user', user.id, 'send_wa', {
+    if (user.phone && !initialInvoiceFollows) await enqueueTask(tx, 'pppoe_user', user.id, 'send_wa', {
       template: 'admin_create_user',
       data: {
-        customerName: resolvedName,
-        customerPhone: resolvedPhone,
-        customerId: user.customerId || undefined,
-        username,
-        password,
-        profileName: profile.name,
-        area: areaName,
-        expiredAt: finalExpiredAt,
+        username: user.username, customerPhone: user.phone,
+        routerId: user.routerId, areaId: user.areaId, area: areaName,
       },
       idempotencyKey: `create_user_${user.id}`,
     });
@@ -671,12 +635,8 @@ export async function createPppoeUser(
       await enqueueTask(tx, 'pppoe_user', user.id, 'send_email', {
         template: 'admin_create_user',
         data: {
-          email,
-          customerName: resolvedName,
-          username,
-          password,
-          profileName: profile.name,
-          area: areaName,
+          username: user.username, email: user.email,
+          routerId: user.routerId, areaId: user.areaId, area: areaName,
         },
         idempotencyKey: `create_user_email_${user.id}`,
       });
@@ -777,7 +737,7 @@ export async function approvePppoeUser(
     where,
     select: {
       id: true, updatedAt: true, approvalStatus: true, name: true, username: true, password: true,
-      phone: true, email: true, customerId: true, expiredAt: true, routerId: true,
+      phone: true, email: true, customerId: true, expiredAt: true, routerId: true, areaId: true,
       connectionType: true, ipAddress: true, macAddress: true, registeredByTechnicianId: true,
       profile: { select: { name: true, groupName: true, mikrotikProfileName: true } },
     },
@@ -822,57 +782,21 @@ export async function approvePppoeUser(
     // Enqueue external tasks
     const { enqueueTask } = await import('./external-task.service');
 
-    // MikroTik sync
-    if (user.routerId) {
-      const router = await tx.router.findUnique({ where: { id: user.routerId }, select: { authMode: true } });
-      const { shouldCreate, disabled } = shouldCreatePppSecret(router?.authMode);
-      const mtProfile = profile.mikrotikProfileName || profile.groupName || profile.name;
-      const effectiveConnType = user.connectionType || 'PPPOE';
-
-      if (effectiveConnType === 'PPPOE' && shouldCreate) {
-        await enqueueTask(tx, 'pppoe_user', user.id, 'sync_mikrotik_create', {
-          routerId: user.routerId,
-          username: user.username,
-          password: user.password,
-          profile: mtProfile || undefined,
-          disabled,
-          comment: `Salfanet-${user.id.slice(0, 8)}`,
-        });
-      } else if (effectiveConnType === 'STATIC_IP') {
-        await enqueueTask(tx, 'pppoe_user', user.id, 'sync_mikrotik_arp_create', {
-          routerId: user.routerId,
-          ipAddress: user.ipAddress || '',
-          macAddress: user.macAddress || '',
-          comment: `Salfanet-${user.id.slice(0, 8)}`,
-        });
-      } else if (effectiveConnType === 'HOTSPOT') {
-        await enqueueTask(tx, 'pppoe_user', user.id, 'sync_mikrotik_hotspot_create', {
-          routerId: user.routerId,
-          username: user.username,
-          password: user.password,
-          profile: mtProfile || undefined,
-          ipAddress: user.ipAddress || '',
-          disabled,
-          comment: `Salfanet-${user.id.slice(0, 8)}`,
-        });
-      }
+    if (user.routerId && user.connectionType === 'STATIC_IP' && user.ipAddress) {
+      await enqueueTask(tx, 'pppoe_user', user.id, 'sync_mikrotik_arp_create', {
+        routerId: user.routerId, areaId: user.areaId, ipAddress: user.ipAddress,
+      });
     }
 
     // FreeRADIUS reload
     await enqueueTask(tx, 'pppoe_user', user.id, 'reload_radius', {});
 
     // WhatsApp notification
-    await enqueueTask(tx, 'pppoe_user', user.id, 'send_wa', {
+    if (user.phone) await enqueueTask(tx, 'pppoe_user', user.id, 'send_wa', {
       template: 'admin_create_user',
       data: {
-        customerName: user.name,
-        customerPhone: user.phone,
-        customerId: user.customerId || undefined,
-        username: user.username,
-        password: user.password,
-        profileName: profile.name,
-        area: undefined,
-        expiredAt: user.expiredAt,
+        username: user.username, customerPhone: user.phone,
+        routerId: user.routerId, areaId: user.areaId,
       },
       idempotencyKey: `approve_user_${user.id}`,
     });
@@ -882,12 +806,8 @@ export async function approvePppoeUser(
       await enqueueTask(tx, 'pppoe_user', user.id, 'send_email', {
         template: 'admin_create_user',
         data: {
-          email: user.email,
-          customerName: user.name,
-          username: user.username,
-          password: user.password,
-          profileName: profile.name,
-          area: undefined,
+          username: user.username, email: user.email,
+          routerId: user.routerId, areaId: user.areaId,
         },
         idempotencyKey: `approve_user_email_${user.id}`,
       });
@@ -993,6 +913,9 @@ export async function updatePppoeUser(
     routerId: data.routerId === undefined ? currentUser.routerId : data.routerId || null,
   };
   if (!canAccessPppoeRecord(operator, currentUser) || !canAccessPppoeRecord(operator, destination)) denySubscriberWrite();
+  if (!validSubscriberDocuments('admin:' + operator.userId, data, currentUser)) {
+    throw Object.assign(new Error('أعد رفع صور المشترك من الحساب الحالي.'), { code: 'VALIDATION' });
+  }
   if (currentUser.approvalStatus === 'pending' || currentUser.approvalStatus === 'rejected') {
     throw Object.assign(new Error('استخدم إجراء الموافقة على التسجيل.'), { code: 'VALIDATION' });
   }
@@ -1098,13 +1021,34 @@ export async function updatePppoeUser(
     // RADIUS re-sync if critical fields changed (including status change)
     // Also trigger on connectionType change: PPPOE needs radcheck/radusergroup, non-PPPOE needs them removed
     // Also trigger on forceSyncMikrotik: user explicitly requested PPP secret sync from edit page
-    if (data.username || data.password || data.profileId || data.ipAddress !== undefined || data.routerId !== undefined || (data.status && data.status !== currentUser.status) || connectionTypeChanged || data.forceSyncMikrotik) {
+    if (data.username || data.password || data.profileId || data.ipAddress !== undefined || (data.macAddress !== undefined && newConnectionType === 'STATIC_IP') || data.routerId !== undefined || (data.status && data.status !== currentUser.status) || connectionTypeChanged || data.forceSyncMikrotik) {
       const oldUsername = currentUser.username;
       const newUsername = data.username || currentUser.username;
       const finalRouterId = data.routerId !== undefined ? data.routerId : currentUser.routerId;
       const nasIdentifier = finalRouterId || null;
       const oldNasIdentifier = currentUser.routerId || null;
       const effectiveStatus = data.status || currentUser.status;
+
+      const { enqueueTask, snapshotDisconnect } = await import('./external-task.service');
+      // Keep an explicitly local subscriber local. Never turn this edit into
+      // an implicit RADIUS migration, or infer local ownership from a router alone.
+      if (currentUser.syncedToRadius === false && finalRouterId && finalRouterId === currentUser.routerId &&
+          !connectionTypeChanged && ['PPPOE', 'HOTSPOT'].includes(newConnectionType)) {
+        const target = await tx.router.findUnique({
+          where: { id: finalRouterId }, select: { id: true, authMode: true, updatedAt: true },
+        });
+        if (target?.id === finalRouterId && target.authMode === 'local' &&
+            !await tx.radcheck.findFirst({ where: { username: oldUsername }, select: { id: true } }) &&
+            !await tx.hotspotVoucher.findUnique({ where: { code: oldUsername }, select: { id: true } })) {
+          if (newUsername !== oldUsername) throw Object.assign(
+            new Error('يتطلب تغيير اسم الحساب المحلي التحقق من ملكية الحسابين.'), { code: 'VALIDATION' });
+          await enqueueTask(tx, 'pppoe_user', id,
+            newConnectionType === 'PPPOE' ? 'sync_mikrotik_create' : 'sync_mikrotik_hotspot_update',
+            { routerId: finalRouterId, routerRevision: target.updatedAt.toISOString(),
+              areaId: user.areaId, username: user.username });
+          return user;
+        }
+      }
 
       const nasIdentifiersToClean = [oldNasIdentifier, nasIdentifier];
       await tx.radcheck.deleteMany({
@@ -1135,11 +1079,8 @@ export async function updatePppoeUser(
         },
       });
 
-      if (oldUsername !== newUsername) {
-        await tx.$executeRaw`UPDATE radacct SET username = ${newUsername} WHERE username = ${oldUsername}`;
-        await tx.$executeRaw`UPDATE radpostauth SET username = ${newUsername} WHERE username = ${oldUsername}`;
-      }
-
+      // Historical authentication and accounting rows retain their original
+      // identity. Renaming by username alone would also rewrite other NASes.
       if (effectiveStatus === 'blocked' || effectiveStatus === 'stop') {
         // Tables already cleared - do NOT re-add entries
       } else if (newConnectionType !== 'PPPOE') {
@@ -1185,134 +1126,21 @@ export async function updatePppoeUser(
       user.syncedToRadius = true;
       user.updatedAt = synced.updatedAt;
 
-      // Enqueue external tasks (same transaction)
-      const { enqueueTask } = await import('./external-task.service');
-
-      // FreeRADIUS reload
       await enqueueTask(tx, 'pppoe_user', id, 'reload_radius', {});
 
-      // CoA disconnect for credential change
-      if ((data.username && data.username !== currentUser.username) || data.password) {
-        await enqueueTask(tx, 'pppoe_user', id, 'coa_disconnect', { username: oldUsername });
+      // A delayed disconnect is restricted to sessions open on the original
+      // NAS at this edit, even after reassignment or a login change.
+      if (oldUsername !== newUsername || data.password || connectionTypeChanged ||
+          oldNasIdentifier !== nasIdentifier || (data.status && data.status !== currentUser.status &&
+          ['blocked', 'stop', 'isolated'].includes(data.status))) {
+        await enqueueTask(tx, 'pppoe_user', id, 'coa_disconnect', await snapshotDisconnect(tx, currentUser, user));
       }
-
-      // CoA disconnect for status change (block/isolate)
-      if (data.status && data.status !== currentUser.status && ['blocked', 'stop', 'isolated'].includes(data.status)) {
-        await enqueueTask(tx, 'pppoe_user', id, 'coa_disconnect', { username: newUsername });
-      }
-
-      // CoA disconnect for connectionType change — kick old session so user re-auth with new connection type
-      if (connectionTypeChanged) {
-        await enqueueTask(tx, 'pppoe_user', id + '_ct_coa', 'coa_disconnect', { username: oldUsername });
-      }
-
-      // MikroTik sync — handle connectionType transitions
-      if (finalRouterId) {
-        const router = await tx.router.findUnique({
-          where: { id: finalRouterId },
-          select: { authMode: true },
+      if (finalRouterId && newConnectionType === 'STATIC_IP') {
+        const ipAddress = data.ipAddress !== undefined ? data.ipAddress : currentUser.ipAddress;
+        if (ipAddress) await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_arp_update', {
+          routerId: finalRouterId, areaId: user.areaId, ipAddress,
+          oldIpAddress: oldNasIdentifier === nasIdentifier && !connectionTypeChanged ? currentUser.ipAddress : null,
         });
-        const { shouldCreate, disabled } = shouldCreatePppSecret(router?.authMode);
-        const mtProfileRaw = newProfile?.mikrotikProfileName || newProfile?.groupName || newProfile?.name;
-        const usernameChanged = oldUsername && oldUsername !== newUsername;
-        // Isolated users: keep enabled but use 'isolir' profile (user can still login
-        //   to get isolir profile with rate-limit). Stop/blocked: disable secret entirely.
-        const mtDisabled = effectiveStatus === 'blocked' || effectiveStatus === 'stop' ? true : disabled;
-        const mtProfile = effectiveStatus === 'isolated' ? 'isolir' : (mtProfileRaw || undefined);
-        const finalIp = data.ipAddress !== undefined ? data.ipAddress : currentUser.ipAddress;
-        const finalMac = cleanMac(data.macAddress !== undefined ? data.macAddress : currentUser.macAddress);
-
-        if (connectionTypeChanged) {
-          // Connection type transition — clean up old type's MikroTik entries, create new type's entries
-
-          // 1. Remove old connection type's entries from MikroTik
-          if (oldConnectionType === 'PPPOE') {
-            // Was PPPoE: delete PPP secret
-            await enqueueTask(tx, 'pppoe_user', id + '_old_secret', 'sync_mikrotik_delete', {
-              routerId: finalRouterId, username: oldUsername,
-            });
-          } else if (oldConnectionType === 'STATIC_IP') {
-            // Was Static IP: delete ARP entry
-            await enqueueTask(tx, 'pppoe_user', id + '_old_arp', 'sync_mikrotik_arp_delete', {
-              routerId: finalRouterId, ipAddress: currentUser.ipAddress || '', macAddress: currentUser.macAddress || '',
-            });
-          } else if (oldConnectionType === 'HOTSPOT') {
-            // Was Hotspot: delete hotspot user
-            await enqueueTask(tx, 'pppoe_user', id + '_old_hotspot', 'sync_mikrotik_hotspot_delete', {
-              routerId: finalRouterId, username: oldUsername,
-            });
-          }
-
-          // 2. Create new connection type's entries in MikroTik
-          if (newConnectionType === 'PPPOE' && shouldCreate) {
-            await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_create', {
-              routerId: finalRouterId, username: newUsername,
-              password: data.password || currentUser.password,
-              profile: mtProfile || undefined, disabled: mtDisabled,
-              comment: 'Salfanet-' + id.slice(0, 8),
-            });
-          } else if (newConnectionType === 'STATIC_IP') {
-            await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_arp_create', {
-              routerId: finalRouterId, ipAddress: finalIp || '', macAddress: finalMac || '',
-              comment: 'Salfanet-' + id.slice(0, 8),
-            });
-          } else if (newConnectionType === 'HOTSPOT') {
-            await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_hotspot_create', {
-              routerId: finalRouterId, username: newUsername,
-              password: data.password || currentUser.password,
-              profile: mtProfile || undefined, ipAddress: finalIp || '',
-              disabled: mtDisabled,
-              comment: 'Salfanet-' + id.slice(0, 8),
-            });
-          }
-        } else if (newConnectionType === 'PPPOE' && shouldCreate) {
-          // No connectionType change — normal PPPoE PPP secret sync
-          // Always use sync_mikrotik_create (idempotent upsert) — works even if secret was never created
-          if (usernameChanged) {
-            await enqueueTask(tx, 'pppoe_user', id + '_old', 'sync_mikrotik_delete', {
-              routerId: finalRouterId, username: oldUsername,
-            });
-            await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_create', {
-              routerId: finalRouterId, username: newUsername,
-              password: data.password || currentUser.password,
-              profile: mtProfile || undefined, disabled: mtDisabled,
-              comment: 'Salfanet-' + id.slice(0, 8),
-            });
-          } else {
-            // Use create (upsert) instead of update — handles case where secret doesn't exist yet
-            await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_create', {
-              routerId: finalRouterId, username: newUsername,
-              password: data.password || currentUser.password,
-              profile: mtProfile || undefined, disabled: mtDisabled,
-              comment: 'Salfanet-' + id.slice(0, 8),
-            });
-          }
-        } else if (newConnectionType === 'STATIC_IP' && !connectionTypeChanged) {
-          // Static IP — update ARP entry if IP/MAC changed
-          if (data.ipAddress !== undefined || data.macAddress !== undefined) {
-            await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_arp_update', {
-              routerId: finalRouterId,
-              oldIpAddress: currentUser.ipAddress || '',
-              newIpAddress: finalIp || '',
-              macAddress: finalMac || '',
-              comment: 'Salfanet-' + id.slice(0, 8),
-            });
-          }
-        } else if (newConnectionType === 'HOTSPOT' && !connectionTypeChanged) {
-          // Hotspot — update hotspot user if credentials changed
-          if (data.username || data.password || data.ipAddress !== undefined) {
-            await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_hotspot_update', {
-              routerId: finalRouterId,
-              oldUsername: oldUsername,
-              newUsername: newUsername,
-              password: data.password || currentUser.password,
-              profile: mtProfile || undefined,
-              ipAddress: finalIp || '',
-              disabled: mtDisabled,
-              comment: 'Salfanet-' + id.slice(0, 8),
-            });
-          }
-        }
       }
     }
     return user;
@@ -1365,7 +1193,7 @@ export async function deletePppoeUser(
       where: { id },
       select: {
         id: true, status: true, username: true, routerId: true, connectionType: true,
-        ipAddress: true, macAddress: true, balance: true, lastPaymentDate: true,
+        createdAt: true, syncedToRadius: true, ipAddress: true, macAddress: true, balance: true, lastPaymentDate: true,
         registration: { select: { invoiceId: true, installationFee: true } },
         _count: { select: {
           invoices: true, manualPayments: true, transactions: true, paymentPromises: true,
@@ -1385,69 +1213,24 @@ export async function deletePppoeUser(
       throw new SubscriberDeletionConflict('تعذّر الحذف لوجود رصيد أو سجل مالي مرتبط بالمشترك.');
     }
 
-    // RADIUS DB cleanup (radcheck, radreply, radusergroup, radacct)
-    await tx.radcheck.deleteMany({ where: { username: user.username } });
-    await tx.radreply.deleteMany({ where: { username: user.username } });
-    await tx.radusergroup.deleteMany({ where: { username: user.username } });
-    // Stop any open accounting sessions and mark them terminated
-    await tx.radacct.updateMany({
-      where: { username: user.username, acctstoptime: null },
-      data: { acctstoptime: new Date() },
-    });
-
+    const { enqueueTask, snapshotDisconnect } = await import('./external-task.service');
+    const disconnect = await snapshotDisconnect(tx, user, null);
+    const identity = { username: user.username, nas_identifier: user.routerId };
+    await tx.radcheck.deleteMany({ where: identity });
+    await tx.radreply.deleteMany({ where: identity });
+    await tx.radusergroup.deleteMany({ where: identity });
     await tx.pppoeUser.delete({ where: { id } });
 
-    // Queue device work only after all checks have passed.
-    const { enqueueTask } = await import('./external-task.service');
-
-    // MikroTik: kick active sessions
-    await enqueueTask(tx, 'pppoe_user', id, 'coa_disconnect', {
-      username: user.username,
-    });
-
-    // MikroTik: delete entry based on connectionType
-    const connType = user.connectionType || 'PPPOE';
-    if (user.routerId) {
-      if (connType === 'PPPOE') {
-        await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_delete', {
-          routerId: user.routerId,
-          username: user.username,
-        });
-      } else if (connType === 'STATIC_IP') {
-        await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_arp_delete', {
-          routerId: user.routerId,
-          ipAddress: user.ipAddress || '',
-          macAddress: user.macAddress || '',
-        });
-      } else if (connType === 'HOTSPOT') {
-        await enqueueTask(tx, 'pppoe_user', id, 'sync_mikrotik_hotspot_delete', {
-          routerId: user.routerId,
-          username: user.username,
-        });
-      }
-    } else {
-      // No specific router: enqueue delete for all active routers
-      const activeRouters = await tx.router.findMany({
-        where: { isActive: true },
-        select: { id: true },
+    // Do not fabricate a Stop or fan deletion out to every active device.
+    await enqueueTask(tx, 'pppoe_user', id, 'coa_disconnect', disconnect);
+    if (user.routerId && (user.connectionType === 'STATIC_IP' || !user.syncedToRadius)) {
+      // Local credentials without a live owner require review. Keep an
+      // explicit work item rather than claiming a device confirmed deletion.
+      const op = user.connectionType === 'STATIC_IP' ? 'sync_mikrotik_arp_delete' :
+        user.connectionType === 'HOTSPOT' ? 'sync_mikrotik_hotspot_delete' : 'sync_mikrotik_delete';
+      await enqueueTask(tx, 'pppoe_user', id, op, {
+        routerId: user.routerId, username: user.username, ipAddress: user.ipAddress, deleted: true,
       });
-      for (const r of activeRouters) {
-        // Use unique entityId per router to avoid unique constraint collision
-        const op = connType === 'STATIC_IP' ? 'sync_mikrotik_arp_delete' :
-                   connType === 'HOTSPOT' ? 'sync_mikrotik_hotspot_delete' :
-                   'sync_mikrotik_delete';
-        const payload: Record<string, unknown> = { routerId: r.id };
-        if (connType === 'STATIC_IP') {
-          payload.ipAddress = user.ipAddress || '';
-          payload.macAddress = user.macAddress || '';
-        } else {
-          payload.username = user.username;
-          // No router is recorded for this customer, so the delete is sent to every router.
-          // Only remove a secret Salfanet made; a same-named secret someone else made stays.
-          if (op === 'sync_mikrotik_delete') payload.requireCommentPrefix = 'Salfanet-';
-        }
-        await enqueueTask(tx, 'pppoe_user', `${id}_${r.id}`, op, payload);
-      }
     }
     return user;
   }, { isolationLevel: 'Serializable', timeout: 15000 });

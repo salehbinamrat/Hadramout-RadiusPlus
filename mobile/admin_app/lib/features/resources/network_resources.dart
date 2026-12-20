@@ -60,7 +60,9 @@ Json routerUpdate(Json source, Json values) {
     final old = before[key];
     if ((isBlank(value) && isBlank(old)) || (value ?? '').toString() == (old ?? '').toString()) continue;
     if (['latitude', 'longitude', 'port'].contains(key) && !isBlank(old) && !isBlank(value) &&
-        num.tryParse('$old') == num.tryParse('$value')) continue;
+        num.tryParse('$old') == num.tryParse('$value')) {
+      continue;
+    }
     patch[key] = value;
   }
   if (source['updatedAt'] != null) patch['expectedUpdatedAt'] = source['updatedAt'];

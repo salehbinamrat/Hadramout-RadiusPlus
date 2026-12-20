@@ -1,18 +1,24 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { registrationScope } from '@/server/auth/registration-scope';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
-import { requirePermission } from '@/server/middleware/api-auth';
+import type { Prisma } from '@prisma/client';
+import { checkPermission, requirePermission } from '@/server/middleware/api-auth';
 
 export async function GET(request: NextRequest) {
   try {
     const authCheck = await requirePermission('registrations.view');
     if (!authCheck.authorized) return authCheck.response;
-    const _session = authCheck.session;
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    if (scope.isDenied) return NextResponse.json({ error: 'غير مصرح.' }, { status: 403 });
+    const visibility = registrationScope(scope);
+    const reviewer = scope.isGlobal || (await checkPermission(authCheck.userId, 'registrations.approve')).authorized;
 
     const searchParams = request.nextUrl.searchParams;
     const status = searchParams.get('status');
     const search = searchParams.get('search');
 
-    const where: any = {};
+    const where: Prisma.registrationRequestWhereInput = { AND: [visibility] };
 
     if (status && status !== 'all') {
       where.status = status;
@@ -28,6 +34,7 @@ export async function GET(request: NextRequest) {
 
     const registrations = await prisma.registrationRequest.findMany({
       where,
+      omit: { idCardNumber: !reviewer, idCardPhoto: !reviewer },
       include: {
         profile: {
           select: {
@@ -65,6 +72,7 @@ export async function GET(request: NextRequest) {
     // Count by status
     const statusCounts = await prisma.registrationRequest.groupBy({
       by: ['status'],
+      where: visibility,
       _count: true,
     });
 
@@ -80,9 +88,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       registrations,
       stats,
-    });
-  } catch (error: any) {
-    console.error('Get registrations error:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Get registrations failed');
     return NextResponse.json(
       { error: 'Failed to fetch registrations' },
       { status: 500 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'salfanet-pwa-v30';
+const CACHE_NAME = 'salfanet-pwa-v31';
 const OFFLINE_URL = '/offline';
 const STATIC_ASSETS = [
   OFFLINE_URL,
@@ -45,7 +45,8 @@ self.addEventListener('install', (event) => {
 
 // Navigation requests can target JSON API URLs directly. Never cache their
 // responses, and purge any such entries left by the previous worker.
-const isApiRequest = url => url.pathname === '/api' || url.pathname.startsWith('/api/');
+const isApiRequest = url => url.pathname === '/api' || url.pathname.startsWith('/api/') ||
+  url.pathname === '/uploads' || url.pathname.startsWith('/uploads/');
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
@@ -80,7 +81,9 @@ self.addEventListener('fetch', (event) => {
       try {
         const networkResponse = await fetch(request);
         const cache = await caches.open(CACHE_NAME);
-        cache.put(request, networkResponse.clone());
+        if (networkResponse.ok && !/no-store|private/i.test(networkResponse.headers.get('cache-control') || '')) {
+          await Promise.resolve(cache.put(request, networkResponse.clone())).catch(() => {});
+        }
         return networkResponse;
       } catch {
         const cachedPage = await caches.match(request);

@@ -1,5 +1,6 @@
 'use client';
 
+import { UploadImage } from '@/components/UploadImage';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -37,7 +38,7 @@ export default function CreateTicketPage() {
     longitude: '',
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [uploadedFiles, setUploadedFiles] = useState<{ url: string; name: string; type: string }[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<{ url: string; name: string; type: string; file: File }[]>([]);
   const [uploading, setUploading] = useState(false);
   const [customerCoords, setCustomerCoords] = useState<{ lat: number | null; lng: number | null; address: string | null }>({ lat: null, lng: null, address: null });
 
@@ -96,8 +97,9 @@ export default function CreateTicketPage() {
     try {
       const data = await apiCustomer<Category[]>('/api/tickets/categories?isActive=true');
       setCategories(data);
-    } catch (error) {
-      console.error('Failed to fetch categories:', error);
+    } catch {
+      // Categories are optional on installations that disable the general ticket API.
+      setCategories([]);
     }
   };
 
@@ -164,6 +166,10 @@ export default function CreateTicketPage() {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    if (uploadedFiles.length + files.length > 5) {
+      toastError('الحد الأقصى خمسة مرفقات.');
+      return;
+    }
 
     setUploading(true);
     try {
@@ -186,7 +192,7 @@ export default function CreateTicketPage() {
           continue;
         }
 
-        setUploadedFiles(prev => [...prev, { url: data.url, name: file.name, type: data.fileType }]);
+        setUploadedFiles(prev => [...prev, { url: data.url, name: file.name, type: data.fileType, file }]);
       }
     } catch (_err) {
       toastError('تعذر رفع الملف');
@@ -204,26 +210,19 @@ export default function CreateTicketPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!validateForm()) return;
+    if (uploading || !validateForm()) return;
 
     setLoading(true);
     try {
-      const userData = localStorage.getItem('customer_user');
-      let customerId = null;
-      if (userData) {
-        try {
-          const user = JSON.parse(userData);
-          customerId = user.id;
-        } catch (error) {
-          console.error('Failed to parse user data:', error);
-        }
-      }
-
-      const data = await apiCustomer<{ id: string; ticketNumber: string; error?: string }>('/api/tickets', {
+      const data = await apiCustomer<{ id: string; ticketNumber: string; error?: string }>('/api/customer/tickets', {
         method: 'POST',
         body: JSON.stringify({
-          ...formData,
-          customerId, // Link ticket to customer
+          subject: formData.subject,
+          description: formData.description,
+          categoryId: formData.categoryId || undefined,
+          locationTag: formData.locationTag,
+          latitude: formData.latitude,
+          longitude: formData.longitude,
           attachments: uploadedFiles.length > 0 ? uploadedFiles.map(f => f.url) : undefined,
         }),
       });
@@ -499,7 +498,7 @@ export default function CreateTicketPage() {
                 multiple
                 accept="image/jpeg,image/png,image/webp,application/pdf"
                 onChange={handleFileUpload}
-                disabled={uploading}
+                disabled={uploading || loading}
                 className="hidden"
               />
               {uploading ? (
@@ -538,8 +537,7 @@ export default function CreateTicketPage() {
                       <p className="text-xs text-muted-foreground">{file.type.toUpperCase()}</p>
                     </div>
                     {file.type !== 'pdf' && (
-                      <img
-                        src={file.url}
+                      <UploadImage path={file.url} file={file.file}
                         alt={file.name}
                         className="w-10 h-10 object-cover rounded border border-border flex-shrink-0"
                       />
@@ -574,7 +572,7 @@ export default function CreateTicketPage() {
             </Link>
             <CyberButton
               type="submit"
-              disabled={loading}
+              disabled={loading || uploading}
               variant="cyan"
               className="px-6 py-2.5 flex items-center gap-2"
             >
