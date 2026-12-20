@@ -81,6 +81,15 @@ for (const {path, guard, disabled, file = 'file', fields = []} of forms) {
       assert.doesNotMatch(post, /\.formData\(/);
       return;
     }
+    if (path === 'backup/restore') {
+      const parse = post.indexOf('saveBackupUpload(request,');
+      assert.ok(parse >= 0 && post.slice(0, parse).includes(guard));
+      assert.doesNotMatch(post, /\.formData\(/);
+      assert.match(server('services/backup-upload'), /field !== 'preview'/);
+      for (const call of found.filter(item => item.path === path)) assert.match(call.body, /field: 'preview'/);
+      assert.match(post, /applied: false/);
+      return;
+    }
     const parse = post.indexOf('.formData(');
     assert.ok(parse >= 0 && post.slice(0, parse).includes(guard), 'missing guard before multipart parsing: ' + guard);
     let receiver = post;
