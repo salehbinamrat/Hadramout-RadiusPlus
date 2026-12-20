@@ -174,6 +174,13 @@ export function authorizeAddress(
   )
   const rules = JSON.parse(raw || '{}')
   ensure(Object.hasOwn(rules, network), denied)
+  const policy = rules[network]
+  ensure(policy && typeof policy === 'object' && !Array.isArray(policy), denied)
+  for (const field of ['cidrs', 'ssh', 'https', 'snmp']) {
+    const values = policy[field]
+    if (values !== undefined)
+      ensure(Array.isArray(values) && values.length <= (field === 'cidrs' ? 1024 : 32), denied)
+  }
   const r = z
     .strictObject({
       cidrs: z.array(z.string()).min(1),

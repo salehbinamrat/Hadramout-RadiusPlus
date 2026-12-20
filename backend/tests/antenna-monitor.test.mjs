@@ -20,6 +20,14 @@ const key = 'a'.repeat(12)
 test('network grant, explicit CIDR, allowed service ports and legacy opt-in are all required', async () => {
   const rules = JSON.stringify({ n: { cidrs: ['10.5.0.0/24'] } })
   authorizeAddress('n', '10.5.0.2', c, rules)
+  assert.throws(() =>
+    authorizeAddress(
+      'n',
+      '10.5.0.2',
+      c,
+      JSON.stringify({ n: { cidrs: ['10.5.0.0/24'], ssh: Array(33).fill(22) } }),
+    ),
+  )
   for (const address of [
     '127.0.0.1',
     '169.254.169.254',
