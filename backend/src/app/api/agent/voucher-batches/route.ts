@@ -47,7 +47,8 @@ export async function GET(request: Request) {
       const summary = {
         batchCode, createdAt: log.createdAt, creatorName: log.username,
         quantity: quote.quantity, profileName: quote.profileName, totalCost: quote.totalCost,
-        totalCommission: quote.resellerFee * quote.quantity,
+        payment: quote.credit ? 'CREDIT' : 'PREPAID',
+        totalCommission: (quote.allocation?.own ?? quote.resellerFee) * quote.quantity,
       };
       if (!batch) {
         batches.push(summary);

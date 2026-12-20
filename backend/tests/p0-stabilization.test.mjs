@@ -351,3 +351,18 @@ test('authenticated operation limits isolate accounts and quote, issue and print
   assert.equal(denied.response.headers['Retry-After'],'60');
   assert.equal((await auth.requireAgentAuth(request,'sell')).authorized,true);
 });
+
+test('agent splits conserve the package fee or configured percentage in integer rials',()=>{
+  const {allocateCommission}=load('backend/src/server/finance/distribution-terms.ts');
+  const root={id:'a',parentShareBps:0};
+  const sub={id:'b',parentShareBps:5000,parentAgent:root};
+  const pos={id:'c',parentShareBps:2500,commissionBps:null,parentAgent:sub};
+  for(const fixed of [0,1,27,128,999,2147483647]) {
+    const fees=allocateCommission(pos,1000,fixed);
+    assert.equal(fees.pool,fixed);
+    assert.equal(fees.own+fees.parent+fees.principal,fixed);
+    assert.equal(fees.principal,Math.floor(fixed/8));
+  }
+  assert.equal(allocateCommission({...pos,commissionBps:250},199,50).pool,4);
+  assert.throws(()=>allocateCommission({...pos,parentShareBps:10001},199,50));
+});

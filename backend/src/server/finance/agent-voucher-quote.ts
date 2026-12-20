@@ -1,3 +1,4 @@
+import { allocateCommission } from './distribution-terms';
 import { distributionAccess, tree } from '@/server/auth/agent-distribution';
 import { parseAdenMonthRange, startOfAdenDayUtc } from './aden-period';
 import type { Prisma } from '@prisma/client';
@@ -19,6 +20,14 @@ export async function readVoucherAgent(tx: Prisma.TransactionClient, agentId: st
       await tx.$queryRaw`SELECT id FROM nas WHERE id = ${row.routerId} LOCK IN SHARE MODE`;
     }
   }
+  if (lock) {
+    // The hierarchy can be disabled or repriced concurrently.
+    let next = (await tx.agent.findUnique({where:{id:agentId},select:{parentAgentId:true}}))?.parentAgentId;
+    for (let i = 0; i < 2 && next; i++) {
+      const rows: Array<{parentAgentId:string|null}> = await tx.$queryRaw`SELECT parentAgentId FROM agents WHERE id = ${next} LOCK IN SHARE MODE`;
+      next = rows[0]?.parentAgentId;
+    }
+  }
   const agent = await tx.agent.findUnique({
     where: { id: agentId },
     include: { ...tree, router: { select: { id: true, name: true, authMode: true, isActive: true } } },
@@ -36,6 +45,7 @@ export async function quoteAgentVouchers(
   profileId: string,
   quantity: number,
   acceptedId?: string,
+  deferred = false,
 ) {
   if (acceptedId) {
     await tx.$queryRaw`SELECT id FROM hotspot_profiles WHERE id = ${profileId} LOCK IN SHARE MODE`;
@@ -58,14 +68,19 @@ export async function quoteAgentVouchers(
       throw new AgentQuoteError(409, 'تجاوز الطلب حد الإصدار اليومي أو الشهري.');
     }
   }
-  const { costPrice, sellingPrice, resellerFee } = profile;
+  const { costPrice, sellingPrice } = profile;
+  const { pool: resellerFee, ...allocation } = allocateCommission(agent, sellingPrice, profile.resellerFee);
   const { balance, minBalance } = agent;
   if ([costPrice, sellingPrice, resellerFee, minBalance].some(n => n < 0)) {
     throw new AgentQuoteError(409, 'تحتاج أسعار الباقة أو الحد الأدنى إلى مراجعة الإدارة.');
   }
   const totalCost = costPrice * quantity;
-  const remaining = balance - totalCost;
-  const deficit = Math.max(0, minBalance - remaining);
+  if (deferred && (!agent.creditLimit || !totalCost || agent.creditUsed < 0)) {
+    throw new AgentQuoteError(403, 'الشراء الآجل غير متاح لهذا الحساب أو الباقة.');
+  }
+  const remaining = deferred ? balance : balance - totalCost;
+  const after = agent.creditUsed + totalCost;
+  const deficit = Math.max(0, deferred ? after - agent.creditLimit : minBalance - remaining);
   // Gross margin and the booked commission can differ in older profiles.
   const quote = agentVoucherQuoteSchema.parse({
     id: acceptedId ?? crypto.randomUUID(),
@@ -73,6 +88,8 @@ export async function quoteAgentVouchers(
     version: profile.updatedAt.toISOString(), quantity, sellingPrice, costPrice, resellerFee,
     margin: sellingPrice - costPrice, totalCost, balance, minBalance, remaining, deficit,
     eligible: deficit === 0,
+    ...(deferred ? {credit:{limit:agent.creditLimit, used:agent.creditUsed, after}} : {}),
+    ...(agent.commissionBps !== null || allocation.own !== resellerFee ? {allocation} : {}),
   });
   return { quote, profile };
 }

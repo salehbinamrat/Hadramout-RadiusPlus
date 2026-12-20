@@ -42,4 +42,13 @@ void main() {
     expect(pendingQuote({...request, 'password': 'unexpected'}, 'agent'), isNull);
     expect(pendingQuote({...request}..remove('prefix'), 'agent'), isNull);
   });
+  test('deferred quotes leave prepaid funds untouched and split only the agreed fee', () {
+    final deferred = {...offer, 'remaining':1700, 'credit':{'limit':2000,'used':500,'after':2000},
+      'allocation':{'own':30,'parent':15,'principal':5}};
+    expect(read(deferred)!.deferred, isTrue);
+    expect(read(deferred)!.own, 30);
+    expect(read({...deferred, 'remaining':200}), isNull);
+    expect(read({...deferred, 'resellerFee':40}), isNull);
+    expect(read({...deferred, 'credit':{'limit':1900,'used':500,'after':2000}}), isNull);
+  });
 }

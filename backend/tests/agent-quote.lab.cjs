@@ -291,6 +291,41 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
         await db.activityLog.deleteMany({where:{id:reference}});
       }
     });
+    await t.test('credit cap serializes competing quotes and splits a single fee across three levels',async()=>{
+      const main=key+'main',sub=key+'sub';
+      const offer=async()=>api.GET(new Request(`http://localhost/api/agent/generate-voucher?profileId=${profileId}&quantity=1&payment=CREDIT`));
+      assert.equal((await offer()).status,403);
+      await db.agent.create({data:{id:main,name:main,phone:main,routerId}});
+      await db.agent.create({data:{id:sub,name:sub,phone:sub,routerId,parentAgentId:main,parentShareBps:5000}});
+      try {
+        await setProfile({costPrice:150,sellingPrice:200});
+        await setAgent({balance:0,creditLimit:150,commissionBps:2000,parentShareBps:2500,parentAgentId:sub,monthlyIssueLimit:null});
+        const a=(await (await offer()).json()).quote;
+        const b=(await (await offer()).json()).quote;
+        assert.deepEqual(a.allocation,{own:30,parent:5,principal:5});
+        const submit=q=>send(q,{quantity:1});
+        assert.equal((await submit({...a,credit:{...a.credit,limit:300}})).status,409);
+        fail=true;
+        assert.equal((await submit(a)).status,500);
+        fail=false;
+        const responses=await Promise.all([submit(a),submit(b)]);
+        assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+        const receipt=await responses.find(r=>r.status===200).json();
+        assert.equal((await (await submit(receipt.quote)).json()).replayed,true);
+        assert.equal((await (await offer()).json()).quote.eligible,false);
+        const account=await db.agent.findUniqueOrThrow({where:{id:agentId}});
+        assert.equal(account.balance,0);
+        assert.equal(account.creditUsed,150);
+        const shares=await db.agentSale.findMany({where:{voucherCode:receipt.vouchers[0].code}});
+        assert.deepEqual(Object.fromEntries(shares.map(s=>[s.agentId,s.amount])),{[agentId]:30,[sub]:5,[main]:5});
+        assert.equal(receipt.vouchers[0].snapshotResellerFee,40);
+      } finally {
+        await setAgent({parentAgentId:null});
+        await db.agentSale.deleteMany({where:{agentId:{in:[sub,main]}}});
+        await db.agent.delete({where:{id:sub}});
+        await db.agent.delete({where:{id:main}});
+      }
+    });
   } finally {
     await db.radgroupreply.deleteMany({where:{groupname:{startsWith:'hotspot-'+key+'-'+key}}});
     await db.radcheck.deleteMany({where:{username:{startsWith:key}}});

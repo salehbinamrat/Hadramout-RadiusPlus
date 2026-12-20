@@ -22,7 +22,7 @@ NODE
 echo "RadiusPlus switch baseline=$baseline candidate=$GITHUB_SHA"
 # Minimal Bookworm lacks the interpreter used by the site migration.
 # The disposable runner has already refreshed its Debian package indexes.
-if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads ]] && ! command -v python3 >/dev/null; then
+if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads || "$switch_plan" == maintenance-9-to-21-uploads ]] && ! command -v python3 >/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3
 fi
 # Reuse the candidate health checks and the PM2, Nginx, MariaDB and FreeRADIUS fixture.
@@ -31,8 +31,8 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-18|maintenance-9-to-18-uploads|maintenance-9-to-19-uploads|maintenance-9-to-20-uploads)
-    if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads ]]; then
+  maintenance-9-to-18|maintenance-9-to-18-uploads|maintenance-9-to-19-uploads|maintenance-9-to-20-uploads|maintenance-9-to-21-uploads)
+    if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads || "$switch_plan" == maintenance-9-to-21-uploads ]]; then
       echo 'Running the pinned gateway maintenance checks after the real attachment access and revocation fixture.'
       bash frontend/vps-install/safe-update/host-readiness-test.sh
       node --test scripts/upload-proxy.test.mjs

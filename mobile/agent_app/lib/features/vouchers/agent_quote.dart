@@ -24,9 +24,19 @@ class AgentVoucherQuote {
       if (q[field] is! int) return null;
     }
     if (q['eligible'] is! bool) return null;
+    final credit = q['credit'];
+    if (credit != null && (credit is! Map || credit['used'] is! int || credit['limit'] is! int ||
+        credit['after'] is! int || credit['used'] + q['totalCost'] != credit['after'] ||
+        q['remaining'] != q['balance'] || (q['eligible'] == true && credit['after'] > credit['limit']))) return null;
+    final allocation = q['allocation'];
+    if (allocation != null && (allocation is! Map || allocation['own'] is! int ||
+        allocation['parent'] is! int || allocation['principal'] is! int ||
+        allocation['own'] + allocation['parent'] + allocation['principal'] != q['resellerFee'])) return null;
     return AgentVoucherQuote._(Map<String, dynamic>.unmodifiable(q));
   }
 
+  bool get deferred => data['credit'] != null;
+  int get own => data['allocation']?['own'] ?? amount('resellerFee');
   bool get eligible => data['eligible'] == true;
   int amount(String field) => data[field] as int;
 }
