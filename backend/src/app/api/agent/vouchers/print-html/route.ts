@@ -4,7 +4,7 @@ import { requireAgentAuth } from '@/server/middleware/agent-auth';
 import { directVoucherPrint } from '@/server/services/voucher-print-direct';
 
 export async function POST(request: NextRequest) {
-  const auth = await requireAgentAuth(request);
+  const auth = await requireAgentAuth(request, 'print');
   if (!auth.authorized) return auth.response;
   if (!auth.agentId) return NextResponse.json({ error: 'غير مصرح' }, { status: 403 });
   const body = await request.json().catch(() => null);

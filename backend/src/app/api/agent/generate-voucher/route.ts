@@ -39,7 +39,7 @@ function failure(error: unknown) {
 
 export async function GET(request: NextRequest) {
   try {
-    const auth = await requireAgentAuth(request);
+    const auth = await requireAgentAuth(request, 'quote');
     if (!auth.authorized) return auth.response;
     const query = parseQuery(new URL(request.url).searchParams, agentQuoteQuerySchema);
     if (query.error) return query.error;
@@ -53,7 +53,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const auth = await requireAgentAuth(request);
+    const auth = await requireAgentAuth(request, 'issue');
     if (!auth.authorized) return auth.response;
     const parsed = await parseBody(request, generateVoucherSchema);
     if (parsed.error) return parsed.error;

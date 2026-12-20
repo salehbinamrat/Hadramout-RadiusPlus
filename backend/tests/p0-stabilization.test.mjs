@@ -321,3 +321,33 @@ test('snapshot rejects ambiguous live session identity and corrupt counters; ret
   await assert.rejects(read(),/Unsafe combined accounting duration/);
   assert.equal((await service.pruneClosedRadacctHistory({dryRun:false})).deletedCount,0);
 });
+
+test('authenticated operation limits isolate accounts and quote, issue and print windows', async () => {
+  const js = ts.transpileModule(fs.readFileSync(path.join(root, 'backend/src/server/middleware/rate-limit.ts'), 'utf8'),
+    { compilerOptions: { target:ts.ScriptTarget.ES2020, module:ts.ModuleKind.CommonJS } }).outputText;
+  const api = {};
+  let now = 0;
+  vm.runInNewContext(js, {
+    exports:api, require: id => {
+      if (id === 'server-only' || id === '@/lib/proxy-ip') return {};
+      throw Error('Redis offline');
+    }, setInterval:noop, Date:{now:()=>now},
+  });
+  for (let i=0;i<5;i++) assert.equal(await api.agentRateLimit('a','issue'),false);
+  assert.equal(await api.agentRateLimit('a','issue'),true);
+  for (const op of ['quote','print','stock','sell']) assert.equal(await api.agentRateLimit('a',op),false);
+  assert.equal(await api.agentRateLimit('b','issue'),false);
+  now=60001;
+  assert.equal(await api.agentRateLimit('a','issue'),false);
+  const auth = load('backend/src/server/middleware/agent-auth.ts', {
+    'next/server': { NextResponse: reply },
+    '@/server/auth/agent-jwt': {verifyAgentToken: async()=>({agentId:'verified'})},
+    '@/server/middleware/rate-limit': {agentRateLimit: async(id,op)=>id==='verified' && op==='issue'},
+  });
+  const request = {headers:new Headers({authorization:'Bearer fixture'})};
+  const denied = await auth.requireAgentAuth(request,'issue');
+  assert.equal(denied.authorized,false);
+  assert.equal(denied.response.status,429);
+  assert.equal(denied.response.headers['Retry-After'],'60');
+  assert.equal((await auth.requireAgentAuth(request,'sell')).authorized,true);
+});
