@@ -1,3 +1,4 @@
+import { distributionAccess, parentSelection, tree } from './agent-distribution';
 import 'server-only'
 import { SignJWT, jwtVerify } from 'jose';
 import { prisma } from '@/server/db/client';
@@ -47,11 +48,11 @@ export async function verifyAgentToken(token: string): Promise<AgentJwtPayload |
     try {
       const agent = await prisma.agent.findUnique({
         where: { id: agentId },
-        select: { sessionVersion: true, isActive: true },
+        select: { sessionVersion: true, ...parentSelection, ...tree },
       });
 
       // Agent deleted or deactivated → token invalid
-      if (!agent || !agent.isActive) return null;
+      if (!agent || !agent.isActive || !distributionAccess(agent).active) return null;
 
       // Session version mismatch → token revoked
       if (agent.sessionVersion !== tokenSessionVersion) return null;

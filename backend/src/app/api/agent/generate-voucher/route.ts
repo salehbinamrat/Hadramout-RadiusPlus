@@ -1,3 +1,4 @@
+import { distributionAccess } from '@/server/auth/agent-distribution';
 import { availableVouchers } from '@/server/services/voucher-availability';
 import { randomInt } from 'node:crypto';
 import { reserveFreeCodes, retryVoucherIssue } from '@/server/services/voucher-issue';
@@ -138,11 +139,14 @@ export async function POST(request: NextRequest) {
         usageQuota: profile.usageQuota != null ? Number(profile.usageQuota) : null,
         usageDuration: profile.usageDuration,
       };
+      const { role, principal, distributor } = distributionAccess(agent);
       await tx.activityLog.create({ data: {
         id: receiptId, userId: agentId, username: agent.name, userRole: 'AGENT', action: 'AGENT_GENERATE_VOUCHER',
         description: `أصدر الوكيل ${quantity} كرت من باقة ${profile.name}`, module: 'agent',
         metadata: JSON.stringify({
-          creator: { id: agentId, name: agent.name }, voucherIds: vouchers.map(v => v.id),
+          principal: {id: principal.id, name: principal.name},
+          distributor: distributor && {id: distributor.id, name: distributor.name},
+          creator: { id: agentId, name: agent.name, role }, voucherIds: vouchers.map(v => v.id),
           agentId, batchCode, quantity, costPrice: quote.totalCost, newBalance: quote.remaining,
           profileName: profile.name, quote, options, profile: issuedProfile,
           scope: { routerId: agent.routerId },

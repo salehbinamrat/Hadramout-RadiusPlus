@@ -8,7 +8,7 @@ const base = 'a'.repeat(40);
 const target = 'b'.repeat(40);
 const schema = 'd2be8bdd991988592dbe2d60f2495e73df95bc92';
 const manifest = JSON.parse(readFileSync(new URL('../deploy/migrations-v24.json', import.meta.url)));
-const migrations = Object.keys(manifest).slice(9).map(name => 'backend/prisma/migrations/' + name + '/migration.sql');
+const migrations = Object.keys(manifest).slice(9,18).map(name => 'backend/prisma/migrations/' + name + '/migration.sql');
 const paths = [...migrations, 'backend/prisma/schema.prisma', 'deploy/check-migration-history.mjs', 'deploy/migrations-v24.json'];
 function fixture(initial, newer = [], ancestor = schema) {
   return args => {
@@ -67,4 +67,11 @@ test('no gateway rehearsal for missing ancestors, changed mode/content, partial 
     {linked:false}, {ancestor:base}, {newChanges:[gateway[0]]}, {newChanges:['deploy/nginx/uploads.inc']},
     {newChanges:[paths[0]]}, {middle:gateway.slice(1)}, {middle:[...gateway, 'frontend/vps-install/safe-update/worker.sh']},
   ]) assert.throws(() => switchPlan(uploadFixture(params), base, target), /separate maintenance/);
+});
+
+test('a nineteenth migration without the pinned rehearsal is never routine', () => {
+  const update = 'backend/prisma/migrations/' + Object.keys(manifest)[18] + '/migration.sql';
+  const git = fixture([...migrations,update,...paths.slice(-3)]);
+  assert.equal(routineUpgrade(git,base,target),false);
+  assert.throws(()=>switchPlan(git,base,target),/separate maintenance/);
 });

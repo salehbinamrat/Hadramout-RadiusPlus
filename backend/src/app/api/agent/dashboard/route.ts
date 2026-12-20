@@ -1,3 +1,4 @@
+import { distributionAccess, tree } from '@/server/auth/agent-distribution';
 import { agentOperations } from '@/server/services/agent-operations';
 import { agentInventory } from '@/server/auth/agent-inventory';
 import { NextRequest, NextResponse } from 'next/server';
@@ -39,13 +40,14 @@ export async function GET(request: NextRequest) {
 
     const agent = await prisma.agent.update({
       where: { id: agentId },
-      data: { lastLogin: nowWIB() },
+      data: { lastLogin: nowWIB() }, include: tree,
     });
 
     if (!agent) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 });
     }
 
+    const access = distributionAccess(agent);
     const scope = agentInventory(agentId, agent.routerId);
     const voucherWhere: Prisma.hotspotVoucherWhereInput = { ...scope };
     if (status && status !== 'ALL') {
@@ -183,6 +185,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       agent: {
         id: agent.id,
+        role: access.role, canIssue: access.canIssue, canPrint: access.canPrint,
+        dailyIssueLimit: agent.dailyIssueLimit, monthlyIssueLimit: agent.monthlyIssueLimit,
         name: agent.name,
         phone: agent.phone,
         email: agent.email,

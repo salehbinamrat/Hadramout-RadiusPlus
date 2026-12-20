@@ -37,9 +37,25 @@ const gatewayInputs = [
   'frontend/production/nginx-salfanet-radius.conf', 'frontend/vps-install/install-nginx.sh',
 ];
 
+// Separate populated-database rehearsal for the distribution migration.
+const distributionRevision = '1bbaa0b63bca762080a2e65ca1f54af89ded9f0d';
+const distributionInputs = [
+  'backend/prisma/migrations/20261220007000_agent_distribution/migration.sql',
+  ...expected.slice(-3),
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
+  if (changed === [...expected.slice(0, -3), ...distributionInputs, ...uploadChanges].join('\0') + '\0' &&
+      git(['merge-base', uploadRevision, distributionRevision]).trim() === uploadRevision &&
+      git(['merge-base', distributionRevision, target]).trim() === distributionRevision &&
+      git(['diff', '--name-only', '--no-renames', '-z', uploadRevision, distributionRevision, '--', ...protectedPaths, ...gatewayInputs])
+        === distributionInputs.join('\0') + '\0' &&
+      git(['diff', '--name-only', '--no-renames', '-z', distributionRevision, target, '--', ...protectedPaths, ...gatewayInputs]) === '' &&
+      switchPlan(git, baseline, uploadRevision) === 'maintenance-9-to-18-uploads') {
+    return 'maintenance-9-to-19-uploads';
+  }
   if (changed === [...expected, ...uploadChanges].join('\0') + '\0' &&
       git(['merge-base', schemaRevision, uploadRevision]).trim() === schemaRevision &&
       git(['merge-base', uploadRevision, target]).trim() === uploadRevision &&

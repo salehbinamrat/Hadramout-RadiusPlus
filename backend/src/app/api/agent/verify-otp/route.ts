@@ -1,3 +1,4 @@
+import { distributionAccess, parentSelection, tree } from '@/server/auth/agent-distribution';
 import { NextRequest,NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { rateLimit,RateLimitPresets } from '@/server/middleware/rate-limit';
@@ -12,7 +13,11 @@ export async function POST(request:NextRequest){
     const result=await consumeMobileOtp('agent',data.phone,data.otpCode);
     if(!result || !('sessionVersion' in result.account))return NextResponse.json({error:'رمز التحقق غير صالح أو منتهي.'},{status:401});
     const agent=result.account;
-    await prisma.agent.update({where:{id:agent.id},data:{lastLogin:new Date()}});
+    const current = await prisma.agent.findUnique({where:{id:agent.id},select:{...parentSelection,...tree,sessionVersion:true}});
+    if (!current || current.sessionVersion !== agent.sessionVersion || !distributionAccess(current).active) {
+      return NextResponse.json({error:'الحساب غير متاح.'},{status:403});
+    }
+    await prisma.agent.update({where:{id:agent.id,sessionVersion:agent.sessionVersion},data:{lastLogin:new Date()}});
     const token=await signAgentToken(agent.id,agent.phone,agent.sessionVersion);
     const res=NextResponse.json({success:true,token,expiresIn:'7d',agent:{id:agent.id,name:agent.name,phone:agent.phone,email:agent.email}});
     res.headers.append('Set-Cookie',buildPortalSetCookieHeader('agent',token));return res;

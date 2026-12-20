@@ -219,6 +219,36 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
         await db.agent.deleteMany({where:{id:secondId}});
       }
     });
+    await t.test('distributor inherits suspension, issues against own wallet and respects both caps',async()=>{
+      const parent=key+'principal';
+      await db.agent.create({data:{id:parent,phone:parent,name:parent,routerId,balance:5000}});
+      try {
+        await setAgent({parentAgentId:parent,balance:1000,dailyIssueLimit:512,monthlyIssueLimit:513});
+        assert.equal((await get(2)).status,409);
+        const offer=(await (await get(1)).json()).quote;
+        const post=()=>send(offer,{quantity:1});
+        await db.agent.update({where:{id:parent},data:{canIssue:false}});
+        assert.equal((await post()).status,403);
+        await db.agent.update({where:{id:parent},data:{canIssue:true,isActive:false}});
+        assert.equal((await post()).status,403);
+        await db.agent.update({where:{id:parent},data:{isActive:true}});
+        const issued=await (await post()).json();
+        assert.equal(issued.newBalance,750);
+        assert.equal((await post()).status,200);
+        assert.equal((await get(1)).status,409);
+        await setAgent({dailyIssueLimit:null});
+        assert.equal((await get(2)).status,409);
+        const log=await db.activityLog.findUniqueOrThrow({where:{id:'agent_issue_'+offer.id}});
+        const info=JSON.parse(log.metadata);
+        assert.equal(info.principal.id,parent);
+        assert.equal(info.distributor.id,agentId);
+        assert.equal(info.creator.role,'DISTRIBUTOR');
+        assert.equal((await db.agent.findUniqueOrThrow({where:{id:parent}})).balance,5000);
+      } finally {
+        await setAgent({parentAgentId:null});
+        await db.agent.deleteMany({where:{id:parent}});
+      }
+    });
   } finally {
     await db.radgroupreply.deleteMany({where:{groupname:{startsWith:'hotspot-'+key+'-'+key}}});
     await db.radcheck.deleteMany({where:{username:{startsWith:key}}});

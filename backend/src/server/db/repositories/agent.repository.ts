@@ -54,7 +54,7 @@ export const agentRepository = {
       await tx.$queryRaw`SELECT id FROM agents WHERE id = ${id} FOR UPDATE`
       return tx.agent.deleteMany({
         where: {
-          id, routerId, balance: 0,
+          id, routerId, balance: 0, distributors: { none: {} },
           vouchers: { none: {} }, sales: { none: {} }, deposits: { none: {} },
         },
       })
