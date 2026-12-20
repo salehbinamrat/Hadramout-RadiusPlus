@@ -14,6 +14,7 @@ import '../auth/auth_provider.dart';
 import '../../core/formatters.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
+import 'thermal_delivery.dart';
 
 /// Buka sheet cetak untuk daftar voucher (A4 biasa atau thermal Bluetooth).
 Future<void> showVoucherPrintSheet(BuildContext context, List<Map<String, dynamic>> vouchers) {
@@ -64,6 +65,9 @@ class _PrintSheetState extends State<_PrintSheet> {
   String? _templateId;
   _Mode _mode = _Mode.a4;
   String _paper = '58';
+  int _spacing = 1;
+  int _sent = 0;
+  int _contrast = 0;
   List<BluetoothInfo> _devices = [];
   String? _mac;
   bool _loadingTpl = true;
@@ -88,6 +92,8 @@ class _PrintSheetState extends State<_PrintSheet> {
         setState(() {
           _mac ??= saved['mac'];
           _paper = saved['paper'];
+          if (saved['spacing'] is int && [1, 2, 3].contains(saved['spacing'])) _spacing = saved['spacing'];
+          if (saved['contrast'] is int && [-1, 0, 1].contains(saved['contrast'])) _contrast = saved['contrast'];
         });
       }
     } catch (_) {
@@ -212,6 +218,7 @@ class _PrintSheetState extends State<_PrintSheet> {
     if (_busy || _loadingDev || _loadingTpl) return;
     setState(() {
       _busy = true;
+      _sent = 0;
       _error = null;
     });
     try {
@@ -247,7 +254,7 @@ class _PrintSheetState extends State<_PrintSheet> {
         case _Mode.a4:
           await job.printA4();
         case _Mode.thermalTheme:
-          await _send(job, await _themeBytes(job));
+          await _sendTheme(job);
         case _Mode.thermalText:
           await _send(job, await _textBytes(res['cards']));
       }
@@ -293,32 +300,90 @@ class _PrintSheetState extends State<_PrintSheet> {
       _checkSession();
       final sent = await PrintBluetoothThermal.writeBytes(bytes);
       if (!sent) throw ApiException('تعذر إرسال البيانات إلى الطابعة.');
-      _lastMac[widget.owner] = _mac;
-      try {
-        await AppStorage.instance.savePrinter(widget.printerScope, jsonEncode({'mac': _mac, 'paper': _paper}));
-      } catch (_) {
-        // A settings write failure must not trigger another print.
-      }
+      await _savePrinter();
     } finally {
       await PrintBluetoothThermal.disconnect;
     }
   }
 
-  Future<List<int>> _themeBytes(VoucherPrintJob job) async {
+  Future<void> _savePrinter() async {
+    _lastMac[widget.owner] = _mac;
+    try {
+      await AppStorage.instance.savePrinter(widget.printerScope, jsonEncode({'mac': _mac, 'paper': _paper, 'spacing': _spacing, 'contrast': _contrast}));
+    } catch (_) {
+      // A settings write failure must not trigger another print.
+    }
+  }
+
+  Future<void> _sendTheme(VoucherPrintJob job) async {
     final profile = await CapabilityProfile.load();
     final gen = Generator(_paper == '58' ? PaperSize.mm58 : PaperSize.mm80, profile);
     final targetW = _paper == '58' ? 384 : 576;
-    final out = <int>[...gen.reset()];
-    await for (final png in job.thermalCards()) {
-      var image = img.decodeImage(png);
-      if (image == null || image.width != targetW || image.height > 2600) throw ApiException('تعذر تجهيز صورة الكرت للطباعة.');
-      image = _trimBottom(image);
-      out.addAll(gen.imageRaster(image, align: PosAlign.center));
-      out.addAll(gen.feed(1));
+    var connected = false;
+    Stream<List<int>> prepare() async* {
+      var index = 0;
+      await for (final png in job.thermalCards()) {
+        final decoded = img.decodeImage(png);
+        if (decoded == null || decoded.width != targetW || decoded.height > 2600) {
+          throw ApiException('تعذر تجهيز صورة الكرت للطباعة.');
+        }
+        final image = _trimBottom(decoded);
+        if (_contrast != 0) {
+          final threshold = 128 + _contrast * 30;
+          for (final pixel in image) {
+            final value = pixel.luminance < threshold ? 0 : 255;
+            pixel.setRgb(value, value, value);
+          }
+        }
+        if (index == 0) {
+          _checkSession();
+          if (!mounted) throw const FormatException();
+          final preview = MemoryImage(img.encodePng(image));
+          final accepted = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text('معاينة أول كرت · $_paper مم'),
+              content: SingleChildScrollView(child: Image(image: preview)),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('رجوع')),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text('إرسال ${job.count} كرت')),
+              ],
+            ),
+          );
+          await preview.evict();
+          if (accepted != true) throw ApiException('أُغلقت المعاينة دون إرسال الكروت.');
+          _checkSession();
+          connected = await PrintBluetoothThermal.connect(macPrinterAddress: _mac!);
+          if (!connected) throw ApiException('تعذر الاتصال بالطابعة.');
+        }
+        index++;
+        yield [
+          if (index == 1) ...gen.reset(),
+          ...gen.imageRaster(image, align: PosAlign.center),
+          ...gen.feed(_spacing),
+          if (index == job.count) ...[...gen.feed(2), ...gen.cut()],
+        ];
+      }
     }
-    out.addAll(gen.feed(2));
-    out.addAll(gen.cut());
-    return out;
+
+    try {
+      await deliverThermal(
+        cards: prepare(),
+        confirm: job.confirm,
+        send: (bytes) async {
+          _checkSession();
+          if (!await PrintBluetoothThermal.writeBytes(bytes)) {
+            throw ApiException('توقف الإرسال. افحص آخر كرت مطبوع قبل الاستكمال.');
+          }
+        },
+        progress: (count) {
+          if (mounted) setState(() => _sent = count);
+        },
+      );
+      await _savePrinter();
+    } finally {
+      if (connected) await PrintBluetoothThermal.disconnect;
+    }
   }
 
   img.Image _trimBottom(img.Image im) {
@@ -440,6 +505,21 @@ class _PrintSheetState extends State<_PrintSheet> {
               onSelectionChanged: _busy ? null : (s) => setState(() => _paper = s.first),
             ),
             const SizedBox(height: Gap.md),
+            if (_mode == _Mode.thermalTheme) ...[
+              const Text('تباعد الكروت بالأسطر'),
+              SegmentedButton<int>(
+                segments: const [ButtonSegment(value: 1, label: Text('1')), ButtonSegment(value: 2, label: Text('2')), ButtonSegment(value: 3, label: Text('3'))],
+                selected: {_spacing},
+                onSelectionChanged: _busy ? null : (s) => setState(() => _spacing = s.first),
+              ),
+              const Text('درجة السواد في الصورة'),
+              SegmentedButton<int>(
+                segments: const [ButtonSegment(value: -1, label: Text('فاتح')), ButtonSegment(value: 0, label: Text('تلقائي')), ButtonSegment(value: 1, label: Text('داكن'))],
+                selected: {_contrast},
+                onSelectionChanged: _busy ? null : (s) => setState(() => _contrast = s.first),
+              ),
+              if (_sent > 0) Text('أُرسل $_sent من ${widget.vouchers.length} · تحقّق من الورق قبل الإعادة'),
+            ],
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48), alignment: Alignment.centerLeft),
               onPressed: _loadingDev || _busy ? null : _loadDevices,

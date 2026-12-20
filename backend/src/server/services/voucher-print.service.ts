@@ -78,7 +78,7 @@ export async function printVoucherHtml(
     const order = new Map(codes.map((c, i) => [c, i]));
     vouchers.sort((a, b) => (order.get(a.code) ?? 0) - (order.get(b.code) ?? 0));
 
-    // Resolve each card independently: explicit override > its profile > fallback.
+    // Agent print jobs prefer the approved profile template over a manual fallback.
     const explicit = body.templateId ? await prisma.voucherTemplate.findFirst({
       where: { id: String(body.templateId), isActive: true },
     }) : null;
@@ -87,7 +87,7 @@ export async function printVoucherHtml(
     }
     const fallback = explicit ? null : (await prisma.voucherTemplate.findFirst({
       where: { isActive: true, isDefault: true }, orderBy: { id: 'asc' },
-    })) ?? (await prisma.voucherTemplate.findFirst({ where: { isActive: true }, orderBy: { createdAt: 'desc' } }));
+    })) ?? (await prisma.voucherTemplate.findFirst({ where: { isActive: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }));
     const company = await prisma.company.findFirst({ select: { name: true } });
     const unitAr: Record<string, string> = { MINUTES: 'دقيقة', HOURS: 'ساعة', DAYS: 'يوم', MONTHS: 'شهر' };
     const usedTemplates = new Map<string, { id: string; name: string }>();

@@ -132,6 +132,14 @@ export async function POST(request: NextRequest) {
         vouchers.push(voucher);
       }
 
+      const fields = { id: true, updatedAt: true } as const;
+      const template = (profile.voucherTemplateId && await tx.voucherTemplate.findFirst({
+        where: { id: profile.voucherTemplateId, isActive: true }, select: fields,
+      })) || await tx.voucherTemplate.findFirst({
+        where: { isActive: true, isDefault: true }, orderBy: { id: 'asc' }, select: fields,
+      }) || await tx.voucherTemplate.findFirst({
+        where: { isActive: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], select: fields,
+      });
       const issuedProfile = {
         name: profile.name, sellingPrice: quote.sellingPrice, costPrice: quote.costPrice,
         resellerFee: quote.resellerFee, validityValue: profile.validityValue,
@@ -144,6 +152,7 @@ export async function POST(request: NextRequest) {
         id: receiptId, userId: agentId, username: agent.name, userRole: 'AGENT', action: 'AGENT_GENERATE_VOUCHER',
         description: `أصدر الوكيل ${quantity} كرت من باقة ${profile.name}`, module: 'agent',
         metadata: JSON.stringify({
+          issuanceTemplate: template ? { id: template.id, version: template.updatedAt.toISOString() } : null,
           principal: {id: principal.id, name: principal.name},
           distributor: distributor && {id: distributor.id, name: distributor.name},
           creator: { id: agentId, name: agent.name, role }, voucherIds: vouchers.map(v => v.id),

@@ -221,6 +221,8 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
     });
     await t.test('distributor inherits suspension, issues against own wallet and respects both caps',async()=>{
       const parent=key+'principal';
+      const template=await db.voucherTemplate.create({data:{id:key,name:key,htmlTemplate:'{{username}}'}});
+      await setProfile({voucherTemplateId:key});
       await db.agent.create({data:{id:parent,phone:parent,name:parent,routerId,balance:5000}});
       try {
         await setAgent({parentAgentId:parent,balance:1000,dailyIssueLimit:512,monthlyIssueLimit:513});
@@ -240,11 +242,14 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
         assert.equal((await get(2)).status,409);
         const log=await db.activityLog.findUniqueOrThrow({where:{id:'agent_issue_'+offer.id}});
         const info=JSON.parse(log.metadata);
+        assert.deepEqual(info.issuanceTemplate,{id:key,version:template.updatedAt.toISOString()});
         assert.equal(info.principal.id,parent);
         assert.equal(info.distributor.id,agentId);
         assert.equal(info.creator.role,'DISTRIBUTOR');
         assert.equal((await db.agent.findUniqueOrThrow({where:{id:parent}})).balance,5000);
       } finally {
+        await setProfile({voucherTemplateId:null});
+        await db.voucherTemplate.delete({where:{id:key}});
         await setAgent({parentAgentId:null});
         await db.agent.deleteMany({where:{id:parent}});
       }

@@ -68,18 +68,55 @@ class _BatchHistoryState extends State<BatchHistory> {
         showToast(context, 'لا توجد كروت متاحة للطباعة في هذه الدفعة.');
         return;
       }
+      final selected = cards.map((card) => card['id'] as String).toSet();
       final confirmed = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
+        builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
           title: Text(item['profileName']),
-          content: Text('المتاح للطباعة ${cards.length} من ${item['quantity']} كرت. لن يُخصم أي مبلغ جديد.'),
+          content: SizedBox(
+            width: 360,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text('المتاح ${cards.length} من ${item['quantity']} كرت. حدد ما تبقى بعد فحص الورق. لن يُخصم مبلغ جديد.'),
+              CheckboxListTile(
+                title: Text('تحديد الكل · ${selected.length}'),
+                value: selected.length == cards.length,
+                onChanged: (all) => update(() {
+                  selected.clear();
+                  if (all == true) selected.addAll(cards.map((card) => card['id'] as String));
+                }),
+              ),
+              Flexible(child: SizedBox(
+                height: 260,
+                child: ListView.builder(
+                  itemCount: cards.length,
+                  itemBuilder: (_, index) {
+                    final card = cards[index];
+                    final id = card['id'] as String;
+                    return CheckboxListTile(
+                      title: Text(card['code'], textDirection: TextDirection.ltr),
+                      value: selected.contains(id),
+                      onChanged: (checked) => update(() {
+                        if (checked == true) {
+                          selected.add(id);
+                        } else {
+                          selected.remove(id);
+                        }
+                      }),
+                    );
+                  },
+                ),
+              )),
+            ]),
+          ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('رجوع')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('خيارات الطباعة')),
+            FilledButton(onPressed: selected.isEmpty ? null : () => Navigator.pop(ctx, true), child: const Text('خيارات الطباعة')),
           ],
-        ),
+        )),
       );
-      if (mounted && _current && confirmed == true) await showVoucherPrintSheet(context, cards);
+      if (mounted && _current && confirmed == true) {
+        await showVoucherPrintSheet(context, cards.where((card) => selected.contains(card['id'])).toList());
+      }
     } catch (e) {
       if (mounted && _current) showToast(context, e is ApiException ? e.message : 'تعذر التحقق من الدفعة.');
     } finally {
