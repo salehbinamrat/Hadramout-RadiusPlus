@@ -15,6 +15,7 @@ import '../../core/formatters.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/dialogs.dart';
 import 'thermal_delivery.dart';
+import 'print_receipts.dart';
 import 'local_printer.dart';
 import 'private_pdf.dart';
 
@@ -36,7 +37,7 @@ Future<void> showVoucherPrintSheet(BuildContext context, List<Map<String, dynami
     builder: (_) => _PrintSheet(
       vouchers: selection,
       owner: user, canPrint: canPrint,
-      printerScope: base64Url.encode(utf8.encode(jsonEncode([server, user.id]))),
+      printerScope: printScope(server, user.id),
     ),
   );
 }
@@ -368,12 +369,15 @@ class _PrintSheetState extends State<_PrintSheet> {
       );
       if (status == null || !mounted || !widget.canPrint()) return;
       try {
-        await ApiClient.instance.post(path, data: {
-          'output': 'report-print', 'attemptId': attempt, 'status': status,
-        });
-        if (mounted && widget.canPrint()) showToast(context, 'سُجّلت نتيجة الطباعة.');
+        final saved = await PrintReceipts.instance.record(widget.printerScope, attempt, status, widget.canPrint);
+        if (!mounted || !widget.canPrint()) return;
+        if (saved) {
+          showToast(context, 'سُجّلت نتيجة الطباعة.');
+        } else {
+          setState(() => _error = 'حُفظت النتيجة على الجهاز. حدّث اللوحة لإعادة إرسال التأكيد دون إعادة الطباعة.');
+        }
       } catch (_) {
-        if (mounted) setState(() => _error = 'تعذّر تأكيد تسجيل النتيجة. راجع السجل قبل إعادة الطباعة.');
+        if (mounted) setState(() => _error = 'تعذّر حفظ النتيجة محليًا. راجع سجل الطباعة قبل إعادة المحاولة.');
       }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);

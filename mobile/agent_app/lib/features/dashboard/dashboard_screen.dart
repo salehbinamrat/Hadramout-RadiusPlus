@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'package:provider/provider.dart';
+import '../auth/auth_provider.dart';
+import '../print/print_receipts.dart';
 import 'package:flutter/material.dart';
 import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show ResponsiveContainer;
 
@@ -33,6 +37,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String? _error;
   String _period = 'today';
   int _unread = 0;
+  bool _receiptsPending = false;
+  bool _syncingReceipts = false;
+
+  Future<void> _syncReceipts() async {
+    if (_syncingReceipts) return;
+    final auth = context.read<AuthProvider>();
+    final user = auth.user;
+    final api = ApiClient.instance;
+    final server = api.baseUrl;
+    final generation = api.uploads.generation;
+    if (user == null || user.id.isEmpty) return;
+    bool current() => mounted && auth.status == AuthStatus.authenticated && identical(user, auth.user) &&
+        server == api.baseUrl && generation == api.uploads.generation;
+    _syncingReceipts = true;
+    var synced = false;
+    try {
+      synced = await PrintReceipts.instance.retry(printScope(server, user.id), current);
+    } catch (_) {
+      synced = false;
+    } finally {
+      _syncingReceipts = false;
+      if (current()) setState(() => _receiptsPending = !synced);
+    }
+  }
 
   @override
   void initState() {
@@ -48,6 +76,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       final res = await ApiClient.instance.get('/api/agent/dashboard', query: {'limit': 1, 'recent': 1});
       if (!mounted) return;
+      unawaited(_syncReceipts());
       setState(() => _data = res is Map ? Map<String, dynamic>.from(res) : null);
       try {
         final n = await ApiClient.instance.get('/api/agent/notifications');
@@ -334,6 +363,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 Text('إدارة الكروت والمعاملات والرصيد الخاص بك.', style: TextStyle(fontSize: 12, color: context.colors.onSurfaceVariant)),
                 const SizedBox(height: Gap.md),
                 _hero(context, agent, stats),
+                if (_receiptsPending)
+                  ListTile(
+                    leading: const Icon(Icons.sync_problem),
+                    title: const Text('تعذّر تأكيد نتائج الطباعة'),
+                    subtitle: const Text('اضغط لإعادة المزامنة دون طباعة أي كرت.'),
+                    onTap: _syncReceipts,
+                  ),
                 ListTile(
                   leading: const Icon(Icons.receipt_long_outlined),
                   title: const Text('كشف الحساب والمبيعات'),
