@@ -3,7 +3,7 @@ import type {CardElement, CardField, CardSize} from './voucher-visual-layout';
 export const MAX_DESIGN_BYTES=8*1024*1024;
 export const MAX_IMAGE_BYTES=5*1024*1024;
 const fonts=new Set(['Cairo, sans-serif','Tajawal, sans-serif','monospace','Arial, sans-serif']);
-const samples:Record<CardField,string>={username:'USER1234',password:'PASS5678',profile:'باقة 5 GB',price:'500',validity:'7 أيام',quota:'5 GB',duration:'24 ساعة',serial:'SN-0001',network:'حضرموت راديوس',qr:'QR',custom:''};
+const samples:Record<CardField,string>={username:'USER1234',password:'PASS5678',profile:'باقة 5 GB',price:'500',validity:'7 أيام',quota:'5 GB',duration:'24 ساعة',serial:'SN-0001',network:'حضرموت راديوس',agentContact:'الوكيل · 7XXXXXXXX',qr:'QR',custom:''};
 export type DesignMode='username-only'|'same'|'different';
 export type DesignFit='contain'|'cover'|'fill';
 export type DesignImage={type:'image/png'|'image/jpeg'|'image/webp';base64:string};

@@ -12,6 +12,7 @@ export type CardField =
   | 'duration'
   | 'serial'
   | 'network'
+  | 'agentContact'
   | 'qr'
   | 'custom';
 
@@ -60,6 +61,7 @@ export const CARD_FIELDS: ReadonlyArray<{ key: CardField; label: string; sample:
   { key: 'duration', label: 'مدة الاستخدام', sample: '24 ساعة', token: '{{duration}}' },
   { key: 'validity', label: 'الصلاحية', sample: '7 أيام', token: '{{validity}}' },
   { key: 'serial', label: 'الرقم التسلسلي', sample: 'SN-0001', token: '{{serial}}' },
+  { key: 'agentContact', label: 'اسم الوكيل ورقم التواصل بإذن الإدارة', sample: 'الوكيل · 7XXXXXXXX', token: '{{agentContact}}' },
   { key: 'network', label: 'اسم الشبكة', sample: 'حضرموت راديوس', token: '{{network}}' },
   { key: 'qr', label: 'رمز QR', sample: 'QR', token: '{{qr}}' },
   { key: 'custom', label: 'نص مخصص', sample: 'للدعم الفني', token: '' },

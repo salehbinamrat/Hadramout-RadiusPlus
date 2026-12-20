@@ -1,3 +1,4 @@
+import { distributionAccess, tree } from '@/server/auth/agent-distribution';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { agentInventory } from '@/server/auth/agent-inventory';
@@ -53,6 +54,11 @@ export async function GET(request: Request) {
       if (!batch) {
         batches.push(summary);
         continue;
+      }
+      const agent = await prisma.agent.findUniqueOrThrow({where:{id:agentId},include:tree});
+      const policy = distributionAccess(agent);
+      if (!policy.active || (policy.profileIds && !policy.profileIds.includes(quote.profileId))) {
+        return NextResponse.json({error:'راجع صلاحيات الباقة.'},{status:403,headers});
       }
       const rows = await prisma.hotspotVoucher.findMany({
         where: {

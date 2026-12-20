@@ -1,4 +1,4 @@
-import { distributionFields, InvalidAssignment, validateAssignment } from '@/server/auth/agent-distribution';
+import { allowedProfiles, validateProfiles, distributionFields, InvalidAssignment, validateAssignment } from '@/server/auth/agent-distribution';
 import { agentRepository } from '@/server/db/repositories/agent.repository';
 import { NextRequest, NextResponse } from 'next/server';
 import { WhatsAppService } from '@/server/services/notifications/whatsapp.service';
@@ -81,6 +81,7 @@ export async function GET(request: NextRequest) {
         email: agent.email,
         address: agent.address,
         isActive: agent.isActive,
+        allowedProfileIds:allowedProfiles(agent.allowedProfileIds), printContact:agent.printContact,
         parentAgentId: agent.parentAgentId, canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
         dailyIssueLimit: agent.dailyIssueLimit, monthlyIssueLimit: agent.monthlyIssueLimit,
         creditLimit: agent.creditLimit, creditUsed: agent.creditUsed,
@@ -160,6 +161,7 @@ export async function POST(request: NextRequest) {
 
     const agent = await prisma.$transaction(async tx => {
       const id = crypto.randomUUID();
+      await validateProfiles(tx,policy.data.allowedProfileIds);
       await validateAssignment(tx, id, routerId || null, policy.data.parentAgentId ?? null, false);
       const created = await tx.agent.create({ data: {
         id, name, phone, email: email || null, address: address || null,
@@ -277,6 +279,7 @@ export async function PUT(request: NextRequest) {
       if ((moving && locked.creditUsed > 0) || (policy.data.creditLimit ?? locked.creditLimit) < locked.creditUsed) {
         throw new InvalidAssignment('سدّد المديونية قبل نقل الحساب أو خفض الحد دون المبلغ المستخدم.');
       }
+      await validateProfiles(tx,policy.data.allowedProfileIds);
       if (moving) await validateAssignment(tx, existing.id, nextRouter, parentId, true);
       const updated = await tx.agent.update({
         where: { id, routerId: existing.routerId, sessionVersion: existing.sessionVersion },

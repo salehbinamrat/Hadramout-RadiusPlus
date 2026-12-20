@@ -32,6 +32,8 @@ interface Router {
 
 interface Agent {
   parentAgentId: string | null;
+  allowedProfileIds:string[]|null;
+  printContact:boolean;
   canIssue: boolean;
   canPrint: boolean;
   canSell: boolean;
@@ -224,7 +226,8 @@ export default function AgentPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const currentMonthName = formatWIB(new Date(), 'MMMM yyyy');
 
-  const defaultPolicy = {creditLimit:'0',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
+  const {data:catalog} = useApiQuery<{profiles:{id:string;name:string;isActive:boolean;agentAccess:boolean}[]}>('/api/hotspot/profiles');
+  const defaultPolicy = {allowedProfileIds:null as string[]|null, printContact:false,creditLimit:'0',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
   const [formData, setFormData] = useState({
     ...defaultPolicy,
     name: '',
@@ -265,6 +268,7 @@ export default function AgentPage() {
   const handleEdit = (agent: Agent) => {
     setEditingAgent(agent);
     setFormData({
+      allowedProfileIds:agent.allowedProfileIds ?? null, printContact:agent.printContact,
       creditLimit:String(agent.creditLimit),
       parentShareBps:String(agent.parentShareBps / 100),
       parentAgentId: agent.parentAgentId || '',
@@ -785,7 +789,25 @@ export default function AgentPage() {
                     .map(a => <option key={a.id} value={a.id}>{a.name} · {a.parentAgentId ? 'نقطة بيع تابعة للموزع' : 'موزع تابع للوكيل'}</option>)}
                 </ModalSelect>
               </div>
-              <div className="flex gap-4">
+              <fieldset className="space-y-2 rounded border border-border p-2 text-xs">
+                <legend>باقات الوكيل</legend>
+                <label><input type="checkbox" checked={formData.allowedProfileIds!==null}
+                  onChange={e=>setFormData({...formData,allowedProfileIds:e.target.checked?[]:null})}/> تقييد الباقات</label>
+                <p>تُطبق أيضًا قيود الحسابات الأعلى وإعدادات الباقة. لا يتيح التقييد دون اختيار أي باقة.</p>
+                {formData.allowedProfileIds!==null && <div className="max-h-40 overflow-y-auto">
+                  {!catalog && <p>تعذّر عرض الباقات أو ما زال التحميل جاريًا.</p>}
+                  {catalog?.profiles.map(p=><label key={p.id} className="block py-1">
+                    <input type="checkbox" checked={formData.allowedProfileIds?.includes(p.id) ?? false}
+                      onChange={e=>setFormData({...formData,allowedProfileIds:e.target.checked
+                        ? [...(formData.allowedProfileIds??[]),p.id]
+                        : (formData.allowedProfileIds??[]).filter(id=>id!==p.id)})}/> {p.name}
+                    {(!p.isActive || !p.agentAccess) && ' · غير متاحة حاليًا'}
+                  </label>)}
+                </div>}
+                <label className="block"><input type="checkbox" checked={formData.printContact}
+                  onChange={e=>setFormData({...formData,printContact:e.target.checked})}/> إظهار الاسم والهاتف في حقل بيانات الوكيل بالقالب</label>
+              </fieldset>
+              <div className="flex flex-wrap gap-4">
                 <label><input type="checkbox" checked={formData.canIssue} onChange={e => setFormData({...formData,canIssue:e.target.checked})}/> إصدار الكروت</label>
                 <label><input type="checkbox" checked={formData.canSell} onChange={e => setFormData({...formData,canSell:e.target.checked})}/> البيع النقدي</label>
                 <label><input type="checkbox" checked={formData.canPrint} onChange={e => setFormData({...formData,canPrint:e.target.checked})}/> الطباعة</label>
