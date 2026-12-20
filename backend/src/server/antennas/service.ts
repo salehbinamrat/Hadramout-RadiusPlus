@@ -1,3 +1,4 @@
+import { fleetHistory } from './report.ts'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
@@ -16,7 +17,7 @@ import {
   type Settings,
 } from './policy.ts'
 import { audit, bind, changedKeys, type Db, guard, json, keys, snapshotBody } from './store.ts'
-import { health, summary, type Hour, type Metrics } from './analysis.ts'
+import { diagnose, health, summary, type Hour, type Metrics } from './analysis.ts'
 import type { Identity } from './telemetry.ts'
 import type { Last } from './worker.ts'
 
@@ -49,6 +50,7 @@ const safe = {
 const baseQuery = z.strictObject({
   q: z.string().trim().max(100).default(''),
   id: id.optional(),
+  days: z.enum(['1', '7', '30']).optional(),
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
   page: z.coerce.number().int().min(1).max(10000).default(1),
@@ -56,7 +58,7 @@ const baseQuery = z.strictObject({
 })
 export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
   const where: Prisma.antennaNodeWhereInput = { ...allow(a), state: { not: 'ARCHIVED' } }
-  const { id: which, from, to, page, events, q } = baseQuery.parse(Object.fromEntries(params))
+  const { id: which, days, from, to, page, events, q } = baseQuery.parse(Object.fromEntries(params))
   const term = q.replace(/[\%_]/g, '\\$&')
   const matches = {
     ...where,
@@ -169,7 +171,12 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
       ...n,
       stale,
       config: settings,
-      latest: { ...metrics, ...(detail && a.grants.includes('view_stations') ? { stations } : {}) },
+      latest: {
+        ...metrics,
+        ...(detail && a.grants.includes('view_stations')
+          ? { stations: stations?.map(({ counter, ...station }) => station) ?? null }
+          : {}),
+      },
       health: stale ? { score: null, reasons: [] } : health(metrics, settings),
     }
   }
@@ -187,7 +194,24 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
     grants: a.grants,
     heartbeat: beat?.value ?? null,
   }
-  if (!which) return common
+  if (!which) {
+    const [issues, report] = await Promise.all([
+      db.antennaEvent.groupBy({
+        by: ['code', 'ackBy'],
+        where: { node: where, kind: 'ALERT', resolved: null },
+        _count: { _all: true },
+      }),
+      days ? fleetHistory(db, network, area, where, Number(days)) : undefined,
+    ])
+    const count = (test: (e: (typeof issues)[number]) => boolean) =>
+      issues.filter(test).reduce((n, e) => n + e._count._all, 0)
+    return {
+      ...common,
+      unread: count((e) => !e.ackBy),
+      failedBackups: count((e) => e.code === 'BACKUP'),
+      report,
+    }
+  }
   const node = await db.antennaNode.findFirst({
     where: { ...where, id: which },
     select: { ...safe, fingerprint: true },
@@ -217,6 +241,13 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
     : []
   return {
     ...common,
+    report: undefined,
+    unread: undefined,
+    failedBackups: undefined,
+    diagnostics:
+      !hourly && a.grants.includes('diagnostics')
+        ? diagnose(history as Metrics[], config.parse(node.config))
+        : [],
     device: {
       ...present(node, true),
       fingerprint: a.grants.includes('manage_credentials') ? node.fingerprint : undefined,
@@ -313,12 +344,24 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
       await audit(tx, n.id, actor, v.assign ? 'ASSIGN' : 'ACK', { event: v.event })
       return { id: n.id }
     }
-    if (action === 'compare' || action === 'verify') {
+    if (action === 'compare' || action === 'verify' || action === 'download') {
       allow(a, 'backup')
       const load = async (key: string) => {
         const record = await tx.antennaSnapshot.findFirst({ where: { id: key, nodeId: n.id } })
         ensure(record && n.identity, 'النسخة غير متاحة', 404)
-        return snapshotBody(n.id, record, n.identity as unknown as Identity)
+        const body = snapshotBody(n.id, record, n.identity as unknown as Identity)
+        return { body, record }
+      }
+      if (action === 'download') {
+        allow(a, 'manage_credentials')
+        const v = backupView.parse(data)
+        const { record } = await load(v.snapshot)
+        await audit(tx, n.id, actor, 'DOWNLOAD', { snapshot: v.snapshot })
+        const { id, nodeId, at, identity, digest, vault } = record
+        return {
+          id: n.id,
+          archive: { format: 'hadramout-antenna-v1', id, nodeId, at, identity, digest, vault },
+        }
       }
       if (action === 'verify') {
         const v = backupView.parse(data)
@@ -327,7 +370,7 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
         return { id: n.id, verified: true }
       }
       const v = comparison.parse(data)
-      const diff = changedKeys(await load(v.left), await load(v.right))
+      const diff = changedKeys((await load(v.left)).body, (await load(v.right)).body)
       await audit(tx, n.id, actor, 'COMPARE')
       return { id: n.id, changed: diff }
     }

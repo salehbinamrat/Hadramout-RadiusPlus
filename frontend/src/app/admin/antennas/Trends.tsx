@@ -108,7 +108,8 @@ export function Trends({
           ))}
         </select>
         <select aria-label="مقارنة" value={compare} onChange={(e) => setCompare(e.target.value)}>
-          <option value="">قارن بأنتينا أخرى</option>
+          <option value="">بلا مقارنة</option>
+          <option value="previous">الفترة السابقة</option>
           {p.overview
             .filter((n) => n.mac && n.id !== p.device?.id)
             .map((n) => (
@@ -174,6 +175,26 @@ export function Trends({
               {[10, 80, 150].map((i) => (
                 <path key={i} d={'M0 ' + i + ' H500'} stroke="currentColor" opacity=".12" />
               ))}
+              {[
+                ...p.alerts,
+                ...p.log.filter((e) => ['SCHEDULE', 'EDIT', 'CANCEL', 'BACKUP_OK'].includes(e.code)),
+              ]
+                .filter(
+                  (e) => e.node.id === p.device!.id && Date.parse(e.at) >= start && Date.parse(e.at) <= end!,
+                )
+                .map((e) => (
+                  <path
+                    key={e.id}
+                    d={'M' + x(Date.parse(e.at)) + ' 0 v160'}
+                    stroke={e.kind === 'ALERT' ? '#d75151' : e.kind === 'RECOVERY' ? '#2ca774' : '#8296af'}
+                    opacity=".65"
+                    strokeWidth="2"
+                  >
+                    <title>
+                      {e.code} · {time(e.at)}
+                    </title>
+                  </path>
+                ))}
               {series.map((rows, index) => {
                 const gap = p.hourly ? 3600001 : Number(rows[0]?.interval ?? p.device!.config.poll) * 3000
                 const path = rows
@@ -204,7 +225,8 @@ export function Trends({
               return (
                 r && (
                   <b key={i} style={{ color: i ? '#cb801a' : '#129788' }}>
-                    {i ? 'المقارنة' : 'الجهاز'} · {time(r.at)} · <bdi>{fmt(pick(r))}</bdi>
+                    {i ? 'المقارنة' : 'الجهاز'} · {time(Number(r.originalAt ?? r.at))} ·{' '}
+                    <bdi>{fmt(pick(r))}</bdi>
                   </b>
                 )
               )

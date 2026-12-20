@@ -101,7 +101,24 @@ export type Panel = {
   overview: Point[]
   limited: boolean
   heartbeat: string
+  diagnostics?: Array<{ at: number; finding: string; evidence: string; confidence: string; action: string }>
   active: number
+  unread?: number
+  failedBackups?: number
+  report?: {
+    start: string
+    end: number
+    partial: boolean
+    outages: Array<Ref & { count: number; seconds: number }>
+    series: Array<{
+      at: number
+      rx: number | null
+      tx: number | null
+      attempts: number
+      valid: number
+      ambiguous: number
+    }>
+  }
   alerts: Item[]
   fast: boolean
   log: Item[]
@@ -163,6 +180,7 @@ export const reasons: Record<string, string> = {
   CANCEL: 'إلغاء الجدولة',
   ALIGN: 'محاذاة',
   COMPARE: 'مقارنة إعدادات',
+  DOWNLOAD: 'تنزيل نسخة مشفرة',
   VERIFY: 'فحص سلامة',
   PUSH_UNDELIVERED: 'تعذر تسليم الإشعار',
 }

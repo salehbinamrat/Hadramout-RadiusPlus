@@ -191,3 +191,100 @@ test('real loopback SSH server verifies pin before password, reads fixed command
   assert.equal(attempts, 2)
   assert.deepEqual(log.sort(), Object.keys(fixture).sort())
 })
+
+test('one MAC, one interval and no manufactured transfer after resets', async () => {
+  const { stationMeasurements } = await import('../src/server/antennas/telemetry.ts')
+  const row = (mac, rx, uptime) =>
+    stations(JSON.stringify([{ mac, stats: { rx_bytes: rx, tx_bytes: 100 }, uptime }]), uptime * 1000)
+  const id = '02:00:00:11:00:05'
+  const first = row(id, '50', 20)
+  assert.equal(stationMeasurements(first, row(id, '2000050', 22), 60)[0].rxMbps, 8)
+  assert.equal(stationMeasurements(first, row(id, '0', 22), 60)[0].rxMbps, null)
+  assert.equal(stationMeasurements(first, row('02:00:00:11:00:06', '2000050', 22), 60)[0].rxMbps, null)
+  assert.equal(stationMeasurements(first, row(id, 2 ** 54, 22), 60)[0].rxMbps, null)
+  assert.equal(identify('board.name=LBE-5AC-Gen2', 'WA.v8.7.22').fieldVerified, false)
+  const h = addHour(undefined, { ssh: true }, 'first')
+  assert.equal(addHour(h, { ssh: true }, 'second').trafficGroup, null)
+  assert.equal(addHour(h, { ssh: true }, 'first').trafficGroup, null)
+})
+
+test('group sector notifications once, enforce active user + network + area + permission, and mute maintenance', async () => {
+  const { dispatch } = await import('../src/server/antennas/notify.ts')
+  const nodes = ['a', 'b', 'c'].map((id) => ({
+    id,
+    config: { site: 'lab', tower: 'one', sector: 'A' },
+    name: id,
+    routerId: 'r',
+    areaId: 'area',
+  }))
+  const now = Date.now()
+  nodes[2].maintenanceFrom = new Date(now - 60000)
+  nodes[2].maintenanceTo = new Date(now + 60000)
+  const items = nodes.map((node) => ({
+    node,
+    id: node.id,
+    nodeId: node.id,
+    kind: 'ALERT',
+    code: 'UNREACHABLE',
+    notified: null,
+  }))
+  const db = {
+    antennaEvent: {
+      findMany: async () => items.filter((e) => !e.notified),
+      updateMany: async ({ where, data }) => {
+        const e = items.find((item) => item.id === where.id && !item.notified)
+        if (e) Object.assign(e, data)
+        return { count: e ? 1 : 0 }
+      },
+    },
+    adminUser: {
+      findUnique: async ({ where: { id } }) => ({
+        id,
+        isActive: id !== 'inactive',
+        role: 'OPERATOR',
+        collectorRouterIds: [id === 'outside' ? 'q' : 'r'],
+        areaId: id === 'different' ? 'west' : 'area',
+      }),
+    },
+  }
+  const received = []
+  process.env.ANTENNA_RECIPIENTS = JSON.stringify(
+    ['inside', 'inside', 'denied', 'inactive', 'outside', 'different'].map((admin) => ({
+      network: 'r',
+      site: 'lab',
+      admin,
+    })),
+  )
+  const run = () =>
+    dispatch(
+      db,
+      async (id) => id !== 'denied',
+      async (id, msg) => {
+        received.push([id, msg])
+        return { sent: 1 }
+      },
+    )
+  try {
+    await run()
+    await run()
+    assert.equal(received.length, 1)
+    assert.equal(received[0][0], 'inside')
+    assert.match(received[0][1].body, /2 جهاز/)
+  } finally {
+    delete process.env.ANTENNA_RECIPIENTS
+  }
+})
+test('historical diagnostics distinguish missing observations and reboots from trends', async () => {
+  const { diagnose } = await import('../src/server/antennas/analysis.ts')
+  const rows = Array.from({ length: 6 }, (_, i) => ({
+    ssh: true,
+    at: 1 + i * 60000,
+    uptime: 60 * i,
+    signal: i < 3 ? -65 : -77,
+    noise: i < 3 ? -98 : -83,
+  }))
+  assert.equal(diagnose(rows, c).length, 3)
+  rows[3].uptime = 2
+  assert.equal(diagnose(rows, c).length, 1)
+  assert.deepEqual(diagnose([...rows, { ssh: false }], c), [])
+})

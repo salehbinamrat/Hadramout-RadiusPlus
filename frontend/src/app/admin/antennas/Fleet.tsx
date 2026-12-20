@@ -144,6 +144,10 @@ export function Fleet({ p, tab, open }: { p: Panel; tab: string; open: Open }) {
               'متصل بقراءة حديثة': all.filter((n) => !n.stale && n.state === 'ONLINE').length,
               'تعذّر الوصول': all.filter((n) => n.state === 'UNREACHABLE').length,
               'أعطال مفتوحة': p.active,
+              'بانتظار الاستلام': p.unread,
+              'فشل النسخ': p.failedBackups,
+              الأبراج: group(all, false).filter((g) => g.nodes[0].tower).length,
+              القطاعات: group(all, true).filter((g) => g.nodes[0].sector).length,
               'إشارة ضعيفة': all.filter((n) => n.weak).length,
               'ضوضاء مرتفعة': all.filter((n) => n.noisy).length,
               'الصحة دون 80': all.filter((n) => n.score != null && n.score < 80).length,
@@ -327,6 +331,102 @@ export function Incidents({
           ) : null,
         ])}
       />
+    </section>
+  )
+}
+
+export function NetworkReport({
+  report,
+  days,
+  change,
+  open,
+}: {
+  report: Panel['report']
+  days: string
+  change: (v: string) => void
+  open: Open
+}) {
+  const data = report?.series ?? []
+  const samples = data.reduce((s, r) => s + r.attempts, 0),
+    valid = data.reduce((s, r) => s + r.valid, 0)
+  const max = Math.max(1, ...data.map((r) => (r.rx ?? 0) + (r.tx ?? 0)))
+  const header = [
+    'الساعة UTC',
+    'الوارد بالبايت',
+    'الصادر بالبايت',
+    'قراءات ناجحة',
+    'محاولات SSH',
+    'مسارات متعارضة',
+  ]
+  const rows = data.map((r) => [new Date(r.at).toISOString(), r.rx, r.tx, r.valid, r.attempts, r.ambiguous])
+  const outages = report?.outages ?? []
+  return (
+    <section className="ant-box">
+      <div className="ant-row">
+        <h3>استقرار المراقبة والنقل عبر المسارات المعتمدة</h3>
+        <select value={days} aria-label="أيام التقرير" onChange={(e) => change(e.target.value)}>
+          <option value="1">24 ساعة</option>
+          <option value="7">7 أيام</option>
+          <option value="30">30 يومًا</option>
+        </select>
+        <Reports title="تقرير الشبكة الساعي" columns={header} rows={rows} />
+      </div>
+      {report ? (
+        <>
+          <p>
+            {time(report.start)} ← {time(report.end)} · تضم الفترة الساعة الجارية. نجاح قراءة SSH يقيس عمل
+            الإدارة. عند اختلاف طرف الحساب نستبعد الساعة.
+          </p>
+          <Cards
+            values={{
+              'نجاح القراءة %': samples ? (100 * valid) / samples : null,
+              'الساعات المقاسة': data.length,
+              'ساعات تعارض المسارات': data.filter((r) => r.ambiguous).length,
+              'أجهزة تعذر الوصول إليها': outages.length,
+            }}
+          />
+          <p>حجم البيانات في الساعة · الوارد بالأخضر والصادر بالذهبي. مرّر فوق العمود لقراءة القيمة.</p>
+          <div className="ant-timeline" dir="ltr">
+            {Array.from({ length: Number(days) * 24 }, (_, i) => {
+              const at = new Date(report.start).getTime() + 3600000 * i
+              const r = data.find((v) => v.at === at)
+              return (
+                <div key={at} title={time(at) + ' · RX ' + fmt(r?.rx) + ' · TX ' + fmt(r?.tx) + ' bytes'}>
+                  {r?.rx != null && r.tx != null && (
+                    <>
+                      <i style={{ height: (100 * r.rx) / max + '%' }} />
+                      <i style={{ height: (100 * r.tx) / max + '%' }} />
+                    </>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          <details>
+            <summary>جدول القراءات الساعية</summary>
+            <Table columns={header} rows={rows} />
+          </details>
+          <div className="ant-row">
+            <h3>أكثر الأجهزة تعذرًا في الوصول</h3>
+            <Reports
+              title="حوادث الوصول"
+              columns={['الأنتينا', 'عدد الحوادث', 'المدة بالثواني']}
+              rows={outages.map((d) => [d.name, d.count, d.seconds])}
+            />
+          </div>
+          {report.partial && <p role="alert">اقتصر التحليل على أحدث 5000 حادثة.</p>}
+          <Table
+            columns={['الأنتينا', 'حوادث متداخلة مع الفترة', 'مجموع دقائق التعذر']}
+            rows={outages.map((d) => [
+              <button onClick={() => open(d.id)}>{d.name}</button>,
+              d.count,
+              fmt(d.seconds / 60),
+            ])}
+          />
+        </>
+      ) : (
+        <p>جارٍ حساب التقرير…</p>
+      )}
     </section>
   )
 }

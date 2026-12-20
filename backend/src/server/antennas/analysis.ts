@@ -83,6 +83,7 @@ export function continuity(prev: Continuity, m: Metrics, p: Metrics, c: Settings
   }
 }
 export type Hour = {
+  trafficGroup?: string | null
   samples: number
   valid: number
   signalCount: number
@@ -94,7 +95,7 @@ export type Hour = {
   minimum: number | null
   peakAt: number | null
 }
-export function addHour(prev: Hour | undefined, m: Metrics) {
+export function addHour(prev: Hour | undefined, m: Metrics, trafficGroup: string | null = null) {
   const a = prev ?? {
     samples: 0,
     valid: 0,
@@ -107,6 +108,7 @@ export function addHour(prev: Hour | undefined, m: Metrics) {
     minimum: null,
     peakAt: null,
   }
+  a.trafficGroup = !a.samples || a.trafficGroup === trafficGroup ? trafficGroup : null
   a.samples++
   if (m.ssh) a.valid++
   if (m.signal != null) {
@@ -141,4 +143,89 @@ export function summary(h: Hour) {
     peakAt: h.peakAt,
     coverage: h.samples ? (h.valid * 100) / h.samples : null,
   }
+}
+
+// These are observations, not commands or inferred power failures. Ignore
+// incomplete samples, long gaps and counters crossing a reboot.
+export function diagnose(history: Metrics[], c: Settings) {
+  const last = history.at(-1)
+  const result: Array<{ finding: string; evidence: string; confidence: string; action: string; at: number }> =
+    []
+  if (!last?.at || !last.ssh) return result
+  const recent: Metrics[] = []
+  for (let i = history.length - 1; i >= 0 && recent.length < 30; i--) {
+    const row = history[i],
+      next = recent[0]
+    if (
+      !row.at ||
+      !row.ssh ||
+      (next && next.at! - row.at > 3 * c.poll * 1000) ||
+      (next?.uptime != null && row.uptime != null && next.uptime < row.uptime)
+    )
+      break
+    recent.unshift(row)
+  }
+  function add(finding: string, evidence: string, action: string, confidence = 'متوسطة') {
+    result.push({ finding, evidence, confidence, action, at: last!.at! })
+  }
+  const signals = recent.flatMap((m) => (m.signal == null ? [] : [m.signal]))
+  const noises = recent.flatMap((m) => (m.noise == null ? [] : [m.noise]))
+  const mean = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length
+  const change = (xs: number[]) => Math.round(mean(xs.slice(-3)) - mean(xs.slice(0, 3)))
+  if (signals.length >= 6 && change(signals) <= -c.limits.drop)
+    add(
+      'تراجع مستمر في الإشارة',
+      change(signals) + ' dB بين متوسط أول وآخر ثلاث قراءات',
+      'افحص خط النظر وتثبيت الهوائي وقارن حرارة الجهاز.',
+    )
+  if (noises.length >= 6 && change(noises) >= c.limits.drop)
+    add(
+      'ارتفاع أرضية الضوضاء',
+      change(noises) + ' dB بين متوسط أول وآخر ثلاث قراءات',
+      'ابحث عن مصدر تداخل في نفس الفترة.',
+    )
+  if (last.signal != null && last.signal < c.limits.weak && last.noise != null && last.noise > c.limits.noise)
+    add(
+      'ضعف مع ضوضاء مرتفعة',
+      last.signal + ' / ' + last.noise + ' dBm',
+      'راجع الاستقطاب والمحاذاة قبل بحث تغيير القناة.',
+    )
+  const speeds = recent.flatMap((m) => (m.ethernetMbps == null ? [] : [m.ethernetMbps]))
+  if (last.ethernetMbps != null && speeds.length && last.ethernetMbps < Math.max(...speeds))
+    add(
+      'انخفضت سرعة Ethernet',
+      Math.max(...speeds) + ' → ' + last.ethernetMbps + ' Mbps',
+      'راجع تفاوض المنفذ وسلامة الكابل والموصلات.',
+      'مرتفعة للقياس',
+    )
+  const baseline = recent[0]
+  if (
+    baseline?.retries != null &&
+    last.retries != null &&
+    last.retries > baseline.retries &&
+    last.airtime != null &&
+    last.airtime > c.limits.airtime
+  )
+    add(
+      'اشتباه ازدحام أو تشويش',
+      last.airtime + '% · ' + (last.retries - baseline.retries) + ' إعادة إرسال',
+      'راجع المحطات الأعلى استهلاكًا لوقت البث.',
+    )
+  if (
+    last.signal != null &&
+    last.signal >= c.limits.recover &&
+    last.downloadCapacity != null &&
+    last.downloadCapacity > 0 &&
+    last.rxMbps != null &&
+    last.rxMbps < last.downloadCapacity * 0.1 &&
+    last.airtime != null &&
+    last.airtime > c.limits.airtime
+  )
+    add(
+      'نقل منخفض رغم قوة الإشارة وانشغال القناة',
+      last.rxMbps.toFixed(2) + ' / ' + last.downloadCapacity + ' Mbps',
+      'تحقق من وجود طلب فعلي على التنزيل ومن اتجاه القياس قبل استنتاج عطل.',
+      'منخفضة',
+    )
+  return result
 }

@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { apiAdmin } from '@/lib/api'
 import { Editor } from './Editor'
-import { Fleet, Table, Incidents } from './Fleet'
+import { Fleet, Table, Incidents, NetworkReport } from './Fleet'
 import { Details } from './Details'
 import { Trends, type Period } from './Trends'
 import { time, states, reasons, type Metric, type Panel, type Send } from './data'
@@ -57,6 +57,7 @@ function Console() {
   const [q, search] = useState(''),
     [page, go] = useState(1),
     [events, move] = useState(1)
+  const [days, setDays] = useState('1')
   const [period, setPeriod] = useState<Period>({ minutes: 60 })
   const [compare, against] = useState(''),
     [other, compared] = useState<Metric[]>()
@@ -71,6 +72,7 @@ function Console() {
     async function update() {
       try {
         const query = new URLSearchParams({ q, page: String(page), events: String(events) })
+        if (tab === 'reports') query.set('days', days)
         if (id) {
           query.set('id', id)
           if (tab === 'history') {
@@ -84,18 +86,29 @@ function Console() {
         if (cancelled) return
         set((prev) => ({ ...result, overview: id ? (prev?.overview ?? []) : result.overview }))
         if (id && tab === 'history' && compare) {
-          query.set('id', compare)
+          let shift = 0
+          if (compare === 'previous') {
+            const from = Date.parse(query.get('from')!),
+              to = Date.parse(query.get('to')!)
+            shift = to - from
+            query.set('from', new Date(from - shift).toISOString())
+            query.set('to', new Date(from - 1).toISOString())
+          } else query.set('id', compare)
           const second = await load()
           if (cancelled) return
-          compared(second.history)
+          compared(second.history?.map((m) => ({ ...m, originalAt: m.at, at: m.at + shift })))
         }
         fail('')
       } catch (e) {
         if (cancelled) return
         fail(e instanceof Error ? e.message : 'تعذر تحميل البيانات')
-        if (!editing) set(undefined)
+        if (!editing || [401, 403].includes(Number((e as { status?: number })?.status))) set(undefined)
       } finally {
-        if (!cancelled && !editing) timer = setTimeout(update, tab === 'alignment' ? 2000 : id ? 5000 : 15000)
+        if (!cancelled && !editing)
+          timer = setTimeout(
+            update,
+            tab === 'alignment' ? 2000 : id ? 5000 : tab === 'reports' ? 120000 : 15000,
+          )
       }
     }
     void update()
@@ -104,7 +117,7 @@ function Console() {
       ctl.abort()
       clearTimeout(timer)
     }
-  }, [id, nonce, tab, q, page, events, period, compare, editing])
+  }, [id, nonce, tab, q, page, events, period, compare, editing, days])
   function open(key: string, view = key ? 'device' : 'home') {
     select(key)
     navigate(view)
@@ -117,19 +130,33 @@ function Console() {
     if (busy) return
     saving(true)
     try {
-      const result = await apiAdmin<{ id: string; verified?: boolean; changed?: string[] }>(path, {
+      const result = await apiAdmin<{
+        id: string
+        verified?: boolean
+        changed?: string[]
+        archive?: unknown
+      }>(path, {
         method: 'POST',
         body: JSON.stringify({ action, data }),
       })
       if (action === 'discover' || action === 'edit') open(result.id)
       if (action === 'archive') open('', 'all')
+      if (result.archive) {
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(
+          new Blob([JSON.stringify(result.archive)], { type: 'application/json' }),
+        )
+        link.download = 'hadramout-antenna-' + result.id + '.encrypted.json'
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      }
       notify(
         result.changed
           ? 'الحقول المتغيرة · ' + (result.changed.join('، ') || 'لا فرق')
           : result.verified
             ? 'تطابقت سلامة النسخة وهوية الجهاز'
             : ['discover', 'probe', 'align', 'backup'].includes(action)
-              ? 'استلم عامل المراقبة الطلب في الطابور. راقب نتيجة القراءة.'
+              ? 'حُفظ الطلب في طابور المراقبة. راقب نتيجة القراءة.'
               : 'حُفظت العملية',
       )
       fail('')
@@ -265,7 +292,20 @@ function Console() {
               />
             </section>
           ) : (
-            <Fleet key={tab} p={p} tab={tab} open={open} />
+            <>
+              {tab === 'reports' && (
+                <NetworkReport
+                  report={p.report}
+                  days={days}
+                  change={(value) => {
+                    setDays(value)
+                    set({ ...p, report: undefined })
+                  }}
+                  open={open}
+                />
+              )}
+              <Fleet key={tab} p={p} tab={tab} open={open} />
+            </>
           )}
         </>
       )}

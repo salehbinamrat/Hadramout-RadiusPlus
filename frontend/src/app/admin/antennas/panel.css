@@ -283,3 +283,25 @@
     background: none;
   }
 }
+.ant-timeline {
+  display: flex;
+  align-items: flex-end;
+  height: 130px;
+  border-bottom: 1px solid var(--line);
+}
+.ant-timeline > div {
+  height: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column-reverse;
+}
+.ant-timeline > div:hover {
+  background: var(--line);
+}
+.ant-timeline i {
+  display: block;
+  background: #129788;
+}
+.ant-timeline i + i {
+  background: #e1932f;
+}

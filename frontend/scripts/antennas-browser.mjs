@@ -106,6 +106,14 @@ const base = {
   networks: [{ id: 'r', name: 'اختبار' }],
   locations: [{ id: 'a', name: 'مختبر' }],
   active: 1,
+  unread: 1,
+  failedBackups: 0,
+  report: {
+    start: new Date(now - 3600000).toISOString(),
+    end: now,
+    series: [{ at: now, rx: 12, tx: 24, valid: 1, attempts: 1, ambiguous: 0 }],
+    outages: [],
+  },
   log: [],
   alerts: [],
   heartbeat: new Date().toISOString(),
@@ -163,6 +171,10 @@ try {
     await checkWidth()
     if (shots && width > 400)
       await page.screenshot({ path: path.join(shots, 'dashboard.png'), fullPage: true })
+    await click('التقارير والإحصائيات')
+    await page.locator('.ant-timeline').waitFor()
+    await page.getByLabel('أيام التقرير').selectOption('7')
+    await page.locator('.ant-timeline').waitFor()
     await click('محطة المكلا')
     await click('المحطات المتصلة')
     await button('محطة سيئون').waitFor()

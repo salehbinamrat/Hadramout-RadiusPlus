@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { antennaNode, Prisma } from '@prisma/client'
 import { config, enabled, type Settings } from './policy.ts'
-import { rate, type Counter } from './telemetry.ts'
+import { rate, stationMeasurements, type Counter } from './telemetry.ts'
 import {
   continuity,
   evaluate,
@@ -21,6 +21,7 @@ type Track = Continuity & {
   wireless?: Counter | null
   lan?: Counter | null
   errors?: number
+  stationBaseline?: number
   backupDue?: number
 }
 const fatal = ['AUTH', 'FINGERPRINT', 'IDENTITY', 'UNSUPPORTED', 'POLICY']
@@ -73,7 +74,7 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
     previous = (n.latest ?? {}) as Last,
     t = (n.counters ?? {}) as Track
   const start = Date.now()
-  const fast = (n.fastUntil?.getTime() ?? 0) > start
+  const fast = process.env.ANTENNA_FAST_LAB === 'yes' && (n.fastUntil?.getTime() ?? 0) > start && !t.errors
   const confirm = c.ping && !t.errors && (t.failures ?? 0) >= c.limits.down - 1
   const pull = !!n.request || fast || !t.nextPoll || start >= t.nextPoll || confirm
   let radio: Raw | null = null,
@@ -118,7 +119,7 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
       issue,
       lanRxMbps: lan.rxMbps,
       lanTxMbps: lan.txMbps,
-      stations: radio?.clients ?? null,
+      stations: stationMeasurements(previous.stations, radio?.clients ?? null, c.poll * 3),
       capabilities: radio?.capabilities ?? previous.capabilities,
       snmp: c.snmp !== 'off' && radio && !fast ? !!sn : null,
       snmpSignal: sn?.signal ?? null,
@@ -133,7 +134,7 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
   const interval =
     fast && radio && process.env.ANTENNA_FAST_LAB === 'yes'
       ? 2
-      : Math.min(900, c.poll * 2 ** Math.min(errors, 4))
+      : Math.min(Math.max(c.poll, 900), c.poll * 2 ** Math.min(errors, 4))
   const nextPoll = pull ? ts + interval * 1000 : t.nextPoll!
   const nextCheck = new Date(
     stop ? ts + 86400000 : Math.min(nextPoll, c.ping ? ts + c.reach * 1000 : Infinity),
@@ -195,6 +196,14 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
         tracking.backupDue = ts + 3600000
       }
       Object.assign(rules, evaluate(m, previous, c))
+      if (m.count != null) {
+        if (rules.STATIONS && previous.count != null && !tracking.stationBaseline)
+          tracking.stationBaseline = previous.count
+        if (tracking.stationBaseline) {
+          rules.STATIONS = m.count <= tracking.stationBaseline / 2
+          if (!rules.STATIONS) delete tracking.stationBaseline
+        }
+      }
       if (n.request)
         await audit(
           tx,
@@ -241,7 +250,9 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
       await tx.antennaSample.create({ data: { nodeId: n.id, at, metrics: json(metrics) } })
       const key = { nodeId: n.id, at: new Date(ts - (ts % 3600000)) }
       const prev = await tx.antennaHour.findUnique({ where: { nodeId_at: key } })
-      const summary = json(addHour(prev?.summary as unknown as Hour | undefined, m))
+      const summary = json(
+        addHour(prev?.summary as unknown as Hour | undefined, m, c.countTraffic ? c.trafficGroup : null),
+      )
       await tx.antennaHour.upsert({
         where: { nodeId_at: key },
         create: { ...key, summary },

@@ -29,7 +29,8 @@ export function identify(board: string, version: string) {
     model = clean(data['board.name']),
     sku = clean(data['board.model'])
   const fw = /^(XC|WA|XM|XW|TI|2WA|2XC)\.v?([68]\.\d+\.\d+)(?:[.-]([\w.-]{1,80}))?$/i.exec(version.trim())
-  const family = /^(LiteBeam|PowerBeam|NanoBeam|NanoStation|Rocket|LiteAP)\b/i.exec(model)
+  const family =
+    /^(?:(?:LiteBeam|PowerBeam|NanoBeam|NanoStation|Rocket|LiteAP)\b|(?:LBE|PBE|NBE)-5AC\b)/i.exec(model)
   if (!family || !fw || /mikrotik|routeros/i.test(board) || !/^(?:[\w .+()-]){1,100}$/.test(model))
     throw Error('UNSUPPORTED')
   return {
@@ -115,7 +116,7 @@ export function status(raw: string) {
     uptime: num(host.uptime ?? d.uptime),
   }
 }
-export function stations(raw: string) {
+export function stations(raw: string, at = Date.now()) {
   const rows: unknown = JSON.parse(raw)
   if (!Array.isArray(rows) || rows.length > 1024) throw Error('STATIONS')
   const seen = new Set<string>()
@@ -124,10 +125,17 @@ export function stations(raw: string) {
       addr = mac(w.mac)
     if (!addr || seen.has(addr)) return []
     seen.add(addr)
+    const stats = map(w.stats)
+    const tx = stationBytes(stats.tx_bytes ?? w.tx_bytes),
+      rx = stationBytes(stats.rx_bytes ?? w.rx_bytes)
+    const uptime = num(w.uptime)
+    const counter: Counter | null = tx !== null && rx !== null ? { at, uptime, iface: addr, rx, tx } : null
     return [
       {
         ...radio(w),
         mac: addr,
+        counter,
+        at,
         name: clean(w.name ?? w.lastip),
         model: clean(w.model),
         ip: clean(w.lastip),
@@ -180,4 +188,25 @@ export function rate(a: Counter | null | undefined, b: Counter | null | undefine
     tx = delta(a.tx, b.tx)
   if (rx === null || tx === null) return none
   return { seconds: dt, rxBytes: rx, txBytes: tx, rxMbps: (rx * 8) / dt / 1e6, txMbps: (tx * 8) / dt / 1e6 }
+}
+
+// wstalist can return strings for large counters. Never round a JSON number that
+// has already lost precision. The connected station MAC defines the interface.
+function stationBytes(value: unknown) {
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) return null
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const digits = String(value)
+  return /^\d{1,20}$/.test(digits) && BigInt(digits) < 2n ** 64n ? digits : null
+}
+export function stationMeasurements(
+  previous: ReturnType<typeof stations> | null | undefined,
+  current: ReturnType<typeof stations> | null,
+  maxGap: number,
+) {
+  if (!current) return null
+  const before = new Map(previous?.map((s) => [s.mac, s]))
+  return current.map((s) => {
+    const metrics = rate(before.get(s.mac)?.counter, s.counter, maxGap)
+    return { ...s, txMbps: metrics.txMbps, rxMbps: metrics.rxMbps }
+  })
 }

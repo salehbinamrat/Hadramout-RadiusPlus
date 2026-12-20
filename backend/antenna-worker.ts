@@ -1,8 +1,6 @@
 // Explicit lab process. No import or auto-start in billing, RADIUS or the web server.
 import { setTimeout as wait } from 'node:timers/promises'
 import { prisma } from './src/server/db/client'
-import { getUserPermissions } from './src/server/auth/permissions'
-import { sendWebPushToAdmin } from './src/server/services/push-notification.service'
 import { enabled } from './src/server/antennas/policy'
 import { tick, prune } from './src/server/antennas/worker'
 import { dispatch, receive } from './src/server/antennas/notify'
@@ -17,6 +15,7 @@ async function run() {
     process.once(sig, () => {
       end = true
     })
+  let notifying: Promise<void> | undefined
   while (!end) {
     try {
       if (Date.now() > heartbeat) {
@@ -24,11 +23,22 @@ async function run() {
           value = new Date().toISOString()
         await prisma.appFlag.upsert({ where: { key }, create: { key, value }, update: { value } })
         heartbeat = Date.now() + 10000
-        await dispatch(
+        // A slow push endpoint must not hold the collection loop or stack jobs.
+        notifying ??= dispatch(
           prisma,
-          async (id) => (await getUserPermissions(id)).includes('antennas.view'),
-          sendWebPushToAdmin,
+          async (id) => {
+            const { getUserPermissions } = await import('./src/server/auth/permissions')
+            return (await getUserPermissions(id)).includes('antennas.view')
+          },
+          async (id, message) => {
+            const { sendWebPushToAdmin } = await import('./src/server/services/push-notification.service')
+            return sendWebPushToAdmin(id, message)
+          },
         )
+          .catch(() => console.warn('[antennas] notification queue unavailable'))
+          .finally(() => {
+            notifying = undefined
+          })
       }
       if (Date.now() > clean) {
         await prune(prisma)
@@ -42,6 +52,7 @@ async function run() {
     }
   }
   socket?.close()
+  await notifying
 }
 run()
   .catch(() => {

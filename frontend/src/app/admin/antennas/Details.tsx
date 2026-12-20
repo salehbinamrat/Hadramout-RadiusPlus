@@ -70,7 +70,13 @@ export function Details({
           </form>
         )}
         <Table
-          columns={['الوقت', 'المنفذ', 'SHA-256', 'التحقق']}
+          columns={[
+            'الوقت',
+            'المنفذ',
+            'SHA-256',
+            'التحقق',
+            ...(can('manage_credentials') ? ['التنزيل'] : []),
+          ]}
           rows={list.map((s) => [
             time(s.at),
             s.actor,
@@ -78,6 +84,13 @@ export function Details({
             <button disabled={busy} onClick={() => send('verify', { id: d.id, snapshot: s.id })}>
               فحص السلامة
             </button>,
+            ...(can('manage_credentials')
+              ? [
+                  <button disabled={busy} onClick={() => send('download', { id: d.id, snapshot: s.id })}>
+                    تنزيل مشفّر
+                  </button>,
+                ]
+              : []),
           ])}
         />
       </section>
@@ -131,6 +144,8 @@ export function Details({
       'chain1',
       'snr',
       'quality',
+      'txMbps',
+      'rxMbps',
       'txRate',
       'rxRate',
       'capacity',
@@ -144,9 +159,14 @@ export function Details({
       .sort((a, b) =>
         sort === 'name'
           ? a.name.localeCompare(b.name)
-          : sort === 'airtime'
-            ? Number(b.airtime ?? -1) - Number(a.airtime ?? -1)
-            : Number(a.signal ?? 0) - Number(b.signal ?? 0),
+          : sort === 'traffic'
+            ? Number(b.txMbps ?? -1) +
+              Number(b.rxMbps ?? -1) -
+              Number(a.txMbps ?? -1) -
+              Number(a.rxMbps ?? -1)
+            : sort === 'airtime'
+              ? Number(b.airtime ?? -1) - Number(a.airtime ?? -1)
+              : Number(a.signal ?? 0) - Number(b.signal ?? 0),
       )
     const rows = list.map((s) => [s.name, s.mac, ...keys.map((k) => s[k])])
     const header = ['المحطة', 'MAC', ...keys.map((k) => labels[k] ?? k)]
@@ -161,6 +181,7 @@ export function Details({
               <input value={q} placeholder="اسم أو MAC أو IP" onChange={(e) => set(e.target.value)} />
               <select value={sort} onChange={(e) => order(e.target.value)}>
                 <option value="signal">الأضعف</option>
+                <option value="traffic">الأعلى نقلًا</option>
                 <option value="airtime">إشغال وقت البث</option>
                 <option value="name">الاسم</option>
               </select>
@@ -282,6 +303,14 @@ export function Details({
             }}
           />
           <p>{c.notes}</p>
+          {!d.stale &&
+            p.diagnostics?.map((item) => (
+              <article key={item.finding}>
+                <h3>{item.finding}</h3>
+                <bdi>{item.evidence}</bdi> · الثقة {item.confidence} · {time(item.at)}
+                <p>{item.action}</p>
+              </article>
+            ))}
           {d.health.reasons.map((k) => (
             <p key={k}>
               <b>{reasons[k] ?? k}</b> · {tips[k] ?? 'قارن القياس بحد التنبيه في إعدادات المراقبة.'}

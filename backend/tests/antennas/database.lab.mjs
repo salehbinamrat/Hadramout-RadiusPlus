@@ -109,6 +109,13 @@ try {
   assert.equal(summary.overview[0].signal, -82)
   assert.equal(summary.overview[0].stations, undefined)
   assert.equal((await panel(null, out)).overview.length, 0)
+  const fleetSummary = async (a = access) => readPanel(db, a, new URLSearchParams({ days: '7' }))
+  const report = (await fleetSummary()).report
+  assert.equal(report.series.length, 1)
+  assert.equal(Number.isFinite(report.series[0].at), true)
+  assert.equal(report.series[0].rx, null)
+  assert.equal(report.series[0].valid, 2)
+  assert.equal((await fleetSummary(out)).report.series.length, 0)
   pings = false
   for (let i = 0; i < 3; i++) {
     await db.antennaNode.update({ where: { id }, data: { nextCheck: new Date(0) } })
@@ -132,6 +139,14 @@ try {
   assert.ok(snapshot)
   assert.equal((await send('verify', { id, snapshot: snapshot.id })).verified, true)
   await assert.rejects(send('verify', { id, snapshot: snapshot.id }, out))
+  await assert.rejects(
+    send('download', { id, snapshot: snapshot.id }, { ...access, grants: ['view', 'backup'] }),
+  )
+  const { archive } = await send('download', { id, snapshot: snapshot.id })
+  assert.ok(archive.vault.startsWith('enc:v1:'))
+  assert.equal(archive.nodeId, id)
+  assert.equal(JSON.stringify(archive).includes(password), false)
+  await assert.rejects(send('restore', { id, revision: 2 }))
   fail = 'SSH'
   await step()
   assert.equal((await find()).state, 'DEGRADED')
