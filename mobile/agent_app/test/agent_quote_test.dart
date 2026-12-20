@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:agent_app/features/vouchers/agent_quote.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -27,5 +29,17 @@ void main() {
     expect(read({...offer, 'agentId': 'other'}), isNull);
     expect(read({...offer, 'profileId': 'changed'}), isNull);
     expect(read({...offer}..remove('costPrice')), isNull);
+  });
+  test('restores only a matching complete pending request after serialization', () {
+    final request = <String, dynamic>{
+      'agentId': 'agent', 'profileId': 'plan', 'quantity': 10, 'quote': offer,
+      'prefix': '', 'voucherType': 'different', 'codeType': 'numeric', 'codeLength': 6,
+    };
+    final restored = jsonDecode(jsonEncode(request));
+    expect(pendingQuote(restored, 'agent')!.data, equals(offer));
+    expect(pendingQuote(restored, 'other'), isNull);
+    expect(pendingQuote({...request, 'quantity': 1}, 'agent'), isNull);
+    expect(pendingQuote({...request, 'password': 'unexpected'}, 'agent'), isNull);
+    expect(pendingQuote({...request}..remove('prefix'), 'agent'), isNull);
   });
 }
