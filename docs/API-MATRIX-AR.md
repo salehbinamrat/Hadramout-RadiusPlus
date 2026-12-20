@@ -189,6 +189,7 @@
 | [`/api/agent/tickets/[id]`](../backend/src/app/api/agent/tickets/%5Bid%5D/route.ts) | `GET` و<br>`POST` ويب، و |
 | [`/api/agent/tickets/upload`](../backend/src/app/api/agent/tickets/upload/route.ts) | `POST` — |
 | [`/api/agent/verify-otp`](../backend/src/app/api/agent/verify-otp/route.ts) | `POST` ويب، و |
+| [`/api/agent/voucher-batches`](../backend/src/app/api/agent/voucher-batches/route.ts) | `GET` سجل الإصدار ومخزون الدفعة المصرح به |
 | [`/api/agent/voucher-templates`](../backend/src/app/api/agent/voucher-templates/route.ts) | `GET` و |
 | [`/api/agent/vouchers/print-html`](../backend/src/app/api/agent/vouchers/print-html/route.ts) | `POST` ويب، و |
 
