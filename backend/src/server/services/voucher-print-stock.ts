@@ -1,3 +1,4 @@
+import { agentInventory } from '@/server/auth/agent-inventory';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/server/db/client';
 import { intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
@@ -100,7 +101,18 @@ export async function readPrintStock(body: Record<string, unknown>, scope: Opera
 }
 
 export async function currentPrintStock(scope: OperatorScope | { agentId: string }, routerId: string | null, codes: string[]) {
-  const where = 'agentId' in scope ? { agentId: scope.agentId } : scopedWhere(scope, routerId);
+  let where: Prisma.hotspotVoucherWhereInput;
+  if ('agentId' in scope) {
+    const agent = await prisma.agent.findUnique({
+      where: { id: scope.agentId }, select: { routerId: true },
+    });
+    if (!agent?.routerId || (routerId && routerId !== agent.routerId)) {
+      throw voucherInputError('لا تملك صلاحية طباعة كروت هذه الشبكة.', 'FORBIDDEN');
+    }
+    where = agentInventory(scope.agentId, agent.routerId);
+  } else {
+    where = scopedWhere(scope, routerId);
+  }
   const rows = await prisma.hotspotVoucher.findMany({
     where: { ...where, code: { in: codes } }, select: fields,
   });

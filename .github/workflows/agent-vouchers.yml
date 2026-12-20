@@ -1,0 +1,49 @@
+name: Agent voucher integration
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'mobile/agent_app/**'
+      - '.github/workflows/agent-vouchers.yml'
+permissions:
+  contents: read
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - database: phase2_agent
+            lab: agent-quote
+          - database: phase5b_b05
+            lab: agent-dashboard
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: '1'
+          MARIADB_DATABASE: ${{ matrix.database }}
+          MARIADB_USER: fixture
+          MARIADB_PASSWORD: fixture
+        ports:
+          - 3306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=12
+    env:
+      DATABASE_URL: mysql://fixture:fixture@127.0.0.1:3306/${{ matrix.database }}
+      V24_DISPOSABLE_DB: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @salfanet/backend exec prisma generate
+      - run: pnpm --filter @salfanet/backend exec prisma migrate deploy
+      - working-directory: backend
+        run: node --conditions=react-server --import tsx --test tests/${{ matrix.lab }}.lab.cjs
