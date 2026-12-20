@@ -75,3 +75,33 @@ export function subscriptionAccess(user:Subscription,now:Date) {
   if(user.autoIsolationEnabled && user.expiredAt && user.expiredAt<=now)return 'reject';
   return 'ordinary';
 }
+
+// A promise for optional credit or a plan change cannot extend service.
+// Promise rows deliberately have no invoice FK, so verify owner and type.
+export const serviceInvoiceTypes = ['MONTHLY', 'RENEWAL', 'INSTALLATION'] as const;
+
+type PromiseStore = Pick<PrismaClient, 'paymentPromise' | 'invoice'>;
+export async function hasServicePromise(db: PromiseStore, userId: string, now: Date) {
+  const promise = await db.paymentPromise.findFirst({
+    where: { pppoeUserId: userId, status: 'active', promiseDate: { gt: now } },
+    select: { invoiceId: true }, orderBy: [{ promiseDate: 'desc' }, { id: 'asc' }],
+  });
+  if (!promise) return false;
+  if (promise.invoiceId === null) return true;
+  return !!await db.invoice.findFirst({
+    where: {
+      id: promise.invoiceId, userId, invoiceType: { in: [...serviceInvoiceTypes] },
+      status: { in: ['PENDING', 'OVERDUE'] }, paidAt: null,
+    },
+    select: { id: true },
+  });
+}
+
+/** Only extend expired active service. Administrative holds always take precedence. */
+export async function effectiveSubscriptionAccess(
+  db: PromiseStore, user: Subscription & { id: string }, now: Date,
+) {
+  const access = subscriptionAccess(user, now);
+  if (access === 'reject' && user.status === 'active' && await hasServicePromise(db, user.id, now)) return 'ordinary';
+  return access;
+}

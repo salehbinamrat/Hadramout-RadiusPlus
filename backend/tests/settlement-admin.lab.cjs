@@ -53,7 +53,9 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
   const route=name=>loadModule('src/app/api/'+name+'/route.ts');
   const invoices=route('invoices'), bulk=route('pppoe/users/[id]/mark-paid');
   const put=(id, fields={})=>invoices.PUT({json:async()=>({id,status:'PAID',expectedAmount:3000,...fields})});
-  const payAll=id=>bulk.POST({}, {params:Promise.resolve({id})});
+  const payAll=id=>bulk.POST(new Request('http://localhost/api/pppoe/users/'+id+'/mark-paid', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:'{}',
+  }), {params:Promise.resolve({id})});
   const account=(id,balance=150,status='isolated',createdAt=new Date(+now-50*day))=>db.pppoeUser.create({data:{
     id, username:id, name:id, phone:'', password:crypto.randomUUID(), status, balance,
     profileId:plan, expiredAt:end, autoRenewal:true, createdAt, subscriptionType:'PREPAID', snapshotMonthlyPrice:3000,

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { assignedNasAllowed,subscriptionAccess } from '@/server/services/radius/access-policy';
+import { assignedNasAllowed,effectiveSubscriptionAccess } from '@/server/services/radius/access-policy';
 import { rejectNonLocal } from '@/server/middleware/internal-only';
 import { prisma } from "@/server/db/client";
 import { nowWIB } from "@/lib/timezone";
@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
           }, { status: 200 });
         }
 
-        const access=subscriptionAccess(pppoeUser,now);
+        const access=await effectiveSubscriptionAccess(prisma,pppoeUser,now);
         if(access==='reject')return deny();
         if(access==='isolation'){
           // SQL remains responsible for the restricted payment profile. Never

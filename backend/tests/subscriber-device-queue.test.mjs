@@ -87,6 +87,16 @@ const lab = (operation = 'sync_mikrotik_create', payload = {}) => {
   return state;
 };
 
+test('a queued isolation cannot kick or re-isolate a subscriber after payment', async () => {
+  const local = lab('sync_mikrotik_update', { accessStatus: 'isolated', accessRevision: new Date(100).toISOString() });
+  const radius = await queueDisconnect();
+  radius.task.payload.accessStatus = 'isolated';
+  for (const s of [local, radius]) {
+    assert.equal((await s.run()).failed, 1);
+    assert.equal(s.calls.length, 0);
+  }
+});
+
 test('a delayed sync never follows a transferred, removed or unapproved account, inactive router or ambiguous address', async () => {
   for (const change of [
     s => { s.user.routerId = 'other'; }, s => { s.exists = false; }, s => { s.user.approvalStatus = 'pending'; },

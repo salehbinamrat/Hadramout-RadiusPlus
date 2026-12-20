@@ -5,7 +5,7 @@ import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scop
 import { buildPppoeScopeWhere, canAccessPppoeRecord, canAccessRouter } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 import { managePppSecret, kickPppoeSession } from '@/server/services/mikrotik/ppp-secret.service';
-import { onlineRouterSelect, subscriberRouterEvidence } from '@/server/services/radius/access-policy';
+import { onlineRouterSelect, subscriberRouterEvidence, serviceInvoiceTypes } from '@/server/services/radius/access-policy';
 import { sendDisconnectRequest } from '@/server/services/radius/coa.service';
 import { disconnectSessions } from '@/server/services/radius/verified-disconnect';
 import { sendIsolationNotice } from '@/server/services/notifications/isolation-notice.service';
@@ -135,22 +135,29 @@ async function changePromise(request: NextRequest, { params }: Context, cancel: 
         throw new PromiseConflict('حالة المشترك لا تسمح بتعديل وعد السداد.');
       }
 
-      let subscriptionBill = true;
-      if (input?.invoiceId) {
-        const bill = await tx.invoice.findFirst({
-          where: { id: input.invoiceId, userId: id, status: { in: ['PENDING', 'OVERDUE'] }, paidAt: null },
-          select: { id: true, invoiceType: true },
-        });
-        if (!bill || bill.id !== input.invoiceId) throw new PromiseConflict('Invalid invoiceId for this user', 400);
-        subscriptionBill = ['MONTHLY', 'RENEWAL', 'INSTALLATION'].includes(bill.invoiceType);
-      }
       const active = await tx.paymentPromise.findFirst({
-        where: { pppoeUserId: id, status: 'active' }, select: { id: true },
+        where: { pppoeUserId: id, status: 'active' }, select: { id: true, invoiceId: true },
       });
       if (input && active) throw new PromiseConflict('User already has an active payment promise.');
       if (!input && !active) throw new PromiseConflict('No active payment promise found', 404);
 
-      const nextStatus = cancel ? 'isolated' : subscriptionBill && user.status === 'isolated' ? 'active' : user.status;
+      // A cancelled wallet or package promise must not cut off paid service.
+      // Missing, settled, cancelled or reassigned bills cannot authorize a hold.
+      const invoiceId = input ? input.invoiceId : active?.invoiceId;
+      let subscriptionBill = true;
+      if (invoiceId) {
+        const bill = await tx.invoice.findFirst({
+          where: { id: invoiceId, userId: id, status: { in: ['PENDING', 'OVERDUE'] }, paidAt: null },
+          select: { id: true, invoiceType: true },
+        });
+        if (input && (!bill || bill.id !== invoiceId)) throw new PromiseConflict('Invalid invoiceId for this user', 400);
+        subscriptionBill = !!bill && bill.id === invoiceId && serviceInvoiceTypes.some(type => type === bill.invoiceType);
+      }
+      const now = new Date();
+      const restore = !cancel && subscriptionBill && user.status === 'isolated' && !await tx.suspendRequest.findFirst({
+        where: { userId: id, status: 'APPROVED', startDate: { lte: now }, endDate: { gt: now } }, select: { id: true },
+      });
+      const nextStatus = cancel && subscriptionBill ? 'isolated' : restore ? 'active' : user.status;
       const change = nextStatus !== user.status;
       if (change && !canAccessRouter(operator, user.routerId)) throw new PromiseConflict('Forbidden', 403);
       if (change && user.routerId !== null) {
@@ -215,7 +222,7 @@ async function changePromise(request: NextRequest, { params }: Context, cancel: 
               username: user.username, password: user.password, profile: group,
               expected: { id, updatedAt, host, port: router.port },
             });
-            if (action.success && await current()) await kickPppoeSession(router.id, user.username);
+            if (action.success && await current()) await kickPppoeSession(router.id, user.username, { host, port: router.port, current });
           }
         }
       } catch {
@@ -227,7 +234,7 @@ async function changePromise(request: NextRequest, { params }: Context, cancel: 
     }
     return result.promise
       ? json({ success: true, message: 'Payment promise created successfully.', promise: result.promise }, 201)
-      : json({ success: true, message: 'Payment promise cancelled. User re-isolated.' });
+      : json({ success: true, message: result.effect ? 'Payment promise cancelled. User re-isolated.' : 'Payment promise cancelled.' });
   } catch (error) {
     return failure(error);
   }

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { expiryForInvoicePayment } from '@/server/services/billing/first-period';
-import { expiryAfterPayment } from '@/server/services/billing/invoice-schedule';
+import { serviceInvoiceTypes } from '@/server/services/radius/access-policy';
+import { expiryAfterPayment, postpaidShouldIsolate } from '@/server/services/billing/invoice-schedule';
 import { bookInvoiceReceipt } from './invoice-receipt';
 import { hasOpenGatewayPayment, hasPendingProof } from './payment-reservation';
 
@@ -133,8 +134,9 @@ export async function settleInvoice(tx: Tx, input: SettlementInput) {
     where: { pppoeUserId: user.id, invoiceId, status: 'active' },
     data: { status: 'fulfilled' },
   });
-  const wasDisabled = (kind === 'INSTALLATION' || kind === 'RENEWAL') &&
-    ['isolated', 'suspended', 'blocked', 'expired', 'stop'].includes(user.status.toLowerCase());
+  // Payment may clear a billing hold, never a staff block or an approved leave.
+  // Evaluate the effective end state after the new expiry and receipt are known.
+  let wasDisabled = false;
   let newExpiredAt = user.expiredAt;
   let profileId = user.profileId;
   let change: Prisma.pppoeUserUncheckedUpdateManyInput;
@@ -182,6 +184,25 @@ export async function settleInvoice(tx: Tx, input: SettlementInput) {
     } else if (kind !== 'INSTALLATION' || user.subscriptionType !== 'POSTPAID') {
       newExpiredAt = await expiryForInvoicePayment(tx, user, invoiceId, invoice.dueDate, plan, new Date());
     }
+    const now = new Date();
+    if (['isolated', 'expired'].includes(user.status.toLowerCase())) {
+      const suspension = await tx.suspendRequest.findFirst({
+        where: { userId: user.id, status: 'APPROVED', startDate: { lte: now }, endDate: { gt: now } },
+        select: { id: true },
+      });
+      wasDisabled = !suspension;
+      if (wasDisabled && user.subscriptionType === 'POSTPAID') {
+        const policy = await tx.company.findFirst({ select: { gracePeriodDays: true, isolationEnabled: true } });
+        if (policy?.isolationEnabled !== false) {
+          const cutoff = new Date(+now - (policy?.gracePeriodDays ?? 0) * 86400000);
+          const remaining = await tx.invoice.count({
+            where: { userId: user.id, invoiceType: { in: [...serviceInvoiceTypes] },
+              status: 'OVERDUE', paidAt: null, dueDate: { lt: cutoff } },
+          });
+          wasDisabled = !postpaidShouldIsolate({ ...user, expiredAt: newExpiredAt }, remaining, cutoff);
+        }
+      }
+    }
     change = {
       expiredAt: newExpiredAt, lastPaymentDate: paidAt, ...(wasDisabled && { status: 'active' }),
       ...(selected && { profileId, snapshotMonthlyPrice: selected.price }),
@@ -193,7 +214,7 @@ export async function settleInvoice(tx: Tx, input: SettlementInput) {
   });
   if (applied.count !== 1) throw new SettlementConflict('تغيّرت بيانات المشترك. أعد المحاولة.');
   const updated = await tx.pppoeUser.findUniqueOrThrow({ where: { id: user.id }, select: selectUser });
-  if (kind === 'INSTALLATION' || wasDisabled) {
+  if (updated.status === 'active' && (kind === 'INSTALLATION' || wasDisabled)) {
     await tx.registrationRequest.updateMany({
       where: { pppoeUserId: user.id, status: 'INSTALLED', OR: [{ invoiceId }, { invoiceId: null }] },
       data: { status: 'ACTIVE' },
@@ -218,7 +239,7 @@ export async function settleInvoice(tx: Tx, input: SettlementInput) {
   const operations: string[] = [];
   if (kind === 'TOPUP') operations.push('payment_topup');
   else {
-    if (wasDisabled || profileId !== user.profileId) operations.push('payment_activate');
+    if (updated.status === 'active' && (wasDisabled || profileId !== user.profileId)) operations.push('payment_activate');
     if (newExpiredAt) operations.push('payment_wa', 'payment_email', 'payment_push');
     if (kind !== 'PACKAGE') operations.push('payment_first');
   }
