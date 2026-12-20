@@ -3,9 +3,9 @@
 // a routine upgrade with unchanged protected paths.
 import { protectedPaths, routineUpgrade } from '../backend/src/server/update-readiness.ts';
 
-// The voucher history schema commit pins file contents, modes and the reviewed schema.
+// The Starlink and voucher history schema commit pins file contents, modes and the reviewed schema.
 // Any further change to protected files needs a separate migration plan.
-const schemaRevision = '6485b683658f6ec6c3233b01974494ac7d458291';
+const schemaRevision = '6d82471b2154f589c0cda191b84527122cc0bc92';
 const expected = [
   'backend/prisma/migrations/20261219003000_v24_voucher_batches_and_numbers/migration.sql',
   'backend/prisma/migrations/20261219004000_v24_session_reads_and_invoice_terms/migration.sql',
@@ -13,6 +13,7 @@ const expected = [
   'backend/prisma/migrations/20261220001000_v24_topup_requests/migration.sql',
   'backend/prisma/migrations/20261220002000_v24_network_inventory/migration.sql',
   'backend/prisma/migrations/20261220003000_v24_voucher_code_history/migration.sql',
+  'backend/prisma/migrations/20261220004000_v24_starlink_links/migration.sql',
   'backend/prisma/schema.prisma',
   'deploy/check-migration-history.mjs',
   'deploy/migrations-v24.json',
@@ -26,5 +27,5 @@ export function switchPlan(git, baseline, target) {
       !routineUpgrade(git, schemaRevision, target)) {
     throw new Error('Requires separate maintenance qualification');
   }
-  return 'maintenance-9-to-15';
+  return 'maintenance-9-to-16';
 }

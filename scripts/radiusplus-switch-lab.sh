@@ -26,8 +26,8 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-15)
-    echo 'Routine update blocked. Running separate 9-to-15 maintenance rehearsal.'
+  maintenance-9-to-16)
+    echo 'Routine update blocked. Running separate 9-to-16 maintenance rehearsal.'
     bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
     ;;
   *) exit 1 ;;
@@ -75,11 +75,11 @@ done
 # All network adapters are simulated. No router endpoint is used in this lab.
 (
   cd backend
-  node --import tsx --test tests/realtime-sources.lab.cjs
+  node --import tsx --test tests/realtime-sources.lab.cjs tests/starlink-inventory.test.mjs
   node node_modules/vitest/vitest.mjs run --config tests/router-settings.lab.config.ts
   node node_modules/vitest/vitest.mjs run --config tests/router-diagnostics.lab.config.ts
 )
-for scenario in observations network_inventory; do
+for scenario in observations network_inventory starlink_links map; do
   name="radiusplus_${scenario}_lab"
   mariadb -uroot -e "CREATE DATABASE ${name};
     GRANT ALL PRIVILEGES ON ${name}.* TO 'fixture'@'127.0.0.1';"
@@ -90,6 +90,8 @@ for scenario in observations network_inventory; do
     cd backend
     case "$scenario" in
       observations) node node_modules/vitest/vitest.mjs run --config tests/router-observations.lab.config.ts ;;
+      starlink_links) node node_modules/vitest/vitest.mjs run --config tests/starlink-links.lab.config.ts ;;
+      map) MAP_DISPOSABLE_DB=yes node node_modules/vitest/vitest.mjs run --config tests/map-pages.lab.config.ts ;;
       network_inventory) node node_modules/vitest/vitest.mjs run --config tests/network-inventory.lab.config.ts ;;
     esac
   )
