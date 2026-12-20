@@ -88,16 +88,16 @@ class ApiClient {
   // ── Agent auth flow ────────────────────────────────────────────────
 
   /// POST /api/agent/login — step 1. Either returns a token straight away
-  /// (OTP switched off on the server) or `requireOTP: true` after sending the
+  /// (password verified, account does not require OTP) or `requireOTP: true` after sending the
   /// code by WhatsApp.
-  Future<Map<String, dynamic>> requestLogin(String phone) async {
-    final data = await _run(() => _dio.post('/api/agent/login', data: {'phone': phone}));
+  Future<Map<String, dynamic>> requestLogin(String phone, String password) async {
+    final data = await _run(() => _dio.post('/api/agent/login', data: {'phone': phone, 'password': password}));
     return Map<String, dynamic>.from(data as Map);
   }
 
   /// POST /api/agent/verify-otp — step 2, returns the token.
-  Future<Map<String, dynamic>> verifyOtp(String phone, String code) async {
-    final data = await _run(() => _dio.post('/api/agent/verify-otp', data: {'phone': phone, 'otpCode': code}));
+  Future<Map<String, dynamic>> verifyOtp(String phone, String code, String challengeId) async {
+    final data = await _run(() => _dio.post('/api/agent/verify-otp', data: {'phone': phone, 'otpCode': code, 'challengeId': challengeId}));
     return Map<String, dynamic>.from(data as Map);
   }
 

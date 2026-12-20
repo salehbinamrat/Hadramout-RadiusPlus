@@ -24,11 +24,12 @@ test('pairing accepts only origin, trusted transport policy and no credentials i
 });
 test('probe rejects unknown role, DB failure and rate limit, distinguishes login configuration',async()=>{
  let queried=0,fail=false,limited=false;
- const db={company:{findFirst:async()=>{queried++;if(fail)throw Error('offline');return {name:'fixture'}}},agent:{findFirst:async()=>null},pppoeUser:{findFirst:async()=>null},whatsapp_reminder_settings:{findFirst:async()=>({otpEnabled:false})},whatsapp_providers:{findFirst:async()=>null}};
+ const db={company:{findFirst:async()=>{queried++;if(fail)throw Error('offline');return {name:'fixture'}}},agentLoginCredential:{findFirst:async()=>null},pppoeUser:{findFirst:async()=>null},whatsapp_reminder_settings:{findFirst:async()=>({otpEnabled:false})},whatsapp_providers:{findFirst:async()=>null}};
  const route=load('app/api/public/mobile-connection/route.ts',{...common,'@/server/db/client':{prisma:db},'@/server/app-version':{getAppVersion:()=> '1.1.0'},'@/lib/mobile-connection':protocol,'@/server/middleware/rate-limit':{rateLimit:async()=>limited,RateLimitPresets:{auth:{}}}});
  const req=role=>({nextUrl:new URL('https://example.org/?role='+role)});
  assert.equal((await route.GET(req('other'))).status,400);assert.equal(queried,0);
- let r=await route.GET(req('agent'));assert.equal(r.body.loginConfigured,false);assert.equal(r.body.loginVerified,false);
+ // Agent login service is available without WhatsApp. Account policy is private until password verification.
+ let r=await route.GET(req('agent'));assert.equal(r.body.loginConfigured,true);assert.equal(r.body.loginVerified,false);
  r=await route.GET(req('customer'));assert.equal(r.body.loginConfigured,true);assert.equal(r.body.databaseReady,true);
  fail=true;assert.equal((await route.GET(req('customer'))).status,503);
  limited=true;assert.equal((await route.GET(req('customer'))).status,429);
@@ -62,10 +63,14 @@ test('OTP role namespaces, HMAC and phone validation do not permit cross-role re
  for(let i=0;i<20;i++)assert.match(auth.createMobileOtp(),/^\d{6}$/);
 });
 test('OTP disabled cannot issue an agent session; five failed attempts exhaust challenge',async()=>{
- let enabled=false,updates=0;const phone='9677' + '0'.repeat(8),owner=auth.otpOwner('agent','a'),digest=auth.otpDigest(owner,phone,'123456');let row={id:'row',otpCode:digest+':5',verified:false};
- const db={whatsapp_reminder_settings:{findFirst:async()=>({otpEnabled:enabled})},agent:{findMany:async()=>[{id:'a',isActive:true,phone}]},customerSession:{findFirst:async({where})=>where.userId===owner&&!row.verified?{...row}:null,updateMany:async({where,data})=>{if(row.verified||where.userId!==owner|| (typeof where.otpCode==='string'&&where.otpCode!==row.otpCode))return {count:0};updates++;row={...row,...data};return {count:1}}}};
+ let enabled=false,updates=0;const phone='9677' + '0'.repeat(8),owner=auth.otpOwner('agent','a'),challenge='a'.repeat(64),digest=auth.otpDigest(owner+':3:'+challenge,phone,'123456');let row={id:'row',otpCode:digest+':5',verified:false};
+ const db={whatsapp_reminder_settings:{findFirst:async()=>({otpEnabled:enabled})},agent:{findMany:async()=>[{id:'a',isActive:true,phone,sessionVersion:3}]},customerSession:{findFirst:async({where})=>where.userId===owner&&!row.verified?{...row}:null,updateMany:async({where,data})=>{if(row.verified||where.userId!==owner|| (typeof where.otpCode==='string'&&where.otpCode!==row.otpCode))return {count:0};updates++;row={...row,...data};return {count:1}}}};
  const svc=load('server/auth/mobile-otp.ts',{'@/server/db/client':{prisma:db},'@/lib/timezone':{nowWIB:()=>new Date()},'@/lib/mobile-auth':auth,'@/server/services/notifications/whatsapp-templates.service':{sendOtpMessage:()=>{throw Error('no provider')}},nanoid:{nanoid:()=> 'fixture'}});
- assert.equal((await svc.beginMobileOtp('agent',phone)).status,403);assert.equal(await svc.consumeMobileOtp('agent',phone,'123456'),null);enabled=true;
- for(let i=0;i<5;i++)assert.equal(await svc.consumeMobileOtp('agent',phone,'000000'),null);assert.equal(updates,5);assert.equal(await svc.consumeMobileOtp('agent',phone,'123456'),null);
- row={id:'row',otpCode:digest+':5',verified:false};const granted=await svc.consumeMobileOtp('agent',phone,'123456');assert.ok(granted);assert.equal(granted.token,null);assert.equal(await svc.consumeMobileOtp('agent',phone,'123456'),null);
+ assert.equal((await svc.beginMobileOtp('agent',phone)).status,403);assert.equal(await svc.consumeMobileOtp('agent',phone,'123456',challenge),null);enabled=true;
+ assert.equal((await svc.beginMobileOtp('agent',phone)).status,401);
+ assert.equal(await svc.consumeMobileOtp('agent',phone,'123456'),null);
+ assert.equal(await svc.consumeMobileOtp('agent',phone,'123456','b'.repeat(64)),null);
+ assert.equal(updates,1);
+ for(let i=0;i<4;i++)assert.equal(await svc.consumeMobileOtp('agent',phone,'000000',challenge),null);assert.equal(updates,5);assert.equal(await svc.consumeMobileOtp('agent',phone,'123456',challenge),null);
+ row={id:'row',otpCode:digest+':5',verified:false};const granted=await svc.consumeMobileOtp('agent',phone,'123456',challenge);assert.ok(granted);assert.equal(granted.token,null);assert.equal(await svc.consumeMobileOtp('agent',phone,'123456',challenge),null);
 });

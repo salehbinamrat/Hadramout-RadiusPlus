@@ -383,6 +383,11 @@ CrudConfig agentsConfig() => CrudConfig(
   fields: (a) => [
     const FieldSpec('name', 'اسم الوكيل', required: true),
     const FieldSpec('phone', 'رقم هاتف تسجيل دخول الوكيل', type: FieldType.phone, required: true, hint: '+967 7XX XXX XXX'),
+    FieldSpec('password', a?['hasPassword'] == true ? 'تغيير كلمة المرور' : 'كلمة مرور الموزع',
+        type: FieldType.password, required: a?['hasPassword'] != true, omitWhenEmpty: true,
+        helper: 'من 12 حرفًا حتى 72 بايت. اتركها فارغة للاحتفاظ بكلمة المرور الحالية.'),
+    const FieldSpec('requireOtp', 'طلب رمز واتساب بعد كلمة المرور', type: FieldType.toggle, initial: true,
+        helper: 'عند التفعيل يتطلب الدخول مزود واتساب نشطًا وخدمة التحقق.'),
     const FieldSpec('email', 'البريد الإلكتروني', type: FieldType.email),
     const FieldSpec('address', 'العنوان', type: FieldType.multiline),
     FieldSpec('routerId', 'الراوتر', type: FieldType.select, loadOptions: Lookups.routers, helper: 'اتركه فارغًا لتكون كروت الوكيل عامة لجميع الراوترات.'),

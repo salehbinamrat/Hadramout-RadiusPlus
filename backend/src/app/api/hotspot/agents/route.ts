@@ -1,3 +1,4 @@
+import { hashAgentPassword, loginSettings } from '@/server/auth/agent-login';
 import { yemenMobile, yemenPhoneVariants } from '@/lib/yemen-phone';
 import { allowedProfiles, validateProfiles, distributionFields, InvalidAssignment, validateAssignment } from '@/server/auth/agent-distribution';
 import { agentRepository } from '@/server/db/repositories/agent.repository';
@@ -10,6 +11,9 @@ import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scop
 import { canAccessRouter, intersectRouterScope } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 
+const passwordError = () => NextResponse.json({
+  error: 'عيّن كلمة مرور للموزع من 12 حرفًا على الأقل وبحد أقصى 72 بايت، وتحقق من خيار رمز واتساب.',
+}, { status: 422 });
 const phoneError = () => NextResponse.json(
   { error: 'أدخل رقم واتساب يمنيًا صحيحًا للموزع، مثل ‎+9677XXXXXXXX.' }, { status: 422 },
 );
@@ -37,6 +41,7 @@ export async function GET(request: NextRequest) {
     const agents = await prisma.agent.findMany({
       where: routerScope.where as Record<string, unknown>,
       include: {
+        credential: { select: { requireOtp: true } },
         router: {
           select: {
             id: true,
@@ -89,6 +94,7 @@ export async function GET(request: NextRequest) {
         email: agent.email,
         address: agent.address,
         isActive: agent.isActive,
+        hasPassword: !!agent.credential, requireOtp: agent.credential?.requireOtp ?? true,
         allowedProfileIds:allowedProfiles(agent.allowedProfileIds), printContact:agent.printContact,
         parentAgentId: agent.parentAgentId, canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
         dailyIssueLimit: agent.dailyIssueLimit, monthlyIssueLimit: agent.monthlyIssueLimit,
@@ -165,6 +171,10 @@ export async function POST(request: NextRequest) {
     });
     if (existing) return duplicatePhone();
 
+    const login = loginSettings.safeParse(body);
+    if (!login.success || !login.data.password) return passwordError();
+    const passwordHash = await hashAgentPassword(login.data.password);
+    const requireOtp = login.data.requireOtp ?? true;
     const agent = await prisma.$transaction(async tx => {
       const id = crypto.randomUUID();
       await validateProfiles(tx,policy.data.allowedProfileIds);
@@ -172,41 +182,44 @@ export async function POST(request: NextRequest) {
       const created = await tx.agent.create({ data: {
         id, name, phone, email: email || null, address: address || null,
         routerId: routerId || null, ...policy.data,
+        credential: { create: { passwordHash, requireOtp } },
       } });
       await tx.activityLog.create({data:{
         userId: operatorScope.userId, username: operatorScope.username, module:'agent',
         action:'AGENT_POLICY', description:'إنشاء حساب توزيع',
-        metadata: JSON.stringify({agentId:id, routerId:created.routerId, ...policy.data}),
+        metadata: JSON.stringify({agentId:id, routerId:created.routerId, passwordSet:true, requireOtp, ...policy.data}),
       }});
       return created;
     }, {isolationLevel:'Serializable'});
 
-    try {
-      const company = await prisma.company.findFirst();
-      const baseUrl = company?.baseUrl || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-      const agentPortalUrl = `${baseUrl}/agent`;
-      const companyName = company?.name || 'حضرموت رايدوس';
-      const companyPhone = company?.phone || '';
+    if (requireOtp) {
+      try {
+        const company = await prisma.company.findFirst();
+        const baseUrl = company?.baseUrl || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+        const agentPortalUrl = `${baseUrl}/agent`;
+        const companyName = company?.name || 'حضرموت رايدوس';
+        const companyPhone = company?.phone || '';
 
-      const message =
-        `🎉 *مرحباً بانضمامك كوكيل مبيعات!*\n\n` +
-        `أهلاً *${name}*،\n\n` +
-        `تم تسجيلك كوكيل معتمد في ${companyName}. ` +
-        `يمكنك الآن إصدار وبيع كروت الإنترنت ومتابعة مبيعاتك وعمولاتك مباشرة.\n\n` +
-        `━━━━━━━━━━━━━━━━━━\n\n` +
-        `📱 *رابط بوابة الوكلاء:*\n` +
-        `${agentPortalUrl}\n\n` +
-        `🔐 *بيانات الدخول:*\n` +
-        `رقم الهاتف: *${phone}*\n\n` +
-        (companyPhone ? `📞 للدعم الفني: ${companyPhone}\n\n` : '') +
-        `نتمنى لك مبيعات موفقة!\n${companyName}`;
+        const message =
+          `🎉 *مرحباً بانضمامك كوكيل مبيعات!*\n\n` +
+          `أهلاً *${name}*،\n\n` +
+          `تم تسجيلك كوكيل معتمد في ${companyName}. ` +
+          `يمكنك الآن إصدار وبيع كروت الإنترنت ومتابعة مبيعاتك وعمولاتك مباشرة.\n\n` +
+          `━━━━━━━━━━━━━━━━━━\n\n` +
+          `📱 *رابط بوابة الوكلاء:*\n` +
+          `${agentPortalUrl}\n\n` +
+          `🔐 *بيانات الدخول:*\n` +
+          `رقم الهاتف: *${phone}*\n\n` +
+          (companyPhone ? `📞 للدعم الفني: ${companyPhone}\n\n` : '') +
+          `نتمنى لك مبيعات موفقة!\n${companyName}`;
 
-      await WhatsAppService.sendMessage({
-        phone,
-        message,
-      });
-    } catch {
-      console.error('[Agent] Failed to send WhatsApp');
+        await WhatsAppService.sendMessage({
+          phone,
+          message,
+        });
+      } catch {
+        console.error('[Agent] Failed to send WhatsApp');
+      }
     }
 
     return NextResponse.json({ agent }, { status: 201 });
@@ -239,7 +252,7 @@ export async function PUT(request: NextRequest) {
     }
 
     const existing = await prisma.agent.findUnique({
-      where: { id },
+      where: { id }, include: { credential: { select: { requireOtp: true } } },
     });
 
     if (!existing) {
@@ -272,10 +285,17 @@ export async function PUT(request: NextRequest) {
       if (conflict) return duplicatePhone();
     }
 
+    const login = loginSettings.safeParse(body);
+    if (!login.success || (!existing.credential && login.data.requireOtp !== undefined && !login.data.password)) {
+      return passwordError();
+    }
+    const passwordHash = login.data.password ? await hashAgentPassword(login.data.password) : undefined;
+    const requireOtp = login.data.requireOtp ?? existing.credential?.requireOtp ?? true;
+    const otpChanged = !!existing.credential && requireOtp !== existing.credential.requireOtp;
     const nextRouter = routerId === undefined ? existing.routerId : routerId || null;
     const parentId = policy.data.parentAgentId === undefined ? existing.parentAgentId : policy.data.parentAgentId;
     const moving = parentId !== existing.parentAgentId || nextRouter !== existing.routerId;
-    const revoke = moving || isActive === false ||
+    const revoke = !!passwordHash || otpChanged || moving || isActive === false ||
       (routerId !== undefined && (routerId || null) !== existing.routerId) ||
       (phone && phone !== existing.phone);
     const agent = await prisma.$transaction(async tx => {
@@ -298,6 +318,14 @@ export async function PUT(request: NextRequest) {
           ...(routerId !== undefined && { routerId: nextRouter }),
         },
       });
+      if (passwordHash) {
+        await tx.agentLoginCredential.upsert({
+          where: { agentId: id }, create: { agentId: id, passwordHash, requireOtp },
+          update: { passwordHash, requireOtp },
+        });
+      } else if (otpChanged) {
+        await tx.agentLoginCredential.update({ where: { agentId: id }, data: { requireOtp } });
+      }
       if (isActive === false) {
         const children = await tx.agent.findMany({where:{parentAgentId:id},select:{id:true}});
         await tx.agent.updateMany({
@@ -309,7 +337,7 @@ export async function PUT(request: NextRequest) {
         userId:operatorScope.userId, username:operatorScope.username, module:'agent',
         action:'AGENT_POLICY', description:'تعديل حساب توزيع',
         metadata:JSON.stringify({agentId:id, previousParent:existing.parentAgentId, parentAgentId:parentId,
-          routerId:nextRouter, isActive:updated.isActive, ...policy.data}),
+          routerId:nextRouter, isActive:updated.isActive, passwordChanged:!!passwordHash, otpChanged, requireOtp, ...policy.data}),
       }});
       return updated;
     }, {isolationLevel:'Serializable'});

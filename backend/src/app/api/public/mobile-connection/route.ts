@@ -13,15 +13,16 @@ export async function GET(request: NextRequest) {
     const company = await prisma.company.findFirst({ select: { name: true } });
     // Verify the actual role's schema, without exposing account data or counts.
     if (role === 'customer') await prisma.pppoeUser.findFirst({ select: { id: true } });
-    else if (role === 'agent') await prisma.agent.findFirst({ select: { id: true } });
+    else if (role === 'agent') await prisma.agentLoginCredential.findFirst({ select: { agentId: true } });
     else if (role === 'technician') await prisma.technician.findFirst({ select: { id: true } });
     else await prisma.adminUser.findFirst({ select: { id: true } });
     // OTP delivery is not tested here. Configuration is distinct from runtime login.
     let loginConfigured = true;
-    if (role === 'customer' || role === 'agent') {
+    // The distributor's second factor is checked only after password verification.
+    if (role === 'customer') {
       const otp = await prisma.whatsapp_reminder_settings.findFirst({ select: { otpEnabled: true } });
       const provider = await prisma.whatsapp_providers.findFirst({ where: { isActive: true }, select: { id: true } });
-      loginConfigured = (role === 'customer' && otp?.otpEnabled !== true) || (otp?.otpEnabled === true && provider !== null);
+      loginConfigured = otp?.otpEnabled !== true || provider !== null;
     }
     return NextResponse.json({ success: true, product: MOBILE_PRODUCT, apiVersion: MOBILE_API_VERSION,
       serverVersion: getAppVersion(), role, companyName: company?.name || 'حضرموت راديوس', databaseReady: true,

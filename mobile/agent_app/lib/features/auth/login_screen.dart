@@ -17,7 +17,10 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final _phone = TextEditingController();
+  final _password = TextEditingController();
   final _otp = TextEditingController();
+  String? _challenge;
+  bool _hidePassword = true;
   // After step 1 the server has sent a WhatsApp code; the form then asks for it.
   bool _otpStep = false;
   String? _otpPhone;
@@ -37,6 +40,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void dispose() {
     _phone.dispose();
+    _password.dispose();
     _otp.dispose();
     super.dispose();
   }
@@ -67,6 +71,7 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
     final auth = context.read<AuthProvider>();
+    if (auth.loading) return;
     setState(() => _error = null);
     try {
       if (!_otpStep) {
@@ -75,8 +80,15 @@ class _LoginScreenState extends State<LoginScreen> {
           setState(() => _error = 'أدخل رقم الهاتف الدولي المسجل للوكيل (مع رمز الدولة).');
           return;
         }
-        final needOtp = await auth.requestLogin(phone);
-        if (needOtp && mounted) {
+        if (_password.text.trim().length < 12) {
+          setState(() => _error = 'أدخل كلمة مرور الموزع المكوّنة من 12 حرفًا على الأقل.');
+          return;
+        }
+        final challenge = await auth.requestLogin(phone, _password.text);
+        if (!mounted) return;
+        _password.clear();
+        if (challenge != null) {
+          _challenge = challenge;
           setState(() {
             _otpStep = true;
             _otpPhone = phone;
@@ -88,7 +100,7 @@ class _LoginScreenState extends State<LoginScreen> {
           setState(() => _error = 'أدخل رمز التحقق المرسل عبر واتساب.');
           return;
         }
-        await auth.verifyOtp(_otpPhone ?? _phone.text.trim(), code);
+        await auth.verifyOtp(_otpPhone!, code, _challenge!);
       }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -105,10 +117,13 @@ class _LoginScreenState extends State<LoginScreen> {
         _companyName = null;
         _companyLogo = null;
         _error = null;
-      _otpStep = false;
-      _otpPhone = null;
-      _otp.clear();
-      _phone.clear();
+        _otpStep = false;
+        _otpPhone = null;
+        _challenge = null;
+        _hidePassword = true;
+        _password.clear();
+        _otp.clear();
+        _phone.clear();
       }
     });
     if (changed == true) _loadBranding();
@@ -175,7 +190,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     children: [
                       Text(_otpStep ? 'رمز التحقق' : 'تسجيل الدخول', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                       const SizedBox(height: 6),
-                      Text(_otpStep ? 'أُرسل رمز من 6 أرقام إلى واتساب: $_otpPhone.' : 'أدخل رقم واتساب المسجّل في قائمة الموزعين مع رمز الدولة ‎+967.', style: TextStyle(color: muted, fontSize: 14)),
+                      Text(_otpStep ? 'أُرسل رمز من 6 أرقام إلى واتساب: $_otpPhone.' : 'أدخل رقم الهاتف المسجّل مع رمز الدولة ‎+967 وكلمة مرور الموزع.', style: TextStyle(color: muted, fontSize: 14)),
                       const SizedBox(height: Gap.xl),
                       if (!hadramoutServerConfigured(ApiClient.instance.baseUrl)) ...[
                         const Text('لم يتم إعداد الخادم. أدخل عنوان خادم حضرموت راديوس واختبر الاتصال أولاً.'),
@@ -203,23 +218,41 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         const SizedBox(height: Gap.lg),
                       ],
-                      if (!_otpStep)
+                      if (!_otpStep) ...[
                         TextField(
                           controller: _phone,
                           textDirection: TextDirection.ltr,
                           keyboardType: TextInputType.phone,
-                          textInputAction: TextInputAction.done,
-                          autofillHints: const [AutofillHints.telephoneNumber],
-                          onSubmitted: (_) => auth.loading ? null : _submit(),
+                          textInputAction: TextInputAction.next,
+                          autofillHints: const [AutofillHints.username],
                           decoration: const InputDecoration(labelText: 'رقم الهاتف', hintText: '+967 7XX XXX XXX', prefixIcon: Icon(Icons.phone_outlined)),
-                        )
-                      else ...[
+                        ),
+                        const SizedBox(height: Gap.md),
+                        TextField(
+                          controller: _password,
+                          obscureText: _hidePassword,
+                          enableSuggestions: false,
+                          autocorrect: false,
+                          autofillHints: const [AutofillHints.password],
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => _submit(),
+                          decoration: InputDecoration(
+                            labelText: 'كلمة المرور',
+                            prefixIcon: const Icon(Icons.lock_outline),
+                            suffixIcon: IconButton(
+                              tooltip: _hidePassword ? 'إظهار كلمة المرور' : 'إخفاء كلمة المرور',
+                              icon: Icon(_hidePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                              onPressed: () => setState(() => _hidePassword = !_hidePassword),
+                            ),
+                          ),
+                        ),
+                      ] else ...[
                         TextField(
                           controller: _otp,
                           textDirection: TextDirection.ltr,
                           keyboardType: TextInputType.number,
                           autofocus: true,
-                          maxLength: 8,
+                          maxLength: 6,
                           textInputAction: TextInputAction.done,
                           onSubmitted: (_) => auth.loading ? null : _submit(),
                           decoration: const InputDecoration(labelText: 'رمز التحقق', counterText: '', prefixIcon: Icon(Icons.password_rounded)),
@@ -231,17 +264,20 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ? null
                                 : () => setState(() {
                                       _otpStep = false;
+                                      _challenge = null;
+                                      _otpPhone = null;
+                                      _hidePassword = true;
                                       _otp.clear();
                                       _error = null;
                                     }),
-                            child: const Text('تغيير الرقم / إعادة إرسال الرمز'),
+                            child: const Text('العودة لإعادة تسجيل الدخول'),
                           ),
                         ),
                       ],
                       const SizedBox(height: Gap.xl),
                       FilledButton(
                         onPressed: auth.loading ? null : _submit,
-                        child: auth.loading ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(_otpStep ? 'تحقق' : 'إرسال الرمز / دخول'),
+                        child: auth.loading ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(_otpStep ? 'تحقق' : 'تسجيل الدخول'),
                       ),
                       const SizedBox(height: Gap.lg),
                       Center(

@@ -16,6 +16,8 @@ export default function AgentLoginPage() {
   const router = useRouter();
   const { t } = useTranslation();
   const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [challengeId, setChallengeId] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
@@ -51,15 +53,18 @@ export default function AgentLoginPage() {
     setLoading(true);
 
     try {
-      const data = await apiAgent<{ agent: { id: string; name: string; phone: string }; token?: string; requireOTP?: boolean; phone?: string; expiresIn?: number; error?: string }>(
+      const data = await apiAgent<{ agent: { id: string; name: string; phone: string }; token?: string; requireOTP?: boolean; challengeId?: string; phone?: string; expiresIn?: number; error?: string }>(
         '/api/agent/login',
         {
           method: 'POST',
-          body: JSON.stringify({ phone }),
+          body: JSON.stringify({ phone, password }),
         },
       );
 
+      setPassword('');
       if (data.requireOTP) {
+        if (!data.challengeId) throw new Error('Missing challenge');
+        setChallengeId(data.challengeId);
         setOtpPhone(data.phone || phone);
         setExpiresIn(data.expiresIn || 5);
         setStep('otp');
@@ -95,7 +100,7 @@ export default function AgentLoginPage() {
         '/api/agent/verify-otp',
         {
           method: 'POST',
-          body: JSON.stringify({ phone: otpPhone, otpCode: otp }),
+          body: JSON.stringify({ phone: otpPhone, otpCode: otp, challengeId }),
         },
       );
 
@@ -115,6 +120,7 @@ export default function AgentLoginPage() {
 
   const handleBack = () => {
     setStep('phone');
+    setChallengeId('');
     setOtp('');
     setError('');
   };
@@ -172,7 +178,7 @@ export default function AgentLoginPage() {
                 <Phone className="w-5 h-5 text-white" />
               </div>
               <input
-                type="tel"
+                type="tel" dir="ltr" autoComplete="username" aria-label="رقم الهاتف"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+967 7XX XXX XXX"
@@ -181,6 +187,12 @@ export default function AgentLoginPage() {
               />
             </div>
 
+            <div className="flex rounded-lg overflow-hidden border border-gray-300 dark:border-slate-600 focus-within:ring-2 focus-within:ring-indigo-400">
+              <div className="bg-indigo-600 px-4 flex items-center justify-center"><Lock className="w-5 h-5 text-white" /></div>
+              <input type="password" required minLength={12} maxLength={72} autoComplete="current-password"
+                value={password} onChange={e => setPassword(e.target.value)} placeholder="كلمة المرور" aria-label="كلمة المرور"
+                className="min-w-0 flex-1 px-4 py-3 text-sm bg-blue-50 dark:bg-slate-900 focus:outline-none" />
+            </div>
             <button
               type="submit"
               disabled={loading}
@@ -234,14 +246,6 @@ export default function AgentLoginPage() {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => { setStep('phone'); setOtp(''); setError(''); }}
-              disabled={loading}
-              className="w-full text-xs text-muted-foreground hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
-            >
-              إعادة إرسال الرمز
-            </button>
           </form>
           )}
 

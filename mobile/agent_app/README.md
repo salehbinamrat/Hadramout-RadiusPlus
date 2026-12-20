@@ -4,7 +4,7 @@ Aplikasi Android untuk agen voucher hotspot, pendamping portal web `/agent`.
 Paket `id.my.salfa.agent_app`. Memakai API `backend/src/app/api/agent/*`.
 
 ## Fitur
-- Masuk dengan nomor HP agen dan kode OTP WhatsApp (bila OTP aktif di server)
+- Masuk dengan nomor HP dan kata sandi agen. Kode OTP WhatsApp diperlukan jika diwajibkan oleh administrator untuk akun ini.
 - Ringkasan: saldo, penjualan, komisi per periode, stok voucher, deposit terakhir, banner promo
 - Voucher: tab status, pencarian, saring paket, detail, salin, bagikan, kirim ke WhatsApp pembeli
 - Buat voucher setara form admin: tipe voucher, 7 jenis kode, awalan, panjang kode, total biaya

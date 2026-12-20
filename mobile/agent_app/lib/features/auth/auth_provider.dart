@@ -36,27 +36,32 @@ class AuthProvider extends ChangeNotifier {
     if (ok) PushService.instance.onSignedIn();
   }
 
-  /// Step 1. Returns true when a code was sent and must be entered; false
-  /// when the server has OTP off and the agent is already signed in.
-  Future<bool> requestLogin(String phone) async {
+  /// A challenge is returned only when the password was verified and OTP is required.
+  Future<String?> requestLogin(String phone, String password) async {
     loading = true;
     notifyListeners();
     try {
-      final res = await ApiClient.instance.requestLogin(phone);
-      if (res['requireOTP'] == true) return true;
+      final res = await ApiClient.instance.requestLogin(phone, password);
+      if (res['requireOTP'] == true) {
+        final challenge = res['challengeId'];
+        if (challenge is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(challenge)) {
+          throw ApiException('الخادم يحتاج إلى تحديث لتأكيد كلمة المرور.');
+        }
+        return challenge;
+      }
       await _finish(res);
-      return false;
+      return null;
     } finally {
       loading = false;
       notifyListeners();
     }
   }
 
-  Future<void> verifyOtp(String phone, String code) async {
+  Future<void> verifyOtp(String phone, String code, String challengeId) async {
     loading = true;
     notifyListeners();
     try {
-      final res = await ApiClient.instance.verifyOtp(phone, code);
+      final res = await ApiClient.instance.verifyOtp(phone, code, challengeId);
       await _finish(res);
     } finally {
       loading = false;
