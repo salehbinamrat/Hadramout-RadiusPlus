@@ -2,6 +2,18 @@
 
 [الخطة](MASTER-DEVELOPMENT-PLAN.md) · [المشكلات](ISSUES-REGISTER.md) · [الاختبارات](TEST-RESULTS.md) · [القياسات](PERFORMANCE-REPORT.md) · [الاستئناف](NEXT-TASK.md)
 
+## 20 ديسمبر 2026 · الدفعة الخامسة · التنزيل والمزامنة والطباعة
+
+[طلب المرحلة 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22) · [الشيفرة والاختبارات ec9c1a74](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/ec9c1a74bfb5a3c9e72560ab4b80047035ba3cb9) · [نتائج آخر نسخة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22/checks)
+
+بدأت المراجعة اليدوية من `8c278646324e1ec180056adfb036fd529da168e9`، وطابق الأساس `33880839bdaaa3144c09924cfe820e3e25c78df1`. كان طلب المرحلة وحده مفتوحًا. سُجّل نجاح مسارات الطلبات المدمجة 12–14 و18–21 البالغ عددها 28 ومسارات الدفعة الرابعة الثمانية.
+
+- أُغلق الوصول المباشر إلى الصور الخاصة في قوالب التثبيت. يحدّد [دليل الترحيل](deploy/UPLOADS-AR.md) أثر وجود إعداد قديم. لا يغيّر تحديث التطبيق وحده إعداد خادم قائم.
+- يتقيّد التسجيل والقبول وإيداع الوكيل بالنطاق الراهن. تتطلب روابط الدفع اليدوي القديمة تسجيل دخول المشترك وتفتح الفاتورة المحددة دون تسليم معلوماته لحامل الرابط.
+- رُبطت إعادة المحاولة بالحساب والفرع والراوتر والجلسة. تُحجز الأعمال غير المؤكدة للمراجعة. لا تعني حالة الانتظار نجاح إجراء خارجي.
+- عولجت المواضع السبعة في [تحليل الإدارة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/actions/runs/50616887118/job/156185568784) و[تحليل الوكيل](https://github.com/salehbinamrat/Hadramout-RadiusPlus/actions/runs/50616887118/job/156185568849). يسبق تحديث الخادم تثبيت التطبيقين الجديدين لأن التحقق الأخير للطباعة يحتاج دعم الخادم.
+- لا هجرة جديدة في قاعدة البيانات ولا نشر تشغيلي. يبيّن [اختبار المرحلة](TEST-RESULTS.md) حدود القبول. يبقى الطلب مسوّدة حتى اكتمال الجرد والفحوص الموضحة في [نقطة الاستئناف](NEXT-TASK.md).
+
 ## 20 ديسمبر 2026 · الدفعة الرابعة · بيانات المشترك وحدود الصلاحيات
 
 [طلب المرحلة 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22) · [الشيفرة والاختبارات cd97786e](https://github.com/salehbinamrat/Hadramout-RadiusPlus/commit/cd97786ef302254be73853d4260b1dc983e67b03) · [فحوص آخر نسخة](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22/checks)
