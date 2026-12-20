@@ -4,6 +4,25 @@ const prisma = new PrismaClient();
 
 // Define all permissions with categories
 export const PERMISSIONS = [
+  // Explicit grants only for scoped operators.
+  { key: 'antennas.view', name: 'عرض الأنتينات', category: 'NETWORK', description: 'عرض الأنتينات' },
+  { key: 'antennas.create', name: 'إضافة أنتينا', category: 'NETWORK', description: 'إضافة أنتينا' },
+  { key: 'antennas.update', name: 'تحرير بيانات الأنتينا', category: 'NETWORK', description: 'تحرير بيانات الأنتينا' },
+  { key: 'antennas.delete', name: 'إخراج أنتينا من المراقبة', category: 'NETWORK', description: 'إخراج أنتينا من المراقبة' },
+  { key: 'antennas.monitor', name: 'جمع القياسات', category: 'NETWORK', description: 'جمع القياسات' },
+  { key: 'antennas.diagnostics', name: 'تشخيص الرابط', category: 'NETWORK', description: 'تشخيص الرابط' },
+  { key: 'antennas.view_stations', name: 'عرض المحطات', category: 'NETWORK', description: 'عرض المحطات' },
+  { key: 'antennas.manage_alerts', name: 'إدارة الحوادث', category: 'NETWORK', description: 'إدارة الحوادث' },
+  { key: 'antennas.reboot', name: 'إعادة تشغيل أنتينا', category: 'NETWORK', description: 'إعادة تشغيل أنتينا' },
+  { key: 'antennas.schedule', name: 'جدولة الصيانة', category: 'NETWORK', description: 'جدولة الصيانة' },
+  { key: 'antennas.configure', name: 'تعديل الإعدادات', category: 'NETWORK', description: 'تعديل الإعدادات' },
+  { key: 'antennas.backup', name: 'نسخ الإعدادات', category: 'NETWORK', description: 'نسخ الإعدادات' },
+  { key: 'antennas.restore', name: 'استعادة الإعدادات', category: 'NETWORK', description: 'استعادة الإعدادات' },
+  { key: 'antennas.firmware', name: 'ترقية العتاد', category: 'NETWORK', description: 'ترقية العتاد' },
+  { key: 'antennas.bulk_actions', name: 'عمليات المجموعات', category: 'NETWORK', description: 'عمليات المجموعات' },
+  { key: 'antennas.audit', name: 'سجل الأنتينات', category: 'NETWORK', description: 'سجل الأنتينات' },
+  { key: 'antennas.manage_credentials', name: 'إدارة اعتماد الجهاز', category: 'NETWORK', description: 'إدارة اعتماد الجهاز' },
+
   // DASHBOARD
   { key: 'dashboard.view', name: 'View Dashboard', category: 'DASHBOARD', description: 'Access to main dashboard' },
   { key: 'dashboard.stats', name: 'View Statistics', category: 'DASHBOARD', description: 'View system statistics' },
