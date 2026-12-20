@@ -335,3 +335,9 @@ export async function getRateLimitStats(): Promise<{ clientId: string; count: nu
       resetAt: data.resetAt,
     }));
 }
+
+// Web polling and explicit operator actions must not consume each other's quota.
+export function antennaRateLimit(userId: string, write: boolean) {
+  return countRequests('antennas:' + (write ? 'write:' : 'read:') + userId,
+    { max: write ? 20 : 100, windowMs: 60000 });
+}
