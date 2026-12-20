@@ -119,6 +119,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     if [[ "$mode" = --check ]]; then exit 0; fi
     export APP_DIR=/var/www/salfanet-radius RADIUSPLUS_PANEL_SHA
     if [[ "$mode" = --env ]]; then
+        [[ ! -L /var/data && ! -e /var/data/salfanet && ! -L /var/data/salfanet ]] ||
+            rp_stop 'يوجد مسار بيانات سابق أو رابط. احفظ بياناتك واستخدم جهازًا نظيفًا.'
+        if id -u salfanet >/dev/null 2>&1; then rp_stop 'حساب الخدمة salfanet موجود مسبقًا. راجع التثبيت قبل المتابعة.'; fi
         [[ ! -e "$APP_DIR" && ! -L "$APP_DIR" ]] || rp_stop 'مسار التطبيق موجود بالفعل. استخدم مسار تجهيز التحديثات دون إعادة التنصيب.'
         if [[ -n "$bundle" ]]; then
             [[ ! -e /etc/hadramout-update && ! -e /var/lib/hadramout-update && ! -e /usr/local/lib/hadramout-update ]] ||

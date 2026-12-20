@@ -77,3 +77,18 @@ test('RADIUS setup substitutes loopback clients only and rejects an incomplete t
     assert.ok(readFileSync(file,'utf8') === invalid);
   }
 });
+
+test('new panel install creates private persistent stores and refuses to adopt existing data',t=>{
+  const parent=mkdtempSync(join(tmpdir(),'radiusplus-stores-'));
+  t.after(()=>rmSync(parent,{recursive:true,force:true}));
+  const setup=()=>run('APP_USER=$(id -un); APP_GROUP=$(id -gn); prepare_radiusplus_storage "$PARENT"',{PARENT:parent});
+  const first=setup();
+  assert.equal(first.status,0,first.stderr);
+  for(const name of ['uploads','baileys_auth','backups','apk','firebase','gradle-cache']){
+    assert.equal(run('stat -c %a "$STORE"',{STORE:join(parent,'salfanet',name)}).stdout.trim(),'700');
+  }
+  const file=join(parent,'salfanet','uploads','keep');
+  writeFileSync(file,'existing data');
+  assert.notEqual(setup().status,0);
+  assert.equal(readFileSync(file,'utf8'),'existing data');
+});

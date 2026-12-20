@@ -55,7 +55,7 @@ run_installation() {
 
     local source_root
     source_root=$(cd "$BASE_DIR/../.." && pwd -P) || exit 1
-    [ "$(cat "$source_root/VERSION")" = 24.0.3 ] && [ -s "$source_root/pnpm-lock.yaml" ] &&
+    [[ $(cat "$source_root/VERSION") =~ ^24[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$ ]] && [ -s "$source_root/pnpm-lock.yaml" ] &&
         [ -s "$source_root/deploy/check-migration-history.mjs" ] && [ -s "$source_root/backend/prisma/schema.prisma" ] || {
             print_error "نسخة التثبيت المحلية غير مكتملة. توقّف قبل إعداد الخادم."
             exit 1

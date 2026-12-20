@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiAdmin } from '@/lib/api';
 import { validUpdatePanelStatus, canConfirmUpdate, validUpdateOffer, installedUpdateCommit, type UpdatePanelStatus as Status } from '@/lib/server-update-panel-status';
 
-type Approval = { version?:string; fromVersion?:string; notes?:string; platform?:string; archiveSize?:number; commit:string; archiveSha256:string };
+type Approval = { version?:string; expiresAt?:string; fromVersion?:string; notes?:string; platform?:string; archiveSize?:number; commit:string; archiveSha256:string };
 const checkLabels = {
   source: 'مصدر Git المعتمد',
   build: 'تطابق بناء الخادم مع الإيداع المثبّت',
@@ -68,11 +68,12 @@ export function ServerUpdatePanel() {
   },[check,poll]);
   const installed=installedUpdateCommit(offer?.localCommit,status);
   const completionConflict=!!offer && status?.phase==='done' && offer.localCommit!==status.newCommit;
-  const allowed=!status?.recoveryRequired&&canConfirmUpdate({fresh,phase:status?.phase,checking,pending,ready:offer?.ready,hasUpdate:offer?.hasUpdate,target:offer?.approval?.commit,installed:offer?.localCommit});
+  const expired=!!offer?.approval?.expiresAt && Date.parse(offer.approval.expiresAt)<=Date.now();
+  const allowed=!status?.recoveryRequired&&canConfirmUpdate({fresh,phase:status?.phase,checking,pending,ready:offer?.ready,hasUpdate:offer?.hasUpdate,target:offer?.approval?.commit,installed:offer?.localCommit,expiresAt:offer?.approval?.expiresAt});
   const start=async()=>{
     if(!confirmed||!allowed||actionLock.current||!offer?.approval||offer.approval.commit!==confirmed.commit||offer.approval.archiveSha256!==confirmed.archiveSha256)return;
     const age=Date.now()-lastVerifiedAt.current;
-    if(document.hidden || age<0 || age>10000) {
+    if(document.hidden || age<0 || age>10000 || (confirmed.expiresAt && Date.parse(confirmed.expiresAt)<=Date.now())) {
       setConfirmed(null);setFresh(false);void poll();return;
     }
     actionLock.current=true;++generation.current;setFresh(false);setPending(true);setError('');
@@ -109,8 +110,20 @@ export function ServerUpdatePanel() {
       {!offer.checks.build && offer.checks.source && <p className="text-sm">تحقق من بناء الخادم من الإيداع المثبّت ثم أعد فحص النسخة.</p>}
     </div>}
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm"><div className="rounded-xl border border-border p-3">الحالي <bdi dir="ltr">{version||offer?.installedVersion} · {short(installed)}</bdi></div><div className="rounded-xl border border-border p-3">المعتمد <bdi dir="ltr">{offer?.approval?.version} · {short(offer?.remoteCommit)}</bdi></div><div className="rounded-xl border border-border p-3">أحدث تعديل في main <bdi dir="ltr">{short(offer?.mainCommit)}</bdi></div></div>
+    {offer && offer.localCommit!=='unknown' && <details className="rounded-xl border border-border p-3 text-sm">
+      <summary className="cursor-pointer font-medium">بصمات اعتماد التحديث</summary>
+      <dl className="mt-2 space-y-2">
+        <dt>الإيداع المثبّت على الجهاز <bdi dir="ltr">BASE_SHA</bdi></dt>
+        <dd dir="ltr" className="font-mono break-all select-all">{offer.localCommit}</dd>
+        {offer.mainCommit!=='unknown' && <>
+          <dt>آخر إيداع في <bdi dir="ltr">main</bdi> وقت الفحص</dt>
+          <dd dir="ltr" className="font-mono break-all select-all">{offer.mainCommit}</dd>
+        </>}
+      </dl>
+      <p className="mt-2 text-muted-foreground">حدّد البصمة الكاملة لنسخها. على الناشر مطابقة الإيداع المستهدف مع نتيجة الاختبار قبل التوقيع.</p>
+    </details>}
     {completionConflict&&<p role="alert" className="text-sm text-muted-foreground">آخر تحديث مسجل يختلف عن النسخة المثبتة التي جرى التحقق منها. لا يُعد السجل السابق إثباتًا للنسخة الحالية.</p>}
-    {offer&&<p className="text-sm font-medium">{!offer.ready?'متطلبات التحديث غير مكتملة':offer.hasUpdate?'يوجد إصدار معتمد للتحديث اليدوي':'لا يوجد تحديث معتمد متاح الآن'}</p>}{offer?.reason&&<p className="text-sm text-muted-foreground">{offer.reason}</p>}
+    {offer&&<p className="text-sm font-medium">{!offer.ready?'متطلبات التحديث غير مكتملة':expired?'انتهت صلاحية العرض، أعد التحقق من التحديثات':offer.hasUpdate?'يوجد إصدار معتمد للتحديث اليدوي':'لا يوجد تحديث معتمد متاح الآن'}</p>}{offer?.reason&&<p className="text-sm text-muted-foreground">{offer.reason}</p>}
     {offer?.tagPresent!==undefined&&<details className="rounded-xl border border-border p-3 text-sm">
       <summary className="cursor-pointer font-medium">
         وسم اعتماد الخادم <bdi dir="ltr">server-approved</bdi>
@@ -121,6 +134,7 @@ export function ServerUpdatePanel() {
     </details>}
     {offer?.approval?.version&&<div className="space-y-2 rounded-xl border border-border p-3 text-sm">
       <h3 className="font-semibold">إصدار موقّع متوافق مع <bdi dir="ltr">{offer.approval.fromVersion}</bdi></h3>
+      {offer.approval.expiresAt && <p>تنتهي صلاحية الاعتماد في <bdi>{new Date(offer.approval.expiresAt).toLocaleString('ar-YE-u-nu-latn',{timeZone:'Asia/Aden'})}</bdi> بتوقيت عدن</p>}
       <p className="whitespace-pre-line break-words">{offer.approval.notes}</p>
       <p><bdi dir="ltr">{offer.approval.platform} · {((offer.approval.archiveSize||0)/1048576).toFixed(1)} MiB</bdi> · لا يتطلب تغيير مخطط البيانات</p>
     </div>}

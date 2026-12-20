@@ -171,6 +171,6 @@ rp_postboot() {
     [[ $(systemctl show "hadramout-update-verify@$user.service" -p Result --value) = success ]]
     visudo -cf /etc/sudoers.d/hadramout-update >/dev/null
     sudo -n -l -U "$user" /usr/local/sbin/hadramout-update-request >/dev/null
-    bash "$root/frontend/vps-install/safe-update/host-readiness.sh"
+    (cd / && bash "$root/frontend/vps-install/safe-update/host-readiness.sh")
     printf 'RECOVERY_BOOT=PASS\nPUBLISHER_SHA256=%s\n' "$key"
 }

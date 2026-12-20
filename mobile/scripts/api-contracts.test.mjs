@@ -14,7 +14,9 @@ for (const {app,paths,files,missing,literalMethods,unsupported} of inventory()) 
     assert.match(api,/setBaseUrl[\s\S]*await (?:clearSession|SecureStorage.instance.clearToken)\(\)/);
     assert.match(api,/hadramoutTransportAllowed/);
     assert.match(api,['agent','customer'].includes(app)?/Bearer \$(?:t|token)'/:/PersistCookieJar/);
-    assert.match(read('pubspec.yaml'),/version:\s*24\.0\.3\+\d+/);
+    const version = readFileSync(new URL('../../VERSION',import.meta.url),'utf8').trim();
+    assert.match(version,/^24\.\d+\.\d+$/);
+    assert.equal(read('pubspec.yaml').match(/^version: ([\d.]+)\+[1-9]\d*$/m)?.[1],version);
     assert.match(read('lib/core/formatters.dart'),/Duration\(hours: 3\)/);
     assert.match(read('lib/core/formatters.dart'),/ر\.ي/);
   });
