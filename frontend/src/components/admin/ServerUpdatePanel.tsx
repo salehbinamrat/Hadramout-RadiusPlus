@@ -10,8 +10,9 @@ const checkLabels = {
   supervisor: 'ملفات مشرف التحديث والاستعادة',
   publisher: 'مفتاح التحقق العام للناشر',
   recovery: 'فحص الاستعادة بعد الإقلاع',
+  space: 'الحد الأدنى لمساحة التحديث',
 };
-type Changelog = { restored?:string|null; tagPresent?:boolean|null; checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
+type Changelog = { storage?:{appMiB:number;backupMiB:number;retained:number;enough:boolean}|null; restored?:string|null; tagPresent?:boolean|null; checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
 const short=(value?:string)=>value&&value!=='unknown'?value.slice(0,7):'—';
 export function ServerUpdatePanel() {
   const [offer,setOffer]=useState<Changelog|null>(null);
@@ -106,6 +107,12 @@ export function ServerUpdatePanel() {
             </strong>
           </li>)}
       </ul>
+      {offer.storage && <div className="rounded-xl border border-border p-3 text-sm">
+        <p>المساحة المتاحة للتطبيق {(offer.storage.appMiB/1024).toFixed(1)} GiB وللنسخ الاحتياطي {(offer.storage.backupMiB/1024).toFixed(1)} GiB. مجلدات الإصدارات السابقة {offer.storage.retained}.</p>
+        <p>الحد الأولي 4 GiB. يفحص المشرف مساحة البناء والبيانات وتجربة الاستعادة قبل إيقاف الخدمات.</p>
+        {(!offer.storage.enough || offer.storage.retained > 2) && <p role="alert">راجع أرشفة الإصدارات القديمة على قرص منفصل، واحتفظ بآخر نقطتي استرداد موثوقتين على الخادم.</p>}
+      </div>}
+      {offer.storage === null && <p role="alert">تعذّرت قراءة مساحة التحديث. تحقّق من تجهيز المشرف ومسار النسخ.</p>}
       {offer.checks.recovery===false&&offer.checks.publisher&&offer.checks.supervisor&&<p role="status" className="text-sm">
         لم يُثبت فحص الاستعادة بعد الإقلاع. بعد التجهيز الأول أعد الإقلاع في وقت مناسب، ثم شغّل فحص الجاهزية.
       </p>}

@@ -1,4 +1,5 @@
 import 'server-only';
+import { updateStorage } from './update-storage';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { rm } from 'node:fs/promises';
@@ -30,7 +31,12 @@ async function discover() {
   let tagPresent:boolean|null=null;
   let localCommit='unknown',mainCommit='unknown';
   let source = false;
-  const readiness = () => updateReadiness(localCommit, source, process.env.NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT);
+  const storage = updateStorage();
+  const readiness = () => {
+    const preflight = updateReadiness(localCommit, source, process.env.NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT);
+    const space = storage?.enough === true;
+    return {storage, checks:{...preflight.checks,space},ready:preflight.ready && space};
+  };
   const unavailable = (reason:string) => ({installedVersion,localCommit,mainCommit,tagPresent,remoteCommit:'unknown',hasUpdate:false,behindCount:0,approval:null,...readiness(),reason,commits:[] as {hash:string;date:string;author:string;subject:string}[]});
   let failureStage:'local'|'origin'|'fetch'|'main'|'approval'|'history'='local';
   try {
@@ -100,7 +106,7 @@ async function discover() {
     const commits=(await command(['log','-n','100','--format=%h%x09%ci%x09%an%x09%s',localCommit+'..'+approval.commit])).split('\n').filter(Boolean).map(line=>{
       const [hash,date,author,...subject]=line.split('\t');return {hash,date,author,subject:subject.join(' ')};
     });
-    return {installedVersion,localCommit,mainCommit,tagPresent,remoteCommit:approval.commit,hasUpdate:true,behindCount,approval,restored,ready,checks,reason:ready?'':'أكمل متطلبات التحديث الموضحة في اللوحة.',commits};
+    return {installedVersion,localCommit,mainCommit,tagPresent,remoteCommit:approval.commit,hasUpdate:true,behindCount,approval,restored,storage,ready,checks,reason:ready?'':'أكمل متطلبات التحديث الموضحة في اللوحة.',commits};
   } catch {
     const reasons={local:'تعذّرت قراءة بصمة Git المحلية. تحقّق من أن التثبيت تم من نسخة Git كاملة.',origin:'تعذر قراءة مصدر Git المحلي.',fetch:'تعذر جلب main من المستودع الرسمي. تحقق من اتصال الخادم وصلاحيات حساب الخدمة.',main:'تعذر إثبات بصمة main.',approval:'تعذر التحقق من الإصدار المعتمد.',history:'تعذر التحقق من تاريخ الترقية.'};
     return unavailable(reasons[failureStage]);
