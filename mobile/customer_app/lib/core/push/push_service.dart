@@ -298,7 +298,9 @@ class PushService with WidgetsBindingObserver {
     // Only a verified account owns a navigator. Invalidation is synchronous,
     // even before the next frame replaces the old account's routes.
     if (nav == null || !nav.mounted || _session == null ||
-        _session != ApiClient.instance.uploads.generation) return;
+        _session != ApiClient.instance.uploads.generation) {
+      return;
+    }
     // Avoid stacking duplicate copies if the user taps more than one
     // notification, or is already looking at the list.
     nav.popUntil((route) => route.isFirst);

@@ -163,7 +163,9 @@ class _PppoeDetailScreenState extends State<_Detail> {
     }[status]!;
     final ok = await confirmAction(context, title: copy.$1, message: copy.$2, confirmLabel: 'نعم، متابعة', destructive: copy.$3);
     if (!ok || !mounted || !identical(account, context.read<AuthProvider>().user) ||
-        !account.can('customers.edit') || !identical(u, _user)) return;
+        !account.can('customers.edit') || !identical(u, _user)) {
+      return;
+    }
     setState(() => _acting = true);
     try {
       final res = await ApiClient.instance.put('/api/pppoe/users/status', data: {'userId': widget.userId, 'status': status});

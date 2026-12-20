@@ -14,10 +14,14 @@ class AdminUser {
   static AdminUser? verified(Map<String, dynamic> session, dynamic response) {
     final id = session['id'];
     if (id is! String || id.isEmpty || response is! Map || response['success'] != true ||
-        response['userId'] != id || response['warning'] != null || response['permissions'] is! List) return null;
+        response['userId'] != id || response['warning'] != null || response['permissions'] is! List) {
+      return null;
+    }
     final role = response['role'];
     if (!const {'SUPER_ADMIN', 'FINANCE', 'CUSTOMER_SERVICE', 'MARKETING', 'VIEWER'}.contains(role) ||
-        response['global'] != (role == 'SUPER_ADMIN')) return null;
+        response['global'] != (role == 'SUPER_ADMIN')) {
+      return null;
+    }
     final account = AdminUser.fromJson({...session, 'role': role});
     account.permissions = (response['permissions'] as List).whereType<String>().toSet();
     return account;
