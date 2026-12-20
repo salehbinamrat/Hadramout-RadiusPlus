@@ -149,6 +149,13 @@ test('B05 | agent dashboard uses historical prices and Aden sale times', async t
         assert.ok(paid.every(r=>r.debt===150 && r.newBalance===50));
         await assert.rejects(apply({...repay,expectedDebt:150}),{status:409});
         assert.equal((await apply({...repay,expectedDebt:150,amount:150,idempotencyKey:crypto.randomUUID()})).debt,0);
+        const view=await dashboard('?view=statement&agentId='+other+'&routerId='+away);
+        assert.equal(view.operations.filter(r=>r.type==='repay').length,2);
+        assert.equal(view.operations.some(r=>'actor' in r || 'note' in r),false);
+        assert.equal(view.series[0].period,'2026-12-20');
+        assert.equal(view.series[0].amount,1000);
+        const months=await dashboard('?view=statement&unit=month');
+        assert.equal(months.series[0].period,'2026-12');
         assert.equal(await db.agentDeposit.count({where:{agentId}}),2);
       } finally {
         await db.agentDeposit.deleteMany({where:{agentId}});

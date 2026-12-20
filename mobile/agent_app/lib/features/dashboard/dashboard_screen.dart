@@ -12,6 +12,7 @@ import '../vouchers/batch_history.dart';
 import '../deposit/deposit_screen.dart';
 import '../notifications/notifications_screen.dart';
 import 'period_summary.dart';
+import 'statement.dart';
 import 'promo_carousel.dart';
 
 /// Ringkasan agen: saldo, penjualan dan komisi per periode, stok voucher,
@@ -333,6 +334,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 Text('إدارة الكروت والمعاملات والرصيد الخاص بك.', style: TextStyle(fontSize: 12, color: context.colors.onSurfaceVariant)),
                 const SizedBox(height: Gap.md),
                 _hero(context, agent, stats),
+                ListTile(
+                  leading: const Icon(Icons.receipt_long_outlined),
+                  title: const Text('كشف الحساب والمبيعات'),
+                  trailing: const Icon(Icons.chevron_left),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AgentStatement())),
+                ),
                 if (numOf(agent, 'creditLimit') > 0)
                   ListTile(
                     leading: const Icon(Icons.credit_score_outlined),
@@ -363,12 +370,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 for (final event in recent)
                   ListTile(
                     leading: Icon(event['kind'] == 'print' ? Icons.print_outlined : Icons.confirmation_number_outlined),
-                    title: Text(event['kind'] == 'sale' ? 'بيع نقدي' : event['kind'] == 'print'
-                        ? "طباعة ${event['count']} كرت · ${switch (event['status']) {
-                            'CONFIRMED' => 'مؤكدة', 'FAILED' => 'فشلت', _ => 'غير مؤكدة'}}"
-                        : "${event['profile']} · ${event['count']} كرت"),
+                    title: Text(operationTitle(event)),
                     subtitle: Text(formatDateTimeOrNull(dateOf(event, 'createdAt')) ?? ''),
-                    trailing: event['kind'] == 'sale' ? Text(formatCurrency(numOf(event, 'price'))) : event['kind'] == 'issue' ? Text(formatCurrency(numOf(event, 'debit'))) : null,
+                    trailing: Text(operationAmount(event)),
                   ),
                 if (vouchers.isNotEmpty) ...[
                   const SizedBox(height: Gap.md),

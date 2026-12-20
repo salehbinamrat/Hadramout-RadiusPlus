@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { saveReportExcel, saveReportPdf, type ReportTable } from '@/lib/report-export';
 import Link from 'next/link';
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { Plus, Pencil, Trash2, Users, TrendingUp, Calendar, Eye, Wallet, DollarSign, RefreshCw } from 'lucide-react';
@@ -84,8 +85,45 @@ interface MonthDetail {
 type Operation = { id: string; actor: string; createdAt: string; count: number } & (
   | { kind: 'sale'; batch: string; price: number; commission: number }
   | { kind: 'print'; paper: string; status: string }
-  | { kind: 'issue'; batch: string; profile: string; debit: number; commission: number }
+  | { kind:'share'; batch:string; profile:string; commission:number }
+  | { kind:'adjustment'; type:'add'|'subtract'|'repay'; amount:number; balance:number; debt?:number }
+  | { kind: 'issue'; deferred:boolean; debt?:number; batch: string; profile: string; debit: number; commission: number }
 );
+
+function ExportReport({table}:{table:ReportTable}) {
+  const [pending,setPending]=useState<AbortController|null>(null);
+  useEffect(()=>()=>pending?.abort(),[pending]);
+  async function save(pdf:boolean) {
+    if (pending || !table.rows.length) return;
+    const controller = new AbortController();
+    setPending(controller);
+    try {
+      if (pdf) await saveReportPdf(table,table.title,controller.signal);
+      else await saveReportExcel(table.rows.map(row=>Object.fromEntries(table.headers.map((h,i)=>[h,row[i]]))),
+        table.summary,table.title,controller.signal);
+    } catch {
+      if (!controller.signal.aborted) await showError('تعذر حفظ التقرير.');
+    } finally {
+      if (!controller.signal.aborted) setPending(null);
+    }
+  }
+  return <div className="flex flex-wrap gap-2">
+    {['PDF','Excel'].map(kind=><button key={kind} type="button" disabled={!!pending || !table.rows.length}
+      onClick={()=>save(kind==='PDF')} className="rounded-lg border px-3 py-2 text-xs disabled:opacity-50">
+      {table.title} · {kind}
+    </button>)}
+  </div>;
+}
+
+function movement(op:Operation) {
+  switch (op.kind) {
+    case 'adjustment': return op.type==='repay' ? 'تحصيل دين' : op.type==='add' ? 'إضافة رصيد' : 'خصم رصيد';
+    case 'sale': return 'بيع نقدي';
+    case 'issue': return op.deferred ? 'إصدار آجل' : 'إصدار مسبق الدفع';
+    case 'share': return 'حصة من إصدار تابع';
+    case 'print': return 'طباعة · ' + op.status;
+  }
+}
 
 function AgentOperations({ id }: { id: string }) {
   const [page, setPage] = useState(1);
@@ -95,14 +133,25 @@ function AgentOperations({ id }: { id: string }) {
       cacheScope: 'agent-operations-' + id },
   );
   return <section className="mb-4 space-y-2 text-xs" dir="rtl">
-    <h3 className="font-bold">دفعات الإصدار ومحاولات الطباعة</h3>
+    <h3 className="font-bold">كشف العمليات والعمولات والتحصيل</h3>
+    {!!data?.operations.length && <ExportReport key={page} table={{
+      title:'كشف الصفحة',summary:[{label:'الحساب',value:id},{label:'الصفحة',value:page},{label:'العملة',value:'ر.ي'}],
+      headers:['توقيت عدن','العملية','العدد','المبلغ','حصة العمولة','الدين المتبقي','المرجع'],
+      rows:data.operations.map(op=>[formatWIB(new Date(op.createdAt),'yyyy-MM-dd HH:mm'),movement(op),op.count,
+        op.kind==='sale'?op.price:op.kind==='issue'?op.debit:op.kind==='adjustment'?op.amount:'',
+        op.kind==='issue'||op.kind==='share'?op.commission:'','debt' in op?op.debt??'':'',
+        'batch' in op?op.batch:op.id]),
+    }}/>}
     {isError ? <p role="alert">تعذّر تحميل العمليات</p> : !data ? <p>جاري التحميل…</p> :
       data.operations.length === 0 ? <p>لا توجد عمليات مسجّلة في هذه الصفحة.</p> :
       data.operations.map(op => <div key={op.id} className="rounded-lg border border-border p-2">
         <p className="text-muted-foreground">{op.actor} · {formatWIB(new Date(op.createdAt), 'yyyy-MM-dd HH:mm')}</p>
-        {op.kind === 'sale' ? <p>بيع نقدي · {op.price} ر.ي · العمولة {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
+        {op.kind === 'adjustment' ? <p>{movement(op)} · {op.amount} ر.ي · رصيد {op.balance}
+          {op.debt != null && <> · مديونية {op.debt}</>} · <bdi>{op.id}</bdi></p>
+          : op.kind === 'share' ? <p>{movement(op)} · {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
+          : op.kind === 'sale' ? <p>بيع نقدي · {op.price} ر.ي · العمولة {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
           : op.kind === 'issue' ? <>
-          <p>{op.profile} · {op.count} كرت · الخصم {op.debit} ر.ي · العمولة {op.commission} ر.ي</p>
+          <p>{op.profile} · {op.count} كرت · {movement(op)} {op.debit} ر.ي · حصة المنفذ {op.commission} ر.ي</p>
           <bdi className="break-all">{op.batch}</bdi>
         </> : <p>طباعة {op.count} كرت · {op.paper === 'a4' ? 'A4' : op.paper + ' مم'} · {
           op.status === 'CONFIRMED' ? 'أكدها الوكيل' : op.status === 'FAILED' ? 'أبلغ الوكيل بالفشل' : 'غير مؤكدة'
@@ -382,6 +431,13 @@ export default function AgentPage() {
             </h1>
             <p className="text-xs sm:text-sm text-muted-foreground mt-1">{t('agent.subtitle')}</p>
           </div>
+          <ExportReport table={{
+            title:'مقارنة الوكلاء',summary:[{label:'الحسابات',value:agents.length},{label:'العملة',value:'ر.ي'},
+              {label:'تاريخ التقرير',value:formatDate(new Date().toISOString())}],
+            headers:['الحساب','الشبكة','الحالة','الرصيد','المديونية','الائتمان المتاح','مبيعات الشهر بالعدد','عمولة الكروت قبل التقسيم','المخزون'],
+            rows:agents.map(a=>[a.name,a.router?.name??'',a.isActive?'نشط':'موقوف',a.balance,a.creditUsed,
+              a.creditLimit-a.creditUsed,a.stats.currentMonth.count,a.stats.currentMonth.total,a.voucherStock]),
+          }}/>
           <nav aria-label="إدارة التوزيع والمبيعات" className="flex flex-wrap gap-2 text-sm"><span aria-current="page" className="rounded-lg bg-primary text-primary-foreground px-3 py-2">الموزعون</span><Link href="/admin/hotspot/agent-report" className="rounded-lg border border-border px-3 py-2 hover:bg-muted">تقارير الموزعين</Link><Link href="/admin/hotspot/rekap-voucher" className="rounded-lg border border-border px-3 py-2 hover:bg-muted">ملخص الكروت</Link></nav>
           <div className="flex flex-wrap gap-2">
             {selectedAgents.length > 0 && (
@@ -492,6 +548,7 @@ export default function AgentPage() {
                   <div>
                     <div className="text-[11px] text-muted-foreground">{t('agent.balance')}</div>
                     <div className="font-semibold text-success">{formatCurrency(agent.balance)}</div>
+                    {agent.creditLimit > 0 && <div>الدين {formatCurrency(agent.creditUsed)} من {formatCurrency(agent.creditLimit)}</div>}
                   </div>
                   <div>
                     <div className="text-[11px] text-muted-foreground">{currentMonthName}</div>
