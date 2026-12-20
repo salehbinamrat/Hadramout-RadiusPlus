@@ -18,6 +18,9 @@ class AppStorage {
   Future<void> saveThemeMode(String mode) => _storage.write(key: _themeModeKey, value: mode);
   Future<String?> readThemeMode() => _storage.read(key: _themeModeKey);
 
+  Future<String?> readPrinter(String scope) => _storage.read(key: 'printer_$scope');
+  Future<void> savePrinter(String scope, String value) => _storage.write(key: 'printer_$scope', value: value);
+
   static const _tokenKey = 'agent_token';
   Future<void> saveToken(String token) => _storage.write(key: _tokenKey, value: token);
   Future<String?> readToken() => _storage.read(key: _tokenKey);
