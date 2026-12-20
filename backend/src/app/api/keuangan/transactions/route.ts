@@ -1,4 +1,6 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+﻿import { isExpenseCopyId } from '@/server/finance/expense-month';
+import { reservedCategory } from '@/server/finance/posted-ledger';
+import { NextRequest, NextResponse } from "next/server";
 import { nanoid } from "nanoid";
 import { logActivity } from "@/server/services/activity-log.service";
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -74,7 +76,7 @@ export async function GET(request: NextRequest) {
       : await prisma.transaction.findMany({
           where,
           include,
-          orderBy: { date: "desc" },
+          orderBy: [{ date: "desc" }, { id: "desc" }],
           skip,
           take: limit,
         });
@@ -155,6 +157,7 @@ export async function POST(request: NextRequest) {
         { status: 404 },
       );
     }
+    if (reservedCategory(category.name)) throw new LedgerConflict();
     if (category.type !== type) {
       return NextResponse.json(
         { success: false, error: `الفئة "${category.name}" ليست ضمن فئات ${type === 'EXPENSE' ? 'المصروفات' : 'الإيرادات'}` },
@@ -248,6 +251,9 @@ export async function PUT(request: NextRequest) {
       where: { id, ...scope }, select: { type: true, categoryId: true, reference: true, updatedAt: true },
     });
     if (!current) return NextResponse.json({ success: false, error: 'القيد غير موجود ضمن نطاقك.' }, { status: 404 });
+    if (isExpenseCopyId(id) && reference !== undefined && reference !== current.reference) {
+      return NextResponse.json({ success: false, error: 'مرجع نسخ المصروف ثابت.' }, { status: 409 });
+    }
     await assertManualReferences(prisma, [current.reference, reference ?? null]);
     const parsedAmount = amount !== undefined && amount !== null && amount !== '' ? parseInt(String(amount), 10) : undefined;
     if (parsedAmount !== undefined && (!Number.isFinite(parsedAmount) || parsedAmount <= 0)) {
@@ -255,6 +261,7 @@ export async function PUT(request: NextRequest) {
     }
     if (categoryId || type) {
       const category = await prisma.transactionCategory.findUnique({ where: { id: categoryId || current.categoryId } });
+      if (reservedCategory(category?.name)) throw new LedgerConflict();
       if (!category || category.type !== (type || current.type)) {
         return NextResponse.json({ success: false, error: "الفئة لا تتطابق مع نوع المعاملة" }, { status: 400 });
       }

@@ -1,4 +1,5 @@
 // Run from project root after a frontend build. Set CHROMIUM_PATH if needed.
+// B02_FIXTURES can point to the MariaDB responses from backend/tests/payment-receipts.lab.cjs.
 // M09_FIXTURES can point to the synthetic voucher files from backend/tests/voucher-export.lab.cjs.
 // To test a live local report route use REPORT_ORIGIN, REPORT_MONTH, REPORT_N, REPORT_AMOUNT.
 import assert from 'node:assert/strict';
@@ -12,7 +13,7 @@ import path from 'node:path';
 
 const frontend = path.resolve(process.argv[2] || '.', 'frontend');
 const XLSX = createRequire(path.join(frontend,'package.json'))('xlsx');
-const { REPORT_ORIGIN, REPORT_MONTH, REPORT_N, REPORT_AMOUNT, M09_FIXTURES } = process.env;
+const { B02_FIXTURES, REPORT_ORIGIN, REPORT_MONTH, REPORT_N, REPORT_AMOUNT, M09_FIXTURES } = process.env;
 const live = REPORT_ORIGIN && new URL(REPORT_ORIGIN);
 if (live) {
   assert.equal(live.hostname, '127.0.0.1');
@@ -20,6 +21,12 @@ if (live) {
   assert.ok(+REPORT_N > 0 && Number.isFinite(+REPORT_AMOUNT));
 }
 const stock = M09_FIXTURES && JSON.parse(await readFile(path.join(M09_FIXTURES,'voucher.json'),'utf8'));
+const receiptDays = new Map();
+if (B02_FIXTURES) {
+  for (const day of ['2026-02-10', '2026-04-01']) {
+    receiptDays.set(day, JSON.parse(await readFile(path.join(B02_FIXTURES, day + '.json'), 'utf8')));
+  }
+}
 const fixtures={
   '@/app/admin/admin-context':"export const useAdminPermissions=()=>['vouchers.view','vouchers.generate','hotspot.view'];",
   '@/lib/api/hooks':`
@@ -135,7 +142,10 @@ try{
     page.on('pageerror',e=>{errors.push(e.message);console.error(e.message);});
     await page.goto(base);
     if(live) await testLive(page);
-    else await testFixtures(page,width);
+    else {
+      await testFixtures(page,width);
+      if (receiptDays.size) await testReceipts(page,width);
+    }
     assert.deepEqual(errors,[]);
     await page.close();
   }
@@ -147,6 +157,10 @@ try{
 function fixturePage(params){
   const {dateFrom,type}=params;
   const page=+params.page,limit=+params.limit;
+  if (type === 'payment' && receiptDays.has(dateFrom)) {
+    const fixture = receiptDays.get(dateFrom);
+    return params.snapshot ? fixture.pages[page] : fixture.preview;
+  }
   const jan=dateFrom.startsWith('2026-01');
   const total=mode==='empty'?0:1001;
   const offset=(page-1)*limit;
@@ -164,6 +178,39 @@ function pdfText(file) {
   return execFileSync('pdftotext',['-layout',file,'-'],{encoding:'utf8',maxBuffer:4e6})
     .normalize('NFKC').replace(/[\u200e\u200f\u202a-\u202e]/g,'');
 }
+async function testReceipts(page,width) {
+  await page.goto(base);
+  await button(page,'المدفوعات').click();
+  for (const [day, {preview}] of receiptDays) {
+    for (const input of await page.locator('input[type=date]').all()) await input.fill(day);
+    await button(page,'عرض البيانات').click();
+    await page.getByText('قبض خارجي',{exact:true}).waitFor();
+    await page.getByText('تسوية داخلية',{exact:true}).waitFor();
+    const figures = [['المقبوض الخارجي',3000],['التسويات الداخلية',3000],['إجمالي التسويات',6000]];
+    for (const [name,value] of figures) {
+      const card = page.getByText(name+' · ر.ي',{exact:true}).locator('../..');
+      assert.equal(await card.locator('p').innerText(),value.toLocaleString('en-US'));
+    }
+    await assertFits(page);
+    const file=await download(page,'تصدير Excel');
+    const wb=XLSX.readFile(await file.path());
+    const fields=Object.fromEntries(XLSX.utils.sheet_to_json(wb.Sheets['نطاق التقرير'],{header:1}));
+    for (const [name,value] of figures) assert.equal(fields[name+' (ر.ي)'],value);
+    const rows=XLSX.utils.sheet_to_json(wb.Sheets['البيانات']);
+    assert.equal(rows.length,2);
+    assert.equal(rows.reduce((sum,row)=>sum+row['المقبوض الخارجي'],0),3000);
+    const pdf=await download(page,'تصدير PDF');
+    const text=pdfText(await pdf.path());
+    assert.match(text,/3000/);
+    assert.match(text,/6000/);
+    assert.match(text,/المقبوض/);
+    assert.match(text,/التسويات/);
+    assert.ok(calls.slice(-2).every(q=>q.snapshot === preview.meta.snapshot && q.dateFrom===day &&
+      q.dateTo===day && q.status==='completed' && q.type==='payment' && +q.limit===1000));
+    console.log('PASS ب02',width+'px',day,'screen = Excel = PDF, external 3000 and settled 6000');
+  }
+}
+
 async function testFixtures(page,width){
   // Simulate a transport that delivers late responses even when the request was cancelled.
   await page.addInitScript(()=>{

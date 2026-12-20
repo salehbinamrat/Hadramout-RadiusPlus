@@ -4,6 +4,7 @@ import 'package:admin_app/core/api/api_client.dart';
 import 'package:admin_app/core/formatters.dart';
 import 'package:admin_app/core/theme/app_theme.dart';
 import 'package:admin_app/features/keuangan/biaya_screen.dart';
+import 'package:admin_app/features/keuangan/expense_month.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,10 +16,15 @@ import 'package:intl/date_symbol_data_local.dart';
 /// Answers like GET /api/keuangan/expenses and records writes.
 class _Fixtures implements HttpClientAdapter {
   final requests = <RequestOptions>[];
+  final saved = <String>{};
+  bool large = false;
+  bool loseReply = false;
 
   static Map<String, dynamic> _month(String m) => {
     'success': true,
     'month': m,
+    'totalCount': 2,
+    'nextCursor': null,
     'totalIncome': 182750000,
     'totalExpense': 41000000,
     'totalExpensePrev': 38500000,
@@ -29,17 +35,38 @@ class _Fixtures implements HttpClientAdapter {
       {'id': 'sewa', 'name': 'Sewa Tempat', 'isActive': true, 'amount': 0, 'count': 0, 'previousAmount': 0},
     ],
     'expenses': [
-      {'id': '$m-1', 'categoryId': 'bw', 'amount': 35000000, 'description': 'Bayar bandwidth upstream 1 Gbps', 'date': '$m-05T03:00:00Z', 'createdBy': 'admin', 'category': {'id': 'bw', 'name': 'Bandwidth & Upstream'}},
-      {'id': '$m-2', 'categoryId': 'gaji', 'amount': 6000000, 'description': 'رواتب الفنيين الميدانيين', 'date': '$m-30T03:00:00Z', 'createdBy': 'admin', 'category': {'id': 'gaji', 'name': 'رواتب الموظفين'}},
+      {'id': '$m-1', 'updatedAt': '2036-01-05T03:00:00.000Z', 'categoryId': 'bw', 'amount': 35000000, 'description': 'Bayar bandwidth upstream 1 Gbps', 'date': '$m-05T03:00:00Z', 'createdBy': 'admin', 'category': {'id': 'bw', 'name': 'Bandwidth & Upstream'}},
+      {'id': '$m-2', 'updatedAt': '2036-01-30T03:00:00.000Z', 'categoryId': 'gaji', 'amount': 6000000, 'description': 'رواتب الفنيين الميدانيين', 'date': '$m-30T03:00:00Z', 'createdBy': 'admin', 'category': {'id': 'gaji', 'name': 'رواتب الموظفين'}},
     ],
   };
 
   @override
   Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async {
     requests.add(options);
-    final body = options.path == '/api/keuangan/expenses' && options.method == 'GET'
-        ? _month(options.queryParameters['month'] as String)
-        : {'success': true};
+    Map<String, dynamic> body = {'success': true};
+    if (options.path == '/api/keuangan/expenses' && options.method == 'GET') {
+      final month = options.queryParameters['month'] as String;
+      body = _month(month);
+      if (large) {
+        final after = options.queryParameters['after'];
+        final start = after == null ? 1 : 1001;
+        body['totalCount'] = 1001;
+        body['totalExpense'] = 501501;
+        body['nextCursor'] = after == null ? '1000' : null;
+        body['expenses'] = [
+          for (var i = start; i <= (start == 1 ? 1000 : 1001); i++)
+            {'id': '$i', 'amount': i, 'updatedAt': '2036-01-05T03:00:00.000Z'},
+        ];
+      }
+    } else if (options.path == '/api/keuangan/expenses/repeat' && options.method == 'POST') {
+      final items = (options.data as Map)['items'] as List;
+      final created = items.where((item) => saved.add(item['id'] as String)).length;
+      if (loseReply) {
+        loseReply = false;
+        throw DioException(requestOptions: options, type: DioExceptionType.receiveTimeout);
+      }
+      body = {'success': true, 'batchRef': 'EXP-2036-01-2036-02', 'created': created, 'skipped': items.length - created};
+    }
     return ResponseBody.fromString(jsonEncode(body), 200, headers: {
       Headers.contentTypeHeader: [Headers.jsonContentType],
     });
@@ -90,22 +117,36 @@ void main() {
     }
   }
 
-  testWidgets('Repeat copies last month to the same day, clamped to month end', (tester) async {
+  testWidgets('Repeat submits only source IDs and versions in one request', (tester) async {
     await pump(tester, AppTheme.light, 360);
     await tester.tap(find.byTooltip('تكرار مصروفات الشهر الماضي'));
     await tester.pumpAndSettle();
     expect(find.textContaining('ستُنسخ المصروفات المحددة'), findsOneWidget);
     await tester.tap(find.text('نسخ المصروفات'));
     await tester.pumpAndSettle();
-    final posts = fixtures.requests.where((r) => r.method == 'POST' && r.path == '/api/keuangan/transactions').toList();
-    expect(posts, hasLength(2));
-    final now = DateTime.now();
-    final lastDay = DateTime(now.year, now.month + 1, 0).day;
-    final day30 = (30 > lastDay ? lastDay : 30).toString().padLeft(2, '0');
-    final dates = posts.map((p) => (p.data as Map)['date'] as String).toList();
-    expect(dates.first.endsWith('-05'), isTrue);
-    // A 30th lands on the 30th, or on the last day of a shorter month.
-    expect(dates.last.endsWith('-$day30'), isTrue, reason: dates.last);
-    expect(posts.every((p) => (p.data as Map)['type'] == 'EXPENSE'), isTrue);
+    final post = fixtures.requests.where((r) => r.method == 'POST').single;
+    expect(post.path, '/api/keuangan/expenses/repeat');
+    final body = post.data as Map;
+    expect(body['month'], fixtures.requests.first.queryParameters['month']);
+    final source = fixtures.requests[1].queryParameters['month'];
+    expect(body['items'], [
+      {'id': '$source-1', 'updatedAt': '2036-01-05T03:00:00.000Z'},
+      {'id': '$source-2', 'updatedAt': '2036-01-30T03:00:00.000Z'},
+    ]);
+  });
+
+  test('1,001 expenses load completely and replay a lost receipt without duplicates', () async {
+    fixtures.large = true;
+    final loaded = await loadExpenseMonth('2036-01');
+    final rows = loaded['expenses'] as List<Map<String, dynamic>>;
+    expect(rows.length, 1001);
+    expect(rows.fold<int>(0, (sum, row) => sum + (row['amount'] as int)), 501501);
+    expect(fixtures.requests.last.queryParameters['after'], '1000');
+    fixtures.loseReply = true;
+    await expectLater(repeatExpenses('2036-02', rows), throwsA(isA<ApiException>()));
+    expect(fixtures.saved.length, 500);
+    expect(await repeatExpenses('2036-02', rows), (created: 501, skipped: 500));
+    expect(fixtures.saved.length, 1001);
+    expect(fixtures.saved.map(int.parse).reduce((a, b) => a + b), 501501);
   });
 }

@@ -189,19 +189,11 @@ export default function RenewalPage() {
         window.open(data.paymentUrl, '_blank', 'noopener,noreferrer');
         setStep('success');
         queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/customer/renewal') });
-      } else if (createdInvoice.paymentLink) {
-        window.open(createdInvoice.paymentLink, '_blank', 'noopener,noreferrer');
-        setStep('success');
       } else {
         toast('error', 'فشل', data.error || 'تعذر إنشاء رابط الدفع');
       }
     } catch {
-      if (createdInvoice.paymentLink) {
-        window.open(createdInvoice.paymentLink, '_blank', 'noopener,noreferrer');
-        setStep('success');
-      } else {
-        toast('error', 'فشل', 'حدث خطأ');
-      }
+      toast('error', 'فشل', 'تعذر إنشاء رابط الدفع. راجع حالة الفاتورة.');
     } finally {
       setProcessingGateway(false);
     }
@@ -410,17 +402,17 @@ export default function RenewalPage() {
 
           <div className="space-y-3">
             <p className="text-xs font-bold text-foreground">اختر طريقة الدفع</p>
-            <button
-              onClick={() => paymentGateways.length > 0 ? setStep('online-pay') : (createdInvoice.paymentLink ? window.open(createdInvoice.paymentLink, '_blank') : toast('warning', 'غير متاح', 'لم تتم تهيئة بوابة الدفع'))}
+            {paymentGateways.length > 0 && <button
+              onClick={() => setStep('online-pay')}
               className="w-full flex items-center gap-3 p-4 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/40 rounded-xl transition text-left"
             >
               <div className="p-2 bg-cyan-500/20 rounded-lg border border-cyan-500/30 flex items-center justify-center"><CreditCard className="w-5 h-5 text-cyan-600 dark:text-cyan-400" /></div>
               <div className="flex-1">
                 <p className="text-sm font-bold text-foreground">الدفع الإلكتروني</p>
-                <p className="text-[11px] text-muted-foreground">بوابات الدفع (Midtrans وXendit وغيرها)</p>
+                <p className="text-[11px] text-muted-foreground">{paymentGateways.map(gw => gw.name).join('، ')}</p>
               </div>
               <ChevronRight className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-            </button>
+            </button>}
             <button
               onClick={() => setStep('offline-pay')}
               className="w-full flex items-center gap-3 p-4 bg-primary/10 hover:bg-primary/10 border border-border rounded-xl transition text-left"

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { supportsCustomerCheckout } from '@/server/finance/customer-gateways';
 
 /**
  * GET /api/customer/payment-methods?gateway=duitku&amount=100000
@@ -16,6 +17,10 @@ export async function GET(request: NextRequest) {
     // payment is created. A Rp 10.000 floor rejected small invoices outright.
     if (!gateway || !amount || amount < 1) {
       return NextResponse.json({ error: 'gateway and amount are required' }, { status: 400 });
+    }
+
+    if (!supportsCustomerCheckout(gateway)) {
+      return NextResponse.json({ success: false, error: 'بوابة الدفع غير متاحة حاليًا.' }, { status: 400 });
     }
 
     if (gateway === 'qris_own') {

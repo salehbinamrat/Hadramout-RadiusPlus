@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { packagePrice } from '@/server/finance/package-price';
 import { nanoid } from 'nanoid';
 import crypto from 'crypto';
 import { sendPushToUser } from '@/server/services/notifications/push-templates.service';
@@ -57,9 +58,9 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { packageId } = body;
+    const { packageId, expectedAmount } = body;
 
-    if (!packageId) {
+    if (typeof packageId !== 'string' || !packageId.trim()) {
       return NextResponse.json(
         { success: false, error: 'Package ID is required' },
         { status: 400 }
@@ -75,6 +76,15 @@ export async function POST(request: NextRequest) {
         { success: false, error: 'Package not found' },
         { status: 404 }
       );
+    }
+
+    if (user.status.toLowerCase() !== 'active') {
+      return NextResponse.json({ success: false, error: 'لا يمكن تغيير الباقة قبل استعادة الاشتراك.' }, { status: 409 });
+    }
+    const quote = packagePrice(package_data);
+    // Older clients omit expectedAmount. The server always determines the price.
+    if (!quote || (expectedAmount !== undefined && expectedAmount !== quote.amount)) {
+      return NextResponse.json({ success: false, error: 'حدّث الباقات وراجع المبلغ قبل إنشاء الفاتورة.' }, { status: 409 });
     }
 
     if (user.profileId === packageId) {
@@ -96,82 +106,68 @@ export async function POST(request: NextRequest) {
     const dueDate = nowWIB();
     dueDate.setUTCDate(dueDate.getUTCDate() + 7);
 
-    // Generate payment token for Tripay webhook compatibility
-    const paymentTokenString = `${invoiceNumber}-${Date.now()}`;
-    const paymentToken = crypto.createHash('sha256').update(paymentTokenString).digest('hex');
-
-    const pkgBaseAmount = package_data.price;
-    let pkgAmount = pkgBaseAmount;
-    let pkgTaxRate: number | null = null;
-    if (package_data.ppnActive && package_data.ppnRate > 0) {
-      pkgTaxRate = package_data.ppnRate;
-      pkgAmount = Math.round(pkgBaseAmount + (pkgBaseAmount * pkgTaxRate / 100));
-    }
-
-    const invoice = await prisma.invoice.create({
-      data: {
-        issuedProfileId: package_data.id,
-        issuedProfileName: package_data.name,
-        issuedProfilePrice: package_data.price,
-        id: nanoid(),
-        invoiceNumber,
-        userId: user.id,
-        amount: pkgAmount,
-        status: 'PENDING',
-        dueDate,
-        customerName: user.name,
-        customerPhone: user.phone,
-        customerEmail: user.email,
-        customerUsername: user.username,
-        invoiceType: 'ADDON',
-        baseAmount: pkgBaseAmount,
-        ...(pkgTaxRate !== null && { taxRate: pkgTaxRate }),
-        paymentToken,
-        additionalFees: {
-          items: [
-            {
-              description: `${actionLabel} إلى ${package_data.name}`,
-              quantity: 1,
-              unitPrice: pkgBaseAmount,
-              amount: pkgAmount,
-              metadata: {
-                type: 'package_change',
-                newPackageId: packageId,
-                newPackageName: package_data.name,
-                oldPackageId: user.profileId,
-                oldPackageName: user.profile?.name
-              }
-            }
-          ]
-        }
-      }
-    });
-
-    // Generate payment link - use VPS production format
-    const baseUrl = company?.baseUrl || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+    const paymentToken = crypto.randomBytes(32).toString('hex');
+    const baseUrl = (company?.baseUrl || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
     const paymentLink = `${baseUrl}/pay/${paymentToken}`;
 
-    await prisma.invoice.update({
-      where: { id: invoice.id },
-      data: { paymentLink }
-    });
+    const invoice = await prisma.$transaction(async tx => {
+      const invoice = await tx.invoice.create({
+        data: {
+          issuedProfileId: package_data.id,
+          issuedProfileName: package_data.name,
+          issuedProfilePrice: package_data.price,
+          id: nanoid(),
+          invoiceNumber,
+          userId: user.id,
+          amount: quote.amount,
+          status: 'PENDING',
+          dueDate,
+          customerName: user.name,
+          customerPhone: user.phone,
+          customerEmail: user.email,
+          customerUsername: user.username,
+          invoiceType: 'ADDON',
+          baseAmount: quote.baseAmount,
+          taxRate: quote.taxRate || null,
+          paymentToken, paymentLink,
+          additionalFees: {
+            items: [
+              {
+                description: `${actionLabel} إلى ${package_data.name}`,
+                quantity: 1,
+                unitPrice: quote.amount,
+                amount: quote.amount,
+                metadata: {
+                  type: 'package_change',
+                  newPackageId: packageId,
+                  newPackageName: package_data.name,
+                  oldPackageId: user.profileId,
+                  oldPackageName: user.profile?.name
+                }
+              }
+            ]
+          }
+        }
+      });
 
-    // Log activity
-    await prisma.activityLog.create({
-      data: {
-        userId: user.id,
-        username: user.username,
-        module: 'customer_upgrade',
-        action: 'package_upgrade_request',
-        description: `Customer requested package change to ${package_data.name}`,
-        metadata: JSON.stringify({ 
-          invoiceId: invoice.id, 
-          packageId, 
-          packageName: package_data.name,
-          amount: package_data.price
-        }),
-        ipAddress: request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'unknown'
-      }
+      // Log activity
+      await tx.activityLog.create({
+        data: {
+          userId: user.id,
+          username: user.username,
+          module: 'customer_upgrade',
+          action: 'package_upgrade_request',
+          description: `Customer requested package change to ${package_data.name}`,
+          metadata: JSON.stringify({
+            invoiceId: invoice.id,
+            packageId,
+            packageName: package_data.name,
+            amount: invoice.amount
+          }),
+          ipAddress: request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'unknown'
+        }
+      });
+      return invoice;
     });
 
     // ============================================
@@ -183,7 +179,7 @@ export async function POST(request: NextRequest) {
         data: {
           type: 'package_change_request',
           title: 'طلب تغيير باقة',
-          message: `طلب ${user.name || user.username} تغيير الباقة: ${oldPackageName} ← ${package_data.name} (${package_data.price.toLocaleString('en-US')} ر.ي)`,
+          message: `طلب ${user.name || user.username} تغيير الباقة: ${oldPackageName} ← ${package_data.name} (${invoice.amount.toLocaleString('en-US')} ر.ي)`,
           link: `/admin/invoices`,
           createdAt: nowWIB(),
         },
@@ -200,7 +196,7 @@ export async function POST(request: NextRequest) {
         customerName: user.name,
         username: user.username,
         invoiceNumber: invoice.invoiceNumber,
-        amount: package_data.price,
+        amount: invoice.amount,
         profileName: package_data.name,
         companyName: company?.name || '',
         companyPhone: company?.phone || '',
@@ -214,6 +210,7 @@ export async function POST(request: NextRequest) {
       invoice: {
         id: invoice.id,
         invoiceNumber: invoice.invoiceNumber,
+        ...quote,
         amount: invoice.amount,
         dueDate: invoice.dueDate,
         paymentLink

@@ -59,6 +59,7 @@ test('V24 MariaDB | concurrent first login, price snapshots, Aden, scope and pla
     ]});
     await db.pppoeUser.create({data: {id:user, username:user, name:user, phone:prefix, password:crypto.randomUUID(), routerId: router}});
     await db.invoice.create({data: {id:user, invoiceNumber:user, userId:user, status:'PAID', paidAt:day, dueDate:end, amount:1000}});
+    await db.payment.create({data: {id:user, invoiceId:user, status:'completed', method:'cash', paidAt:day, amount:1000}});
     const daily = await readRevenueSeries(db, scope, null, day, end, 'day');
     assert.deepEqual(daily.get('2026-12-02'), {income:1500, expense:0, hotspot:500, broadband:1000, historicalSnapshots:1, unestablishedCount:1});
     assert.equal((await readRevenueSeries(db, scope, 'other', day, end, 'day')).size, 0);

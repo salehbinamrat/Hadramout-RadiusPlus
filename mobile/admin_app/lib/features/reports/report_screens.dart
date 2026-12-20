@@ -115,7 +115,7 @@ class LaporanScreen extends StatefulWidget {
 class _LaporanScreenState extends State<LaporanScreen> {
   static const _types = [('invoice', 'الفاتورة'), ('payment', 'الدفع'), ('customer', 'مشتركون جدد'), ('profile', 'حسب الباقة'), ('installer', 'حسب الفني')];
   static const _invoiceStatus = [('all', 'جميع الحالات'), ('paid', 'مدفوع'), ('pending', 'معلّقة'), ('overdue', 'متأخرة'), ('cancelled', 'ملغى')];
-  static const _paymentStatus = [('completed', 'المدفوعات المكتملة'), ('all', 'كل محاولات الدفع')];
+  static const _paymentStatus = [('completed', 'التسويات المكتملة'), ('all', 'كل محاولات الدفع')];
   static const _customerStatus = [('all', 'جميع الحالات'), ('active', 'نشط'), ('isolated', 'معزول'), ('stopped', 'متوقف'), ('expired', 'منتهي')];
 
   String _type = 'invoice';
@@ -173,6 +173,12 @@ class _LaporanScreenState extends State<LaporanScreen> {
         (snapshot != null && (snapshot != meta['snapshot'] || expectedTotal != total)) ||
         _list(res['rows']).length != (total - (page - 1) * limit).clamp(0, limit)) {
       throw ApiException('لم تكتمل بيانات التقرير. حدّث التقرير ثم أعد المحاولة.');
+    }
+    final summary = mapOf(res, 'summary')!;
+    if (type == 'payment' &&
+        (summary['collectedAmount'] is! int || summary['internalAmount'] is! int ||
+            summary['settledAmount'] != numOf(summary, 'collectedAmount') + numOf(summary, 'internalAmount'))) {
+      throw ApiException('تعذّر مطابقة المقبوض الخارجي مع التسويات. حدّث التقرير وأعد المحاولة.');
     }
     return res;
   }
@@ -323,10 +329,14 @@ class _LaporanScreenState extends State<LaporanScreen> {
         ],
       ),
       'payment' => _Summary(
-        caption: caption,
-        label: 'المبالغ المحصّلة',
+        caption: 'تاريخ الدفع بتوقيت عدن · $caption',
+        label: 'المقبوض الخارجي',
         value: formatCurrency(numOf(s, 'collectedAmount')),
-        figures: [(_status == 'all' ? 'كل محاولات الدفع' : 'المدفوعات المكتملة', '${numOf(s, 'total')}', null)],
+        figures: [
+          ('التسويات الداخلية', formatCurrency(numOf(s, 'internalAmount')), null),
+          ('إجمالي التسويات', formatCurrency(numOf(s, 'settledAmount')), null),
+          (_status == 'all' ? 'كل محاولات الدفع' : 'عدد التسويات', '${numOf(s, 'total')}', null),
+        ],
       ),
       'customer' => _Summary(
         caption: caption,
@@ -340,9 +350,9 @@ class _LaporanScreenState extends State<LaporanScreen> {
         ],
       ),
       _ => _Summary(
-        caption: caption,
-        label: 'الإيرادات المحصّلة',
-        value: formatCurrency(numOf(s, 'collectedAmount')),
+        caption: 'تاريخ إصدار الفاتورة · $caption',
+        label: 'قيمة الفواتير المدفوعة',
+        value: formatCurrency(numOf(s, 'paidAmount')),
         figures: [
           ('إجمالي غير المدفوع', formatCurrency(numOf(s, 'outstandingAmount')), null),
           ('معلّقة', formatCurrency(numOf(s, 'pendingAmount')), Tone.warning),
@@ -359,7 +369,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
     final pill = status == null ? null : StatusPill(label: _statusLabel(status), tone: _statusTone(status));
     final (title, subtitle, meta, amount, icon) = switch (_type) {
       'invoice' => (v('اسم المشترك'), [v('رقم الفاتورة'), v('النوع')].whereType<String>().join(' · '), v('تاريخ الاستحقاق') == null ? null : 'الاستحقاق ${v('تاريخ الاستحقاق')}', v('المبلغ (ر.ي)'), Icons.receipt_long_rounded),
-      'payment' => (v('اسم المشترك'), [v('رقم الفاتورة'), v('طريقة الدفع')].whereType<String>().join(' · '), v('تاريخ الدفع'), v('المبلغ (ر.ي)'), Icons.payments_rounded),
+      'payment' => (v('اسم المشترك'), [v('نوع الحركة'), v('رقم الفاتورة'), v('طريقة الدفع')].whereType<String>().join(' · '), v('تاريخ الدفع'), v('المبلغ (ر.ي)'), Icons.payments_rounded),
       'customer' => (v('الاسم'), [v('اسم المستخدم'), v('الباقة')].whereType<String>().join(' · '), v('تاريخ التسجيل') == null ? null : 'مسجل في ${v('تاريخ التسجيل')}', null, Icons.person_rounded),
       _ => (
         _type == 'installer' ? v('الفني المركّب') : [v('الباقة'), v('السعر (ر.ي)')].whereType<String>().join(' · '),

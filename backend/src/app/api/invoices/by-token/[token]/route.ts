@@ -1,5 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { issuedPackageName } from '@/server/finance/invoice-profile';
+import { customerGateways } from '@/server/finance/customer-gateways';
 
 // GET - Get invoice by payment token
 export async function GET(
@@ -65,17 +67,7 @@ export async function GET(
       return NextResponse.json({ success: false, error: 'الفاتورة ملغاة أو غير متاحة للدفع.' }, { status: 409 });
     }
 
-    const paymentGateways = await prisma.paymentGateway.findMany({
-      where: {
-        isActive: true,
-      },
-      select: {
-        id: true,
-        name: true,
-        provider: true,
-        isActive: true,
-      },
-    });
+    const paymentGateways = await customerGateways(prisma);
 
     const company = await prisma.company.findFirst({
       select: {
@@ -83,20 +75,19 @@ export async function GET(
         address: true,
         phone: true,
         email: true,
-        qrisEnabled: true,
-        qrisMerchantName: true,
       },
     });
 
     return NextResponse.json({
       invoice: {
         ...invoice,
+        profileName: issuedPackageName(invoice),
         // Use snapshot if user is deleted
         customerName: invoice.user?.name || invoice.customerName,
         customerPhone: invoice.user?.phone || invoice.customerPhone,
       },
       paymentGateways,
-      company,
+      company: company && { ...company, qrisEnabled: false },
     });
   } catch (error) {
     console.error('Get invoice by token error:', error);

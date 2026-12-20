@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { supportsCustomerCheckout } from '@/server/finance/customer-gateways';
 import { canOpenGatewayCheckout } from '@/server/finance/gateway-invoice';
 import { reserveInvoicePayment, saveGatewayLink } from '@/server/finance/payment-reservation';
 import { createMidtransPayment } from '@/server/services/payment/midtrans.service';
@@ -57,6 +58,10 @@ export async function POST(request: NextRequest) {
         { error: 'يجب تحديد رقم الفاتورة وبوابة الدفع' },
         { status: 400 }
       );
+    }
+
+    if (!supportsCustomerCheckout(gateway)) {
+      return NextResponse.json({ success: false, error: 'بوابة الدفع غير متاحة حاليًا.' }, { status: 400 });
     }
 
     const invoice = await prisma.invoice.findFirst({

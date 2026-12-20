@@ -15,11 +15,13 @@ interface InternetPackage {
   downloadSpeed: number;
   uploadSpeed: number;
   price: number;
-  displayPrice?: number; // sudah termasuk PPN bila ada
+  displayPrice?: number;
+  ppnRate?: number;
   description: string | null;
 }
 
 interface CurrentPackage {
+  id?: string;
   name: string;
   downloadSpeed: number;
   uploadSpeed: number;
@@ -56,21 +58,23 @@ export default function UpgradePackagePage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
-  // Debug logging
-  useEffect(() => {
-  }, [selectedPackage]);
-
-  useEffect(() => {
-  }, [selectedGateway]);
+  const selected = packages.find(pkg => pkg.id === selectedPackage);
+  const expectedAmount = selected?.displayPrice ?? selected?.price;
 
   const loadData = async () => {
     const token = localStorage.getItem('customer_token');
     if (!token) return;
 
+    setLoading(true);
+    setPackages([]);
+    setSelectedPackage(null);
+    setPaymentGateways([]);
+    setSelectedGateway('');
     try {
-      const userData = await apiCustomer<{ success: boolean; user: { expiredAt: string; profile?: { name: string; downloadSpeed: number; uploadSpeed: number; price?: number } } }>('/api/customer/me');
+      const userData = await apiCustomer<{ success: boolean; user: { expiredAt: string; profile?: { id?: string; name: string; downloadSpeed: number; uploadSpeed: number; price?: number } } }>('/api/customer/me');
       if (userData.success && userData.user) {
         setCurrentPackage({
+          id: userData.user.profile?.id,
           name: userData.user.profile?.name || 'Unknown',
           downloadSpeed: userData.user.profile?.downloadSpeed || 0,
           uploadSpeed: userData.user.profile?.uploadSpeed || 0,
@@ -79,16 +83,16 @@ export default function UpgradePackagePage() {
         });
       }
 
-      const packagesRes = await fetch('/api/public/profiles');
+      const packagesRes = await fetch('/api/public/profiles', { cache: 'no-store' });
       const packagesData = await packagesRes.json();
       if (packagesData.success) {
         setPackages(packagesData.profiles || []);
       }
 
-      const gatewaysRes = await fetch('/api/public/payment-gateways');
+      const gatewaysRes = await fetch('/api/public/payment-gateways', { cache: 'no-store' });
       const gatewaysData = await gatewaysRes.json();
       if (gatewaysData.success) {
-        const gateways = gatewaysData.gateways || [];
+        const gateways = (gatewaysData.gateways || []).filter((g: PaymentGateway) => g.isActive !== false);
         setPaymentGateways(gateways);
         // Auto select first gateway
         if (gateways.length > 0) {
@@ -104,7 +108,7 @@ export default function UpgradePackagePage() {
   };
 
   const handleUpgrade = async () => {
-    if (!selectedPackage || !selectedGateway) {
+    if (!selected || !selectedGateway) {
       setError(t('customer.selectPackageAndPayment'));
       return;
     }
@@ -113,18 +117,22 @@ export default function UpgradePackagePage() {
     setError('');
 
     try {
-      const data = await apiCustomer<{ success: boolean; error?: string; invoiceNumber?: string; amount?: number; paymentUrl?: string }>('/api/customer/upgrade', {
+      const data = await apiCustomer<{ success: boolean; error?: string; invoice?: { id?: string; invoiceNumber: string; amount: number }; paymentUrl?: string }>('/api/customer/upgrade', {
         method: 'POST',
         body: JSON.stringify({
-          newProfileId: selectedPackage,
+          newProfileId: selected.id, expectedAmount,
           gateway: selectedGateway
         })
       });
 
-      if (data.success) {
-        // Show success toast and redirect
+      if (data.success && data.invoice) {
+        if (data.invoice.amount !== expectedAmount) {
+          setError('تغير المبلغ. راجع الفاتورة قبل الدفع.');
+          setSelectedPackage(null);
+          return;
+        }
         showSuccess(
-          `${t('customer.invoiceNo')}: ${data.invoiceNumber} - ${t('customer.total')}: ${formatCurrency(data.amount || 0)}`,
+          `${t('customer.invoiceNo')}: ${data.invoice.invoiceNumber} - ${t('customer.total')}: ${formatCurrency(data.invoice.amount)}`,
           t('customer.invoiceCreated')
         );
 
@@ -138,8 +146,10 @@ export default function UpgradePackagePage() {
         setError(data.error || 'تعذر إنشاء فاتورة ترقية الباقة');
       }
     } catch (error) {
-      if (error instanceof ApiError) setError(error.message);
-      else setError('تعذر الاتصال بالخادم');
+      if (error instanceof ApiError) {
+        setError(error.message);
+        if (error.status === 409) await loadData();
+      } else setError('تعذر الاتصال بالخادم');
     } finally {
       setUpgrading(false);
     }
@@ -147,7 +157,7 @@ export default function UpgradePackagePage() {
 
   // No-gateway flow: same as mobile (creates invoice, pay via manual transfer)
   const handleUpgradeManual = async () => {
-    if (!selectedPackage) {
+    if (!selected) {
       setError(t('customer.selectPackage'));
       return;
     }
@@ -156,23 +166,25 @@ export default function UpgradePackagePage() {
     setError('');
 
     try {
-      const data = await apiCustomer<{ success: boolean; error?: string; invoice?: { invoiceNumber: string; amount: number } }>('/api/customer/upgrade-package', {
+      const data = await apiCustomer<{ success: boolean; error?: string; invoice?: { id?: string; invoiceNumber: string; amount: number } }>('/api/customer/upgrade-package', {
         method: 'POST',
-        body: JSON.stringify({ packageId: selectedPackage })
+        body: JSON.stringify({ packageId: selected.id, expectedAmount })
       });
 
-      if (data.success) {
+      if (data.success && data.invoice) {
         showSuccess(
-          `${t('customer.invoiceNo')}: ${data.invoice?.invoiceNumber} - ${t('customer.total')}: ${formatCurrency(data.invoice?.amount || 0)}. ${t('customer.contactAdminPayment')}`,
+          `${t('customer.invoiceNo')}: ${data.invoice.invoiceNumber} - ${t('customer.total')}: ${formatCurrency(data.invoice.amount)}. أرسل إثبات التحويل من صفحة الفاتورة.`,
           t('customer.invoiceCreated')
         );
-        router.push('/customer/history');
+        router.push(data.invoice.id ? '/customer/invoices?invoiceId=' + encodeURIComponent(data.invoice.id) : '/customer/history');
       } else {
         setError(data.error || 'تعذر إنشاء الفاتورة');
       }
     } catch (error) {
-      if (error instanceof ApiError) setError(error.message);
-      else setError('تعذر الاتصال بالخادم');
+      if (error instanceof ApiError) {
+        setError(error.message);
+        if (error.status === 409) await loadData();
+      } else setError('تعذر الاتصال بالخادم');
     } finally {
       setUpgrading(false);
     }
@@ -185,8 +197,6 @@ export default function UpgradePackagePage() {
 
   const formatCurrency = (amount: number) =>
     `${Math.round(Number(amount) || 0).toLocaleString('en-US')} ر.ي`;
-
-  // Debug render
 
   if (loading) {
     return (
@@ -201,7 +211,7 @@ export default function UpgradePackagePage() {
       {/* Page Header */}
       <div>
         <h1 className="text-lg font-bold text-white ">{t('customer.upgradePackage')}</h1>
-        <p className="text-xs text-muted-foreground dark:text-muted-foreground/60 mt-0.5">{t('customer.selectPackagePaymentMethod')}</p>
+        <p className="text-xs text-muted-foreground dark:text-muted-foreground/60 mt-0.5">{paymentGateways.length ? t('customer.selectPackagePaymentMethod') : 'اختر باقة وراجع المبلغ قبل إنشاء الفاتورة'}</p>
       </div>
 
       {/* Error Alert */}
@@ -255,7 +265,7 @@ export default function UpgradePackagePage() {
                 <ul className="space-y-1">
                   {[
                     'اختر باقة جديدة من القائمة على الجانب الأيمن',
-                    'اختر إحدى طرق الدفع المتاحة',
+                    paymentGateways.length ? 'اختر إحدى طرق الدفع المتاحة' : 'أنشئ فاتورة ثم أرسل إثبات التحويل من صفحة الفواتير',
                     'ستُنشأ الفاتورة وتُرسل إلى حسابك',
                     'تُفعّل الباقة بعد تأكيد الدفع',
                   ].map((item, i) => (
@@ -285,14 +295,14 @@ export default function UpgradePackagePage() {
               {packages
                 .filter((pkg) => pkg.price >= (currentPackage?.price ?? 0))
                 .map((pkg) => {
-                const isCurrentPackage = currentPackage?.name === pkg.name;
+                const isCurrentPackage = currentPackage?.id ? currentPackage.id === pkg.id : currentPackage?.name === pkg.name;
                 const isSelected = selectedPackage === pkg.id;
 
                 return (
                   <button
                     key={pkg.id}
                     onClick={() => !isCurrentPackage && setSelectedPackage(pkg.id)}
-                    disabled={isCurrentPackage}
+                    disabled={isCurrentPackage || upgrading}
                     className={`relative text-left p-4 rounded-xl border-2 transition duration-200 overflow-hidden ${
                       isCurrentPackage
                       ? 'border-slate-600/30 bg-muted/30 dark:bg-slate-800/30 opacity-50 cursor-not-allowed'
@@ -318,8 +328,8 @@ export default function UpgradePackagePage() {
                     <p className="text-lg font-bold text-brand-500">
                       {formatCurrency(pkg.displayPrice ?? pkg.price)}<span className="text-[11px] font-normal text-muted-foreground dark:text-muted-foreground/40">/{t('common.month')}</span>
                     </p>
-                    {pkg.description && (
-                      <p className="text-[11px] text-muted-foreground dark:text-muted-foreground/40 mt-1.5 leading-tight">{pkg.description}</p>
+                    {!!pkg.ppnRate && (
+                      <p className="text-[11px] text-muted-foreground mt-1.5">شامل الضريبة {pkg.ppnRate}%</p>
                     )}
                   </button>
                 );
@@ -409,7 +419,7 @@ export default function UpgradePackagePage() {
             <CyberCard className="p-5 bg-card border border-brand-500/30">
               <div className="flex items-start gap-3 mb-4 p-3 bg-yellow-500/10 border border-yellow-500/30 rounded-lg">
                 <AlertCircle className="w-5 h-5 text-yellow-600 dark:text-yellow-400 flex-shrink-0 mt-0.5" />
-                <p className="text-sm text-yellow-600 dark:text-yellow-400">{t('customer.contactAdminPayment')}</p>
+                <p className="text-sm text-yellow-600 dark:text-yellow-400">الدفع الإلكتروني غير متاح. يمكنك إرفاق إثبات التحويل بعد إنشاء الفاتورة.</p>
               </div>
               <CyberButton
                 onClick={handleUpgradeManual}

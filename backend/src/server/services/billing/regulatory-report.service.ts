@@ -1,3 +1,4 @@
+import { postedLedgerWhere } from '@/server/finance/posted-ledger';
 import 'server-only';
 import { prisma } from '@/server/db/client';
 import { endOfDayWIBtoUTC, formatWIB, nowWIB, startOfDayWIBtoUTC } from '@/lib/timezone';
@@ -67,7 +68,7 @@ async function addInvoiceRevenue(months: MonthFigures[], year: number, basis: Re
 async function addLedgerRevenue(months: MonthFigures[], year: number, categoryIds: string[]) {
   const range = yearBounds(year);
   const rows = await prisma.transaction.findMany({
-    where: { type: 'INCOME', categoryId: { in: categoryIds }, date: range },
+    where: { ...postedLedgerWhere(), type: 'INCOME', categoryId: { in: categoryIds }, date: range },
     select: { amount: true, date: true, reference: true },
   });
 
@@ -143,7 +144,7 @@ export async function buildRegulatoryReport(year: number) {
 
   const [categories, categoryTotals] = await Promise.all([
     prisma.transactionCategory.findMany({ where: { type: 'INCOME' }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
-    prisma.transaction.groupBy({ by: ['categoryId'], where: { type: 'INCOME', date: yearBounds(year) }, _sum: { amount: true } }),
+    prisma.transaction.groupBy({ by: ['categoryId'], where: { ...postedLedgerWhere(), type: 'INCOME', date: yearBounds(year) }, _sum: { amount: true } }),
   ]);
   const counted = new Set(settings.ledgerCategoryIds ?? categories.filter((c) => isDefaultRevenueCategory(c.name)).map((c) => c.id));
 

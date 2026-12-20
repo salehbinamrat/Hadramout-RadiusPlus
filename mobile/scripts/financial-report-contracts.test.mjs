@@ -15,9 +15,12 @@ test('Static contract | admin report columns and nullable prices agree with V24 
   }
   assert.ok(response.includes('summary.collectedAmount = summary.paidAmount'));
   assert.ok(response.includes('summary.outstandingAmount = integer(summary.pendingAmount + summary.overdueAmount)'));
-  for(const field of ['collectedAmount','outstandingAmount','pendingAmount','overdueAmount']) {
+  for(const field of ['collectedAmount','internalAmount','settledAmount','outstandingAmount','pendingAmount','overdueAmount']) {
     assert.ok(dart.includes("numOf(s, '"+field+"')"), field);
   }
+  assert.ok(dart.includes("v('نوع الحركة')"));
+  assert.ok(dart.includes("label: 'المقبوض الخارجي'"));
+  assert.ok(dart.includes("label: 'قيمة الفواتير المدفوعة'"));
   assert.ok(response.includes("price == null ? 'غير مثبت' : money(price)"));
   assert.ok(response.includes('u.snapshot_monthly_price AS profilePrice'));
   assert.ok(response.includes('i.issued_profile_price'));

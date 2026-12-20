@@ -53,8 +53,21 @@ sql "INSERT INTO radreply (username,attribute,op,value)
 (cd "$backup" && sha256sum -c database.sha256)
 [[ $(cat "$backup/database-restored-tables") -gt 0 ]]
 
+# Stop at the previous exact 12-migration schema first. The final step
+# must leave both historical request data and customer records untouched.
+readonly previous_schema=78d6daa887b8090c6356b57a42590b3aff2f21db
+git merge-base --is-ancestor "$previous_schema" HEAD
+git archive "$previous_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history phase05a
+sql "INSERT INTO transaction_categories (id, name, type, updatedAt)
+       VALUES ('lab-category','DEPOSIT_REQUEST','INCOME',UTC_TIMESTAMP(3));
+     INSERT INTO transactions (id,categoryId,type,amount,description,reference,notes,updatedAt)
+       VALUES ('txn-lab','lab-category','INCOME',10000,'historical','TOPUP-lab-1','{}',UTC_TIMESTAMP(3))"
 prisma migrate deploy
 check_history complete
+[[ $(sql "SELECT COUNT(*) FROM topup_requests") = 0 ]]
+[[ $(sql "SELECT COUNT(*) FROM transactions WHERE id='txn-lab' AND amount=10000 AND notes='{}' AND reference='TOPUP-lab-1'") = 1 ]]
 prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code
 [[ $(sql "SELECT COUNT(*) FROM radreply WHERE username='maintenance_lab' AND attribute='Reply-Message' AND value='retained'") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM information_schema.TRIGGERS
@@ -67,4 +80,4 @@ sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,ac
 [[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
           AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
           AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
-echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 12 migrations, schema parity, retained data and both accounting triggers.'
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 13 migrations, schema parity, retained data and both accounting triggers.'

@@ -12,7 +12,7 @@ import {
   combineComprehensiveRevenue,
   formatHadramoutCurrency,
 } from "@/server/finance/aden-period";
-import { readDashboardFinancials, voucherSaleWhere } from "@/server/finance/dashboard-financials";
+import { readDashboardFinancials, voucherSaleWhere, receiptWhere } from "@/server/finance/dashboard-financials";
 import { getRecentActivities } from "@/server/services/activity-log.service";
 import { displaySessions, localAccountKey, localSessionCounts } from "@/server/services/mikrotik/display-sampler";
 import { readSessionCounts } from "@/server/services/radius/session-page";
@@ -266,8 +266,7 @@ export async function GET(request: NextRequest) {
       console.error('[Dashboard] Error loading upcoming invoices:', e);
     }
 
-    // External receipts and voucher sales are separate measures. Preserve
-    // legacy face-value invoice fields for clients that still show them.
+    // External receipts and voucher sales are separate measures.
     let financials: Awaited<ReturnType<typeof readDashboardFinancials>> | null = null;
     try {
       financials = await readDashboardFinancials(prisma, operatorScope, cleanRouterFilter, scopedRouters, period, monthEnd);
@@ -307,32 +306,30 @@ export async function GET(request: NextRequest) {
     let unpaidInvoicesCount = 0;
     let totalAllTimeInvoiceRevenue = 0;
     try {
-      const [todayAgg, monthAgg, unpaidCount, allTimeAgg] = await Promise.all([
-        prisma.invoice.aggregate({
-          where: { ...(scopedInvoiceWhere as any), status: 'PAID', paidAt: { gte: startOfToday, lt: endOfTodaySoFar } },
-          _sum: { amount: true },
-          _count: { id: true },
-        }),
-        prisma.invoice.aggregate({
-          where: { ...(scopedInvoiceWhere as any), status: 'PAID', paidAt: { gte: startOfMonth, lt: monthEnd } },
-          _sum: { amount: true },
-          _count: { id: true },
+      // A wallet-funded invoice counts as paid but is not a second cash receipt.
+      // Preserve the invoice counts independently of the external amounts.
+      if (!pppoeScopeResult.allowed) throw Error('Dashboard customer scope denied');
+      const today = receiptWhere(startOfToday, endOfTodaySoFar, pppoeScopeResult.where);
+      const [todayCount, monthCount, unpaidCount, allTimeAgg, todayAgg] = await Promise.all([
+        prisma.invoice.count({
+          where: { ...scopedInvoiceWhere, status: 'PAID', paidAt: { gte: startOfToday, lt: endOfTodaySoFar } },
         }),
         prisma.invoice.count({
-          where: { ...(scopedInvoiceWhere as any), status: { in: ['PENDING', 'OVERDUE'] } },
+          where: { ...scopedInvoiceWhere, status: 'PAID', paidAt: { gte: startOfMonth, lt: monthEnd } },
         }),
-        prisma.invoice.aggregate({
-          where: { ...(scopedInvoiceWhere as any), status: 'PAID' },
-          _sum: { amount: true },
+        prisma.invoice.count({
+          where: { ...scopedInvoiceWhere, status: { in: ['PENDING', 'OVERDUE'] } },
         }),
+        prisma.payment.aggregate({ where: { ...today, paidAt: { lt: endOfTodaySoFar } }, _sum: { amount: true } }),
+        isCurrentMonth ? null : prisma.payment.aggregate({ where: today, _sum: { amount: true } }),
       ]);
-
-      invoiceRevenueToday = Number(todayAgg._sum.amount) || 0;
-      invoiceCountToday = todayAgg._count.id || 0;
-      invoiceRevenue = Number(monthAgg._sum.amount) || 0;
-      invoiceCountMonth = monthAgg._count.id || 0;
+      invoiceCountToday = todayCount;
+      invoiceCountMonth = monthCount;
       unpaidInvoicesCount = unpaidCount;
       totalAllTimeInvoiceRevenue = Number(allTimeAgg._sum.amount) || 0;
+      if (!financials) throw Error('Dashboard receipts unavailable');
+      invoiceRevenue = financials.totals.collected;
+      invoiceRevenueToday = todayAgg ? Number(todayAgg._sum.amount ?? 0) : financials.daily.at(-1)?.collected ?? 0;
     } catch (e) {
       unavailable.push('invoiceRevenue');
       console.error('[Dashboard] Error calculating invoice revenue:', e);

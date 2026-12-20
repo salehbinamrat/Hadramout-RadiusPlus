@@ -1,0 +1,96 @@
+// From backend/ on a migrated local disposable MariaDB, V24_DISPOSABLE_DB=yes:
+// node --conditions=react-server --import tsx --test tests/agent-dashboard.lab.cjs
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {prisma:db} = require('@/server/db/client');
+const {signAgentToken} = require('@/server/auth/agent-jwt');
+const {GET} = require('@/app/api/agent/dashboard/route');
+
+test('B05 | agent dashboard uses historical prices and Aden sale times', async t => {
+  const url = new URL(process.env.DATABASE_URL);
+  assert.equal(process.env.V24_DISPOSABLE_DB, 'yes');
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/phase5b_b05');
+  assert.equal(url.search, '');
+  process.env.AGENT_JWT_SECRET = crypto.randomUUID();
+  const key = 'd'+crypto.randomUUID().slice(0,8);
+  const agentId = key+'a', other = key+'b', routerId = key+'r', away = key+'s', profileId = key+'p';
+  const midnight = Date.parse('2026-12-19T21:00:00.000Z'); // Dec 20, Asia/Aden
+  const now = midnight+120_000;
+  t.mock.timers.enable({apis:['Date'],now});
+  function row(n, overrides={}) {
+    return {
+      id:key+n, code:key+n, agentId, routerId, profileId,
+      status:'ACTIVE', createdAt:new Date(midnight), firstLoginAt:new Date(midnight),
+      snapshotSellingPrice:500, snapshotResellerFee:50, snapshotCostPrice:450, ...overrides,
+    };
+  }
+  const token = await signAgentToken(agentId,agentId);
+  const endpoint='http://localhost/api/agent/dashboard';
+  const dashboard = async (query='')=>{
+    const res=await GET(new Request(endpoint+query,{headers:{Authorization:'Bearer '+token}}));
+    assert.equal(res.status,200);
+    return res.json();
+  };
+  try {
+    await db.router.createMany({data:[routerId,away].map((id,i)=>({
+      id,name:id,shortname:id,nasname:'192.0.2.'+(i+1),ipAddress:'192.0.2.'+(i+1),secret:crypto.randomUUID(),
+    }))});
+    await db.agent.createMany({data:[agentId,other].map(id=>({id,name:id,phone:id,routerId}))});
+    await db.hotspotProfile.create({data:{
+      id:profileId,name:key,sellingPrice:9999,resellerFee:1000,costPrice:8999,
+      speed:'1M/1M',validityUnit:'DAYS',validityValue:1,
+    }});
+    await db.hotspotVoucher.createMany({data:[
+      row('1',{createdAt:new Date(midnight-1)}),
+      row('2',{status:'SOLD',firstLoginAt:null,createdAt:new Date(now)}),
+      row('prev',{status:'EXPIRED',firstLoginAt:new Date(midnight-1),createdAt:new Date(midnight-10)}),
+      row('prevmonth',{firstLoginAt:new Date('2026-11-30T20:59:59.999Z')}),
+      row('future',{firstLoginAt:new Date(now+1),snapshotSellingPrice:5000}),
+      row('later',{status:'SOLD',firstLoginAt:null,createdAt:new Date(now+1)}),
+      row('waiting',{status:'WAITING',firstLoginAt:null}),
+      row('other',{agentId:other,snapshotSellingPrice:null}),
+      row('away',{routerId:away,snapshotSellingPrice:null}),
+    ]});
+    await t.test('signed session, router and time window survive filters and pagination',async()=>{
+      assert.equal((await GET(new Request(endpoint))).status,401);
+      const result=await dashboard('?page=1&limit=1&status=WAITING&agentId='+other+'&routerId='+away);
+      assert.deepEqual(result.vouchers.map(v=>v.id),[key+'waiting']);
+      const {today,currentMonth,allTime}=result.stats;
+      assert.deepEqual([today.count,today.income,today.total,today.unestablishedCount],[2,1000,100,0]);
+      assert.deepEqual([currentMonth.count,currentMonth.income,currentMonth.total],[3,1500,150]);
+      assert.deepEqual([allTime.count,allTime.income,allTime.total],[4,2000,200]);
+    });
+    await t.test('known fee survives missing price, real zero stays distinct, details remain scoped',async()=>{
+      await db.hotspotVoucher.createMany({data:[
+        row('gap',{snapshotSellingPrice:null,snapshotResellerFee:25}),
+        row('fee',{snapshotSellingPrice:0,snapshotResellerFee:null}),
+        row('cost',{snapshotSellingPrice:0,snapshotResellerFee:0,snapshotCostPrice:null}),
+      ]});
+      const {stats:{today}}=await dashboard('?limit=1&page=99');
+      assert.deepEqual([today.count,today.income,today.total,today.unestablishedCount],[5,1000,125,3]);
+      assert.deepEqual([today.missingSalePrices,today.missingFees,today.missingCosts],[1,1,1]);
+      const details = today.incompleteVouchers;
+      assert.deepEqual(details.map(v=>v.code).sort(),[key+'cost',key+'fee',key+'gap']);
+      assert.equal(details.find(v=>v.code===key+'gap').sellingPrice,null);
+      assert.equal(details.find(v=>v.code===key+'cost').resellerFee,0);
+      assert.ok(details.every(v=>!('password' in v)));
+    });
+    await t.test('bounded preview counts each incomplete voucher once, even with overlapping gaps',async()=>{
+      await db.hotspotVoucher.createMany({data:Array.from({length:12},(_,i)=>row('x'+i,{
+        snapshotSellingPrice:null,snapshotResellerFee:null,snapshotCostPrice:null,
+      }))});
+      const {stats:{today}}=await dashboard();
+      assert.equal(today.incompleteVouchers.length,10);
+      assert.equal(today.unestablishedCount,15);
+      assert.deepEqual([today.missingSalePrices,today.missingFees,today.missingCosts],[13,13,13]);
+      assert.deepEqual([today.income,today.total],[1000,125]);
+    });
+  } finally {
+    await db.hotspotVoucher.deleteMany({where:{profileId}});
+    await db.agent.deleteMany({where:{id:{in:[agentId,other]}}});
+    await db.hotspotProfile.deleteMany({where:{id:profileId}});
+    await db.router.deleteMany({where:{id:{in:[routerId,away]}}});
+    await db.$disconnect();
+  }
+});

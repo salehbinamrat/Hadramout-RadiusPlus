@@ -5,14 +5,20 @@ class PackageOption {
     required this.downloadSpeed,
     required this.uploadSpeed,
     required this.price,
+    double? displayPrice,
+    this.taxRate = 0,
     this.description,
-  });
+  }) : displayPrice = displayPrice ?? price;
 
   final String id;
   final String name;
   final int downloadSpeed;
   final int uploadSpeed;
+  // Compare catalogue tiers on their base price, but only display or
+  // confirm the server total. Older servers sent price alone.
   final double price;
+  final double displayPrice;
+  final int taxRate;
   final String? description;
 
   factory PackageOption.fromJson(Map<String, dynamic> json) => PackageOption(
@@ -21,6 +27,8 @@ class PackageOption {
         downloadSpeed: (json['downloadSpeed'] as num?)?.toInt() ?? 0,
         uploadSpeed: (json['uploadSpeed'] as num?)?.toInt() ?? 0,
         price: (json['price'] as num?)?.toDouble() ?? 0,
+        displayPrice: (json['displayPrice'] as num?)?.toDouble(),
+        taxRate: (json['ppnRate'] as num?)?.toInt() ?? 0,
         description: json['description']?.toString(),
       );
 }

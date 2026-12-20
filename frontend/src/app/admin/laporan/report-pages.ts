@@ -10,11 +10,32 @@ export interface ReportSummary {
   totalAmount?: number;
   paidAmount?: number;
   collectedAmount?: number;
+  internalAmount?: number;
+  settledAmount?: number;
   outstandingAmount?: number;
   pendingAmount?: number;
   overdueAmount?: number;
   cancelled?: number;
   cancelledAmount?: number;
+}
+
+const summaryLabels: Record<string, string> = {
+  invoiceCount: 'إجمالي الفواتير', cancelledAmount: 'الملغى (ر.ي)',
+  total: 'عدد السجلات', paid: 'مدفوعة', pending: 'معلّقة', overdue: 'متأخرة', cancelled: 'ملغاة',
+  active: 'نشط', isolated: 'معزول', stopped: 'متوقف', expired: 'منتهي الصلاحية',
+  totalAmount: 'الإجمالي (ر.ي)', paidAmount: 'المدفوع (ر.ي)', collectedAmount: 'المقبوض الخارجي (ر.ي)',
+  internalAmount: 'التسويات الداخلية (ر.ي)', settledAmount: 'إجمالي التسويات (ر.ي)',
+  outstandingAmount: 'غير المدفوع (ر.ي)', pendingAmount: 'المعلّق (ر.ي)', overdueAmount: 'المتأخر (ر.ي)',
+};
+
+// Invoice cohorts keep a compatibility alias for paidAmount. It must not
+// appear on the export as a receipt measured by payment date.
+export function reportSummaryFields(type: string, summary: ReportSummary) {
+  return Object.entries(summary)
+    .filter(([key, value]) => summaryLabels[key] && typeof value === 'number' &&
+      !(key === 'collectedAmount' && type !== 'payment') &&
+      !(key === 'totalAmount' && type === 'payment'))
+    .map(([key, value]) => ({ label: summaryLabels[key], value }));
 }
 
 export interface ReportPage {

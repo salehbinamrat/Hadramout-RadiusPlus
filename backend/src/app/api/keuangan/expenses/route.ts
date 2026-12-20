@@ -2,24 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { nanoid } from 'nanoid';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
-import { startOfDayWIBtoUTC, endOfDayWIBtoUTC, formatWIB, nowWIB } from '@/lib/timezone';
-
-/** Company-timezone bounds of a `yyyy-MM` month. */
-function monthRange(month: string) {
-  const [y, m] = month.split('-').map(Number);
-  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return {
-    from: startOfDayWIBtoUTC(`${y}-${pad(m)}-01`),
-    to: endOfDayWIBtoUTC(`${y}-${pad(m)}-${pad(last)}`),
-  };
-}
-
-function previousMonth(month: string) {
-  const [y, m] = month.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 2, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-}
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { monthRange, previousMonth, validMonth } from '@/server/finance/expense-month';
+import { postedLedgerWhere } from '@/server/finance/posted-ledger';
+import { getAdenMonthKey } from '@/server/finance/aden-period';
 
 async function sumByCategory(type: 'INCOME' | 'EXPENSE', from: Date, to: Date) {
   const rows = await prisma.transaction.groupBy({
@@ -40,10 +26,18 @@ async function sumByCategory(type: 'INCOME' | 'EXPENSE', from: Date, to: Date) {
 export async function GET(request: NextRequest) {
   const authCheck = await requirePermission('keuangan.view');
   if (!authCheck.authorized) return authCheck.response;
+  if (!(await resolveSessionOperatorScope(authCheck.session)).isGlobal) {
+    return NextResponse.json({ success: false, error: 'هذه العملية تخص مصروفات الشركة كاملة.' }, { status: 403 });
+  }
 
   try {
-    const param = new URL(request.url).searchParams.get('month');
-    const month = param && /^\d{4}-\d{2}$/.test(param) ? param : formatWIB(nowWIB(), 'yyyy-MM');
+    const params = new URL(request.url).searchParams;
+    const month = params.get('month') ?? getAdenMonthKey();
+    const after = params.get('after');
+    if (!validMonth.test(month) || (after !== null && (!after || after.length > 191))) {
+      return NextResponse.json({ success: false, error: 'الشهر أو مؤشر الصفحة غير صالح.' }, { status: 400 });
+    }
+    const limit = 1000;
     const prev = previousMonth(month);
     const cur = monthRange(month);
     const old = monthRange(prev);
@@ -52,12 +46,13 @@ export async function GET(request: NextRequest) {
       prisma.transactionCategory.findMany({ where: { type: 'EXPENSE' }, orderBy: { name: 'asc' } }),
       sumByCategory('EXPENSE', cur.from, cur.to),
       sumByCategory('EXPENSE', old.from, old.to),
-      prisma.transaction.aggregate({ where: { type: 'INCOME', date: { gte: cur.from, lte: cur.to } }, _sum: { amount: true } }),
+      prisma.transaction.aggregate({ where: { ...postedLedgerWhere(), type: 'INCOME', date: { gte: cur.from, lte: cur.to } }, _sum: { amount: true } }),
       prisma.transaction.findMany({
         where: { type: 'EXPENSE', date: { gte: cur.from, lte: cur.to } },
         include: { category: { select: { id: true, name: true } } },
-        orderBy: { date: 'desc' },
-        take: 1000,
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        ...(after ? { cursor: { id: after }, skip: 1 } : {}),
+        take: limit + 1,
       }),
     ]);
 
@@ -86,7 +81,9 @@ export async function GET(request: NextRequest) {
       totalExpensePrev,
       net: totalIncome - totalExpense,
       byCategory,
-      expenses,
+      totalCount: [...expenseNow.values()].reduce((sum, group) => sum + group.count, 0),
+      nextCursor: expenses.length > limit ? expenses[limit - 1].id : null,
+      expenses: expenses.slice(0, limit),
     });
   } catch (error) {
     console.error('[Keuangan expenses] GET error:', error);
@@ -112,6 +109,9 @@ const DEFAULT_EXPENSE_CATEGORIES = [
 export async function POST() {
   const authCheck = await requirePermission('keuangan.categories');
   if (!authCheck.authorized) return authCheck.response;
+  if (!(await resolveSessionOperatorScope(authCheck.session)).isGlobal) {
+    return NextResponse.json({ success: false, error: 'هذه العملية تخص مصروفات الشركة كاملة.' }, { status: 403 });
+  }
 
   try {
     const existing = new Set((await prisma.transactionCategory.findMany({ select: { name: true } })).map((c) => c.name));

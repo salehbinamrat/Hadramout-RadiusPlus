@@ -26,8 +26,8 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-12)
-    echo 'Routine update blocked. Running separate 9-to-12 maintenance rehearsal.'
+  maintenance-9-to-13)
+    echo 'Routine update blocked. Running separate 9-to-13 maintenance rehearsal.'
     bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
     ;;
   *) exit 1 ;;
@@ -44,6 +44,18 @@ SQL
   pnpm --filter @salfanet/backend exec node --conditions=react-server --import tsx tests/voucher-import-mariadb.lab.ts
   pnpm --filter @salfanet/backend exec tsx tests/payment-concurrency-db.test.ts
 )
+
+# Run each financial scenario against a fresh, separate fixture.
+for scenario in b01 b02 b03 b04 b05; do
+  mariadb -uroot -e "CREATE DATABASE phase5b_${scenario};
+    GRANT ALL PRIVILEGES ON phase5b_${scenario}.* TO 'fixture'@'127.0.0.1';"
+  (
+    export DATABASE_URL="${DATABASE_URL%/*}/phase5b_${scenario}" V24_DISPOSABLE_DB=yes
+    export TEST_DATABASE_URL="$DATABASE_URL"
+    pnpm --filter @salfanet/backend exec prisma migrate deploy
+    bash scripts/phase5b-finance-lab.sh "$scenario"
+  )
+done
 
 # Build the immutable base outside the checkout. The two servers carry their own build identities.
 app="$DIR/plus-app"

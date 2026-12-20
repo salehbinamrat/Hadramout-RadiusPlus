@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { profileTaxRate } from '@/server/finance/package-price';
 import { changePPPoERateLimit } from '@/server/services/mikrotik/rate-limit';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { cacheAside, invalidateKey, CACHE_KEYS, CACHE_TTL } from '@/server/cache/redis';
@@ -67,6 +68,11 @@ export async function POST(request: NextRequest) {
       hiddenFromPublic,
     } = body;
 
+    const taxRate = profileTaxRate(ppnRate);
+    if (taxRate === null) {
+      return NextResponse.json({ error: 'أدخل نسبة ضريبة صحيحة من 0 إلى 100.' }, { status: 400 });
+    }
+
     // Parse rateLimit if provided (format: "10M/5M" or full MikroTik format)
     let downloadSpeed = rawDownloadSpeed;
     let uploadSpeed = rawUploadSpeed;
@@ -113,7 +119,7 @@ export async function POST(request: NextRequest) {
         hpp: hpp !== undefined ? parseInt(hpp) || null : null,
         ppnActive: ppnActive === true,
         hiddenFromPublic: hiddenFromPublic === true,
-        ppnRate: ppnRate !== undefined && ppnRate !== null ? (parseInt(ppnRate) || 11) : 11,
+        ppnRate: taxRate,
       },
     });
 
@@ -188,6 +194,11 @@ export async function PUT(request: NextRequest) {
       ppnRate,
     } = body;
 
+    const taxRate = profileTaxRate(ppnRate);
+    if (taxRate === null) {
+      return NextResponse.json({ error: 'أدخل نسبة ضريبة صحيحة من 0 إلى 100.' }, { status: 400 });
+    }
+
     if (!id) {
       return NextResponse.json({ error: 'Profile ID is required' }, { status: 400 });
     }
@@ -257,7 +268,7 @@ export async function PUT(request: NextRequest) {
     if (hiddenFromPublic !== undefined) updateData.hiddenFromPublic = hiddenFromPublic === true;
     if (hpp !== undefined) updateData.hpp = hpp !== null ? (parseInt(hpp) || null) : null;
     if (ppnActive !== undefined) updateData.ppnActive = ppnActive === true;
-    if (ppnRate !== undefined) updateData.ppnRate = ppnRate !== null ? (parseInt(ppnRate) || 11) : 11;
+    if (ppnRate !== undefined) updateData.ppnRate = taxRate;
 
     const profile = await prisma.pppoeProfile.update({
       where: { id },

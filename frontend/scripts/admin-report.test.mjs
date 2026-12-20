@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseReportPage } from '../../backend/src/server/finance/admin-report.ts';
-import { collectReportRows, isPartialReport, EXPORT_LIMITS } from '../src/app/admin/laporan/report-pages.ts';
+import { collectReportRows, isPartialReport, EXPORT_LIMITS, reportSummaryFields } from '../src/app/admin/laporan/report-pages.ts';
 
 const page = (ids, cursor = null, total = 3) => ({
   rows: ids.map(id => ({ id })),
@@ -74,4 +74,20 @@ test('snapshot exports restart at page one and refuse replaced, repeated, or sho
     await assert.rejects(collectReportRows(preview, 'pdf', async (limit, _, index) =>
       index === 1 ? numeric(1, limit) : wrong), /تغيّرت/);
   }
+});
+
+test('only the payments export labels external receipts, excluding attempts and invoice cohort aliases', () => {
+  const fields = (type, summary) => Object.fromEntries(reportSummaryFields(type, summary).map(f => [f.label, f.value]));
+  for (const type of ['invoice', 'profile', 'installer']) {
+    const summary = fields(type, { total: 2, collectedAmount: 6000, paidAmount: 6000 });
+    assert.equal(summary['المدفوع (ر.ي)'], 6000);
+    assert.ok(!('المقبوض الخارجي (ر.ي)' in summary));
+  }
+  const payment = fields('payment', {
+    total: 3, totalAmount: 9000, collectedAmount: 3000, internalAmount: 3000, settledAmount: 6000,
+  });
+  assert.equal(payment['المقبوض الخارجي (ر.ي)'], 3000);
+  assert.equal(payment['التسويات الداخلية (ر.ي)'], 3000);
+  assert.equal(payment['إجمالي التسويات (ر.ي)'], 6000);
+  assert.ok(!Object.values(payment).includes(9000));
 });

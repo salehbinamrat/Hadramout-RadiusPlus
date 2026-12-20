@@ -2,6 +2,7 @@
 import { showSuccess, showError, showConfirm } from '@/lib/sweetalert';
 import { useTranslation } from '@/hooks/useTranslation';
 import { apiAgent, ApiError } from '@/lib/api';
+import { priceGapNotice, type HistoricalGaps } from '@/lib/agent-report-prices';
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
@@ -30,6 +31,29 @@ interface AgentData {
   lastLogin?: string | null;
   voucherStock?: number;
 }
+interface AgentPeriod extends HistoricalGaps {
+  count: number;
+  income: number;
+  total: number;
+  unestablishedCount: number;
+}
+
+interface DashboardStats {
+  today: AgentPeriod & {
+    incompleteVouchers?: Array<{
+      id: string;
+      code: string;
+      sellingPrice: number | null;
+      resellerFee: number | null;
+      missingCost: boolean;
+    }>;
+  };
+  currentMonth: AgentPeriod;
+  allTime: AgentPeriod;
+  waiting: number;
+  used: number;
+}
+
 interface Deposit {
   id: string;
   amount: number;
@@ -79,8 +103,8 @@ interface Voucher {
   batchCode: string;
   status: string;
   profileName: string;
-  sellingPrice: number;
-  resellerFee: number;
+  sellingPrice: number | null;
+  resellerFee: number | null;
   routerName: string | null;
   firstLoginAt: string | null;
   expiresAt: string | null;
@@ -99,15 +123,7 @@ export default function AgentDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [agent, setAgent] = useState<AgentData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [stats, setStats] = useState({
-    currentMonth: { total: 0, count: 0, income: 0 },
-    allTime: { total: 0, count: 0, income: 0 },
-    today: { total: 0, count: 0, income: 0 },
-    generated: 0,
-    waiting: 0,
-    sold: 0,
-    used: 0,
-  });
+  const [stats, setStats] = useState<DashboardStats | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [_deposits, setDeposits] = useState<Deposit[]>([]);
@@ -263,15 +279,7 @@ export default function AgentDashboardPage() {
       }>(`/api/agent/dashboard?${params.toString()}`);
 
       setAgent(data.agent);
-      setStats(data.stats || {
-        currentMonth: { total: 0, count: 0, income: 0 },
-        allTime: { total: 0, count: 0, income: 0 },
-        today: { total: 0, count: 0, income: 0 },
-        generated: 0,
-        waiting: 0,
-        sold: 0,
-        used: 0,
-      });
+      setStats(data.stats ?? null);
       setProfiles(data.profiles || []);
       setVouchers(data.vouchers || []);
       setDeposits(data.deposits || []);
@@ -608,6 +616,16 @@ export default function AgentDashboardPage() {
   };
 
 
+  const amountFor = (period: AgentPeriod | undefined, field: 'income' | 'total') => {
+    if (!period || !Number.isFinite(period[field])) return 'غير متاح';
+    const missing = field === 'income' ? period.missingSalePrices : period.missingFees;
+    return period.count > 0 && missing === period.count ? 'غير موثّق' : formatCurrency(period[field]);
+  };
+  const feeHint = (period?: AgentPeriod) => period?.missingFees ? `عمولات ناقصة (${period.missingFees})` : undefined;
+  const today = stats?.today;
+  const gaps = today?.incompleteVouchers ?? [];
+  const notice = today && (priceGapNotice([today]) ||
+    (today.unestablishedCount > 0 ? `بيانات التسعير غير مكتملة في ${today.unestablishedCount} من كروت اليوم.` : ''));
 
   if (loading) {
     return (
@@ -675,13 +693,38 @@ export default function AgentDashboardPage() {
       </section>
 
       {/* Statistics */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-5">
-        <StatCard title={t('agent.portal.commissionThisMonth')} value={formatCurrency(stats.currentMonth?.total || 0)} icon={<TrendingUp />} tone="emerald" />
-        <StatCard title={t('agent.portal.totalCommission')} value={formatCurrency(stats.allTime?.total || 0)} icon={<Calendar />} tone="violet" />
-        <StatCard title={t('agent.portal.availableVouchers')} value={(stats.waiting || 0).toLocaleString('en-US')} icon={<Ticket />} tone="sky" />
-        <StatCard title={t('agent.portal.usedVouchers')} value={(stats.used || 0).toLocaleString('en-US')} icon={<Check />} tone="amber" />
-        <StatCard title={t('agent.portal.todaySales')} value={formatCurrency(stats.today?.total || 0)} hint={`${stats.today?.count || 0} ${t('agent.portal.voucher').toLowerCase()}`} icon={<Zap />} tone="blue" className="col-span-2 lg:col-span-1" />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+        <StatCard title={t('agent.portal.todaySales')} value={amountFor(today, 'income')}
+          hint={today && `عدد الكروت المباعة ${today.count.toLocaleString('en-US')}`} icon={<Zap />} tone="blue" />
+        <StatCard title="عمولة اليوم" value={amountFor(today, 'total')} icon={<Wallet />} tone="emerald" />
+        <StatCard title={t('agent.portal.commissionThisMonth')} value={amountFor(stats?.currentMonth, 'total')}
+          hint={feeHint(stats?.currentMonth)} icon={<TrendingUp />} tone="emerald" />
+        <StatCard title={t('agent.portal.totalCommission')} value={amountFor(stats?.allTime, 'total')}
+          hint={feeHint(stats?.allTime)} icon={<Calendar />} tone="violet" />
+        <StatCard title={t('agent.portal.availableVouchers')} value={stats?.waiting?.toLocaleString('en-US') ?? '—'} icon={<Ticket />} tone="sky" />
+        <StatCard title={t('agent.portal.usedVouchers')} value={stats?.used?.toLocaleString('en-US') ?? '—'} icon={<Check />} tone="amber" />
       </div>
+      {notice && (
+        <section className="ao-card space-y-2 p-4 text-sm">
+          <p role="status">مبيعات اليوم بتوقيت عدن. {notice}</p>
+          {gaps.length > 0 && (
+            <details>
+              <summary className="ao-focus cursor-pointer font-medium">
+                سجلات اليوم ناقصة التسعير (عرض {gaps.length} من {today?.unestablishedCount})
+              </summary>
+              <ul className="mt-2 divide-y divide-border">
+                {gaps.map(v => (
+                  <li key={v.id} className="flex flex-wrap justify-between gap-2 py-2">
+                    <bdi dir="ltr" className="break-all font-mono">{v.code}</bdi>
+                    <span>ينقص الكرت {[v.sellingPrice == null && 'سعر البيع', v.resellerFee == null && 'العمولة',
+                      v.missingCost && 'التكلفة'].filter(Boolean).join('، ')}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+      )}
 
       {/* Quick Generate */}
       <div className="ao-card p-4 lg:p-5">

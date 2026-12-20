@@ -6,7 +6,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { formatWIB, todayWIBStr, firstOfMonthWIBStr } from '@/lib/timezone';
 import { apiAdmin } from '@/lib/api';
 import { saveReportExcel, saveReportPdf, type ReportField, type ReportRow } from '@/lib/report-export';
-import { collectReportRows, EXPORT_LIMITS, PREVIEW_SIZE, type ReportSummary } from './report-pages';
+import { collectReportRows, EXPORT_LIMITS, PREVIEW_SIZE, reportSummaryFields, type ReportSummary } from './report-pages';
 import { InstallerFilter } from '@/components/InstallerFilter';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -31,14 +31,6 @@ interface ReportPage {
 }
 type Result = ReportPage & { query: ReportQuery };
 
-const summaryLabels: Record<string, string> = {
-  invoiceCount: 'إجمالي الفواتير', cancelledAmount: 'الملغى (ر.ي)',
-  total: 'عدد السجلات', paid: 'مدفوعة', pending: 'معلّقة', overdue: 'متأخرة', cancelled: 'ملغاة',
-  active: 'نشط', isolated: 'معزول', stopped: 'متوقف', expired: 'منتهي الصلاحية',
-  totalAmount: 'الإجمالي (ر.ي)', paidAmount: 'المدفوع (ر.ي)', collectedAmount: 'المحصّل (ر.ي)',
-  outstandingAmount: 'غير المدفوع (ر.ي)', pendingAmount: 'المعلّق (ر.ي)', overdueAmount: 'المتأخر (ر.ي)',
-};
-
 function visibleColumns(rows: ReportRow[]) {
   const keys = Object.keys(rows[0] ?? {});
   const twins: Record<string, string> = { 'معلّقة': 'المعلّقة', 'متأخرة': 'المتأخرات' };
@@ -61,6 +53,13 @@ async function readPage(query: ReportQuery, page: number, limit: number, signal:
       meta.hasMore !== (page * limit < meta.total) ||
       (expected && (meta.total !== expected.total || meta.snapshot !== expected.snapshot))) {
     throw new Error('تغيّر التقرير أو لم تكتمل صفوفه. أعد عرض البيانات.');
+  }
+  if (query.type === 'payment') {
+    const { collectedAmount, internalAmount, settledAmount } = data.summary;
+    if (collectedAmount == null || internalAmount == null || !Number.isSafeInteger(settledAmount) ||
+        collectedAmount + internalAmount !== settledAmount) {
+      throw new Error('تعذّر مطابقة المقبوض الخارجي مع التسويات. حدّث التقرير وأعد المحاولة.');
+    }
   }
   return data;
 }
@@ -86,8 +85,8 @@ export default function LaporanPage() {
     invoice: t('laporan.typeInvoice'),
     payment: t('laporan.typePayment'),
     customer: t('laporan.typeCustomer'),
-    profile: t('laporan.typeProfile') || 'الإيرادات حسب الباقة',
-    installer: 'الإيرادات حسب الفني المركّب',
+    profile: 'الفواتير حسب الباقة',
+    installer: 'الفواتير حسب الفني المركّب',
   };
 
   const INVOICE_STATUSES = [
@@ -99,7 +98,7 @@ export default function LaporanPage() {
   ];
 
   const PAYMENT_STATUSES = [
-    { value: 'completed', label: 'المقبوضات المكتملة' },
+    { value: 'completed', label: 'التسويات المكتملة' },
     { value: 'all', label: 'جميع محاولات الدفع' },
   ];
 
@@ -143,6 +142,7 @@ export default function LaporanPage() {
       filename: `Laporan_${TYPE_LABELS[reportType]}${suffix}_${dateFrom}_${dateTo}`,
       filters: [
         { label: 'من', value: dateFrom }, { label: 'إلى', value: dateTo },
+        { label: 'بتوقيت عدن', value: reportType === 'payment' ? 'تاريخ الدفع' : reportType === 'customer' ? 'تاريخ التسجيل' : 'تاريخ إصدار الفاتورة' },
         { label: 'الحالة', value: statusOptions.find(item => item.value === status)?.label ?? status },
         { label: 'الفني', value: installerName || 'جميع الفنيين' },
       ],
@@ -186,8 +186,7 @@ export default function LaporanPage() {
       const details = [
         { label: 'التقرير', value: query.label }, ...query.filters,
         { label: 'وقت التصدير', value: formatWIB(new Date(), 'yyyy-MM-dd HH:mm') },
-        ...Object.entries(summary).filter(([key, value]) => summaryLabels[key] && typeof value === 'number')
-          .map(([key, value]) => ({ label: summaryLabels[key], value })),
+        ...reportSummaryFields(query.type, summary),
       ];
       if (format === 'excel') return saveReportExcel(records, details, query.filename, signal);
       const columns = visibleColumns(records);
@@ -378,8 +377,13 @@ export default function LaporanPage() {
           )}
           {reportType === 'payment' && (
             <>
-              <SummaryCard label={t('laporan.totalTransaction')} value={summary.total} icon={<CreditCard className="w-5 h-5" />} color="cyan" />
-              <SummaryCard label={t('laporan.totalReceived')} value={formatNumber(summary.collectedAmount ?? summary.totalAmount ?? 0)} icon={<TrendingUp className="w-5 h-5" />} color="green" />
+              <SummaryCard label="المقبوض الخارجي · ر.ي" value={formatNumber(summary.collectedAmount!)} icon={<TrendingUp className="w-5 h-5" />} color="green" />
+              <SummaryCard label="التسويات الداخلية · ر.ي" value={formatNumber(summary.internalAmount!)} icon={<CreditCard className="w-5 h-5" />} color="purple" />
+              <SummaryCard label="إجمالي التسويات · ر.ي" value={formatNumber(summary.settledAmount!)} icon={<BarChart3 className="w-5 h-5" />} color="cyan" />
+              <SummaryCard label={status === 'all' ? 'عدد المحاولات' : 'عدد التسويات'} value={summary.total} icon={<FileText className="w-5 h-5" />} color="cyan" />
+              <p className="col-span-full text-sm text-muted-foreground">
+                يجمع إجمالي التسويات المقبوض الخارجي والتسويات الداخلية. يُحتسب شحن المحفظة من الخارج مرة واحدة، ويُسجّل الإنفاق من الرصيد والخصم كتسويات داخلية.
+              </p>
             </>
           )}
           {reportType === 'customer' && (
@@ -492,13 +496,15 @@ const STATUS_TRANSLATIONS: Record<string, string> = {
   stopped: 'متوقف',
   expired: 'منتهي الصلاحية',
   SUCCESS: 'ناجح',
+  COMPLETED: 'مكتملة',
+  REVERSED: 'معكوسة',
   FAILED: 'فشل',
   PENDING_PAYMENT: 'بانتظار الدفع',
 };
 
 function translateStatus(val: unknown): string {
   const s = String(val ?? '-');
-  return STATUS_TRANSLATIONS[s] || s;
+  return STATUS_TRANSLATIONS[s] || STATUS_TRANSLATIONS[s.toUpperCase()] || s;
 }
 
 // ── Status helpers ────────────────────────────────────────────────────────────
@@ -518,5 +524,5 @@ function getStatusBadge(s: string): string {
     SUCCESS: 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30',
     FAILED:  'bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/30',
   };
-  return map[s] || 'bg-muted/30 dark:bg-slate-600/30 text-muted-foreground dark:text-slate-300 border border-border/30 dark:border-slate-500/30';
+  return map[s] || map[s.toUpperCase() === 'COMPLETED' ? 'SUCCESS' : s.toUpperCase()] || 'bg-muted/30 dark:bg-slate-600/30 text-muted-foreground dark:text-slate-300 border border-border/30 dark:border-slate-500/30';
 }

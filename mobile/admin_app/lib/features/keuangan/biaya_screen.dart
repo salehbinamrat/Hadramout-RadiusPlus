@@ -14,9 +14,10 @@ import '../../core/widgets/entity_tile.dart';
 import '../../core/widgets/state_views.dart';
 import '../../core/guides/guides.dart';
 
+import 'expense_month.dart';
+
 final _api = ApiClient.instance;
-final _ymd = DateFormat('yyyy-MM-dd');
-final _ym = DateFormat('yyyy-MM');
+final _ym = DateFormat('yyyy-MM', 'en_US');
 final _monthName = DateFormat('MMMM yyyy', 'ar');
 
 /// Biaya Operasional — the web page of the same name: costs paid out of
@@ -34,6 +35,7 @@ class _BiayaScreenState extends State<BiayaScreen> {
   Json? _data;
   String? _category;
   bool _loading = true;
+  int _loadId = 0;
   String? _error;
 
   List<Json> _list(String key) => extractList(_data?[key]);
@@ -46,17 +48,18 @@ class _BiayaScreenState extends State<BiayaScreen> {
   }
 
   Future<void> _load() async {
+    final id = ++_loadId;
     setState(() {
       _loading = _data == null;
       _error = null;
     });
     try {
-      final res = await _api.get('/api/keuangan/expenses', query: {'month': _ym.format(_month)});
-      _data = res is Map<String, dynamic> ? res : null;
+      final res = await loadExpenseMonth(_ym.format(_month));
+      if (mounted && id == _loadId) _data = res;
     } on ApiException catch (e) {
-      _error = e.message;
+      if (mounted && id == _loadId) _error = e.message;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && id == _loadId) setState(() => _loading = false);
     }
   }
 
@@ -69,12 +72,12 @@ class _BiayaScreenState extends State<BiayaScreen> {
     _load();
   }
 
-  List<FieldSpec> _fields() => [
+  List<FieldSpec> _fields({bool fixedReference = false}) => [
     FieldSpec('categoryId', 'الفئة', type: FieldType.select, required: true, loadOptions: () => Lookups.keuanganCategories(type: 'EXPENSE')),
     const FieldSpec('amount', 'المبلغ (ر.ي)', type: FieldType.integer, required: true, min: 1),
     const FieldSpec('description', 'البيان', required: true, hint: 'مثال: سداد فاتورة سعة الإنترنت الشهرية'),
     const FieldSpec('date', 'تاريخ الدفع', type: FieldType.date, required: true),
-    const FieldSpec('reference', 'رقم السند أو المرجع'),
+    FieldSpec('reference', 'رقم السند أو المرجع', readOnly: fixedReference),
     const FieldSpec('notes', 'ملاحظة', type: FieldType.multiline),
   ];
 
@@ -96,8 +99,8 @@ class _BiayaScreenState extends State<BiayaScreen> {
   Future<bool> _edit(BuildContext ctx, Json e) => openForm(
     ctx,
     title: 'تعديل المصروف',
-    fields: _fields(),
-    initial: {...e, 'date': dateOf(e, 'date'), 'notes': (str(e, 'notes')?.startsWith('{') ?? false) ? null : e['notes']},
+    fields: _fields(fixedReference: (str(e, 'id')?.startsWith('EXP-') ?? false) && e['id'] == e['reference']),
+    initial: {...e, 'date': dateOf(e, 'date')?.toUtc().add(const Duration(hours: 3)), 'notes': (str(e, 'notes')?.startsWith('{') ?? false) ? null : e['notes']},
     success: 'تم تحديث المصروف.',
     onSubmit: (v) => _api.put('/api/keuangan/transactions', data: {'id': e['id'], 'type': 'EXPENSE', ...v}),
   );
@@ -117,21 +120,23 @@ class _BiayaScreenState extends State<BiayaScreen> {
   /// Bandwidth, salaries and rent repeat monthly: copy chosen entries from
   /// the previous month to the same day of this one.
   Future<void> _repeat() async {
-    final prev = DateTime(_month.year, _month.month - 1);
+    final target = _month;
+    final prev = DateTime(target.year, target.month - 1);
     List<Json> items = const [];
     final loaded = await runAction(context, () async {
-      final res = await _api.get('/api/keuangan/expenses', query: {'month': _ym.format(prev)});
-      items = extractList(res is Map ? res['expenses'] : null);
+      final res = await loadExpenseMonth(_ym.format(prev));
+      items = extractList(res['expenses']);
     });
-    if (!loaded || !mounted) return;
+    if (!loaded || !mounted || target != _month) return;
     if (items.isEmpty) return showToast(context, 'لا توجد مصروفات مسجلة في ${_monthName.format(prev)}.');
-    final lastDay = DateTime(_month.year, _month.month + 1, 0).day;
+    var attempted = false;
+    String? summary;
     final ok = await openForm(
       context,
       title: 'تكرار ${_monthName.format(prev)}',
       submitLabel: 'نسخ المصروفات',
       fields: [
-        FieldSpec.note('ستُنسخ المصروفات المحددة إلى ${_monthName.format(_month)} بنفس التاريخ، ويمكنك تعديل مبالغها بعد النسخ.'),
+        FieldSpec.note('ستُنسخ المصروفات المحددة إلى ${_monthName.format(_month)} في اليوم نفسه أو آخر يوم متاح. ستُتخطّى البنود المنسوخة سابقًا.'),
         FieldSpec(
           'ids',
           'المصروفات',
@@ -141,24 +146,21 @@ class _BiayaScreenState extends State<BiayaScreen> {
         ),
       ],
       initial: {'ids': [for (final e in items) '${e['id']}']},
-      success: 'تم نسخ المصروفات.',
       onSubmit: (v) async {
         final ids = (v['ids'] as List).map((e) => '$e').toSet();
-        for (final e in items.where((e) => ids.contains('${e['id']}'))) {
-          final day = dateOf(e, 'date')?.day ?? 1;
-          await _api.post('/api/keuangan/transactions', data: {
-            'type': 'EXPENSE',
-            'categoryId': e['categoryId'],
-            'amount': e['amount'],
-            'description': e['description'],
-            'date': _ymd.format(DateTime(_month.year, _month.month, day > lastDay ? lastDay : day)),
-            'reference': '',
-            'notes': (str(e, 'notes')?.startsWith('{') ?? true) ? '' : e['notes'],
-          });
+        attempted = true;
+        try {
+          final result = await repeatExpenses(_ym.format(target), items.where((e) => ids.contains(e['id'])).toList());
+          summary = 'نُسخ ${result.created} مصروف. سبق نسخ ${result.skipped}.';
+        } on ApiException catch (error) {
+          if (error.statusCode == 409) throw ApiException('تغيّرت المصروفات أو فئاتها. أعد فتح القائمة وراجع البنود.');
+          throw ApiException('${error.message} يمكنك إعادة النسخ بأمان. ستُتخطّى البنود المحفوظة.');
         }
       },
     );
-    if (ok) _load();
+    if (!mounted) return;
+    if (ok && summary != null) showToast(context, summary!);
+    if (attempted) _load();
   }
 
   Future<void> _installCategories() async {

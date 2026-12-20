@@ -20,6 +20,7 @@ class _UpgradeScreenState extends State<UpgradeScreen> {
   String? _selectedPackageId;
   String? _selectedGateway;
   String? _error;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -30,32 +31,43 @@ class _UpgradeScreenState extends State<UpgradeScreen> {
   }
 
   Future<void> _submit() async {
-    if (_selectedPackageId == null) return;
-    setState(() => _error = null);
+    if (_selectedPackageId == null || _busy) return;
     final provider = context.read<UpgradeProvider>();
+    final invoices = context.read<InvoiceProvider>();
+    final selected = provider.packages.where((p) => p.id == _selectedPackageId);
+    if (selected.isEmpty) return;
+    final package = selected.first;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    bool issued = false;
     try {
-      final invoices = context.read<InvoiceProvider>();
       if (_selectedGateway != null) {
-        final url = await provider.upgradeWithGateway(packageId: _selectedPackageId!, gateway: _selectedGateway!);
+        final url = await provider.upgradeWithGateway(package: package, gateway: _selectedGateway!);
+        issued = true;
         if (url != null && mounted) await openPaymentUrl(context, url, title: 'تغيير الباقة');
       } else {
-        // The server creates the upgrade invoice; pay it like any invoice.
-        final link = await provider.upgradeManual(packageId: _selectedPackageId!);
-        await invoices.load(force: true);
-        final matches = invoices.invoices.where((i) => link != null && i.paymentLink == link);
-        final invoice = matches.isEmpty ? null : matches.first;
-        if (invoice != null && mounted) {
-          await payInvoice(context, invoiceId: invoice.id, amount: invoice.amount, invoiceNumber: invoice.invoiceNumber);
-        }
+        final invoiceId = await provider.upgradeManual(package);
+        issued = true;
+        if (mounted) await payInvoice(context, invoiceId: invoiceId, amount: package.displayPrice);
       }
-      if (mounted) {
-        await invoices.load(force: true);
-        if (mounted) Navigator.pop(context);
-      }
+      await invoices.load(force: true);
+      if (mounted) Navigator.pop(context);
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (!mounted) return;
+      if (!issued && e.statusCode == 409) {
+        _selectedPackageId = null;
+        _selectedGateway = null;
+        await provider.load();
+        if (!mounted) return;
+      }
+      setState(() => _error = issued ? 'صدرت الفاتورة. راجع فواتيرك لإتمام الدفع.' :
+          e.statusCode == 409 ? 'راجع حالة الاشتراك وسعر الباقة بعد التحديث.' : e.message);
     } catch (_) {
-      setState(() => _error = 'تعذر معالجة الطلب');
+      if (mounted) setState(() => _error = 'تعذر إكمال الطلب. راجع سجل الفواتير قبل المحاولة مجددًا.');
+    } finally {
+      if (mounted) setState(() => _busy = issued);
     }
   }
 
@@ -79,9 +91,17 @@ class _UpgradeScreenState extends State<UpgradeScreen> {
                     const SizedBox(height: 8),
                     ...availablePackages.map((pkg) => _PackageTile(
                           package: pkg,
-                          isCurrent: customer?.profile?.name == pkg.name,
+                          isCurrent: customer?.profile?.id.isNotEmpty == true
+                              ? customer?.profile?.id == pkg.id
+                              : customer?.profile?.name == pkg.name,
                           selected: _selectedPackageId == pkg.id,
-                          onTap: () => setState(() => _selectedPackageId = pkg.id),
+                          onTap: () {
+                            if (_busy) return;
+                            setState(() {
+                              _selectedPackageId = pkg.id;
+                              _selectedGateway = provider.gateways.isEmpty ? null : provider.gateways.first.provider;
+                            });
+                          },
                         )),
                     if (_selectedPackageId != null && provider.gateways.isNotEmpty) ...[
                       const SizedBox(height: 20),
@@ -98,6 +118,10 @@ class _UpgradeScreenState extends State<UpgradeScreen> {
                         ),
                       ),
                     ],
+                    if (_selectedPackageId != null && provider.gateways.isEmpty) ...[
+                      const SizedBox(height: 12),
+                      const Text('الدفع الإلكتروني غير متاح. يمكنك إنشاء فاتورة وإرسال إثبات التحويل للمراجعة.'),
+                    ],
                     if (_error != null) ...[
                       const SizedBox(height: 12),
                       Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
@@ -105,7 +129,7 @@ class _UpgradeScreenState extends State<UpgradeScreen> {
                     if (_selectedPackageId != null) ...[
                       const SizedBox(height: 20),
                       FilledButton(
-                        onPressed: provider.submitting ? null : _submit,
+                        onPressed: _busy ? null : _submit,
                         child: provider.submitting
                             ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
                             : Text(provider.gateways.isEmpty ? 'إنشاء فاتورة' : 'ادفع الآن'),
@@ -142,7 +166,8 @@ class _PackageTile extends StatelessWidget {
         enabled: !isCurrent,
         onTap: onTap,
         title: Text(package.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-        subtitle: Text('${package.downloadSpeed}/${package.uploadSpeed} Mbps · ${formatCurrency(package.price)}/شهريًا'),
+        subtitle: Text('${package.downloadSpeed}/${package.uploadSpeed} Mbps · ${formatCurrency(package.displayPrice)}/شهريًا'
+            '${package.taxRate > 0 ? ' (شامل الضريبة ${package.taxRate}%)' : ''}'),
         trailing: isCurrent
             ? const Chip(label: Text('الباقة النشطة'), visualDensity: VisualDensity.compact)
             : selected
