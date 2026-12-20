@@ -39,7 +39,7 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   const lock=JSON.parse(readFileSync(new URL('../../deploy/migrations-v24.json',import.meta.url),'utf8'));
   const rows=Object.entries(lock).map(([name,digest],i)=>[name,digest,'1','20260101000000.'+String(i).padStart(6,'0')].join('\t'));
   const text=rows.join('\n')+'\n';
-  assert.equal(verifyMigrationFiles(),14);
+  assert.equal(verifyMigrationFiles(),15);
   assert.equal(checkMigrationHistory(rows.slice(0,6).join('\n'),'23.0.0'),6);
   const published=rows.slice(0,9).join('\n');
   for(const mode of ['24.0.0','24.0.1','24.0.2','24.0.3']) {
@@ -59,7 +59,11 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   assert.equal(checkMigrationHistory(phase5b,'phase05b'),13);
   assert.throws(()=>checkMigrationHistory(text,'phase05b'));
   assert.throws(()=>checkMigrationHistory(phase5b,'complete'));
-  assert.equal(checkMigrationHistory(text,'complete'),14);
+  const phase5c1=rows.slice(0,14).join('\n');
+  assert.equal(checkMigrationHistory(phase5c1,'phase05c1'),14);
+  assert.throws(()=>checkMigrationHistory(text,'phase05c1'));
+  assert.throws(()=>checkMigrationHistory(phase5c1,'complete'));
+  assert.equal(checkMigrationHistory(text,'complete'),15);
   for (const wrong of [text.replace(rows[0],rows[1]),text.replace('0_init','x_init'),
       text.replace(lock['0_init'],'a'.repeat(64)),text.replace('\t1\t','\t0\t'),text.replace('000000.000000','000000.999999'),
       rows.slice(0,8).join('\n'),text+rows[8],text.replace(/\.000000/,'.x')])
@@ -69,7 +73,7 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   try {
     const dir=join(folder,'backend/prisma/migrations');
     cpSync(new URL('../prisma/migrations/',import.meta.url),dir,{recursive:true});
-    assert.equal(verifyMigrationFiles(folder),14);
+    assert.equal(verifyMigrationFiles(folder),15);
     writeFileSync(join(dir,'0_init/migration.sql'),'-- local fixture');
     assert.throws(()=>verifyMigrationFiles(folder));
   } finally {rmSync(folder,{recursive:true,force:true});}

@@ -427,6 +427,7 @@ model router {
   oltRouters     networkOLTRouter[] // OLT router assignments
   vpnClient      vpnClient?         @relation(fields: [vpnClientId], references: [id], onDelete: SetNull)
   networkDevices networkDevice[]
+  starlinkTerminals starlinkTerminal[]
 
   @@unique([nasname, ports, secret]) // Allow same IP with different port/secret
   @@index([nasname])
@@ -585,6 +586,7 @@ model pppoeArea {
   adminUsers    adminUser[]
   technicianAreas technicianArea[]
   networkDevices networkDevice[]
+  starlinkTerminals starlinkTerminal[]
 
   @@map("pppoe_areas")
 }
@@ -3638,6 +3640,17 @@ model starlinkTerminal {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  // Existing unassigned terminals are retained for explicit administrator linking.
+  routerId     String?
+  areaId       String?
+  wanPort      String?  @db.VarChar(80)
+  linkVersion  Int      @default(1)
+  router       router?    @relation(fields: [routerId], references: [id], onDelete: Restrict)
+  area         pppoeArea? @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  readings     starlinkReading[]
+
+  @@unique([routerId, wanPort])
+  @@index([areaId])
   @@map("starlink_terminals")
 }
 
@@ -3689,4 +3702,23 @@ model networkDevice {
   @@index([apId])
   @@index([userId])
   @@map("network_devices")
+}
+
+// Only successful diagnostics with a verified binding are persisted.
+// Neither the endpoint address nor the provider's device ID is stored.
+model starlinkReading {
+  id              String   @id @default(cuid())
+  terminalId      String
+  bindingKey      String   @db.Char(64)
+  recordedBy      String
+  checkedAt       DateTime @default(now())
+  hardwareVersion String?
+  softwareVersion String?
+  disablementCode String?
+  activeAlerts    Json?
+  recoveredAlerts Json?
+  terminal        starlinkTerminal @relation(fields: [terminalId], references: [id], onDelete: Restrict)
+
+  @@index([terminalId, bindingKey, checkedAt])
+  @@map("starlink_readings")
 }
