@@ -389,27 +389,32 @@ CrudConfig agentsConfig() => CrudConfig(
   update: CrudRoutes.putWithBodyId('/api/hotspot/agents'),
   delete: CrudRoutes.deleteWithQueryId('/api/hotspot/agents'),
   itemActions: [
-    CommonActions.form(
-      'تعديل الرصيد',
-      Icons.account_balance_wallet_rounded,
-      fields: (a) => [
-        FieldSpec.note('الرصيد الحالي ${formatCurrency(numOf(a, 'balance'))}.'),
-        const FieldSpec(
-          'type',
-          'نوع العملية',
-          type: FieldType.select,
-          required: true,
-          initial: 'add',
-          options: [('add', 'إضافة رصيد'), ('subtract', 'خصم الرصيد')],
-        ),
-        const FieldSpec('amount', 'المبلغ', type: FieldType.integer, required: true, min: 1),
-        const FieldSpec('note', 'ملاحظة'),
-      ],
-      submitLabel: 'حفظ',
-      submit: (a, v) => _api.post('/api/hotspot/agents/balance', data: {'agentId': a['id'], ...v}),
-      success: 'تم تحديث رصيد الوكيل.',
-      kind: ActionKind.primary,
-    ),
+    CrudAction('تعديل الرصيد', Icons.account_balance_wallet_rounded, (ctx, a) {
+      final random = math.Random.secure();
+      final key = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+      return openForm(
+        ctx,
+        title: 'تعديل الرصيد',
+        fields: [
+          FieldSpec.note('الرصيد الحالي ${formatCurrency(numOf(a, 'balance'))}.'),
+          const FieldSpec(
+            'type',
+            'نوع العملية',
+            type: FieldType.select,
+            required: true,
+            initial: 'add',
+            options: [('add', 'إضافة رصيد'), ('subtract', 'خصم الرصيد')],
+          ),
+          const FieldSpec('amount', 'المبلغ', type: FieldType.integer, required: true, min: 1),
+          const FieldSpec('note', 'ملاحظة'),
+        ],
+        submitLabel: 'حفظ',
+        onSubmit: (v) => _api.post('/api/hotspot/agents/balance', data: {
+          ...v, 'agentId': a['id'], 'expectedBalance': a['balance'], 'idempotencyKey': key,
+        }),
+        success: 'تم تحديث رصيد الوكيل.',
+      );
+    }, kind: ActionKind.primary),
     CrudAction('سجل المبيعات', Icons.receipt_long_rounded, (ctx, a) async {
       await Navigator.of(ctx).push(MaterialPageRoute(builder: (_) => AgentHistoryScreen(agent: a)));
       return false;

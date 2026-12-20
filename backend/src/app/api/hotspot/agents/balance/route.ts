@@ -1,4 +1,6 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { adjustAgent, adjustmentSchema, AdjustmentError } from '@/server/finance/agent-adjustment';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { nowWIB } from '@/lib/timezone';
 import { prisma } from '@/server/db/client';
@@ -14,131 +16,47 @@ export async function POST(request: NextRequest) {
     const authCheck = await requirePermission('hotspot.manage');
     if (!authCheck.authorized) return authCheck.response;
 
-    const body = await request.json();
-    const { agentId, amount, type, note } = body;
+    const scope = await resolveSessionOperatorScope(authCheck.session);
+    if (scope.isDenied) return NextResponse.json({ error: 'غير مصرح' }, { status: 403 });
+    const parsed = adjustmentSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return NextResponse.json({ error: 'راجع المبلغ وحدّث التطبيق قبل تعديل الرصيد.' }, { status: 422 });
+    const { agentId, amount, type, note } = parsed.data;
+    const { name, previousBalance, newBalance, replayed } = await adjustAgent(prisma, scope, parsed.data);
+    if (!replayed) {
+      try {
+        const notificationMessage = type === 'add'
+          ? `تمت إضافة ${amount.toLocaleString('en-US')} ر.ي إلى رصيدك من الإدارة. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`
+          : `تم خصم ${amount.toLocaleString('en-US')} ر.ي من رصيدك من الإدارة. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`;
 
-    if (!agentId || !amount || !type) {
-      return NextResponse.json(
-        { error: 'Agent ID, amount, and type are required' },
-        { status: 400 }
-      );
-    }
+        const notificationTitle = type === 'add' ? 'تمت إضافة رصيد' : 'تم خصم رصيد';
 
-    if (!['add', 'subtract'].includes(type)) {
-      return NextResponse.json(
-        { error: 'Type must be either "add" or "subtract"' },
-        { status: 400 }
-      );
-    }
-
-    const agent = await prisma.agent.findUnique({
-      where: { id: agentId },
-    });
-
-    if (!agent) {
-      return NextResponse.json(
-        { error: 'Agent not found' },
-        { status: 404 }
-      );
-    }
-
-    // ─── ATOMIC: balance adjustment + deposit record in $transaction ──────────
-    // Use atomic increment/decrement instead of read-modify-write to prevent
-    // lost update race condition under concurrent adjustments.
-    const adjustAmount = type === 'add' ? amount : -amount;
-
-    const result = await prisma.$transaction(async (tx) => {
-      // Atomic conditional update — only decrements if balance stays >= 0
-      let updatedAgent;
-      if (type === 'subtract') {
-        // For subtract: use updateMany with balance condition to prevent negative
-        const claimResult = await tx.agent.updateMany({
-          where: { id: agentId, balance: { gte: amount } },
-          data: { balance: { decrement: amount } },
+        await createAgentNotificationAndPush(agentId, {
+          type: type === 'add' ? 'balance_added' : 'balance_deducted',
+          title: notificationTitle,
+          message: note ? `${notificationMessage}\n\nملاحظة: ${note}` : notificationMessage,
         });
 
-        if (claimResult.count === 0) {
-          return { insufficientBalance: true as const };
-        }
-
-        updatedAgent = await tx.agent.findUnique({ where: { id: agentId } });
-      } else {
-        // For add: simple increment
-        updatedAgent = await tx.agent.update({
-          where: { id: agentId },
-          data: { balance: { increment: amount } },
+        await createAdminNotification({
+          data: {
+            id: Math.random().toString(36).substring(2, 15),
+            type: 'agent_balance_adjustment',
+            title: 'تعديل رصيد وكيل',
+            message: `تم ${type === 'add' ? 'إضافة' : 'خصم'} ${amount.toLocaleString('en-US')} ر.ي لرصيد الوكيل ${name}. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`,
+            link: '/admin/hotspot/agent',
+            createdAt: nowWIB(),
+          },
         });
+
+      } catch {
+        console.warn('تعذر إرسال إشعار تعديل الرصيد');
       }
-
-      await tx.agentDeposit.create({
-        data: {
-          id: crypto.randomUUID(),
-          agentId: agentId,
-          amount: adjustAmount,
-          status: 'PAID',
-          paymentGateway: 'manual',
-          paymentToken: `MANUAL-${Date.now()}`,
-          transactionId: `MANUAL-${type.toUpperCase()}-${Date.now()}`,
-          paidAt: new Date(),
-        },
-      });
-
-      return { insufficientBalance: false as const, updatedAgent: updatedAgent! };
-    });
-
-    if (result.insufficientBalance) {
-      return NextResponse.json(
-        { error: 'Insufficient balance. Cannot subtract more than current balance.' },
-        { status: 400 }
-      );
     }
-
-    const updatedAgent = result.updatedAgent!;
-    const newBalance = updatedAgent.balance;
-
-    const notificationMessage = type === 'add' 
-      ? `تمت إضافة ${amount.toLocaleString('en-US')} ر.ي إلى رصيدك من الإدارة. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`
-      : `تم خصم ${amount.toLocaleString('en-US')} ر.ي من رصيدك من الإدارة. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`;
-    
-    const notificationTitle = type === 'add' ? 'تمت إضافة رصيد' : 'تم خصم رصيد';
-
-    await createAgentNotificationAndPush(agentId, {
-      type: type === 'add' ? 'balance_added' : 'balance_deducted',
-      title: notificationTitle,
-      message: note ? `${notificationMessage}\n\nCatatan: ${note}` : notificationMessage,
-    });
-
-    await createAdminNotification({
-      data: {
-        id: Math.random().toString(36).substring(2, 15),
-        type: 'agent_balance_adjustment',
-        title: 'تعديل رصيد وكيل',
-        message: `تم ${type === 'add' ? 'إضافة' : 'خصم'} ${amount.toLocaleString('en-US')} ر.ي لرصيد الوكيل ${agent.name}. الرصيد الجديد: ${newBalance.toLocaleString('en-US')} ر.ي`,
-        link: '/admin/hotspot/agent',
-        createdAt: nowWIB(),
-      },
-    });
-
     return NextResponse.json({
-      success: true,
-      agent: {
-        id: updatedAgent.id,
-        name: updatedAgent.name,
-        balance: updatedAgent.balance,
-        adjustment: {
-          type,
-          amount,
-          previousBalance: agent.balance,
-          newBalance: updatedAgent.balance,
-          note: note || null,
-        },
-      },
-    });
+      success: true, replayed,
+      agent: { id: agentId, name, balance: newBalance, adjustment: { type, amount, previousBalance, newBalance, note } },
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
-    console.error('Adjust agent balance error:', error);
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    );
+    if (error instanceof AdjustmentError) return NextResponse.json({ error: error.message }, { status: error.status });
+    return NextResponse.json({ error: 'تعذر تأكيد التعديل. أعد نفس الطلب.' }, { status: 500 });
   }
 }
