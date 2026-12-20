@@ -56,7 +56,18 @@ model agentDeposit {
   @@map("agent_deposits")
 }
 
+model agentLoginCredential {
+  agentId      String   @id
+  passwordHash String   @db.VarChar(60)
+  requireOtp   Boolean  @default(true)
+  updatedAt    DateTime @updatedAt
+  agent        agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@map("agent_login_credentials")
+}
+
 model agent {
+  credential   agentLoginCredential?
   accrualPoint String @default("ISSUE") @db.VarChar(16)
   creditReserved Int @default(0)
   balanceReserved Int @default(0)
