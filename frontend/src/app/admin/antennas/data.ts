@@ -125,7 +125,14 @@ export type Panel = {
   device?: Device
   history?: Metric[]
   hourly?: boolean
-  snapshots?: Array<{ id: string; at: string; digest: string; actor: string }>
+  hourWindow?: { from: number; to: number }
+  snapshots?: Array<{
+    identity?: { firmware?: string; build?: string }
+    id: string
+    at: string
+    digest: string
+    actor: string
+  }>
 }
 export type Send = (action: string, data: unknown) => Promise<void>
 export const states: Record<string, string> = {
@@ -143,6 +150,7 @@ export const reasons: Record<string, string> = {
   IDENTITY: 'تعذرت مطابقة MAC',
   UNSUPPORTED: 'الموديل أو الإصدار غير مدعوم',
   TIMEOUT: 'انتهت مهلة القراءة',
+  SNMP_INDEX: 'لا يوجد صف للقياس في فهرس الراديو المحدد',
   NO_DATA: 'لا تتوفر قياسات',
   POLICY: 'راجع شبكة الإدارة والاعتماد',
   STATUS: 'تعذّرت قراءة الحالة',
@@ -256,7 +264,7 @@ export function totals(points: Point[]) {
   const keys = new Map<string, Point[]>()
   for (const p of points)
     if (p.trafficGroup) {
-      const key = JSON.stringify([p.network, p.trafficGroup])
+      const key = JSON.stringify([p.network, p.trafficGroup.normalize('NFKC').trim().toLowerCase()])
       keys.set(key, [...(keys.get(key) ?? []), p])
     }
   const eligible = [...keys.values()]

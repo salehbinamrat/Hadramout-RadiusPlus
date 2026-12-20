@@ -77,7 +77,7 @@ export function radio(w: Fields) {
     quality: num(am.quality ?? w.airmax_quality, 0, 100),
     capacity: num(am.capacity ?? w.airmax_capacity, 0, 100),
     txLatency: num(w.tx_latency),
-    wirelessUptime: num(w.conn_time ?? w.uptime),
+    wirelessUptime: num(w.conn_time),
     mcs: num(w.mcs, 0, 64),
     retries: num(w.retries),
     errors: num(w.errors),
@@ -133,6 +133,7 @@ export function stations(raw: string, at = Date.now()) {
     return [
       {
         ...radio(w),
+        wirelessUptime: num(w.conn_time ?? w.uptime),
         mac: addr,
         counter,
         at,

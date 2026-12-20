@@ -92,7 +92,7 @@ function Console() {
               to = Date.parse(query.get('to')!)
             shift = to - from
             query.set('from', new Date(from - shift).toISOString())
-            query.set('to', new Date(from - 1).toISOString())
+            query.set('to', new Date(from).toISOString())
           } else query.set('id', compare)
           const second = await load()
           if (cancelled) return
@@ -102,6 +102,11 @@ function Console() {
       } catch (e) {
         if (cancelled) return
         fail(e instanceof Error ? e.message : 'تعذر تحميل البيانات')
+        if (tab === 'history' && Number((e as { status?: number })?.status) === 400) {
+          setPeriod({ minutes: 60 })
+          against('')
+          compared(undefined)
+        }
         if (!editing || [401, 403].includes(Number((e as { status?: number })?.status))) set(undefined)
       } finally {
         if (!cancelled && !editing)
@@ -119,6 +124,7 @@ function Console() {
     }
   }, [id, nonce, tab, q, page, events, period, compare, editing, days])
   function open(key: string, view = key ? 'device' : 'home') {
+    if (!key) setPeriod({ minutes: 60 })
     select(key)
     navigate(view)
     notify('')

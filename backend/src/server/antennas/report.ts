@@ -28,7 +28,7 @@ export async function fleetHistory(
  SUM(successful) AS valid, SUM(samples) AS attempts,
  SUM(IF(members>1 AND designated,1,0)) AS ambiguous
  FROM (
- SELECT h.at AS bucket,n.routerId,JSON_VALUE(h.summary,'$.trafficGroup') AS designatedPath,
+ SELECT h.at AS bucket,n.routerId,LOWER(TRIM(JSON_VALUE(h.summary,'$.trafficGroup'))) AS designatedPath,
  JSON_VALUE(h.summary,'$.trafficGroup') IS NOT NULL AS designated,COUNT(*) AS members,
  SUM(JSON_VALUE(h.summary,'$.valid')+0) AS successful,
  SUM(JSON_VALUE(h.summary,'$.samples')+0) AS samples,
@@ -36,7 +36,7 @@ export async function fleetHistory(
  SUM(JSON_VALUE(h.summary,'$.rxBytes')+0) AS rxBytes,
  SUM(JSON_VALUE(h.summary,'$.txBytes')+0) AS txBytes
  FROM antenna_hours h JOIN antenna_nodes n ON h.nodeId=n.id
- WHERE n.state<>'ARCHIVED' AND h.at>=${start} AND h.at<=${new Date(end)} ${network} ${area}
+ WHERE h.at>=${start} AND h.at<=${new Date(end)} ${network} ${area}
  GROUP BY h.at,n.routerId,designatedPath,designated
  ) agg GROUP BY bucket ORDER BY bucket`)
   const outages = await db.antennaEvent.findMany({

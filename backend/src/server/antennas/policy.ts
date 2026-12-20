@@ -77,7 +77,7 @@ export const limits = z
     minEthernet: number(10, 1000, 100),
   })
   .refine((v) => v.recover > v.weak)
-export const config = z
+export const storedConfig = z
   .strictObject({
     site: text(100).min(1),
     tower: text(100).default(''),
@@ -101,12 +101,16 @@ export const config = z
     backup: z.enum(['off', 'daily', 'weekly', 'monthly']).default('off'),
     retain: number(1, 50, 7),
     limits: limits.prefault({}),
-    trafficGroup: text(64).default(''),
+    trafficGroup: text(64)
+      .default('')
+      .transform((v) => v.normalize('NFKC').trim().toLowerCase()),
     countTraffic: z.boolean().default(false),
   })
   .refine(
     (v) => (v.latitude === null) === (v.longitude === null) && (!v.countTraffic || v.trafficGroup.length > 0),
   )
+// Keep pre-fix records readable so an operator can correct a legacy index.
+export const config = storedConfig.refine((v) => v.ifIndex <= 255)
 export type Settings = z.output<typeof config>
 const snmpSecret = z.string().regex(/^[A-Za-z0-9_@.+=:-]{8,100}$/)
 export const credentials = z
@@ -132,6 +136,7 @@ export const registration = z.strictObject({
   areaId: id,
   host: text(253).min(1),
   fingerprint: pin,
+  replaceArchived: z.boolean().optional(),
   config,
   credentials,
 })

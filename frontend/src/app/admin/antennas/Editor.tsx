@@ -33,6 +33,7 @@ export function Editor({
 }) {
   const c = d?.config,
     can = (s: string) => panel.grants.includes(s)
+  const managesAlerts = can('manage_alerts')
   const [key, setKey] = useState(false),
     [rotate, setRotate] = useState(!d),
     [snmp, setSnmp] = useState(c?.snmp ?? 'off')
@@ -56,8 +57,8 @@ export function Editor({
       port: num('port'),
       https: can('manage_credentials') ? f.has('https') : c?.https,
       httpsPort: num('httpsPort'),
-      ping: f.has('ping'),
-      alerts: f.has('alerts'),
+      ping: d && !managesAlerts ? c?.ping : f.has('ping'),
+      alerts: managesAlerts ? f.has('alerts') : (c?.alerts ?? true),
       snmp,
       ifIndex: num('ifIndex'),
       snmpPort: num('snmpPort'),
@@ -80,6 +81,12 @@ export function Editor({
               : {}),
         }
       : undefined
+    const replaceArchived = !d && f.has('replaceArchived')
+    if (
+      replaceArchived &&
+      !window.confirm('تأكيد إنشاء سجل جديد ببصمة موثوقة مستقلة مع إبقاء التاريخ والنسخ في السجل المؤرشف؟')
+    )
+      return
     await send(d ? 'edit' : 'discover', {
       name: v('name'),
       config,
@@ -87,7 +94,7 @@ export function Editor({
       ...(rotate ? { fingerprint: v('fingerprint') } : {}),
       ...(d
         ? { id: d.id, revision: d.revision }
-        : { routerId: v('routerId'), areaId: v('areaId'), host: v('host') }),
+        : { routerId: v('routerId'), areaId: v('areaId'), host: v('host'), replaceArchived }),
     })
   }
   return (
@@ -129,19 +136,25 @@ export function Editor({
               عنوان الإدارة IPv4 أو DNS
               <input dir="ltr" required name="host" />
             </label>
+            {can('delete') && (
+              <label>
+                <input type="checkbox" name="replaceArchived" /> إعادة استخدام عنوان أو بصمة سجل مؤرشف ضمن نفس
+                الشبكة والمنطقة
+              </label>
+            )}
           </>
         )}
         <label>
           الموقع
-          <input name="site" required defaultValue={c?.site} />
+          <input name="site" readOnly={!!d && !managesAlerts} required defaultValue={c?.site} />
         </label>
         <label>
           البرج
-          <input name="tower" defaultValue={c?.tower} />
+          <input name="tower" readOnly={!!d && !managesAlerts} defaultValue={c?.tower} />
         </label>
         <label>
           القطاع
-          <input name="sector" defaultValue={c?.sector} />
+          <input name="sector" readOnly={!!d && !managesAlerts} defaultValue={c?.sector} />
         </label>
         <label>
           المجموعة
@@ -278,7 +291,15 @@ export function Editor({
           </label>
           <label>
             فهرس واجهة الراديو
-            <input name="ifIndex" type="number" required readOnly={!rotate} defaultValue={c?.ifIndex ?? 1} />
+            <input
+              name="ifIndex"
+              type="number"
+              min={1}
+              max={255}
+              required
+              readOnly={!rotate}
+              defaultValue={c?.ifIndex ?? 1}
+            />
           </label>
           {rotate && snmp === 'v3' && (
             <>
@@ -337,20 +358,39 @@ export function Editor({
         </div>
       </details>
       <h3>سياسة المراقبة</h3>
+      {!managesAlerts && <p>يتطلب تغيير الإشعارات وحدودها ومسار توجيهها صلاحية إدارة الحوادث.</p>}
       <div className="ant-fields">
         <label>
           دورة القراءة بالثواني
-          <input type="number" required name="poll" min={30} max={3600} defaultValue={c?.poll ?? 60} />
+          <input
+            type="number"
+            required
+            name="poll"
+            readOnly={!managesAlerts}
+            min={30}
+            max={3600}
+            defaultValue={c?.poll ?? 60}
+          />
         </label>
         <label>
           دورة الوصول بالثواني
-          <input type="number" required name="reach" min={10} max={300} defaultValue={c?.reach ?? 10} />
+          <input
+            type="number"
+            required
+            name="reach"
+            readOnly={!managesAlerts}
+            min={10}
+            max={300}
+            defaultValue={c?.reach ?? 10}
+          />
         </label>
         <label>
-          <input type="checkbox" name="ping" defaultChecked={c?.ping} /> فحص ICMP
+          <input type="checkbox" name="ping" disabled={!!d && !managesAlerts} defaultChecked={c?.ping} /> فحص
+          ICMP
         </label>
         <label>
-          <input type="checkbox" name="alerts" defaultChecked={c?.alerts ?? true} /> الإشعارات
+          <input type="checkbox" name="alerts" disabled={!managesAlerts} defaultChecked={c?.alerts ?? true} />{' '}
+          الإشعارات
         </label>
         <label>
           نسخ الإعدادات
@@ -380,7 +420,13 @@ export function Editor({
           {Object.entries(limits).map(([k, [label, def]]) => (
             <label key={k}>
               {label}
-              <input type="number" required name={k} defaultValue={c?.limits[k] ?? def} />
+              <input
+                type="number"
+                required
+                name={k}
+                readOnly={!managesAlerts}
+                defaultValue={c?.limits[k] ?? def}
+              />
             </label>
           ))}
         </div>

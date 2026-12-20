@@ -32,3 +32,19 @@ test('throughput comparison refuses invalid direction, duplicate windows or unst
   pairs[1] = pairs[0]
   assert.throws(check)
 })
+test('a session has one interface and synchronized overlapping windows', () => {
+  const pairs = Array.from({ length: 30 }, (_, i) => {
+    const value = { interface: 'ath0', direction: 'tx', value: 10, start: i * 2000, at: i * 2000 + 200 }
+    return {
+      actual: value,
+      reference: { ...value, start: value.start + 900, at: value.at + 900 },
+      stable: true,
+    }
+  })
+  const check = () => compareSamples({ ...profile, metric: 'txMbps', pairs })
+  assert.throws(check)
+  for (const p of pairs) p.reference = { ...p.actual }
+  assert.equal(check().matches, 30)
+  pairs[2].actual.interface = pairs[2].reference.interface = 'eth0'
+  assert.throws(check)
+})

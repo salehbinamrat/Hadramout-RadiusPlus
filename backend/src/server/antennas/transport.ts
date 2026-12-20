@@ -34,7 +34,7 @@ function read(client: Client, command: Command): Promise<string> {
     }
     const timer = setTimeout(() => finish('TIMEOUT'), 3500)
     client.exec(commands[command], (e, s) => {
-      if (e) return finish('READ')
+      if (e) return finish('CHANNEL')
       if (done) {
         s.destroy()
         return
@@ -61,14 +61,32 @@ export function fingerprint(key: Buffer) {
   return 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
 }
 async function inspect(client: Client, backup: boolean, expectedMac?: string | null) {
-  const identity = identify(await read(client, 'board'), await read(client, 'firmware'))
+  // At most two read-only channels on one authenticated connection. A radio
+  // limited to a single channel can still answer the second read in series.
+  let at = 0
+  async function timedRead(key: Command) {
+    const raw = await read(client, key)
+    if (key === 'traffic') at = Date.now()
+    return raw
+  }
+  async function pair(first: Command, second: Command) {
+    const [a, b] = await Promise.allSettled([timedRead(first), timedRead(second)])
+    const retry = (r: PromiseSettledResult<string>, k: Command) =>
+      r.status === 'fulfilled'
+        ? r.value
+        : r.reason?.message === 'CHANNEL'
+          ? timedRead(k).catch(() => null)
+          : null
+    return [await retry(a, first), await retry(b, second)] as const
+  }
+  const [board, firmware] = await pair('board', 'firmware')
+  if (!board || !firmware) throw Error('STATUS')
+  const identity = identify(board, firmware)
   const radio = status(await read(client, 'status'))
   const mac = identity.mac ?? radio.mac
   if (expectedMac && expectedMac !== mac) throw Error('IDENTITY')
   if (!mac) throw Error('IDENTITY')
-  const traffic = await read(client, 'traffic').catch(() => null)
-  const at = Date.now()
-  const uptimeText = await read(client, 'uptime').catch(() => null)
+  const [traffic, uptimeText] = await pair('traffic', 'uptime')
   const uptime =
     uptimeText && /^\d+(?:\.\d+)?\s/.test(uptimeText) ? Number(uptimeText.split(/\s+/)[0]) : radio.uptime
   const clients =
@@ -121,6 +139,7 @@ export function ssh(target: Target, backup = false, expectedMac?: string | null)
       finish(e.level === 'client-authentication' ? 'AUTH' : 'SSH'),
     )
     client.once('close', () => finish('SSH'))
+    client.once('connect', () => client.setNoDelay(true))
     client.once('ready', () => {
       inspect(client, backup, expectedMac).then(
         (v) => finish('', v),
@@ -178,6 +197,7 @@ export function snmpConfig(target: Target) {
   throw Error('SNMP')
 }
 export function snmpValues(text: string) {
+  if (/No Such (Instance|Object)/i.test(text)) throw Error('SNMP_INDEX')
   const rows = text.trim().split(/\r?\n/)
   if (rows.length !== 2 || rows.some((r) => !/^-[1-9]\d{0,2}$/.test(r) || Number(r) < -130))
     throw Error('SNMP')

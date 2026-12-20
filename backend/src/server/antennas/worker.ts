@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { antennaNode, Prisma } from '@prisma/client'
-import { config, enabled, type Settings } from './policy.ts'
+import { storedConfig as config, enabled, type Settings } from './policy.ts'
 import { rate, stationMeasurements, type Counter } from './telemetry.ts'
 import {
   continuity,
@@ -51,16 +51,22 @@ export async function events(
           kind: 'ALERT',
           activeKey: n.id + ':' + code,
           at,
-          notified: notify ? null : at,
+          context: { due: 0 },
         },
       })
     } else {
       await tx.antennaEvent.update({
         where: { id: active.get(code)! },
-        data: { resolved: at, activeKey: null, notified: at },
+        data: { resolved: at, activeKey: null },
       })
       await tx.antennaEvent.create({
-        data: { nodeId: n.id, code, kind: 'RECOVERY', at, notified: notify ? null : at },
+        data: {
+          nodeId: n.id,
+          code,
+          kind: 'RECOVERY',
+          at,
+          context: { due: 0, parent: active.get(code)!, muted: !notify },
+        },
       })
     }
   }
@@ -75,11 +81,12 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
     t = (n.counters ?? {}) as Track
   const start = Date.now()
   const fast = process.env.ANTENNA_FAST_LAB === 'yes' && (n.fastUntil?.getTime() ?? 0) > start && !t.errors
-  const confirm = c.ping && !t.errors && (t.failures ?? 0) >= c.limits.down - 1
+  const confirm = c.ping && (t.failures ?? 0) === c.limits.down - 1
   const pull = !!n.request || fast || !t.nextPoll || start >= t.nextPoll || confirm
   let radio: Raw | null = null,
     issue: string | null = null
   let probe: Awaited<ReturnType<typeof ping>> | null = null
+  let indexMissing = false
   let web: boolean | null = null,
     sn: Awaited<ReturnType<typeof snmp>> | null = null
   const backup = backupWanted(c, t, start, n.request)
@@ -96,12 +103,19 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
       }
       // A changed key or rejected identity must never trigger fallback authentication.
       if (radio && !fast) {
-        if (c.snmp !== 'off') sn = await transport.snmp(target).catch(() => null)
-        if (c.https)
-          web = await transport.httpsStatus(n.address, c.httpsPort).then(
-            () => true,
-            () => false,
-          )
+        const https = c.https
+          ? transport.httpsStatus(n.address, c.httpsPort).then(
+              () => true,
+              () => false,
+            )
+          : null
+        if (c.snmp !== 'off' && c.ifIndex > 255) indexMissing = true
+        else if (c.snmp !== 'off')
+          sn = await transport.snmp(target).catch((e) => {
+            indexMissing = e?.message === 'SNMP_INDEX'
+            return null
+          })
+        web = await https
       }
     }
     probe = await reach
@@ -112,7 +126,13 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
     ts = +at
   const stop = !!issue && fatal.includes(issue)
   const lan = rate(t.lan, radio?.lan, c.poll * 3)
-  const m: Last = { at: ts, reach: probe?.ok ?? null, latency: probe?.latency ?? null }
+  const measurementAt = radio?.wireless?.at ?? ts
+  const m: Last = {
+    at: measurementAt,
+    collectedAt: ts,
+    reach: probe?.ok ?? null,
+    latency: probe?.latency ?? null,
+  }
   if (pull) {
     Object.assign(m, radio?.radio ?? {}, rate(t.wireless, radio?.wireless, c.poll * 3), {
       ssh: !!radio,
@@ -121,12 +141,15 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
       lanTxMbps: lan.txMbps,
       stations: stationMeasurements(previous.stations, radio?.clients ?? null, c.poll * 3),
       capabilities: radio?.capabilities ?? previous.capabilities,
-      snmp: c.snmp !== 'off' && radio && !fast ? !!sn : null,
+      ...(radio?.wireless ? { counterAt: measurementAt, counterInterface: radio.wireless.iface } : {}),
+      ...(c.snmp !== 'off' && radio && !fast ? { snmpIndexMissing: indexMissing } : {}),
+      snmp: c.snmp !== 'off' && radio && !fast && !indexMissing ? !!sn : null,
       snmpSignal: sn?.signal ?? null,
       snmpNoise: sn?.noise ?? null,
       https: web,
     })
   }
+  if (m.seconds != null && t.wireless) m.counterStart = t.wireless.at
   const d = continuity(t, m, previous, c, ts)
   m.loss = d.loss
   if (m.uptime != null) m.restarts = d.boots.length
@@ -155,7 +178,10 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
         data: { lease: null, leaseUntil: null, nextCheck },
       })
       if (!claimed.count) return
-      const rules: Record<string, Condition> = { UNREACHABLE: d.unreachable }
+      // An echo timeout cannot open an outage on its own, including during SSH backoff.
+      const rules: Record<string, Condition> = {
+        UNREACHABLE: d.unreachable === true && !pull ? undefined : d.unreachable,
+      }
       if (pull || stop) {
         for (const k of [...fatal, 'SSH', 'STATUS', 'TIMEOUT']) rules[k] = issue === k
         rules.NO_DATA = !!observed && m.signal == null && !observed.wireless
@@ -179,7 +205,7 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
                 code: 'CONFIG',
                 kind: 'CHANGE',
                 at,
-                notified: c.alerts && !maintaining(n, at) ? null : at,
+                context: { due: 0, muted: !c.alerts || maintaining(n, at) },
               },
             })
           const next = new Date(ts)
@@ -217,7 +243,7 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
         : { ...previous, reach: m.reach, latency: m.latency, loss: m.loss, ...(issue ? { issue } : {}) }
       const state = stop
         ? 'BLOCKED'
-        : d.unreachable === true
+        : rules.UNREACHABLE === true
           ? 'UNREACHABLE'
           : n.state === 'UNREACHABLE' && d.unreachable !== false
             ? 'UNREACHABLE'
@@ -247,8 +273,10 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
       await events(tx, n, rules, at, c.alerts && !maintaining(n, at))
       if (!pull) return
       const { stations: unused, ...metrics } = m
-      await tx.antennaSample.create({ data: { nodeId: n.id, at, metrics: json(metrics) } })
-      const key = { nodeId: n.id, at: new Date(ts - (ts % 3600000)) }
+      await tx.antennaSample.create({
+        data: { nodeId: n.id, at: new Date(measurementAt), metrics: json(metrics) },
+      })
+      const key = { nodeId: n.id, at: new Date(measurementAt - (measurementAt % 3600000)) }
       const prev = await tx.antennaHour.findUnique({ where: { nodeId_at: key } })
       const summary = json(
         addHour(prev?.summary as unknown as Hour | undefined, m, c.countTraffic ? c.trafficGroup : null),

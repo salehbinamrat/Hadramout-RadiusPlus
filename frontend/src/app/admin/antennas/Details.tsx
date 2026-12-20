@@ -48,7 +48,10 @@ export function Details({
             نسخ إعدادات الجهاز الآن
           </button>
         )}
-        <p>يُتحقق من سلامة النسخة وهويتها عند الحفظ. الاستعادة معطّلة حتى اختبارها ميدانيًا.</p>
+        <p>
+          يمكن التحقق من سلامة أرشيف الجهاز وتنزيله مشفّرًا بعد تغيّر الإصدار. لا يعني ذلك أهليته للاستعادة.
+          الاستعادة معطّلة حتى اختبارها ميدانيًا.
+        </p>
         {list.length > 1 && (
           <form
             className="ant-row"
@@ -73,6 +76,7 @@ export function Details({
           columns={[
             'الوقت',
             'المنفذ',
+            'إصدار النسخة',
             'SHA-256',
             'التحقق',
             ...(can('manage_credentials') ? ['التنزيل'] : []),
@@ -80,6 +84,7 @@ export function Details({
           rows={list.map((s) => [
             time(s.at),
             s.actor,
+            [s.identity?.firmware, s.identity?.build].filter(Boolean).join(' · ') || '—',
             <code>{s.digest}</code>,
             <button disabled={busy} onClick={() => send('verify', { id: d.id, snapshot: s.id })}>
               فحص السلامة

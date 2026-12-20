@@ -186,6 +186,207 @@ try {
   await send('archive', { id, revision: 5 })
   assert.equal((await find()).vault, '')
   assert.equal((await panel()).total, 0)
+  // Regressions from the pre-merge review. All I/O stays inside the fixture.
+  const { events } = await import('../../src/server/antennas/worker.ts')
+  const { addHour } = await import('../../src/server/antennas/analysis.ts')
+  const { id: replacement } = await send('discover', { ...form, replaceArchived: true })
+  const current = () => db.antennaNode.findUniqueOrThrow({ where: { id: replacement } })
+  const revise = async (action, extra = {}, granted = access) =>
+    send(action, { id: replacement, revision: (await current()).revision, ...extra }, granted)
+  const run = async (full = true) => {
+    await db.antennaNode.update({
+      where: { id: replacement },
+      data: {
+        nextCheck: new Date(0),
+        ...(full ? { counters: { ...(await current()).counters, nextPoll: 0 } } : {}),
+      },
+    })
+    await tick(db, 1, fixture)
+  }
+  fail = ''
+  signal = -62
+  await run()
+  assert.notEqual(id, replacement)
+  assert.equal((await find()).state, 'ARCHIVED')
+  await assert.rejects(send('verify', { id: replacement, snapshot: snapshot.id }))
+  const limited = { ...access, grants: ['view', 'update'] }
+  const initialConfig = (await current()).config
+  await revise('edit', { name: 'اسم جديد', config: initialConfig }, limited)
+  for (const patch of [
+    { alerts: false },
+    { limits: { ...initialConfig.limits, weak: -85 } },
+    { site: 'different' },
+    { poll: 400 },
+  ]) {
+    await assert.rejects(revise('edit', { name: 'test', config: { ...initialConfig, ...patch } }, limited), {
+      status: 403,
+    })
+  }
+  fail = 'STATUS'
+  pings = false
+  await run()
+  fail = ''
+  const atError = calls
+  for (let i = 0; i < 3; i++) await run(false)
+  assert.equal(calls - atError, 1)
+  assert.equal((await current()).state, 'ONLINE')
+  assert.equal(
+    await db.antennaEvent.count({ where: { nodeId: replacement, kind: 'ALERT', code: 'UNREACHABLE' } }),
+    0,
+  )
+  pings = true
+  await db.antennaNode.update({ where: { id: replacement }, data: { lastSeen: new Date(0) } })
+  await revise('backup')
+  await assert.rejects(
+    revise('edit', { name: 'rotate', config: initialConfig, credentials: form.credentials }),
+    { status: 409 },
+  )
+  await assert.rejects(revise('archive'), { status: 409 })
+  await run()
+  const archive2 = (await panel(replacement)).snapshots
+  assert.equal(archive2.length, 1)
+  const original = fixture.ssh
+  let counterAt = Date.now() - 65000,
+    rx = 1000000
+  fixture.ssh = async () => ({
+    ...(await original()),
+    identity: identify('board.name=PowerBeam 5AC\nboard.hwaddr=' + mac, 'WA.v8.7.23.124'),
+    wireless: { at: counterAt, iface: 'ath0', uptime: rx === 1000000 ? 300 : 360, rx: String(rx), tx: '100' },
+  })
+  await run()
+  counterAt += 60000
+  rx += 6000000
+  await run()
+  const sample = await db.antennaSample.findUniqueOrThrow({
+    where: { nodeId_at: { nodeId: replacement, at: new Date(counterAt) } },
+  })
+  assert.equal(sample.metrics.counterStart, counterAt - 60000)
+  assert.equal(sample.metrics.rxMbps, 0.8)
+  assert.equal(sample.metrics.counterInterface, 'ath0')
+  assert.ok(sample.metrics.collectedAt > counterAt)
+  fixture.ssh = original
+  assert.ok((await send('verify', { id: replacement, snapshot: archive2[0].id })).verified)
+  assert.ok(
+    (await send('download', { id: replacement, snapshot: archive2[0].id })).archive.vault.startsWith('enc:'),
+  )
+  const node = await current()
+  const mock = {
+    antennaEvent: db.antennaEvent,
+    adminUser: {
+      findUnique: async ({ where }) => ({
+        id: where.id,
+        role: 'SUPER_ADMIN',
+        username: 'lab',
+        isActive: true,
+      }),
+    },
+  }
+  process.env.ANTENNA_RECIPIENTS = JSON.stringify(
+    ['one', 'two'].map((admin) => ({ admin, network: routerId })),
+  )
+  const sent = []
+  const clock = Date.now() + 60000
+  const deliver = async (t, failSecond = false) =>
+    dispatch(
+      mock,
+      async () => true,
+      async (user, m) => {
+        if (m.body.includes('LAB_')) sent.push([user, m.title, m.body.split(' · ')[2]])
+        return { sent: failSecond && user === 'two' ? 0 : 1 }
+      },
+      new Date(clock + t),
+    )
+  const trigger = (name, on, t) => events(db, node, { [name]: on }, new Date(clock + t), true)
+  await trigger('LAB_SHORT', true, 0)
+  await trigger('LAB_SHORT', false, 2000)
+  await deliver(15000)
+  assert.equal(sent.length, 0)
+  await trigger('LAB_LONG', true, 20000)
+  await Promise.all([deliver(31000, true), deliver(31000, true)])
+  assert.deepEqual(sent.map((v) => v[0]).sort(), ['one', 'two'])
+  await deliver(32000)
+  assert.equal(sent.length, 2)
+  await deliver(45000)
+  assert.deepEqual(
+    sent.slice(2).map((v) => v[0]),
+    ['two'],
+  )
+  await trigger('LAB_LONG', false, 50000)
+  await deliver(65000)
+  assert.equal(sent.filter((v) => v[1].includes('تعافي')).length, 2)
+  await db.antennaNode.update({
+    where: { id: replacement },
+    data: { maintenanceFrom: new Date(clock + 66000), maintenanceTo: new Date(clock + 90000) },
+  })
+  await events(db, node, { LAB_MUTE: true }, new Date(clock + 67000), false)
+  await deliver(80000)
+  assert.equal(sent.length, 5)
+  await deliver(92000)
+  assert.equal(sent.filter((v) => v[2] === 'LAB_MUTE').length, 2)
+  const hour = 3600000,
+    h = Math.floor(Date.now() / hour) * hour - 72 * hour
+  const between = (start, end) =>
+    readPanel(
+      db,
+      access,
+      new URLSearchParams({
+        id: replacement,
+        from: new Date(h + start * 60000).toISOString(),
+        to: new Date(h + end * 60000).toISOString(),
+      }),
+    )
+  for (let i = 0; i < 2; i++) {
+    const at = h + i * hour
+    await db.antennaHour.create({
+      data: {
+        nodeId: replacement,
+        at: new Date(at),
+        summary: addHour(
+          undefined,
+          {
+            at: at + 2700000,
+            ssh: true,
+            rxMbps: 1,
+            txMbps: 1,
+            rxBytes: 111 * (i + 1),
+            txBytes: 1,
+            seconds: 1,
+          },
+          'Link-A',
+        ),
+      },
+    })
+  }
+  assert.equal((await between(30, 75)).history.length, 0)
+  assert.deepEqual(
+    (await between(0, 60)).history.map((v) => v.rxBytes),
+    [111],
+  )
+  const path = { ...initialConfig, countTraffic: true, trafficGroup: 'Link-A' }
+  await revise('edit', { name: 'test', config: path })
+  await assert.rejects(
+    send('discover', {
+      ...form,
+      host: '10.200.1.7',
+      fingerprint: 'SHA256:' + 'b'.repeat(43),
+      config: { ...path, trafficGroup: 'link-a' },
+    }),
+  )
+  const beforeReport = await fleetSummary()
+  await db.router.update({ where: { id: routerId }, data: { isActive: false } })
+  const attempts = calls
+  await run()
+  assert.equal(calls, attempts)
+  assert.equal((await current()).state, 'BLOCKED')
+  assert.equal((await panel()).networks.length, 0)
+  await revise('archive')
+  assert.deepEqual(
+    (await fleetSummary()).report.series.find((r) => r.at === h),
+    beforeReport.report.series.find((r) => r.at === h),
+  )
+  console.log(
+    'PASS archive isolation, RBAC, backup queue, changed firmware, disabled network, outbox retries, timing, hourly history, traffic path',
+  )
   console.log(
     'PASS tenant scope, router rejection, credential vault, CRUD, queue race, hysteresis, dedupe, recovery, snapshots, pause and archive',
   )

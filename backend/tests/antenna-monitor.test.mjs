@@ -296,3 +296,11 @@ test('historical diagnostics distinguish missing observations and reboots from t
   assert.equal(diagnose(rows, c).length, 1)
   assert.deepEqual(diagnose([...rows, { ssh: false }], c), [])
 })
+test('absent RF evidence, station time and airMAX row boundaries remain explicit', () => {
+  assert.equal(health({ ssh: true, restarts: 0, uptime: 200 }, c).score, null)
+  assert.equal(status('uptime=300').wirelessUptime, null)
+  assert.equal(status('uptime=300,conn_time=10').wirelessUptime, 10)
+  for (const ifIndex of [1, 255]) assert.equal(config.parse({ site: 'x', ifIndex }).ifIndex, ifIndex)
+  assert.throws(() => config.parse({ site: 'x', ifIndex: 256 }))
+  assert.throws(() => snmpValues('No Such Instance currently exists at this OID\n-95'), /SNMP_INDEX/)
+})

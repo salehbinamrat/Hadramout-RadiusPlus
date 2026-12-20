@@ -29,7 +29,8 @@ export function Trends({
   other?: Metric[]
 }) {
   const [key, choose] = useState('signal')
-  const [custom, show] = useState(false)
+  const [custom, show] = useState(!period.minutes)
+  const [dateError, setDateError] = useState('')
   const [cursor, move] = useState(1)
   const [zoom, scale] = useState(1)
   const history = p.history ?? []
@@ -90,6 +91,7 @@ export function Trends({
           value={custom ? 0 : period.minutes}
           onChange={(e) => {
             const minutes = Number(e.target.value)
+            setDateError('')
             show(!minutes)
             if (minutes) setPeriod({ minutes })
           }}
@@ -119,28 +121,56 @@ export function Trends({
             ))}
         </select>
         <Reports
-          columns={['الوقت UTC', ...fields, 'txBytes', 'rxBytes']}
+          columns={[
+            'الوقت UTC',
+            ...fields,
+            'txBytes',
+            'rxBytes',
+            'counterStart UTC',
+            'counterAt UTC',
+            'interface',
+            'collectedAt UTC',
+          ]}
           rows={history.map((r) => [
             new Date(r.at).toISOString(),
             ...fields.map((k) => r[k]),
             r.txBytes,
             r.rxBytes,
+            ...[r.counterStart, r.counterAt].map((v) =>
+              typeof v === 'number' ? new Date(v).toISOString() : '',
+            ),
+            r.counterInterface,
+            typeof r.collectedAt === 'number' ? new Date(r.collectedAt).toISOString() : '',
           ])}
           title={'القياسات · ' + p.device!.name}
         />
         <button onClick={() => window.print()}>طباعة / PDF</button>
       </div>
+      {dateError && <p role="alert">{dateError}</p>}
+      {p.hourWindow && (
+        <p role="status">
+          {p.hourWindow.to > p.hourWindow.from
+            ? 'تغطي المجاميع الساعات الكاملة فقط من ' +
+              time(p.hourWindow.from) +
+              ' حتى ما قبل ' +
+              time(p.hourWindow.to)
+            : 'لا تشمل الفترة ساعة كاملة. لا تتوفر قراءات خام دقيقة لهذا التاريخ.'}
+        </p>
+      )}
       {custom && (
         <form
           className="ant-row"
           onSubmit={(e) => {
             e.preventDefault()
             const f = new FormData(e.currentTarget)
-            setPeriod({
-              minutes: 0,
-              from: new Date(String(f.get('from'))).toISOString(),
-              to: new Date(String(f.get('to'))).toISOString(),
-            })
+            const start = Date.parse(String(f.get('from'))),
+              end = Date.parse(String(f.get('to')))
+            if (!(end > start && end - start <= 120 * 86400000)) {
+              setDateError('اختر نهاية بعد البداية وفترة لا تتجاوز 120 يومًا')
+              return
+            }
+            setDateError('')
+            setPeriod({ minutes: 0, from: new Date(start).toISOString(), to: new Date(end).toISOString() })
           }}
         >
           <label>

@@ -1,6 +1,8 @@
-import type { Db } from './store.ts'
+import { Prisma } from '@prisma/client'
+import { randomUUID } from 'node:crypto'
+import { json, type Db } from './store.ts'
 import { buildOperatorScope, canAccessRouter } from '../auth/tenant-scope.ts'
-import { config } from './policy.ts'
+import { storedConfig as config } from './policy.ts'
 import { maintaining } from './worker.ts'
 import dgram from 'node:dgram'
 import { isIPv4 } from 'node:net'
@@ -54,16 +56,43 @@ type Sender = (
   id: string,
   payload: { title: string; body: string; tag: string; url: string },
 ) => Promise<{ sent: number }>
-export async function dispatch(db: Db, permitted: (id: string) => Promise<boolean>, push: Sender) {
-  const now = new Date()
+// One durable delivery state per event, in the transactionally created event
+// itself. Only the push provider's acceptance goes in sent. The marker is a
+// compare-and-swap lease, so a crashed worker cannot strand the notification.
+type Delivery = {
+  due: number
+  lease?: string
+  sent?: string[]
+  attempts?: number
+  parent?: string
+  muted?: boolean
+  skipped?: boolean
+}
+function delivery(value: unknown): Delivery {
+  return (value ?? { due: 0 }) as Delivery
+}
+export async function dispatch(
+  db: Db,
+  permitted: (id: string) => Promise<boolean>,
+  push: Sender,
+  now = new Date(),
+) {
+  const receivers = JSON.parse(process.env.ANTENNA_RECIPIENTS || '[]') as Array<{
+    network: string
+    site?: string
+    admin: string
+  }>
+  if (!Array.isArray(receivers) || !receivers.length) return
   const queue = await db.antennaEvent.findMany({
     where: {
       kind: { in: ['ALERT', 'RECOVERY', 'CHANGE'] },
+      resolved: null,
       notified: null,
       at: { lte: new Date(+now - 10000) },
+      OR: [{ context: { equals: Prisma.DbNull } }, { context: { path: '$.due', lte: +now } }],
     },
     take: 100,
-    orderBy: { at: 'asc' },
+    orderBy: [{ at: 'asc' }, { id: 'asc' }],
     include: { node: true },
   })
   const groups = new Map<string, typeof queue>()
@@ -78,44 +107,21 @@ export async function dispatch(db: Db, permitted: (id: string) => Promise<boolea
       e.kind,
       e.code,
     ])
-    const g = groups.get(key) ?? []
-    g.push(e)
-    groups.set(key, g)
+    groups.set(key, [...(groups.get(key) ?? []), e])
   }
   for (const group of groups.values()) {
-    const ids: string[] = []
-    for (const e of group) {
-      const update = await db.antennaEvent.updateMany({
-        where: { id: e.id, notified: null },
-        data: { notified: now },
-      })
-      if (
-        update.count &&
-        !maintaining(e.node, now) &&
-        e.node.state !== 'ARCHIVED' &&
-        config.parse(e.node.config).alerts
-      )
-        ids.push(e.id)
-    }
-    if (!ids.length) continue
     const first = group[0],
       n = first.node,
       c = config.parse(n.config)
-    const payload = {
-      title: first.kind === 'RECOVERY' ? 'تعافي الأنتينات' : 'تنبيه الأنتينات',
-      body: [c.site, c.sector || n.name, first.code, ids.length + ' جهاز'].join(' · '),
-      url: '/admin/antennas?tab=alerts',
-      tag: 'antenna-' + first.id,
-    }
-    const receivers = JSON.parse(process.env.ANTENNA_RECIPIENTS || '[]') as Array<{
-      network: string
-      site?: string
-      admin: string
-    }>
-    const users = new Set(
-      receivers.filter((r) => r.network === n.routerId && (!r.site || r.site === c.site)).map((r) => r.admin),
-    )
-    for (const id of [...users].slice(0, 20)) {
+    const users = [
+      ...new Set(
+        receivers
+          .filter((r) => r.network === n.routerId && (!r.site || r.site === c.site))
+          .map((r) => r.admin),
+      ),
+    ]
+    const eligible: string[] = []
+    for (const id of users) {
       const user = await db.adminUser.findUnique({
         where: { id },
         select: {
@@ -130,20 +136,94 @@ export async function dispatch(db: Db, permitted: (id: string) => Promise<boolea
       if (!user?.isActive) continue
       const scope = buildOperatorScope(user)
       if (
-        !canAccessRouter(scope, n.routerId) ||
-        (scope.allowedAreaId && scope.allowedAreaId !== n.areaId) ||
-        !(await permitted(id))
+        canAccessRouter(scope, n.routerId) &&
+        (!scope.allowedAreaId || scope.allowedAreaId === n.areaId) &&
+        (await permitted(id))
       )
+        eligible.push(id)
+    }
+    type Job = { event: typeof first; state: Delivery; pending: Set<string> }
+    const jobs: Job[] = []
+    for (const event of group) {
+      const d = delivery(event.context)
+      if (d.due > +now || d.skipped) continue
+      const settings = config.parse(event.node.config)
+      let recipients = eligible
+      const mute = maintaining(event.node, now) || !settings.alerts
+      if (event.kind === 'RECOVERY') {
+        const parent = d.parent
+          ? await db.antennaEvent.findFirst({
+              where: { id: d.parent, nodeId: event.nodeId, kind: 'ALERT', code: event.code },
+              select: { context: true },
+            })
+          : null
+        const previous = delivery(parent?.context)
+        if (previous.lease && previous.due > +now) continue
+        recipients = eligible.filter((id) => previous.sent?.includes(id))
+      }
+      const skip =
+        event.node.state === 'ARCHIVED' || d.muted || (event.kind !== 'ALERT' && (mute || !recipients.length))
+      const pending = new Set(recipients.filter((id) => !d.sent?.includes(id)))
+      const state: Delivery = { ...d, due: +now + 120000, lease: randomUUID() }
+      if (skip || mute || !recipients.length) {
+        delete state.lease
+        state.skipped = !!skip
+        state.due = skip ? Number.MAX_SAFE_INTEGER : +now + (mute ? 10000 : 60000)
+      }
+      const claim = await db.antennaEvent.updateMany({
+        where: {
+          id: event.id,
+          notified: null,
+          resolved: null,
+          context: { equals: event.context == null ? Prisma.DbNull : json(event.context) },
+        },
+        data: { context: json(state) },
+      })
+      if (claim.count && state.lease) jobs.push({ event, state, pending })
+    }
+    const save = async (job: Job, next: Delivery, done = false) => {
+      const changed = await db.antennaEvent.updateMany({
+        where: { id: job.event.id, notified: null, context: { path: '$.lease', equals: job.state.lease! } },
+        data: { context: json(next), ...(done ? { notified: now } : {}) },
+      })
+      if (!changed.count) throw Error('DELIVERY_LEASE')
+      job.state = next
+    }
+    for (const id of eligible) {
+      const batch = jobs.filter((j) => j.pending.has(id))
+      if (!batch.length) continue
+      const head = batch[0].event
+      const result = await push(id, {
+        title: head.kind === 'RECOVERY' ? 'تعافي الأنتينات' : 'تنبيه الأنتينات',
+        body: [c.site, c.sector || head.node.name, head.code, batch.length + ' جهاز'].join(' · '),
+        url: '/admin/antennas?tab=alerts',
+        tag: 'antenna-' + head.id,
+      }).catch(() => ({ sent: 0 }))
+      if (result.sent > 0) {
+        for (const job of batch) {
+          job.pending.delete(id)
+          await save(job, { ...job.state, sent: [...(job.state.sent ?? []), id] })
+        }
+      }
+    }
+    for (const job of jobs) {
+      const next = { ...job.state }
+      delete next.lease
+      if (!job.pending.size) {
+        await save(job, next, true)
         continue
-      const result = await push(id, payload).catch(() => ({ sent: 0 }))
-      if (!result.sent)
+      }
+      next.attempts = (next.attempts ?? 0) + 1
+      next.due = +now + Math.min(900000, 10000 * 2 ** Math.min(7, next.attempts - 1))
+      await save(job, next)
+      if (next.attempts === 1)
         await db.antennaEvent.create({
           data: {
-            nodeId: n.id,
+            nodeId: job.event.nodeId,
             kind: 'AUDIT',
             code: 'PUSH_UNDELIVERED',
             actor: 'worker',
-            context: { event: first.id },
+            context: { event: job.event.id },
           },
         })
     }

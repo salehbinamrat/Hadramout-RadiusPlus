@@ -4,7 +4,8 @@ import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { buildOperatorScope, type OperatorScope } from '../auth/tenant-scope.ts'
 import {
-  config,
+  storedConfig as config,
+  limits,
   Denied,
   edit,
   ensure,
@@ -16,7 +17,18 @@ import {
   type Grant,
   type Settings,
 } from './policy.ts'
-import { audit, bind, changedKeys, type Db, guard, json, keys, snapshotBody } from './store.ts'
+import {
+  audit,
+  bind,
+  digest,
+  changedKeys,
+  type Db,
+  type Tx,
+  guard,
+  json,
+  keys,
+  snapshotBody,
+} from './store.ts'
 import { diagnose, health, summary, type Hour, type Metrics } from './analysis.ts'
 import type { Identity } from './telemetry.ts'
 import type { Last } from './worker.ts'
@@ -25,6 +37,38 @@ export type Access = { scope: OperatorScope; grants: Grant[] }
 function allow(a: Access, ...actions: Grant[]) {
   ensure(['view', ...actions].every((g) => a.grants.includes(g as Grant)))
   return scopeFilter(a.scope)
+}
+// The existing unique activeKey is a transactional reservation. No schema
+// change or locks on NAS/RADIUS rows. Older assignments are checked as well.
+async function assignPath(tx: Tx, nodeId: string, routerId: string, settings: Settings) {
+  await tx.antennaEvent.deleteMany({ where: { nodeId, kind: 'PATH' } })
+  if (!settings.countTraffic) return
+  const path = settings.trafficGroup
+  const others = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT id FROM antenna_nodes WHERE routerId=${routerId} AND id<>${nodeId}
+      AND state<>'ARCHIVED' AND JSON_VALUE(config,'$.countTraffic')=1
+      AND LOWER(TRIM(JSON_VALUE(config,'$.trafficGroup')))=${path} LIMIT 1`)
+  ensure(!others.length, 'سبق اعتماد طرف لهذا المسار', 409)
+  await tx.antennaEvent.create({
+    data: {
+      nodeId,
+      kind: 'PATH',
+      code: 'RESERVED',
+      activeKey: 'path:' + digest(JSON.stringify([routerId, path])),
+    },
+  })
+}
+function alertPolicy(c: Settings) {
+  return {
+    alerts: c.alerts,
+    limits: c.limits,
+    site: c.site,
+    tower: c.tower,
+    sector: c.sector,
+    ping: c.ping,
+    poll: c.poll,
+    reach: c.reach,
+  }
 }
 const names = { id: true, name: true }
 const safe = {
@@ -138,7 +182,7 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
           orderBy: [{ name: 'asc' }, { id: 'asc' }],
         }),
     which ? 0 : db.antennaNode.count({ where: matches }),
-    db.router.findMany({ where: routers, select: names, orderBy: { name: 'asc' } }),
+    db.router.findMany({ where: { ...routers, isActive: true }, select: names, orderBy: { name: 'asc' } }),
     db.pppoeArea.findMany({ where: { ...areas, isActive: true }, select: names, orderBy: { name: 'asc' } }),
     db.appFlag.findUnique({ where: { key: 'antennas.heartbeat' } }),
     db.antennaEvent.findMany({
@@ -146,6 +190,7 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
         node: { ...where, ...(which ? { id: which } : {}) },
         kind: { in: ['ALERT', 'RECOVERY', 'SYSLOG', 'CHANGE'] },
       },
+      omit: { context: true },
       include: { node: { select: names } },
       orderBy: [{ at: 'desc' }, { id: 'desc' }],
       take: 50,
@@ -157,6 +202,7 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
     a.grants.includes('audit')
       ? db.antennaEvent.findMany({
           where: { node: { ...scopeFilter(a.scope), ...(which ? { id: which } : {}) }, kind: 'AUDIT' },
+          omit: { context: true },
           include: { node: { select: names } },
           orderBy: { at: 'desc' },
           take: 100,
@@ -201,7 +247,7 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
         where: { node: where, kind: 'ALERT', resolved: null },
         _count: { _all: true },
       }),
-      days ? fleetHistory(db, network, area, where, Number(days)) : undefined,
+      days ? fleetHistory(db, network, area, allow(a), Number(days)) : undefined,
     ])
     const count = (test: (e: (typeof issues)[number]) => boolean) =>
       issues.filter(test).reduce((n, e) => n + e._count._all, 0)
@@ -220,8 +266,13 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
   const end = to ? new Date(to) : new Date(),
     start = from ? new Date(from) : new Date(+end - 3600000)
   ensure(+end > +start && +end - +start <= 120 * 86400000, 'اختر فترة ضمن 120 يومًا', 400)
-  const range = { nodeId: node.id, at: { gte: start, lte: end } }
   const hourly = +end - +start > 12 * 3600000 || +start < Date.now() - 2 * 86400000
+  // Hour buckets describe [at, at + 1h). Never include partial buckets
+  // outside the requested interval or invent values for missing raw data.
+  const hour = 3600000
+  const first = hourly ? new Date(Math.ceil(+start / hour) * hour) : start
+  const until = hourly ? new Date(Math.floor(+end / hour) * hour) : end
+  const range = { nodeId: node.id, at: { gte: first, ...(hourly || to ? { lt: until } : { lte: until }) } }
   const interval = config.parse(node.config).poll
   const history = hourly
     ? (await db.antennaHour.findMany({ where: range, orderBy: { at: 'asc' }, take: 2881 })).map((h) => ({
@@ -254,6 +305,7 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
     },
     history,
     hourly,
+    ...(hourly ? { hourWindow: { from: +first, to: +until } } : {}),
     snapshots,
   }
 }
@@ -275,6 +327,14 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
         (a.scope.allowedRouterIds?.includes(v.routerId) &&
           (!a.scope.allowedAreaId || a.scope.allowedAreaId === v.areaId)),
     )
+    const defaults = config.parse({ site: c.site })
+    if (
+      !c.alerts ||
+      JSON.stringify(c.limits) !== JSON.stringify(limits.parse({})) ||
+      c.poll !== defaults.poll ||
+      c.reach !== defaults.reach
+    )
+      allow(a, 'manage_alerts')
     if (c.backup !== 'off') allow(a, 'backup', 'schedule')
     if (c.countTraffic) allow(a, 'configure')
     validateCredentials(c, v.credentials)
@@ -294,6 +354,32 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
             select: { id: true },
           }),
         )
+      // Require explicit approval and the same area even for replacement.
+      // Keep old identity, history and encrypted snapshots on the original node.
+      if (v.replaceArchived) {
+        allow(a, 'delete')
+        const archived = await tx.antennaNode.findMany({
+          where: {
+            routerId: v.routerId,
+            areaId: v.areaId,
+            state: 'ARCHIVED',
+            OR: [{ address }, { fingerprint: v.fingerprint }],
+          },
+          select: { id: true, address: true },
+        })
+        ensure(archived.length === 1, 'حدّد سجلًا مؤرشفًا واحدًا بالعنوان أو البصمة', 409)
+        const old = archived[0]
+        const released = await tx.antennaNode.updateMany({
+          where: { id: old.id, state: 'ARCHIVED', address: old.address },
+          data: {
+            address: '~' + digest(old.id).slice(0, 14),
+            fingerprint: '~' + digest(old.id).slice(0, 49),
+            mac: null,
+          },
+        })
+        ensure(released.count === 1, 'تغير السجل المؤرشف', 409)
+        await audit(tx, old.id, actor, 'RELEASE_ADDRESS', { address: old.address })
+      }
       const nodeId = randomUUID()
       await tx.antennaNode.create({
         data: {
@@ -309,7 +395,8 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
           requestedBy: actor,
         },
       })
-      await audit(tx, nodeId, actor, 'DISCOVER')
+      if (c.countTraffic) await assignPath(tx, nodeId, v.routerId, c)
+      await audit(tx, nodeId, actor, 'DISCOVER', { replacement: !!v.replaceArchived })
       return { id: nodeId }
     })
   }
@@ -349,7 +436,7 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
       const load = async (key: string) => {
         const record = await tx.antennaSnapshot.findFirst({ where: { id: key, nodeId: n.id } })
         ensure(record && n.identity, 'النسخة غير متاحة', 404)
-        const body = snapshotBody(n.id, record, n.identity as unknown as Identity)
+        const body = snapshotBody(n.id, record, n.identity as unknown as Identity, 'archive')
         return { body, record }
       }
       if (action === 'download') {
@@ -382,6 +469,11 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
       allow(a, 'update')
       const v = edit.parse(data)
       const secret = !!(v.credentials || v.fingerprint)
+      if (secret) ensure(!n.request, 'انتظر انتهاء الطلب الحالي قبل تغيير الاعتماد', 409)
+      if (JSON.stringify(alertPolicy(c)) !== JSON.stringify(alertPolicy(v.config))) {
+        allow(a, 'manage_alerts')
+        await audit(tx, n.id, actor, 'ALERT_POLICY', { before: alertPolicy(c), after: alertPolicy(v.config) })
+      }
       if (
         secret ||
         ['port', 'https', 'httpsPort', 'snmp', 'snmpPort', 'ifIndex'].some(
@@ -390,8 +482,11 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
       )
         allow(a, 'manage_credentials')
       if (v.config.backup !== c.backup || v.config.retain !== c.retain) allow(a, 'schedule', 'backup')
-      if (v.config.trafficGroup !== c.trafficGroup || v.config.countTraffic !== c.countTraffic)
+      const pathChanged = v.config.trafficGroup !== c.trafficGroup || v.config.countTraffic !== c.countTraffic
+      if (pathChanged) {
         allow(a, 'configure')
+        await assignPath(tx, n.id, n.routerId, v.config)
+      }
       ensure(
         !v.fingerprint || v.fingerprint === n.fingerprint || v.credentials,
         'أعد إدخال الاعتماد عند تغيير بصمة الثقة',
@@ -401,6 +496,12 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
       await guard(tx, n, v.config)
       change = {
         config: json(v.config),
+        ...(pathChanged
+          ? {
+              counters: json({ ...((n.counters ?? {}) as object), wireless: null }),
+              latest: json({ ...((n.latest ?? {}) as object), txMbps: null, rxMbps: null }),
+            }
+          : {}),
         name: v.name,
         ...(v.credentials ? { vault: bind(n.id, v.credentials) } : {}),
         fingerprint: v.fingerprint,
@@ -421,9 +522,11 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
         change = { maintenanceFrom: null, maintenanceTo: null }
       } else if (action === 'archive') {
         allow(a, 'delete')
+        ensure(n.request !== 'backup', 'انتظر انتهاء النسخ قبل الأرشفة', 409)
+        await tx.antennaEvent.deleteMany({ where: { nodeId: n.id, kind: 'PATH' } })
         change = { state: 'ARCHIVED', vault: '', request: null, requestedBy: null }
         await tx.antennaEvent.updateMany({
-          where: { nodeId: n.id, activeKey: { not: null } },
+          where: { nodeId: n.id, kind: 'ALERT', activeKey: { not: null } },
           data: { activeKey: null, resolved: now, notified: now },
         })
       } else if (['probe', 'align', 'backup'].includes(action)) {

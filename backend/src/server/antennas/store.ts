@@ -20,7 +20,7 @@ export function keys(row: antennaNode): Credentials {
 export async function guard(db: Tx, row: { address: string; routerId: string; areaId: string }, c: Settings) {
   authorizeAddress(row.routerId, row.address, c)
   const [network, area, conflict] = await Promise.all([
-    db.router.findUnique({ where: { id: row.routerId }, select: { id: true } }),
+    db.router.findUnique({ where: { id: row.routerId, isActive: true }, select: { id: true } }),
     db.pppoeArea.findUnique({ where: { id: row.areaId, isActive: true }, select: { id: true } }),
     db.router.findFirst({
       where: { OR: [{ ipAddress: row.address }, { nasname: row.address }] },
@@ -79,12 +79,14 @@ export function snapshotBody(
   id: string,
   s: { vault: string; digest: string; identity: unknown },
   expected: Identity,
+  purpose: 'compatible' | 'archive' = 'compatible',
 ) {
   const data = open(id, s.vault) as { body: string; identity: Identity }
   const stored = s.identity as Identity
   for (const k of ['mac', 'model', 'sku', 'family', 'firmware', 'build'] as const)
     ensure(
-      data.identity[k] === stored[k] && stored[k] === expected[k],
+      data.identity[k] === stored[k] &&
+        (stored[k] === expected[k] || (purpose === 'archive' && (k === 'firmware' || k === 'build'))),
       'النسخة لا تطابق هوية الجهاز والإصدار',
     )
   ensure(data.identity.mac && digest(data.body) === s.digest, 'تلف النسخة')

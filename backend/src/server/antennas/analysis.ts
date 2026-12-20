@@ -4,6 +4,11 @@ export type Metrics = Partial<
   ReturnType<typeof status> &
     ReturnType<typeof rate> & {
       at: number
+      collectedAt: number
+      counterAt: number
+      counterStart: number
+      counterInterface: string
+      snmpIndexMissing: boolean
       latency: number | null
       loss: number | null
       lanTxMbps: number | null
@@ -44,6 +49,7 @@ export function evaluate(m: Metrics, p: Metrics, c: Settings) {
     STATIONS: p.count != null && p.count >= 3 && m.count != null ? m.count <= p.count / 2 : undefined,
     RESTARTS: m.restarts == null ? undefined : m.restarts >= l.restarts,
     SNMP: m.snmp == null ? undefined : !m.snmp,
+    SNMP_INDEX: m.snmpIndexMissing,
     HTTPS: m.https == null ? undefined : !m.https,
     BACKUP: m.backupFailed,
     CONFIG: m.configurationChanged,
@@ -52,7 +58,8 @@ export function evaluate(m: Metrics, p: Metrics, c: Settings) {
 export function health(m: Metrics, c: Settings) {
   const states = evaluate(m, {}, c)
   const factors = Object.entries(states).filter(([, v]) => v !== undefined)
-  if (!m.ssh || !factors.length) return { score: null, reasons: [] }
+  if (!m.ssh || (m.signal == null && m.rxMbps == null && m.txMbps == null) || !factors.length)
+    return { score: null, reasons: [] }
   const reasons = factors.filter(([, v]) => v).map(([key]) => key)
   return { score: Math.round(100 * (1 - reasons.length / factors.length)), reasons }
 }
