@@ -676,6 +676,7 @@ model pppoeUser {
   customerAddons          customerAddon[]
   paymentPromises         paymentPromise[]
   transactions            transaction[]
+  topupRequests           topupRequest[]
 
   @@index([profileId], map: "pppoe_users_profileId_fkey")
   @@index([routerId], map: "pppoe_users_routerId_fkey")
@@ -1113,6 +1114,33 @@ model technicianPushSubscription {
   @@index([technicianId, isActive])
   @@index([createdAt])
   @@map("technician_push_subscriptions")
+}
+
+/// A manual wallet top-up is only a request. Only approval posts income.
+model topupRequest {
+  id            String             @id @default(uuid())
+  pppoeUserId   String?
+  pppoeUser     pppoeUser?         @relation(fields: [pppoeUserId], references: [id], onDelete: SetNull)
+  pppoeUsername String
+  requestedBy   String
+  amount        Int
+  paymentMethod String
+  note          String?            @db.Text
+  proofPath     String?            @db.VarChar(500)
+  status        topupRequestStatus @default(PENDING)
+  createdAt     DateTime           @default(now())
+  decidedAt     DateTime?
+  decidedBy     String?
+
+  @@index([pppoeUserId])
+  @@index([status, createdAt])
+  @@map("topup_requests")
+}
+
+enum topupRequestStatus {
+  PENDING
+  SUCCESS
+  FAILED
 }
 
 model transactionCategory {
