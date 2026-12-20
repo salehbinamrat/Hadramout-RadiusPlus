@@ -1,4 +1,5 @@
 import 'server-only'
+import type { AgentOperation } from '@/server/middleware/rate-limit';
 import { NextResponse } from 'next/server';
 import { verifyAgentToken } from '@/server/auth/agent-jwt';
 
@@ -25,7 +26,7 @@ export type AgentAuthResult = AgentAuthorizedResult | AgentUnauthorizedResult;
  *   if (!auth.authorized) return auth.response;
  *   const { agentId } = auth;
  */
-export async function requireAgentAuth(request: Request): Promise<AgentAuthResult> {
+export async function requireAgentAuth(request: Request, operation?: AgentOperation): Promise<AgentAuthResult> {
   const authorization = request.headers.get('authorization') ?? '';
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : null;
 
@@ -44,5 +45,16 @@ export async function requireAgentAuth(request: Request): Promise<AgentAuthResul
     };
   }
 
+  if (operation) {
+    const { agentRateLimit } = await import('@/server/middleware/rate-limit');
+    if (await agentRateLimit(payload.agentId, operation)) {
+      return {
+        authorized: false,
+        response: NextResponse.json({ error: 'طلبات كثيرة. انتظر دقيقة ثم أعد نفس الطلب.' }, {
+          status: 429, headers: { 'Retry-After': '60', 'Cache-Control': 'private, no-store' },
+        }),
+      };
+    }
+  }
   return { authorized: true, agentId: payload.agentId, phone: payload.phone };
 }

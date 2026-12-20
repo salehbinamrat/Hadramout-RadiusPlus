@@ -11,7 +11,7 @@ const schema = z.object({
 }).strict();
 
 export async function POST(request: Request) {
-  const auth = await requireAgentAuth(request);
+  const auth = await requireAgentAuth(request, 'sell');
   if (!auth.authorized) return auth.response;
   const body = schema.safeParse(await request.json().catch(() => null));
   if (!body.success || body.data.idempotencyKey !== 'cash-' + body.data.voucherId) {

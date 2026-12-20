@@ -163,10 +163,6 @@ export async function rateLimit(
   request: NextRequest,
   config: RateLimitConfig = { max: 100, windowMs: 60000 }
 ): Promise<boolean> {
-  const clientId = getClientId(request);
-  const redisKey = `ratelimit:${clientId}`;
-  const windowSeconds = Math.ceil(config.windowMs / 1000);
-
   // ─── Skip rate limiting for internal/localhost requests ──────────────────
   // NextAuth authorize() calls backend verify from localhost (server-to-server).
   // Rate limiting localhost would block all logins after 10 total attempts.
@@ -175,6 +171,22 @@ export async function rateLimit(
     return false;
   }
 
+  return countRequests(getClientId(request), config);
+}
+
+// Call only after authentication. The operation is selected by the route,
+// never from a query parameter, a forwarded address or request body.
+export type AgentOperation = 'issue' | 'quote' | 'sell' | 'stock' | 'print';
+
+export function agentRateLimit(agentId: string, operation: AgentOperation) {
+  const policy = operation === 'issue' ? RateLimitPresets.strict
+    : operation === 'print' ? RateLimitPresets.relaxed : RateLimitPresets.moderate;
+  return countRequests('agent:' + operation + ':' + agentId, policy);
+}
+
+async function countRequests(clientId: string, config: RateLimitConfig): Promise<boolean> {
+  const redisKey = `ratelimit:${clientId}`;
+  const windowSeconds = Math.ceil(config.windowMs / 1000);
   // ─── Try Redis first ──────────────────────────────────────────────────────
   const redis = getRedis();
   if (redis) {
