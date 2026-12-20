@@ -240,16 +240,26 @@ jobs:
       - name: Verify every APK before upload
         run: |
           set -euo pipefail
-          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
-          test -n "$signer"
-          aapt="$(dirname "$signer")/aapt"
+          signer=$(find -L "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          [[ -x "$signer" ]] || { echo "::error::Android signer missing"; exit 1; }
           expected=$(cat "$RUNNER_TEMP/release-cert.sha256")
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Missing key fingerprint"; exit 1; }
           for apk in ${{ matrix.artifact }}-*.apk; do
-            actual=$("$signer" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-            test "$actual" = "$expected"
+            "$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/signatures.txt" || {
+              echo "::error::Android rejected APK signature for $apk"; exit 1;
+            }
+            actual=$(awk '/certificate SHA-256 digest:/{print tolower($NF)}' "$RUNNER_TEMP/signatures.txt")
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::Signer certificate mismatch for $apk (digest field length ${#actual})"
+              exit 1
+            fi
             if [[ "${{ needs.config.outputs.publish }}" != true ]]; then
-              "$aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-              grep -E "^package: name='id[.]my[.]salfa[.][a-z_]+[.]preview'" "$RUNNER_TEMP/badging.txt"
+              app=$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk") || {
+                echo "::error::Cannot read APK package name"; exit 1;
+              }
+              if [[ "$app" != "id.my.salfa.$(basename "${{ matrix.app_dir }}").preview" ]]; then
+                echo "::error::Wrong package identifier $app"; exit 1
+              fi
             fi
           done
       - name: Hash build artifacts
