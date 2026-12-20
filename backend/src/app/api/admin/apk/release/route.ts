@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
   const note = String(form.get('note') || '').slice(0, 200);
   const mandatory = form.get('mandatory') === '1';
 
-  if (!(target in APK_RELEASES)) {
+  if (!Object.hasOwn(APK_RELEASES, target)) {
     return NextResponse.json({ success: false, error: 'اختر التطبيق: المشترك، المشرف، المحصّل، أو الوكيل.' }, { status: 400 });
   }
   if (!(file instanceof File) || file.size === 0) {

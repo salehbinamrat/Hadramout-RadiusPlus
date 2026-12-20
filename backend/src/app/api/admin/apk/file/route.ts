@@ -27,16 +27,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'ملف APK غير متوفر بعد. يرجى بناؤه أولاً.' }, { status: 404 });
   }
 
-  // Determine filename from status.json
-  let filename = `salfanet-${role}.apk`;
-  try {
-    const statusPath = join(APK_DIR, role, 'status.json');
-    if (existsSync(statusPath)) {
-      const s = JSON.parse(readFileSync(statusPath, 'utf-8'));
-      if (s.appName) filename = `${s.appName.replace(/\s+/g, '-').toLowerCase()}.apk`;
-    }
-  } catch { /* use default */ }
-
+  const filename = `hadramout-${role}.apk`;
   const buf = readFileSync(apkPath);
   return new NextResponse(buf, {
     headers: {

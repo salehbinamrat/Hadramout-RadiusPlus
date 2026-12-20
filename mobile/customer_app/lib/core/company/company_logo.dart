@@ -48,7 +48,10 @@ class CompanyLogo extends StatelessWidget {
 
   Widget _initials(ColorScheme scheme) {
     final name = company?.name.trim();
-    final letter = (name != null && name.isNotEmpty) ? name[0].toUpperCase() : 'ح';
+    if (name == null || name.isEmpty || name.startsWith('حضرموت') || name.toLowerCase() == 'salfanet radius') {
+      return Image.asset('assets/icon/icon.png', width: size, height: size);
+    }
+    final letter = name[0].toUpperCase();
     return Text(
       letter,
       style: TextStyle(fontSize: size * 0.42, fontWeight: FontWeight.bold, color: scheme.primary),

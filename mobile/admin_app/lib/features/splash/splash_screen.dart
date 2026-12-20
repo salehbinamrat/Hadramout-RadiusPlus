@@ -69,7 +69,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
           scale: _logoScale,
           child: FadeTransition(
             opacity: _logoFade,
-            child: const CompanyMark(icon: Icons.shield_rounded, size: 76),
+            child: const CompanyMark(size: 76),
           ),
         ),
       ],

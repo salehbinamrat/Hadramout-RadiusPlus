@@ -1,3 +1,4 @@
+import { hadramoutAppIcon } from '@/lib/hadramout-app-icon';
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
@@ -540,12 +541,6 @@ function readmeTxt(appName: string, role: string, startUrl: string, pkg: string)
 `;
 }
 
-// Minimal icon PNG (1×1 dark blue pixel) as placeholder
-function minimalIconPng(): Uint8Array {
-  const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADklEQVQI12NgYGD4DwABBAEAwS2OUQAAAABJRU5ErkJggg==';
-  return Buffer.from(base64, 'base64');
-}
-
 // Resolve company logo to filesystem path (same logic as apk/trigger)
 function resolveLogoPath(logoUrl: string | null | undefined): string | null {
   if (!logoUrl) return null;
@@ -592,7 +587,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const roleParam = searchParams.get('role') as RoleKey | null;
 
-  if (!roleParam || !ROLES[roleParam]) {
+  if (!roleParam || !Object.hasOwn(ROLES, roleParam)) {
     return NextResponse.json({ error: 'Invalid role. Use: admin, customer, technician, agent' }, { status: 400 });
   }
 
@@ -617,7 +612,6 @@ export async function GET(req: NextRequest) {
 
   const startUrl = `${baseUrl}${role.pathSuffix}`;
   const pkgPath = role.pkg.replace(/\./g, '/');
-  const dirName = appName.replace(/\s+/g, '');
 
   const files: Record<string, Uint8Array> = {};
 
@@ -659,14 +653,14 @@ export async function GET(req: NextRequest) {
   files['app/src/main/res/values/colors.xml'] = s(colorsXml(role.color));
   files['app/src/main/res/values/themes.xml'] = s(themesXml());
 
-  // Icons per density — use company logo if available, fallback to placeholder
-  const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'];
+  // Icons per density — use company logo if available, otherwise use Hadramout
+  const densities = { mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 };
   let iconPngs: Record<string, Buffer> | null = null;
   if (logoPath) {
     iconPngs = await generateIconPngs(logoPath);
   }
-  for (const density of densities) {
-    const icon = iconPngs?.[density] || minimalIconPng();
+  for (const [density, size] of Object.entries(densities)) {
+    const icon = iconPngs?.[density] ?? await hadramoutAppIcon(size);
     files[`app/src/main/res/mipmap-${density}/ic_launcher.png`] = icon;
     files[`app/src/main/res/mipmap-${density}/ic_launcher_round.png`] = icon;
   }
@@ -725,7 +719,7 @@ local.properties
 
   const zipBuffer = zipSync(files, { level: 6 });
 
-  const filename = `${dirName}-android.zip`;
+  const filename = `hadramout-${roleParam}-android.zip`;
   return new NextResponse(Buffer.from(zipBuffer), {
     headers: {
       'Content-Type': 'application/zip',

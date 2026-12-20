@@ -26,5 +26,5 @@ Daftarkan `id.my.salfa.agent_app` di project Firebase yang sama dengan aplikasi 
 aplikasi (Menu → Server).
 
 ## Build
-Workflow **Build Native APKs** (`.github/workflows/build-apk.yml`, artifact `salfanet-agent`).
+Workflow **Build Native APKs** (`.github/workflows/build-apk.yml`, artifact `hadramout-agent-preview`).
 Panduan lengkap: [`docs/BUILD-APK.md`](../../docs/BUILD-APK.md).

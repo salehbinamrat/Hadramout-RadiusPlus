@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash } from 'crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { getAppDir } from '@/server/app-version';
 import { apkGithubBase, selectApkAsset } from '@/server/update-source';
@@ -11,11 +11,11 @@ import { readApkMeta, type ApkMeta } from '@/server/services/apk-meta';
  * nginx serves them from frontend/public/downloads (location /downloads/).
  */
 export const APK_RELEASES = {
-  customer: { file: 'salfanet-customer.apk', label: 'تطبيق المشتركين' },
-  admin: { file: 'salfanet-admin.apk', label: 'تطبيق الإدارة' },
-  collector: { file: 'salfanet-collector.apk', label: 'تطبيق المحصّلين' },
-  agent: { file: 'salfanet-agent.apk', label: 'تطبيق الوكلاء' },
-  technician: { file: 'salfanet-technician.apk', label: 'تطبيق الفنيين' },
+  customer: { file: 'hadramout-customer.apk', label: 'تطبيق المشتركين' },
+  admin: { file: 'hadramout-admin.apk', label: 'تطبيق الإدارة' },
+  collector: { file: 'hadramout-collector.apk', label: 'تطبيق المحصّلين' },
+  agent: { file: 'hadramout-agent.apk', label: 'تطبيق الوكلاء' },
+  technician: { file: 'hadramout-technician.apk', label: 'تطبيق الفنيين' },
 } as const;
 export type ApkTarget = keyof typeof APK_RELEASES;
 
@@ -77,8 +77,15 @@ function readManifest(): Record<string, ManifestEntry> {
   }
 }
 
+// Until the first new upload, keep serving and validating the already installed release.
+function installedApkFile(target: ApkTarget): string {
+  const { file } = APK_RELEASES[target];
+  return existsSync(join(downloadsDir(), file)) ? file : `salfanet-${target}.apk`;
+}
+
 export function apkReleaseInfo(target: ApkTarget): ApkReleaseInfo {
-  const { file, label } = APK_RELEASES[target];
+  const { label } = APK_RELEASES[target];
+  const file = installedApkFile(target);
   const path = join(downloadsDir(), file);
   if (!existsSync(path)) return { target, label, available: false };
   const st = statSync(path);
@@ -134,7 +141,7 @@ function rejectReason(target: ApkTarget, meta: ApkMeta, sha256: string): string 
     return `إصدار APK هذا (${meta.versionName ?? meta.versionCode}، بناء ${meta.versionCode}) أقدم من الإصدار الحالي (بناء ${cur.versionCode}).`;
   }
   if (meta.versionCode === cur.versionCode) {
-    const curSha = createHash('sha256').update(readFileSync(join(downloadsDir(), APK_RELEASES[target].file))).digest('hex');
+    const curSha = createHash('sha256').update(readFileSync(join(downloadsDir(), installedApkFile(target)))).digest('hex');
     if (curSha !== sha256) {
       return `رقم البناء مطابق للإصدار الحالي (بناء ${cur.versionCode}). قم بزيادة رقم الإصدار في pubspec.yaml وأعد البناء ليتعرف عليه الجهاز كتحديث.`;
     }
@@ -164,7 +171,12 @@ export function saveApkRelease(target: ApkTarget, bytes: Buffer, uploadedBy?: st
   const { file } = APK_RELEASES[target];
   const tmp = join(dir, `.${file}.${process.pid}.tmp`);
   writeFileSync(tmp, bytes);
+  // Keep previously advertised links usable, without storing a second copy of the APK.
+  const legacy = join(dir, `salfanet-${target}.apk`);
+  const keepLegacy = existsSync(legacy);
+  if (keepLegacy) linkSync(tmp, tmp + '.legacy');
   renameSync(tmp, join(dir, file));
+  if (keepLegacy) renameSync(tmp + '.legacy', legacy);
 
   const manifest = readManifest();
   manifest[target] = {
@@ -230,7 +242,11 @@ async function githubManifest(target: ApkTarget): Promise<GithubManifest | null>
   if (hit && Date.now() - hit.at < GITHUB_CACHE_MS) return hit.manifest;
   let manifest: GithubManifest | null = null;
   try {
-    const res = await fetch(`${GITHUB_BASE}/salfanet-${target}-manifest.json`, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+    const signal = AbortSignal.timeout(8000);
+    let res = await fetch(`${GITHUB_BASE}/hadramout-${target}-manifest.json`, { signal, cache: 'no-store' });
+    if (res.status === 404) {
+      res = await fetch(`${GITHUB_BASE}/salfanet-${target}-manifest.json`, { signal, cache: 'no-store' });
+    }
     if (res.ok) {
       const json = (await res.json()) as GithubManifest;
       if (json && typeof json.versionName === 'string' && json.files && typeof json.files === 'object') manifest = json;

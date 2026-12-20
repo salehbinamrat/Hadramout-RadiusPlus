@@ -1,6 +1,6 @@
 import 'package:dio/dio.dart' as dio_pkg;
 import 'package:flutter/material.dart';
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show HadramoutAuthSurface, hadramoutBrand, hadramoutServerConfigured, hadramoutServerLabel;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show HadramoutAuthSurface, hadramoutServerConfigured, hadramoutServerLabel;
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_client.dart';
@@ -240,13 +240,12 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-/// Fallback mark when the operator has no logo set: brand shield on the
-/// white tile that holds the logo.
+/// Default Hadramout mark while the operator logo is unavailable.
 class _BrandMark extends StatelessWidget {
   const _BrandMark();
 
   @override
   Widget build(BuildContext context) {
-    return const Center(child: Icon(Icons.shield_rounded, color: hadramoutBrand, size: 30));
+    return Image.asset('assets/icon/icon.png', fit: BoxFit.contain);
   }
 }

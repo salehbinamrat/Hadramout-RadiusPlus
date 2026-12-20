@@ -1,6 +1,6 @@
 import 'package:dio/dio.dart' as dio_pkg;
 import 'package:flutter/material.dart';
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show HadramoutAuthSurface, hadramoutBrand, hadramoutServerConfigured, hadramoutServerLabel;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show HadramoutAuthSurface, hadramoutServerConfigured, hadramoutServerLabel;
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_client.dart';
@@ -175,7 +175,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     children: [
                       Text(_otpStep ? 'رمز التحقق' : 'تسجيل الدخول', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                       const SizedBox(height: 6),
-                      Text(_otpStep ? 'أُرسل رمز من 6 أرقام إلى واتساب: $_otpPhone.' : 'استخدم رقم الهاتف الذي سجلته الإدارة للموزع.', style: TextStyle(color: muted, fontSize: 14)),
+                      Text(_otpStep ? 'أُرسل رمز من 6 أرقام إلى واتساب: $_otpPhone.' : 'أدخل رقم واتساب المسجّل في قائمة الموزعين مع رمز الدولة ‎+967.', style: TextStyle(color: muted, fontSize: 14)),
                       const SizedBox(height: Gap.xl),
                       if (!hadramoutServerConfigured(ApiClient.instance.baseUrl)) ...[
                         const Text('لم يتم إعداد الخادم. أدخل عنوان خادم حضرموت راديوس واختبر الاتصال أولاً.'),
@@ -264,13 +264,12 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-/// Fallback mark when the operator has no logo set: brand shield on the
-/// white tile that holds the logo.
+/// Default Hadramout mark while the operator logo is unavailable.
 class _BrandMark extends StatelessWidget {
   const _BrandMark();
 
   @override
   Widget build(BuildContext context) {
-    return const Center(child: Icon(Icons.shield_rounded, color: hadramoutBrand, size: 30));
+    return Image.asset('assets/icon/icon.png', fit: BoxFit.contain);
   }
 }
