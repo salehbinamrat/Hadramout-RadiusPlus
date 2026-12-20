@@ -191,6 +191,7 @@
 | [`/api/agent/verify-otp`](../backend/src/app/api/agent/verify-otp/route.ts) | `POST` ويب، و |
 | [`/api/agent/voucher-batches`](../backend/src/app/api/agent/voucher-batches/route.ts) | `GET` سجل الإصدار ومخزون الدفعة المصرح به |
 | [`/api/agent/voucher-templates`](../backend/src/app/api/agent/voucher-templates/route.ts) | `GET` و |
+| [`/api/agent/vouchers/sell`](../backend/src/app/api/agent/vouchers/sell/route.ts) | `POST` إثبات البيع النقدي للكرت المسبق الدفع |
 | [`/api/agent/vouchers/print-html`](../backend/src/app/api/agent/vouchers/print-html/route.ts) | `POST` ويب، و |
 
 ## `attendance` · 4

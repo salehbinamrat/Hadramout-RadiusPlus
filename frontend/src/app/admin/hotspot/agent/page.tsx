@@ -33,6 +33,7 @@ interface Agent {
   parentAgentId: string | null;
   canIssue: boolean;
   canPrint: boolean;
+  canSell: boolean;
   dailyIssueLimit: number | null;
   monthlyIssueLimit: number | null;
   id: string;
@@ -78,6 +79,7 @@ interface MonthDetail {
 }
 
 type Operation = { id: string; actor: string; createdAt: string; count: number } & (
+  | { kind: 'sale'; batch: string; price: number; commission: number }
   | { kind: 'print'; paper: string; status: string }
   | { kind: 'issue'; batch: string; profile: string; debit: number; commission: number }
 );
@@ -95,7 +97,8 @@ function AgentOperations({ id }: { id: string }) {
       data.operations.length === 0 ? <p>لا توجد عمليات مسجّلة في هذه الصفحة.</p> :
       data.operations.map(op => <div key={op.id} className="rounded-lg border border-border p-2">
         <p className="text-muted-foreground">{op.actor} · {formatWIB(new Date(op.createdAt), 'yyyy-MM-dd HH:mm')}</p>
-        {op.kind === 'issue' ? <>
+        {op.kind === 'sale' ? <p>بيع نقدي · {op.price} ر.ي · العمولة {op.commission} ر.ي · <bdi>{op.batch}</bdi></p>
+          : op.kind === 'issue' ? <>
           <p>{op.profile} · {op.count} كرت · الخصم {op.debit} ر.ي · العمولة {op.commission} ر.ي</p>
           <bdi className="break-all">{op.batch}</bdi>
         </> : <p>طباعة {op.count} كرت · {op.paper === 'a4' ? 'A4' : op.paper + ' مم'} · {
@@ -143,7 +146,7 @@ export default function AgentPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const currentMonthName = formatWIB(new Date(), 'MMMM yyyy');
 
-  const defaultPolicy = {parentAgentId:'', canIssue:true, canPrint:true, dailyIssueLimit:'', monthlyIssueLimit:''};
+  const defaultPolicy = {parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
   const [formData, setFormData] = useState({
     ...defaultPolicy,
     name: '',
@@ -183,7 +186,7 @@ export default function AgentPage() {
     setEditingAgent(agent);
     setFormData({
       parentAgentId: agent.parentAgentId || '',
-      canIssue: agent.canIssue, canPrint: agent.canPrint,
+      canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
       dailyIssueLimit: String(agent.dailyIssueLimit ?? ''), monthlyIssueLimit: String(agent.monthlyIssueLimit ?? ''),
       name: agent.name,
       phone: agent.phone,
@@ -690,6 +693,7 @@ export default function AgentPage() {
               </div>
               <div className="flex gap-4">
                 <label><input type="checkbox" checked={formData.canIssue} onChange={e => setFormData({...formData,canIssue:e.target.checked})}/> إصدار الكروت</label>
+                <label><input type="checkbox" checked={formData.canSell} onChange={e => setFormData({...formData,canSell:e.target.checked})}/> البيع النقدي</label>
                 <label><input type="checkbox" checked={formData.canPrint} onChange={e => setFormData({...formData,canPrint:e.target.checked})}/> الطباعة</label>
               </div>
               <div className="grid grid-cols-2 gap-2">

@@ -57,6 +57,7 @@ model agentDeposit {
 }
 
 model agent {
+  canSell           Boolean                 @default(false)
   parentAgentId     String?
   parentAgent       agent?                  @relation("AgentTree", fields: [parentAgentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   distributors      agent[]                 @relation("AgentTree")
@@ -235,6 +236,8 @@ model voucherCodeHistory {
 }
 
 model hotspotVoucher {
+  soldAt            DateTime?
+  @@index([soldAt, routerId])
   pausedAt          DateTime?
   pauseDeadline     DateTime?
   pauseFreeze       Boolean   @default(false)

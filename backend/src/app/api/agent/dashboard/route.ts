@@ -185,7 +185,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       agent: {
         id: agent.id,
-        role: access.role, canIssue: access.canIssue, canPrint: access.canPrint,
+        role: access.role, canIssue: access.canIssue, canPrint: access.canPrint, canSell: access.canSell,
         dailyIssueLimit: agent.dailyIssueLimit, monthlyIssueLimit: agent.monthlyIssueLimit,
         name: agent.name,
         phone: agent.phone,
@@ -224,7 +224,7 @@ export async function GET(request: NextRequest) {
       vouchers: allVouchers.map((v) => ({
         id: v.id,
         code: v.code,
-        batchCode: v.batchCode,
+        batchCode: v.batchCode, soldAt:v.soldAt,
         status: v.status,
         profileName: v.profile?.name || 'Unknown',
         sellingPrice: v.snapshotSellingPrice,

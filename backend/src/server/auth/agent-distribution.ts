@@ -4,6 +4,7 @@ import { z } from 'zod';
 export const distributionFields = z.object({
   parentAgentId: z.string().min(1).max(191).nullable().optional(),
   canIssue: z.boolean().optional(),
+  canSell: z.boolean().optional(),
   canPrint: z.boolean().optional(),
   dailyIssueLimit: z.number().int().min(0).max(2147483647).nullable().optional(),
   monthlyIssueLimit: z.number().int().min(0).max(2147483647).nullable().optional(),
@@ -11,7 +12,7 @@ export const distributionFields = z.object({
 
 export const parentSelection = {
   id:true, name:true, routerId:true, isActive:true, parentAgentId:true,
-  canIssue:true, canPrint:true,
+  canIssue:true, canPrint:true, canSell:true,
 } as const;
 export const tree = {
   parentAgent: { select: { ...parentSelection, parentAgent: { select: parentSelection } } },
@@ -26,7 +27,7 @@ export function distributionAccess(agent: Account) {
     !root?.parentAgentId && (!agent.parentAgentId || (!!parent && !!agent.routerId)) &&
     (!parent?.parentAgentId || !!root);
   return {
-    active, canIssue: active && chain.every(a=>a.canIssue), canPrint: active && chain.every(a=>a.canPrint),
+    active, canSell: active && chain.every(a=>a.canSell), canIssue: active && chain.every(a=>a.canIssue), canPrint: active && chain.every(a=>a.canPrint),
     role: root ? 'POS' : parent ? 'DISTRIBUTOR' : 'AGENT',
     principal: root ?? parent ?? agent,
     distributor: root ? parent : parent ? agent : null,

@@ -77,6 +77,8 @@ class _VouchersScreenState extends State<VouchersScreen> {
   List<Map<String, dynamic>> _items = [];
   List<Map<String, dynamic>> _profiles = [];
   num _balance = 0;
+  bool _canSell = false;
+  bool _selling = false;
   bool _canIssue = false;
   bool _canPrint = false;
   int _page = 1;
@@ -139,6 +141,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
         _profiles = _list(res['profiles']);
         final agent = mapOf(res, 'agent');
         _balance = numOf(agent, 'balance');
+        _canSell = agent?['canSell'] == true;
         _canIssue = agent?['canIssue'] != false;
         _canPrint = agent?['canPrint'] != false;
         _page = 1;
@@ -202,6 +205,34 @@ class _VouchersScreenState extends State<VouchersScreen> {
     if (done == true) _load();
   }
 
+  Future<void> _sell(Map<String, dynamic> v) async {
+    if (_selling || !_canSell) return;
+    final generation = ApiClient.instance.uploads.generation;
+    final price = numOf(v, 'sellingPrice');
+    final id = str(v, 'id');
+    if (price <= 0 || id == null) return;
+    _selling = true;
+    try {
+      final accepted = await confirmAction(context, title: 'تسجيل بيع نقدي',
+        message: 'هل استلمت ${formatCurrency(price)}؟ تأكد من تسليم الكرت قبل التسجيل. لن تتاح طباعته بعد البيع.',
+        confirmLabel: 'استلمت المبلغ');
+      if (!mounted || !accepted || generation != ApiClient.instance.uploads.generation) return;
+      final receipt = await ApiClient.instance.post('/api/agent/vouchers/sell', data: {
+        'voucherId': id, 'expectedPrice': price, 'idempotencyKey': 'cash-$id',
+      });
+      if (!mounted || generation != ApiClient.instance.uploads.generation) return;
+      if (receipt is! Map || receipt['id'] != 'cash-$id' || receipt['price'] != price) {
+        throw ApiException('راجع حالة الكرت قبل تكرار الطلب.');
+      }
+      showToast(context, receipt['replayed'] == true ? 'البيع مسجّل مسبقًا.' : 'تم تسجيل البيع النقدي.');
+    } on ApiException catch (e) {
+      if (mounted) showToast(context, e.message);
+    } finally {
+      _selling = false;
+      if (mounted && generation == ApiClient.instance.uploads.generation) await _load();
+    }
+  }
+
   void _detail(Map<String, dynamic> v) {
     final code = str(v, 'code') ?? '-';
     final status = str(v, 'status') ?? '-';
@@ -259,6 +290,13 @@ class _VouchersScreenState extends State<VouchersScreen> {
                   ),
                 ],
               ),
+              if (_canSell && status == 'WAITING' && numOf(v, 'sellingPrice') > 0 &&
+                  (str(v, 'batchCode') ?? '').startsWith('AGENT-'))
+                FilledButton.icon(
+                  onPressed: () { Navigator.pop(ctx); _sell(v); },
+                  icon: const Icon(Icons.payments_outlined),
+                  label: const Text('تسجيل بيع نقدي'),
+                ),
               if (_canPrint && v['status'] == 'WAITING') ...[
                 const SizedBox(height: Gap.sm),
                 OutlinedButton.icon(

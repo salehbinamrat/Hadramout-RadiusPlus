@@ -35,7 +35,7 @@ export async function activateVoucher(db: PrismaClient, code: string, login: Dat
       if(current?.pausedAt || current?.routerId!==v.routerId)return 'changed';
       return current?.status === 'EXPIRED' ? 'expired' : current?.firstLoginAt ? 'active' : 'changed';
     }
-    if (!v.orderId) {
+    if (!v.orderId && !v.soldAt) {
       const entries = [
         { type: 'INCOME' as const, categoryId: 'cat-income-hotspot', amount: v.snapshotSellingPrice,
           reference: 'VOUCHER-' + code, description: 'بيع كرت ' + v.profile.name },
