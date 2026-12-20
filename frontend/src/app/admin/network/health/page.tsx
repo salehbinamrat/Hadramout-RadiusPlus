@@ -1,6 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useAdminPermissions } from '@/app/admin/admin-context';
+import { backupLabel, type BackupReport } from '@/lib/health-backup';
+import { formatWIB } from '@/lib/timezone';
 import {
   Activity,
   AlertTriangle,
@@ -24,21 +27,22 @@ import { Badge } from '@/components/ui/badge';
 interface HealthCenterPayload {
   success: boolean;
   checkedAt: string;
+  scope: { isGlobal: boolean };
   summary: {
     overallStatus: 'healthy' | 'degraded' | 'critical';
-    totalRouters: number;
-    healthyRouters: number;
-    degradedRouters: number;
-    unreachableRouters: number;
-    activeSessionsTotal: number;
+    totalRouters: number | null;
+    healthyRouters: number | null;
+    degradedRouters: number | null;
+    unreachableRouters: number | null;
+    activeSessionsTotal: number | null;
   };
   services: {
     database: { status: string; latencyMs: number | null; labelAr: string };
-    freeradius: { status: string; latestAccountingAt: string | null; activeSessionsTotal: number; labelAr: string };
+    freeradius: { status: string; latestAccountingAt: string | null; activeSessionsTotal: number | null; labelAr: string };
     backendApi: { status: string; version?: string; nodeVersion?: string; uptimeSeconds?: number | null; rssMb?: number | null; heapUsedMb?: number | null };
-    backup: { filename: string; status: string; createdAt: string; encrypted: boolean } | null;
+    backup?: BackupReport | null;
   };
-  resources: {
+  resources?: {
     cpuCores: number;
     loadAvg1m: number;
     loadAvg5m: number;
@@ -48,7 +52,7 @@ interface HealthCenterPayload {
     ramUsedPercent: number;
     disk: { totalGb: number; freeGb: number; usedPercent: number } | null;
   } | null;
-  workloadLanes: Array<{
+  workloadLanes?: Array<{
     lane: string;
     labelAr: string;
     activeGlobal: number;
@@ -66,8 +70,12 @@ interface HealthCenterPayload {
     authMode: string;
     isActive: boolean;
     connectionMode: 'VPN' | 'LAN';
-    activeSessions: number;
+    activeSessions: number | null;
     lastAccountingAt: string | null;
+    source?: string;
+    reachable?: boolean | null;
+    lastSuccessfulAt?: string | null;
+    freshness?: 'fresh' | 'stale' | 'missing' | 'failed';
     severity: 'healthy' | 'degraded' | 'critical' | 'unreachable';
     reasons: string[];
   }>;
@@ -89,6 +97,10 @@ interface DiagnosticPayload {
   checks: DiagnosticCheckItem[];
 }
 
+function when(value?: string | null) {
+  return value && Number.isFinite(Date.parse(value)) ? formatWIB(value, 'yyyy-MM-dd HH:mm:ss') : 'غير متاح';
+}
+
 function statusBadge(status: string) {
   switch (status) {
     case 'healthy':
@@ -106,6 +118,9 @@ function statusBadge(status: string) {
           <AlertTriangle className="h-3.5 w-3.5 ml-1" /> تنبيه
         </Badge>
       );
+    case 'missing':
+    case 'unknown':
+      return <Badge variant="outline">{status === 'missing' ? 'لا توجد نسخة' : 'غير متاح'}</Badge>;
     case 'untested':
       return (
         <Badge className="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
@@ -122,39 +137,55 @@ function statusBadge(status: string) {
 }
 
 export default function SystemHealthCenterPage() {
+  const canDiagnose = useAdminPermissions().includes('routers.view');
   const healthQ = useApiQuery<HealthCenterPayload>('/api/admin/system/health-center', {
-    refetchInterval: 30000,
+    staleTime: 0, refetchInterval: 30000,
+    queryOptions: { retry: false, gcTime: 0, refetchOnMount: 'always' },
   });
+  const data = healthQ.isFetchedAfterMount && !healthQ.error && healthQ.data?.success ? healthQ.data : null;
+  const global = data?.scope?.isGlobal === true;
+  const backup = data?.services.backup;
+  const backupStatus = backup?.state === 'available' && backup.filename ? backup.status?.toLowerCase()
+    : backup?.state === 'missing' ? 'missing' : backup?.state === 'failed' ? 'warn' : 'unknown';
+  const lanes = Array.isArray(data?.workloadLanes) ? data.workloadLanes : [];
+  const [diagnostic, setDiagnostic] = useState<{
+    id: string; result?: DiagnosticPayload; error?: string;
+  } | null>(null);
+  const activeRead = useRef<AbortController | null>(null);
+  const currentRouter = canDiagnose && data?.routers.find(row => row.id === diagnostic?.id);
+  const diagResult = diagnostic?.result;
+  const diagError = diagnostic?.error;
+  const diagLoading = !!diagnostic && !diagError && !diagResult;
 
-  const [diagRouterName, setDiagRouterName] = useState<string | null>(null);
-  const [diagLoading, setDiagLoading] = useState(false);
-  const [diagError, setDiagError] = useState<string | null>(null);
-  const [diagResult, setDiagResult] = useState<DiagnosticPayload | null>(null);
+  useEffect(() => () => activeRead.current?.abort(), []);
+  useEffect(() => {
+    if (diagnostic && !currentRouter) {
+      activeRead.current?.abort();
+      setDiagnostic(null);
+    }
+  }, [diagnostic, currentRouter]);
 
-  const runReadOnlyDiagnostic = async (routerId: string, routerName: string, deep: boolean) => {
-    setDiagRouterName(routerName);
-    setDiagLoading(true);
-    setDiagError(null);
-    setDiagResult(null);
+  const runReadOnlyDiagnostic = async (id: string) => {
+    if (!canDiagnose) return;
+    activeRead.current?.abort();
+    const request = new AbortController();
+    activeRead.current = request;
+    setDiagnostic({ id });
     try {
-      const httpRes = await fetch(
-        `/api/network/routers/${encodeURIComponent(routerId)}/diagnostics${deep ? '?deep=1' : ''}`,
-        { credentials: 'include' },
-      );
-      const res: { success: boolean; data?: DiagnosticPayload; error?: string } = await httpRes.json();
-      if (!res?.success || !res.data) {
-        setDiagError(res?.error || 'تعذر تنفيذ الفحص التشخيصي.');
-      } else {
-        setDiagResult(res.data);
+      const response = await fetch(`/api/network/routers/${encodeURIComponent(id)}/diagnostics?deep=1`, {
+        credentials: 'include', cache: 'no-store', signal: request.signal,
+      });
+      const res: { success: boolean; data?: DiagnosticPayload } = await response.json();
+      if (request.signal.aborted) return;
+      if (!response.ok || !res.success || res.data?.routerId !== id || !res.data.readOnly ||
+          !res.data.noProductionMutation || !Array.isArray(res.data.checks)) {
+        throw new Error('Invalid diagnostic response');
       }
-    } catch (err: any) {
-      setDiagError(err?.message || 'حدث خطأ أثناء الاتصال بخدمة التشخيص.');
-    } finally {
-      setDiagLoading(false);
+      setDiagnostic({ id, result: res.data });
+    } catch {
+      if (!request.signal.aborted) setDiagnostic({ id, error: 'تعذّر تأكيد نتيجة الفحص لهذا الراوتر. أعد المحاولة.' });
     }
   };
-
-  const data = healthQ.data;
 
   return (
     <div className="space-y-6 p-4 md:p-6" dir="rtl">
@@ -165,7 +196,7 @@ export default function SystemHealthCenterPage() {
             مركز مراقبة صحة النظام والشبكة
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            متابعة حية لمحرك RADIUS وقاعدة البيانات وموارد الخادم وحالة الراوترات، مع معالج تشخيص للقراءة فقط دون تعديل أجهزة الإنتاج.
+            {data ? `آخر تحديث بتوقيت عدن ${when(data.checkedAt)}` : 'قراءات الشبكات ضمن نطاق صلاحياتك.'}
           </p>
         </div>
         <Button
@@ -179,15 +210,15 @@ export default function SystemHealthCenterPage() {
         </Button>
       </div>
 
-      {healthQ.isLoading && (
+      {!data && healthQ.isFetching && (
         <Card>
           <CardContent className="p-6 text-sm text-muted-foreground">جاري تحميل بيانات مركز المراقبة…</CardContent>
         </Card>
       )}
 
-      {healthQ.error && (
+      {!data && !healthQ.isFetching && (
         <Card className="border-red-300 dark:border-red-800">
-          <CardContent className="p-6 text-sm text-red-700 dark:text-red-300">
+          <CardContent className="p-6 text-sm text-red-700 dark:text-red-300" role="alert">
             تعذر تحميل بيانات صحة النظام. تأكد من الصلاحيات وحالة الخادم الخلفي.
           </CardContent>
         </Card>
@@ -196,7 +227,7 @@ export default function SystemHealthCenterPage() {
       {data && (
         <>
           {/* Core Services Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${global ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-semibold flex items-center justify-between">
@@ -206,7 +237,7 @@ export default function SystemHealthCenterPage() {
               </CardHeader>
               <CardContent className="text-xs text-muted-foreground space-y-1">
                 <p className="text-foreground font-medium">{data.services.freeradius.labelAr}</p>
-                <p>الجلسات النشطة: <span className="font-mono font-bold text-foreground">{data.services.freeradius.activeSessionsTotal}</span></p>
+                <p>الجلسات النشطة: <span className="font-mono font-bold text-foreground">{data.services.freeradius.activeSessionsTotal ?? 'غير متاح'}</span></p>
               </CardContent>
             </Card>
 
@@ -219,7 +250,7 @@ export default function SystemHealthCenterPage() {
               </CardHeader>
               <CardContent className="text-xs text-muted-foreground space-y-1">
                 <p className="text-foreground font-medium">{data.services.database.labelAr}</p>
-                <p>زمن الاستجابة: <span className="font-mono font-bold text-foreground">{data.services.database.latencyMs ?? '-'} ms</span></p>
+                <p>زمن الاستجابة: <span className="font-mono font-bold text-foreground">{data.services.database.latencyMs == null ? 'غير متاح' : data.services.database.latencyMs + ' ms'}</span></p>
               </CardContent>
             </Card>
 
@@ -231,112 +262,117 @@ export default function SystemHealthCenterPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="text-xs text-muted-foreground space-y-1">
-                {data.services.backendApi.rssMb != null ? (
+                {global && data.services.backendApi.rssMb != null ? (
                   <>
                     <p>الذاكرة (RSS): <span className="font-mono font-bold text-foreground">{data.services.backendApi.rssMb} MB</span></p>
-                    <p>مدة التشغيل: <span className="font-mono text-foreground">{Math.floor((data.services.backendApi.uptimeSeconds ?? 0) / 60)} دقيقة</span></p>
+                    <p>مدة التشغيل: <span className="font-mono text-foreground">{data.services.backendApi.uptimeSeconds == null ? 'غير متاح' : Math.floor(data.services.backendApi.uptimeSeconds / 60) + ' دقيقة'}</span></p>
                   </>
                 ) : (
-                  <p>تفاصيل الخادم متاحة للمدير العام فقط.</p>
+                  <p>خدمة واجهة النظام</p>
                 )}
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-semibold flex items-center justify-between">
-                  <span className="flex items-center gap-2"><Lock className="h-4 w-4 text-[#800020] dark:text-[#e05a7a]" /> النسخ الاحتياطي</span>
-                  {data.services.backup ? statusBadge(data.services.backup.status) : statusBadge('untested')}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="text-xs text-muted-foreground space-y-1">
-                {data.services.backup ? (
-                  <>
-                    <p className="text-foreground font-medium truncate" dir="ltr">{data.services.backup.filename}</p>
-                    <p>{data.services.backup.encrypted ? 'مشفر AES-256-GCM' : 'نسخة تقليدية'}</p>
-                  </>
-                ) : (
-                  <p>لا توجد نسخ احتياطية مسجلة بعد.</p>
-                )}
-              </CardContent>
-            </Card>
+            {global && (
+              <Card className="min-w-0">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-2"><Lock className="h-4 w-4" /> النسخ الاحتياطي</span>
+                    {statusBadge(backupStatus ?? 'unknown')}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-xs text-muted-foreground space-y-1">
+                  <p>{backupLabel(backup)}</p>
+                  {backupStatus === 'success' && backup && (
+                    <>
+                      <p className="text-foreground font-medium break-all" dir="ltr">{backup.filename}</p>
+                      <p>{when(backup.createdAt)}</p>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            )}
           </div>
 
           {/* Server Resources + Workload Bulkhead Lanes */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <Cpu className="h-4 w-4 text-[#800020] dark:text-[#e05a7a]" /> موارد الخادم
-                </CardTitle>
-                <CardDescription>حمل المعالج والذاكرة والقرص الصلب لحظيًا.</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {data.resources ? (
-                  <div className="grid grid-cols-3 gap-3 text-center">
-                    <div className="rounded-lg border border-border p-3 bg-muted/30">
-                      <p className="text-xs text-muted-foreground">المعالج ({data.resources.cpuCores} أنوية)</p>
-                      <p className="mt-1 text-lg font-bold font-mono text-foreground" dir="ltr">{data.resources.loadAvg1m}</p>
-                      <p className="text-[11px] text-muted-foreground">حمل دقيقة واحدة</p>
+          {global && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Cpu className="h-4 w-4 text-[#800020] dark:text-[#e05a7a]" /> موارد الخادم
+                  </CardTitle>
+                  <CardDescription>حمل المعالج والذاكرة والقرص الصلب لحظيًا.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {data.resources ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+                      <div className="rounded-lg border border-border p-3 bg-muted/30">
+                        <p className="text-xs text-muted-foreground">المعالج ({data.resources.cpuCores} أنوية)</p>
+                        <p className="mt-1 text-lg font-bold font-mono text-foreground" dir="ltr">{data.resources.loadAvg1m}</p>
+                        <p className="text-[11px] text-muted-foreground">حمل دقيقة واحدة</p>
+                      </div>
+                      <div className="rounded-lg border border-border p-3 bg-muted/30">
+                        <p className="text-xs text-muted-foreground">الذاكرة العشوائية</p>
+                        <p className="mt-1 text-lg font-bold font-mono text-foreground">{data.resources.ramUsedPercent}%</p>
+                        <p className="text-[11px] text-muted-foreground font-mono" dir="ltr">{data.resources.ramUsedGb} / {data.resources.ramTotalGb} GB</p>
+                      </div>
+                      <div className="rounded-lg border border-border p-3 bg-muted/30">
+                        <p className="text-xs text-muted-foreground flex items-center justify-center gap-1"><HardDrive className="h-3.5 w-3.5" /> القرص</p>
+                        <p className="mt-1 text-lg font-bold font-mono text-foreground">{data.resources.disk ? `${data.resources.disk.usedPercent}%` : '-'}</p>
+                        <p className="text-[11px] text-muted-foreground font-mono" dir="ltr">
+                          {data.resources.disk ? `متاح ${data.resources.disk.freeGb} GB` : 'غير متاح'}
+                        </p>
+                      </div>
                     </div>
-                    <div className="rounded-lg border border-border p-3 bg-muted/30">
-                      <p className="text-xs text-muted-foreground">الذاكرة العشوائية</p>
-                      <p className="mt-1 text-lg font-bold font-mono text-foreground">{data.resources.ramUsedPercent}%</p>
-                      <p className="text-[11px] text-muted-foreground font-mono" dir="ltr">{data.resources.ramUsedGb} / {data.resources.ramTotalGb} GB</p>
-                    </div>
-                    <div className="rounded-lg border border-border p-3 bg-muted/30">
-                      <p className="text-xs text-muted-foreground flex items-center justify-center gap-1"><HardDrive className="h-3.5 w-3.5" /> القرص</p>
-                      <p className="mt-1 text-lg font-bold font-mono text-foreground">{data.resources.disk ? `${data.resources.disk.usedPercent}%` : '-'}</p>
-                      <p className="text-[11px] text-muted-foreground font-mono" dir="ltr">
-                        {data.resources.disk ? `متاح ${data.resources.disk.freeGb} GB` : 'غير متاح'}
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-muted-foreground rounded-lg border border-dashed border-border p-4 text-center">
-                    مقاييس موارد الخادم محجوبة وفق نطاق صلاحيات المشغل ومقصورة على المدير العام.
-                  </p>
-                )}
-              </CardContent>
-            </Card>
+                  ) : (
+                    <p className="text-xs text-muted-foreground rounded-lg border border-dashed border-border p-4 text-center">
+                      تعذّر تحميل مقاييس موارد الخادم.
+                    </p>
+                  )}
+                </CardContent>
+              </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">حارس الأحمال وأولوية RADIUS</CardTitle>
-                <CardDescription>عزل العمليات الثقيلة ومنع استحواذ شبكة واحدة على موارد الخادم.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {data.workloadLanes.length === 0 ? (
-                  <p className="text-xs text-muted-foreground rounded-lg border border-dashed border-border p-4 text-center">
-                    تفاصيل مسارات الأحمال العامة مقصورة على المدير العام.
-                  </p>
-                ) : data.workloadLanes.map((lane) => (
-                  <div key={lane.lane} className="flex items-center justify-between rounded-md border px-3 py-2 text-xs">
-                    <span className="font-medium text-foreground">{lane.labelAr}</span>
-                    <div className="flex items-center gap-3 font-mono text-muted-foreground">
-                      <span>نشط: <strong className="text-foreground">{lane.activeGlobal}/{lane.maxGlobal}</strong></span>
-                      <span>مكتمل: {lane.completed}</span>
-                      <span>مؤجل: {lane.rejectedGlobal + lane.rejectedScope}</span>
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">حارس الأحمال وأولوية RADIUS</CardTitle>
+                  <CardDescription>عزل العمليات الثقيلة ومنع استحواذ شبكة واحدة على موارد الخادم.</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {lanes.length === 0 ? (
+                    <p className="text-xs text-muted-foreground rounded-lg border border-dashed border-border p-4 text-center">
+                      لا تتوفر قراءات لمسارات الأحمال حاليًا.
+                    </p>
+                  ) : lanes.map((lane) => (
+                    <div key={lane.lane} className="flex flex-wrap gap-2 items-center justify-between rounded-md border px-3 py-2 text-xs">
+                      <span className="font-medium text-foreground">{lane.labelAr}</span>
+                      <div className="flex flex-wrap items-center gap-3 font-mono text-muted-foreground">
+                        <span>نشط: <strong className="text-foreground">{lane.activeGlobal}/{lane.maxGlobal}</strong></span>
+                        <span>مكتمل: {lane.completed}</span>
+                        <span>مؤجل: {lane.rejectedGlobal + lane.rejectedScope}</span>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          </div>
+                  ))}
+                </CardContent>
+              </Card>
+            </div>
+          )}
 
           {/* Routers Health & Read-Only Diagnostic Wizard */}
           <Card>
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
                 <Network className="h-4 w-4 text-[#800020] dark:text-[#e05a7a]" />
-                الراوترات والاتصال ومعالج التشخيص الآمن (للقراءة فقط)
+                الراوترات وحالة المحاسبة
               </CardTitle>
               <CardDescription>
-                فحص اتصال MikroTik وRADIUS والمحاسبة وCoA دون إجراء أي تعديل تلقائي على أجهزة الإنتاج.
+                أعداد الجلسات من سجلات FreeRADIUS. وقت آخر تحديث للمحاسبة مستقل عن فحص الاتصال بالجهاز.
               </CardDescription>
             </CardHeader>
             <CardContent className="p-0">
-              {data.routers.length === 0 ? (
+              {data.summary.totalRouters === null || !Array.isArray(data.routers) ? (
+                <p role="alert" className="p-6 text-sm text-destructive">تعذّر تحميل قائمة الراوترات.</p>
+              ) : data.routers.length === 0 ? (
                 <p className="p-6 text-center text-sm text-muted-foreground">لا توجد راوترات ضمن نطاق الصلاحيات الحالي.</p>
               ) : (
                 <div className="overflow-x-auto">
@@ -348,7 +384,7 @@ export default function SystemHealthCenterPage() {
                         <th className="px-4 py-2.5">الربط</th>
                         <th className="px-4 py-2.5">الجلسات</th>
                         <th className="px-4 py-2.5">الحالة</th>
-                        <th className="px-4 py-2.5">تشخيص آمن</th>
+                        {canDiagnose && <th className="px-4 py-2.5">تشخيص آمن</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
@@ -359,20 +395,33 @@ export default function SystemHealthCenterPage() {
                           <td className="px-4 py-2.5">
                             <Badge variant="outline">{r.connectionMode}</Badge>
                           </td>
-                          <td className="px-4 py-2.5 font-mono font-semibold">{r.activeSessions}</td>
-                          <td className="px-4 py-2.5">{statusBadge(r.severity)}</td>
-                          <td className="px-4 py-2.5">
+                          <td className="px-4 py-2.5 font-mono font-semibold">{r.activeSessions ?? 'غير متاح'}</td>
+                          <td className="min-w-[200px] space-y-1 px-4 py-2.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {statusBadge(r.severity)}
+                              <span>{r.isActive ? 'السجل مفعّل' : 'السجل معطّل'}</span>
+                            </div>
+                            <p>{r.source ?? 'مصدر غير محدد'} · {r.freshness === 'failed' ? 'تعذّرت القراءة'
+                              : r.freshness === 'missing' ? 'بلا عينة' : r.freshness === 'stale' ? 'عينة قديمة'
+                              : r.freshness === 'fresh' ? 'عينة حديثة' : 'لم يُحدّد وقت العينة'}</p>
+                            <p>الوصول إلى الجهاز {r.reachable == null ? 'غير مؤكّد' : r.reachable ? 'متاح' : 'متعذّر'}</p>
+                            {r.source !== 'RouterOS' && <p>آخر حزمة محاسبة {when(r.lastAccountingAt)}</p>}
+                            <p>آخر قراءة RouterOS ناجحة {when(r.lastSuccessfulAt)}</p>
+                            {r.reasons?.map((reason, i) => <p key={i} className="text-muted-foreground">{reason}</p>)}
+                          </td>
+                          {canDiagnose && <td className="px-4 py-2.5">
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => runReadOnlyDiagnostic(r.id, r.name, true)}
-                              disabled={diagLoading}
+                              onClick={() => runReadOnlyDiagnostic(r.id)}
+                              aria-label={`فحص ${r.name} للقراءة فقط`}
+                              disabled={diagLoading && diagnostic?.id === r.id}
                               className="h-8 text-xs border-[#800020]/30 hover:bg-[#800020]/10"
                             >
                               <Stethoscope className="h-3.5 w-3.5 ml-1" />
                               فحص للقراءة فقط
                             </Button>
-                          </td>
+                          </td>}
                         </tr>
                       ))}
                     </tbody>
@@ -383,13 +432,13 @@ export default function SystemHealthCenterPage() {
           </Card>
 
           {/* Diagnostic Result Panel */}
-          {(diagLoading || diagError || diagResult) && (
+          {currentRouter && diagnostic && (
             <Card className="border-[#800020]/40">
               <CardHeader>
-                <CardTitle className="text-base flex items-center justify-between">
+                <CardTitle className="text-base flex flex-wrap gap-2 items-center justify-between">
                   <span className="flex items-center gap-2">
                     <Stethoscope className="h-4 w-4 text-[#800020] dark:text-[#e05a7a]" />
-                    نتيجة معالج التشخيص: {diagRouterName}
+                    نتيجة معالج التشخيص: {currentRouter.name}
                   </span>
                   <Badge variant="outline" className="border-emerald-500 text-emerald-700 dark:text-emerald-300">
                     وضع القراءة فقط — بدون تعديل على الراوتر

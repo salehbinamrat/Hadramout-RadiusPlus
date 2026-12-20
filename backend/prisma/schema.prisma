@@ -426,6 +426,7 @@ model router {
   agents         agent[] // Agents assigned to this router
   oltRouters     networkOLTRouter[] // OLT router assignments
   vpnClient      vpnClient?         @relation(fields: [vpnClientId], references: [id], onDelete: SetNull)
+  networkDevices networkDevice[]
 
   @@unique([nasname, ports, secret]) // Allow same IP with different port/secret
   @@index([nasname])
@@ -583,6 +584,7 @@ model pppoeArea {
   registrations registrationRequest[]
   adminUsers    adminUser[]
   technicianAreas technicianArea[]
+  networkDevices networkDevice[]
 
   @@map("pppoe_areas")
 }
@@ -677,6 +679,7 @@ model pppoeUser {
   paymentPromises         paymentPromise[]
   transactions            transaction[]
   topupRequests           topupRequest[]
+  networkDevices networkDevice[]
 
   @@index([profileId], map: "pppoe_users_profileId_fkey")
   @@index([routerId], map: "pppoe_users_routerId_fkey")
@@ -3636,4 +3639,54 @@ model starlinkTerminal {
   updatedAt   DateTime @updatedAt
 
   @@map("starlink_terminals")
+}
+
+// Equipment is registered explicitly. No IP, interface name or account
+// inferred from traffic is a device identity.
+enum NetworkDeviceKind {
+  ANTENNA
+  AP
+  CLIENT
+}
+
+enum NetworkDeviceStatus {
+  ONLINE
+  OFFLINE
+  UNKNOWN
+}
+
+model networkDevice {
+  id               String              @id @default(cuid())
+  assetTag         String              @unique @db.VarChar(64)
+  name             String              @db.VarChar(120)
+  kind             NetworkDeviceKind
+  routerId         String
+  areaId           String
+  port             String              @db.VarChar(80)
+  linkType         String              @db.VarChar(48)
+  capacityMbps     Int?
+  apId             String?
+  userId           String?
+  observedAt       DateTime?
+  source           String?             @db.VarChar(24)
+  recordedBy       String?
+  status           NetworkDeviceStatus?
+  frequencyMHz     Int?
+  signalDbm        Int?
+  connectedClients Int?
+  lastSeenAt       DateTime?
+  version          Int                 @default(1)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  router           router              @relation(fields: [routerId], references: [id], onDelete: Restrict)
+  area             pppoeArea           @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  user             pppoeUser?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  ap               networkDevice?      @relation("DeviceAccessPoint", fields: [apId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  clients          networkDevice[]     @relation("DeviceAccessPoint")
+
+  @@index([routerId, areaId, kind])
+  @@index([areaId])
+  @@index([apId])
+  @@index([userId])
+  @@map("network_devices")
 }

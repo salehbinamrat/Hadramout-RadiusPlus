@@ -5,7 +5,7 @@ export interface NodeProbeSample {
   name: string;
   reachable: boolean;
   latencyMs: number | null;
-  packetLossPct: number;
+  packetLossPct: number | null;
 }
 
 export interface HealthThresholds {
@@ -33,7 +33,7 @@ export function evaluateNodeHealth(
 
   const reasons: string[] = [];
 
-  if (!sample.reachable || sample.packetLossPct >= 100) {
+  if (!sample.reachable || sample.packetLossPct !== null && sample.packetLossPct >= 100) {
     return {
       id: sample.id,
       name: sample.name,
@@ -44,10 +44,10 @@ export function evaluateNodeHealth(
 
   let severity: HealthSeverity = 'healthy';
 
-  if (sample.packetLossPct >= criticalPacketLossPct) {
+  if (sample.packetLossPct !== null && sample.packetLossPct >= criticalPacketLossPct) {
     severity = 'critical';
     reasons.push(`نسبة فقدان الحزم مرتفعة جدًا (${sample.packetLossPct}%).`);
-  } else if (sample.packetLossPct >= degradedPacketLossPct) {
+  } else if (sample.packetLossPct !== null && sample.packetLossPct >= degradedPacketLossPct) {
     severity = 'degraded';
     reasons.push(`نسبة فقدان الحزم متوسطة (${sample.packetLossPct}%).`);
   }

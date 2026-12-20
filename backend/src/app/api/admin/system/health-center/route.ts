@@ -5,12 +5,20 @@ import { prisma } from '@/server/db/client';
 import { requireAnyPermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { intersectRouterScope } from '@/server/auth/tenant-scope';
-import { evaluateNodeHealth } from '@/server/network/health-evaluator';
+import { freshness, freshnessMs, probeHistory } from '@/server/network/router-observations';
 import { workloadGuard } from '@/server/runtime/workload-guard';
 import { isDedicatedBackupKeyConfigured } from '@/server/crypto/backup-crypto';
 import { getAppVersion } from '@/server/app-version';
 
 export const dynamic = 'force-dynamic';
+
+async function observe<T>(query: () => PromiseLike<T>) {
+  try { return await query(); } catch { return undefined; }
+}
+
+function loadState(row: unknown) {
+  return row === undefined ? 'failed' : row === null ? 'missing' : 'available';
+}
 
 /**
  * Unified System, Services, Connectivity & Server Resource Health Center (Order 10 — P1)
@@ -113,202 +121,127 @@ export async function GET() {
     };
   }
 
-  // 3. FreeRADIUS freshness, scoped routers, active sessions, recent backup (global only)
-  let routersReport: Array<{
-    id: string;
-    name: string;
-    nasname: string;
-    ipAddress: string;
-    authMode: string;
-    isActive: boolean;
-    connectionMode: 'VPN' | 'LAN';
-    activeSessions: number;
-    lastAccountingAt: string | null;
-    severity: 'healthy' | 'degraded' | 'critical' | 'unreachable';
-    reasons: string[];
-  }> = [];
+  // Read each source independently. Failure of radacct or backup metadata
+  // must never erase the router inventory or produce a healthy empty report.
+  const [inventory, backup, drill] = await Promise.all([
+    dbHealthy && routerScope.allowed ? observe(() => prisma.router.findMany({
+      where: routerScope.where,
+      select: { id: true, name: true, nasname: true, ipAddress: true, type: true,
+        authMode: true, isActive: true, vpnClientId: true, updatedAt: true },
+      orderBy: { name: 'asc' },
+    })) : undefined,
+    dbHealthy && isGlobal ? observe(() => prisma.backupHistory.findFirst({
+      orderBy: { createdAt: 'desc' }, select: { filename: true, status: true, createdAt: true },
+    })) : undefined,
+    dbHealthy && isGlobal ? observe(() => prisma.activityLog.findFirst({
+      where: { action: 'backup_restore_drill' }, orderBy: { createdAt: 'desc' },
+      select: { status: true, description: true, createdAt: true },
+    })) : undefined,
+  ]);
+  const routers = inventory ?? [];
+  const nas = [...new Set(routers.map(r => r.nasname).filter(Boolean))];
+  // Multiple router records may share an address. The radacct key alone
+  // cannot attribute traffic to just one of them, even outside our scope.
+  const [assignment, history] = await Promise.all([
+    nas.length ? observe(() => prisma.router.groupBy({
+      by: ['nasname'], where: { nasname: { in: nas } }, _count: { _all: true },
+    })) : [],
+    observe(() => probeHistory(prisma, routers)),
+  ]);
+  const unique = new Set(assignment?.filter(r => r._count._all === 1).map(r => r.nasname));
+  const where = { nasipaddress: { in: [...unique] } };
+  const [active, accounting] = await Promise.all([
+    unique.size ? observe(() => prisma.radacct.groupBy({
+      by: ['nasipaddress'], where: { ...where, acctstoptime: null }, _count: { _all: true },
+    })) : undefined,
+    unique.size ? observe(() => prisma.radacct.groupBy({
+      by: ['nasipaddress'], where, _max: { acctupdatetime: true, acctstarttime: true, acctstoptime: true },
+    })) : undefined,
+  ]);
+  const counts = new Map(active?.map(row => [row.nasipaddress, row._count._all]));
+  const latest = new Map(accounting?.map(row => {
+    const stamps = Object.values(row._max).filter((d): d is Date => d instanceof Date);
+    return [row.nasipaddress, stamps.length ? new Date(Math.max(...stamps.map(Number))).toISOString() : null];
+  }));
+  const now = Date.now();
+  const routersReport = routers.map(r => {
+    const { vpnClientId, updatedAt: _updatedAt, ...device } = r;
+    const reasons: string[] = [];
+    const matched = unique.has(r.nasname);
+    const lastAccountingAt = latest.get(r.nasname) ?? null;
+    const sample = freshness(lastAccountingAt, now);
+    const last = history?.get(r.id);
+    const lastSuccessfulAt = last?.lastSuccessfulAt ?? null;
+    const probeFresh = freshness(last?.checkedAt ?? null, now).freshness === 'fresh';
+    const local = r.authMode === 'local';
+    const source = local ? 'RouterOS' : 'FreeRADIUS/radacct';
+    const activeSessions = matched && active ? counts.get(r.nasname) ?? 0 : null;
+    const cached = freshness(lastSuccessfulAt, now);
+    const observed = local ? cached : sample;
+    const incomplete = !matched || !active || !accounting;
+    const failed = local ? !history || (last && last.state !== 'ready') : incomplete;
+    const reachable = r.isActive && probeFresh ? last?.reachable ?? null : null;
+    if (!r.isActive) reasons.push('سجل الراوتر معطّل.');
+    if (!history) reasons.push('تعذّر تحميل سجل قراءات RouterOS.');
+    if (last?.state === 'partial') reasons.push('آخر قراءة RouterOS غير مكتملة.');
+    if (last?.state === 'failed') reasons.push('تعذّرت آخر قراءة RouterOS.');
+    if (last?.state === 'unreachable') reasons.push('تعذّر الوصول إلى منفذ RouterOS في آخر فحص.');
+    if (!local && incomplete) reasons.push(!matched && assignment
+      ? 'لا يمكن إسناد جلسات المحاسبة لعنوان NAS مفقود أو مشترك.' : 'تعذّر تحميل بعض بيانات المحاسبة.');
+    if (observed.freshness === 'missing' && !failed) reasons.push(`لا توجد عينة من ${source}.`);
+    if (observed.freshness === 'stale') reasons.push(`مرّ أكثر من 30 دقيقة على آخر عينة من ${source}.`);
+    if (observed.freshness === 'failed') reasons.push('وقت العينة غير صالح.');
+    const severity = reachable === false ? 'unreachable' : reasons.length ? 'degraded' : 'healthy';
+    return {
+      ...device, connectionMode: vpnClientId ? 'VPN' : 'LAN', severity, reasons, source, reachable,
+      activeSessions, lastAccountingAt, lastSuccessfulAt, lastProbeAt: last?.checkedAt ?? null,
+      probeState: last?.state ?? null, latencyMs: null, packetLossPct: null,
+      freshness: failed ? 'failed' : observed.freshness, ageMs: observed.ageMs,
+    };
+  });
 
-  let latestAcctAt: string | null = null;
-  let activeSessionsTotal = 0;
-  let lastRestoreDrill: { status: string; description: string; createdAt: string } | null = null;
-  let lastBackup: { filename: string; status: string; createdAt: string; encrypted: boolean } | null = null;
-
-  if (dbHealthy) {
-    try {
-      const routers = routerScope.allowed
-        ? await prisma.router.findMany({
-            where: routerScope.where as any,
-            select: {
-              id: true,
-              name: true,
-              nasname: true,
-              ipAddress: true,
-              authMode: true,
-              isActive: true,
-              vpnClientId: true,
-            },
-            orderBy: { name: 'asc' },
-          })
-        : [];
-
-      const scopedNasIps = routers.map((r) => r.nasname).filter(Boolean);
-
-      const [activeByNas, latestBackupRow, latestDrillRow] = await Promise.all([
-        scopedNasIps.length > 0 || isGlobal
-          ? prisma.radacct.groupBy({
-              by: ['nasipaddress'],
-              where: {
-                acctstoptime: null,
-                ...(!isGlobal ? { nasipaddress: { in: scopedNasIps } } : {}),
-              },
-              _count: { _all: true },
-            })
-          : Promise.resolve([]),
-        isGlobal
-          ? prisma.backupHistory.findFirst({
-              orderBy: { createdAt: 'desc' },
-              select: { filename: true, status: true, createdAt: true },
-            })
-          : Promise.resolve(null),
-        isGlobal
-          ? prisma.activityLog.findFirst({
-              where: { action: 'backup_restore_drill' },
-              orderBy: { createdAt: 'desc' },
-              select: { status: true, description: true, createdAt: true },
-            })
-          : Promise.resolve(null),
-      ]);
-
-      const sessionCountMap = new Map(
-        activeByNas.map((row) => [row.nasipaddress, row._count._all]),
-      );
-
-      const perNasLastAcct = await Promise.all(
-        routers.map(async (r) => {
-          const last = await prisma.radacct.findFirst({
-            where: { nasipaddress: r.nasname },
-            orderBy: { acctupdatetime: 'desc' },
-            select: { acctupdatetime: true, acctstarttime: true },
-          });
-          return [r.id, last?.acctupdatetime || last?.acctstarttime || null] as const;
-        }),
-      );
-      const lastAcctMap = new Map(perNasLastAcct);
-
-      const nowMs = Date.now();
-      let scopedMaxAcctMs = 0;
-      routersReport = routers.map((r) => {
-        const activeSessions = sessionCountMap.get(r.nasname) ?? 0;
-        const lastAcct = lastAcctMap.get(r.id) ?? null;
-        if (lastAcct && lastAcct.getTime() > scopedMaxAcctMs) {
-          scopedMaxAcctMs = lastAcct.getTime();
-        }
-        const ageMinutes = lastAcct ? (nowMs - lastAcct.getTime()) / 60000 : null;
-        const evaluated = evaluateNodeHealth({
-          id: r.id,
-          name: r.name,
-          reachable: r.isActive,
-          latencyMs: r.isActive ? (ageMinutes !== null && ageMinutes > 60 ? 180 : 15) : null,
-          packetLossPct: r.isActive ? 0 : 100,
-        });
-
-        return {
-          id: r.id,
-          name: r.name,
-          nasname: r.nasname,
-          ipAddress: r.ipAddress,
-          authMode: r.authMode,
-          isActive: r.isActive,
-          connectionMode: r.vpnClientId ? 'VPN' : 'LAN',
-          activeSessions,
-          lastAccountingAt: lastAcct ? lastAcct.toISOString() : null,
-          severity: evaluated.severity,
-          reasons: evaluated.reasons,
-        };
-      });
-
-      activeSessionsTotal = routersReport.reduce((sum, r) => sum + r.activeSessions, 0);
-      latestAcctAt = scopedMaxAcctMs > 0 ? new Date(scopedMaxAcctMs).toISOString() : null;
-
-      if (isGlobal && latestDrillRow) {
-        lastRestoreDrill = {
-          status: latestDrillRow.status,
-          description: latestDrillRow.description,
-          createdAt: latestDrillRow.createdAt.toISOString(),
-        };
-      }
-      if (isGlobal && latestBackupRow) {
-        lastBackup = {
-          filename: latestBackupRow.filename,
-          status: latestBackupRow.status,
-          createdAt: latestBackupRow.createdAt.toISOString(),
-          encrypted: latestBackupRow.filename.endsWith('.enc'),
-        };
-      }
-    } catch (err) {
-      console.error('[HealthCenter] Partial telemetry error:', err);
-    }
-  }
-
-  const radiusFresh = latestAcctAt
-    ? Date.now() - new Date(latestAcctAt).getTime() <= 30 * 60 * 1000
-    : false;
-
+  const radiusRouters = routersReport.filter(r => r.authMode !== 'local' && r.isActive);
+  const unavailable = !inventory || !assignment || (radiusRouters.length > 0 &&
+    (!active || !accounting || radiusRouters.some(r => !unique.has(r.nasname))));
+  const latestAcctAt = radiusRouters.map(r => r.lastAccountingAt).filter((d): d is string => !!d).sort().at(-1) ?? null;
+  const radiusFresh = !unavailable && radiusRouters.length > 0 && radiusRouters.every(r => r.freshness === 'fresh');
+  const activeSessionsTotal = !inventory || !active || !accounting || routersReport.some(r => r.activeSessions === null)
+    ? null : routersReport.reduce((sum, r) => sum + r.activeSessions!, 0);
   const summary = {
-    overallStatus: !dbHealthy
-      ? 'critical'
-      : routersReport.some((r) => r.severity === 'unreachable' || r.severity === 'critical')
-        ? 'degraded'
-        : 'healthy',
-    totalRouters: routersReport.length,
-    healthyRouters: routersReport.filter((r) => r.severity === 'healthy').length,
-    degradedRouters: routersReport.filter((r) => r.severity === 'degraded').length,
-    unreachableRouters: routersReport.filter((r) => r.severity === 'unreachable' || r.severity === 'critical').length,
+    overallStatus: !dbHealthy ? 'critical'
+      : !inventory || !routersReport.some(r => r.isActive) || routersReport.some(r => r.isActive && r.severity !== 'healthy') ||
+          (isGlobal && (backup === undefined || drill === undefined)) ? 'degraded' : 'healthy',
+    totalRouters: inventory?.length ?? null,
+    healthyRouters: inventory ? routersReport.filter(r => r.severity === 'healthy').length : null,
+    degradedRouters: inventory ? routersReport.filter(r => r.severity === 'degraded').length : null,
+    unreachableRouters: inventory ? routersReport.filter(r => r.severity === 'unreachable').length : null,
     activeSessionsTotal,
   };
-
-  return NextResponse.json(
-    {
-      success: true,
-      checkedAt,
-      scope: {
-        isGlobal,
-        role: operatorScope.role,
+  return NextResponse.json({
+    success: true, checkedAt, scope: { isGlobal, role: operatorScope.role }, summary,
+    services: {
+      database: { status: dbHealthy ? 'healthy' : 'critical', latencyMs: dbLatencyMs,
+        labelAr: dbHealthy ? 'متصل وسليم' : 'غير متصل' },
+      freeradius: {
+        source: 'FreeRADIUS/radacct', latestAccountingAt: latestAcctAt, activeSessionsTotal,
+        status: !dbHealthy ? 'unreachable' : radiusFresh ? 'healthy' : 'degraded',
+        labelAr: unavailable ? 'تعذّر استكمال قراءة المحاسبة أو تحديد الراوتر.'
+          : !radiusRouters.length ? 'لا يوجد راوتر محاسبة مفعّل ضمن النطاق.'
+          : radiusFresh ? 'توجد حزم محاسبة حديثة لكل الراوترات المفعّلة.'
+          : latestAcctAt ? 'توجد أجهزة بلا حزم حديثة خلال 30 دقيقة.' : 'لم تُسجَّل حزم محاسبة بعد.',
       },
-      summary,
-      services: {
-        database: {
-          status: dbHealthy ? 'healthy' : 'critical',
-          latencyMs: dbLatencyMs,
-          labelAr: dbHealthy ? 'متصل وسليم' : 'غير متصل',
+      backendApi: backendApiDetails,
+      ...(isGlobal ? {
+        backup: {
+          state: loadState(backup),
+          ...(backup && { ...backup, encrypted: backup.filename.endsWith('.enc') }),
+          dedicatedKeyConfigured: isDedicatedBackupKeyConfigured(),
+          keyWarningAr: isDedicatedBackupKeyConfigured() ? null : 'يُنصح بتعيين مفتاح مستقل لاستعادة النسخ بعد تدوير المفاتيح.',
+          drillState: loadState(drill), lastRestoreDrill: drill ?? null,
         },
-        freeradius: {
-          status: !dbHealthy ? 'unreachable' : radiusFresh ? 'healthy' : 'degraded',
-          latestAccountingAt: latestAcctAt,
-          activeSessionsTotal,
-          labelAr: radiusFresh
-            ? 'نشط (حزم محاسبة حديثة)'
-            : latestAcctAt
-              ? 'خامل (لا توجد حزم حديثة خلال 30 دقيقة)'
-              : 'لم تُسجَّل حزم محاسبة بعد',
-        },
-        backendApi: backendApiDetails,
-        ...(isGlobal
-          ? {
-              backup: {
-                ...lastBackup,
-                dedicatedKeyConfigured: isDedicatedBackupKeyConfigured(),
-                keyWarningAr: isDedicatedBackupKeyConfigured()
-                  ? null
-                  : 'يُنصح بتعيين متغير BACKUP_ENCRYPTION_KEY مستقل عن NEXTAUTH_SECRET لضمان استعادة النسخ بعد تدوير المفاتيح.',
-                lastRestoreDrill,
-              },
-            }
-          : {}),
-      },
-      ...(isGlobal ? { resources, workloadLanes: workloadGuard.getTelemetry() } : {}),
-      routers: routersReport,
+      } : {}),
     },
-    { headers: { 'Cache-Control': 'no-store' } },
-  );
+    ...(isGlobal ? { resources, workloadLanes: workloadGuard.getTelemetry() } : {}),
+    routers: routersReport, sampleTtlMs: freshnessMs,
+  }, { headers: { 'Cache-Control': 'no-store' } });
 }

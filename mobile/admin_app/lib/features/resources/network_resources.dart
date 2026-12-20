@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:flutter/material.dart';
 
 import '../../core/api/api_client.dart';
@@ -20,10 +18,53 @@ Json _map(dynamic res) => res is Map ? res.cast<String, dynamic>() : <String, dy
 const _statusOptions = [('active', 'نشط'), ('inactive', 'غير نشط'), ('maintenance', 'صيانة'), ('damaged', 'تالف')];
 String? _coords(Json i) => i['latitude'] == null ? null : '${i['latitude']}, ${i['longitude']}';
 
-String _secret() {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  final r = Random.secure();
-  return List.generate(16, (_) => chars[r.nextInt(chars.length)]).join();
+bool _mikrotik(Json values) => values['type'] == 'mikrotik';
+
+String routerStatusLabel(Json row) {
+  if (row['isActive'] != true) return 'معطّل';
+  if (!supportsRouterApi(row)) return 'متابعة غير مدعومة';
+  final status = mapOf(row, '_status');
+  if (status?['freshness'] == 'stale') return 'قراءة قديمة';
+  return switch (status?['state']) {
+    'ready' => 'متصل',
+    'partial' => 'قراءة جزئية',
+    'unreachable' => 'تعذّر الاتصال',
+    'disabled' => 'معطّل',
+    'unsupported' => 'متابعة غير مدعومة',
+    _ => 'تعذّر تأكيد الحالة',
+  };
+}
+
+Tone _routerTone(Json row) {
+  if (!supportsRouterApi(row)) return Tone.neutral;
+  final status = mapOf(row, '_status');
+  if (status?['freshness'] == 'stale') return Tone.warning;
+  return switch (status?['state']) {
+    'ready' => Tone.success,
+    'unreachable' => Tone.danger,
+    _ => Tone.warning,
+  };
+}
+
+/// Compare the submitted fields with the same source record used to populate
+/// the form. A redacted credential has no initial value and is never echoed.
+Json routerUpdate(Json source, Json values) {
+  final before = {...source, 'nasIpAddress': source['nasname'],
+    'vpnClientId': source['vpnClientId'] ?? mapOf(source, 'vpnClient')?['id']};
+  final patch = <String, dynamic>{'id': source['id']};
+  for (final key in ['name', 'description', 'type', 'authMode', 'ipAddress', 'nasIpAddress', 'vpnClientId',
+    'username', 'password', 'secret', 'port', 'latitude', 'longitude', 'isActive']) {
+    if (!values.containsKey(key)) continue;
+    final value = values[key];
+    if (['password', 'secret', 'nasIpAddress', 'username', 'port'].contains(key) && isBlank(value)) continue;
+    final old = before[key];
+    if ((isBlank(value) && isBlank(old)) || (value ?? '').toString() == (old ?? '').toString()) continue;
+    if (['latitude', 'longitude', 'port'].contains(key) && !isBlank(old) && !isBlank(value) &&
+        num.tryParse('$old') == num.tryParse('$value')) continue;
+    patch[key] = value;
+  }
+  if (source['updatedAt'] != null) patch['expectedUpdatedAt'] = source['updatedAt'];
+  return patch;
 }
 
 bool supportsRouterApi(Json row) =>
@@ -64,14 +105,10 @@ CrudConfig routersConfig() => CrudConfig(
     str(mapOf(r, '_status'), 'identity'),
     if (mapOf(r, '_status')?['uptime'] != null) 'Up ${mapOf(r, '_status')!['uptime']}',
     str(mapOf(r, 'vpnClient'), 'name'),
+    str(r, 'description'),
   ].whereType<String>().join(' · '),
-  toneOf: (r) => mapOf(r, '_status') == null ? Tone.neutral : mapOf(r, '_status')?['online'] == true ? Tone.success : Tone.danger,
-  statusOf: (r) => mapOf(r, '_status') == null
-      ? null
-      : StatusPill(
-          label: mapOf(r, '_status')!['online'] == true ? 'Online' : 'Offline',
-          tone: mapOf(r, '_status')!['online'] == true ? Tone.success : Tone.danger,
-        ),
+  toneOf: _routerTone,
+  statusOf: (r) => StatusPill(label: routerStatusLabel(r), tone: _routerTone(r)),
   sectionsOf: (context, r) => [
     DetailSection(
       title: 'الاتصال',
@@ -83,7 +120,9 @@ CrudConfig routersConfig() => CrudConfig(
         InfoRow('NAS IP', str(r, 'nasname'), copyable: true),
         InfoRow('Port API', str(r, 'port')),
         InfoRow('Username API', str(r, 'username'), copyable: true),
-        InfoRow('مفتاح RADIUS السري', str(r, 'secret'), copyable: true),
+        InfoRow('مفتاح RADIUS', r['hasSecret'] == true ? 'محفوظ' : 'غير متوفر'),
+        InfoRow('مصدر القراءة', str(mapOf(r, '_status'), 'source')),
+        InfoRow('آخر قراءة ناجحة', formatDateTimeOrNull(dateOf(mapOf(r, '_status'), 'lastSuccessfulAt'))),
         InfoRow('VPN client', str(mapOf(r, 'vpnClient'), 'name')),
         InfoRow('Identity', str(mapOf(r, '_status'), 'identity')),
         InfoRow('Uptime', str(mapOf(r, '_status'), 'uptime')),
@@ -100,11 +139,12 @@ CrudConfig routersConfig() => CrudConfig(
       type: FieldType.select,
       required: true,
       initial: 'mikrotik',
-      options: [('mikrotik', 'MikroTik'), ('gateway', 'Gateway / VPS'), ('other', 'المزيد')],
+      options: [('mikrotik', 'MikroTik'), ('gateway', 'Gateway / VPS'), ('other', 'جهاز آخر')],
     ),
     const FieldSpec(
       'authMode',
       'طريقة المصادقة',
+      visibleIf: _mikrotik,
       type: FieldType.select,
       required: true,
       initial: 'radius',
@@ -119,15 +159,17 @@ CrudConfig routersConfig() => CrudConfig(
     ),
     const FieldSpec('ipAddress', 'IP / host API', helper: 'اتركه فارغًا عند استخدام عميل VPN.'),
     const FieldSpec('nasIpAddress', 'عنوان NAS IP (مصدر حزم RADIUS)', helper: 'اتركه فارغًا ليكون مطابقًا لـ IP واجهة API.'),
-    const FieldSpec('port', 'Port API', type: FieldType.integer, initial: 8728),
-    const FieldSpec('username', 'Username API', required: true),
-    FieldSpec('password', r == null ? 'كلمة مرور API' : 'كلمة مرور API جديدة', type: FieldType.password, required: r == null, omitWhenEmpty: r != null),
-    FieldSpec('secret', 'مفتاح RADIUS السري', required: true, initial: _secret()),
+    const FieldSpec('port', 'منفذ API', type: FieldType.integer, initial: 8728, visibleIf: _mikrotik, min: 1, max: 65535, required: true),
+    FieldSpec('username', 'اسم مستخدم API', required: r == null || r['type'] != 'mikrotik', visibleIf: _mikrotik),
+    FieldSpec('password', r == null ? 'كلمة مرور API' : 'كلمة مرور API جديدة', type: FieldType.password,
+        required: r == null || (r['type'] != 'mikrotik' && r['hasPassword'] != true), omitWhenEmpty: true, visibleIf: _mikrotik),
+    FieldSpec('secret', 'مفتاح RADIUS السري', type: FieldType.password, omitWhenEmpty: true,
+        helper: r == null ? 'يولّد الخادم مفتاحًا عند تركه فارغًا.' : 'اتركه فارغًا للاحتفاظ بالمفتاح الحالي.'),
     const FieldSpec('latitude', 'الموقع', type: FieldType.location, pairKey: 'longitude'),
     const FieldSpec('description', 'الوصف'),
     if (r != null) const FieldSpec('isActive', 'نشط', type: FieldType.toggle, initial: true),
   ],
-  initialOf: (r) => {...r, 'password': null, 'nasIpAddress': r['nasname'], 'vpnClientId': r['vpnClientId'] ?? mapOf(r, 'vpnClient')?['id']},
+  initialOf: (r) => {...r, 'password': null, 'secret': null, 'nasIpAddress': r['nasname'], 'vpnClientId': r['vpnClientId'] ?? mapOf(r, 'vpnClient')?['id']},
   create: (v) async {
     if (isBlank(v['ipAddress']) && !isBlank(v['vpnClientId'])) {
       final clients = extractList(await _api.get('/api/network/vpn-client'), listKey: 'clients');
@@ -135,18 +177,12 @@ CrudConfig routersConfig() => CrudConfig(
     }
     await _api.post('/api/network/routers', data: v);
   },
-  update: (r, v) => _api.put('/api/network/routers', data: {'id': r['id'], ...v, 'nasname': isBlank(v['nasIpAddress']) ? v['ipAddress'] : v['nasIpAddress']}),
+  update: (r, v) => _api.put('/api/network/routers', data: routerUpdate(r, v)),
   delete: CrudRoutes.deleteWithQueryId('/api/network/routers'),
   itemActions: [
-    CrudAction('تحديث حالة الاتصال', Icons.network_check_rounded, (ctx, r) async {
-      final response = _map(await _api.post('/api/network/routers/status', data: {
-        'routerIds': [r['id']],
-      }));
-      if (!ctx.mounted) return false;
-      final status = mapOf(mapOf(response, 'statusMap'), '${r['id']}');
-      showToast(ctx, status?['online'] == true ? 'الراوتر متصل.' : 'تعذّر تأكيد اتصال الراوتر.');
-      return false;
-    }, visible: supportsRouterApi),
+    // Returning true closes the stale detail sheet and reloads the list,
+    // including the single batched status read that updates the actual card.
+    CrudAction('تحديث حالة الاتصال', Icons.network_check_rounded, (ctx, r) async => true, visible: supportsRouterApi),
     CrudAction('التحقق من البوابة', Icons.wifi_tethering_rounded, (ctx, r) async {
       final res = _map(await _api.post('/api/network/routers/test-gateway', data: {'ipAddress': r['ipAddress']}));
       if (ctx.mounted) showToast(ctx, str(res, 'message') ?? (res['success'] == true ? 'تم الاتصال بنجاح.' : 'تعذر الوصول.'));

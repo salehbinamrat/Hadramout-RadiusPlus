@@ -367,6 +367,7 @@
     "router": "الراوتر",
     "routers": "الراوترات / NAS",
     "routerNas": "الراوترات / NAS",
+    "networkInventory": "جرد أجهزة الشبكة",
     "vpnServer": "خادم VPN",
     "vpnClient": "عميل VPN",
     "olt": "OLT",

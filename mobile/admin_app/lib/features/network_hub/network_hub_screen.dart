@@ -8,6 +8,7 @@ import '../auth/auth_provider.dart';
 import '../network_map/network_map_screen.dart';
 import '../resources/network_resources.dart';
 import '../sessions/session_list_screen.dart';
+import 'network_inventory_screen.dart';
 
 /// "Jaringan" tab: one-tap shortcuts to the monitoring screens an operator
 /// opens most. Every entry opens the same screen as in the Lainnya menu and
@@ -22,6 +23,7 @@ class NetworkHubScreen extends StatelessWidget {
       (Icons.map_rounded, 'خريطة الشبكة', 'الراوترات والمشتركون', Tone.primary, 'network.view', (_) => const NetworkMapScreen()),
       (Icons.wifi_tethering_rounded, 'الجلسات المتصلة', 'جلسات PPPoE والهوتسبوت المتصلة', Tone.success, 'sessions.view', (_) => const SessionListScreen()),
       (Icons.router_rounded, 'الراوترات / NAS', 'راوترات MikroTik وإعدادات RADIUS', Tone.primary, 'routers.view', (_) => CrudListScreen(config: routersConfig())),
+      (Icons.inventory_2_rounded, 'جرد أجهزة الشبكة', 'نقاط الوصول والهوائيات والأجهزة الطرفية', Tone.accent, 'routers.view', (_) => const NetworkInventoryScreen()),
     ];
     final visible = [for (final i in items) if (user?.can(i.$5) == true) i];
     return Scaffold(

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import {
   X,
   ShieldCheck,
@@ -20,10 +20,12 @@ interface DiagnosticCheckItem {
   titleAr: string;
   status: 'pass' | 'warn' | 'fail' | 'untested';
   detailAr: string;
+  readingState?: 'success' | 'failed' | 'unsupported';
 }
 
 interface DiagnosticPayload {
   routerId: string;
+  checkedAt?: string;
   routerName: string;
   authMode: 'radius' | 'local';
   readOnly: boolean;
@@ -31,20 +33,20 @@ interface DiagnosticPayload {
   api: {
     state: string;
     latencyMs: number | null;
-    tcpReachable?: boolean;
+    tcpReachable?: boolean | null;
     authenticationVerified?: boolean;
     error: string | null;
   };
   radiusAccounting: {
     state: string;
     lastPacketAt: string | null;
-    activeSessionsCount?: number;
-    staleSessionsCount?: number;
+    activeSessionsCount?: number | null;
+    staleSessionsCount?: number | null;
     error: string | null;
   };
   coa: {
     state: string;
-    radclientAvailable: boolean;
+    radclientAvailable: boolean | null;
     incomingCoaEnabled: boolean | null;
     incomingCoaPort: number | null;
     error: string | null;
@@ -58,11 +60,11 @@ interface RouterDiagnosticModalProps {
   onClose: () => void;
 }
 
-function statusBadge(status: DiagnosticCheckItem['status']) {
+function statusBadge({ status, readingState }: DiagnosticCheckItem) {
   switch (status) {
     case 'pass':
       return {
-        label: 'سليم',
+        label: readingState === 'success' ? 'نجحت القراءة' : 'سليم',
         cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
         icon: <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />,
       };
@@ -74,13 +76,13 @@ function statusBadge(status: DiagnosticCheckItem['status']) {
       };
     case 'fail':
       return {
-        label: 'عطل',
+        label: 'تعذّر',
         cls: 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60',
         icon: <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />,
       };
     default:
       return {
-        label: 'غير مختبر',
+        label: readingState === 'unsupported' ? 'غير مدعوم' : 'غير مختبر',
         cls: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800/60 dark:text-slate-300 dark:border-slate-700',
         icon: <HelpCircle className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />,
       };
@@ -93,54 +95,69 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<DiagnosticPayload | null>(null);
   const [copied, setCopied] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
 
   const runDiagnostics = useCallback(
     async (deep = false) => {
       if (!router) return;
-      if (deep) setDeepRunning(true);
-      else setLoading(true);
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      setDeepRunning(deep);
+      setLoading(true);
+      setData(null);
+      setCopied(false);
       setError(null);
 
       try {
         const res = await fetch(
           `/api/network/routers/${encodeURIComponent(router.id)}/diagnostics${deep ? '?deep=1' : ''}`,
-          { credentials: 'include', cache: 'no-store' },
+          { credentials: 'include', cache: 'no-store', signal: controller.signal },
         );
         const json = await res.json();
-        if (!res.ok || !json?.success) {
+        if (controller.signal.aborted) return;
+        if (!res.ok || !json?.success || json.data?.routerId !== router.id || !Array.isArray(json.data?.checks)) {
           throw new Error(json?.error || 'تعذر تشغيل معالج التشخيص');
         }
         setData(json.data as DiagnosticPayload);
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'تعذر الاتصال بخدمة التشخيص');
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'تعذر الاتصال بخدمة التشخيص');
       } finally {
-        setLoading(false);
-        setDeepRunning(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setDeepRunning(false);
+        }
       }
     },
     [router],
   );
 
   useEffect(() => {
-    if (router) {
-      setData(null);
-      setError(null);
-      runDiagnostics(false);
-    }
+    const element = dialog.current;
+    if (!router || !element) return;
+    element.showModal();
+    void runDiagnostics(false);
+    return () => {
+      request.current?.abort();
+      element.close();
+    };
   }, [router, runDiagnostics]);
 
   if (!router) return null;
 
+  const checkedAt = data?.checkedAt ? new Date(data.checkedAt).toLocaleString('ar-YE-u-nu-latn', { timeZone: 'Asia/Aden' }) : null;
   const handleCopyReport = async () => {
     if (!data) return;
     const lines = [
       `تقرير تشخيص الراوتر (للقراءة فقط): ${data.routerName} (${router.nasname})`,
+      ...(checkedAt ? ['وقت الفحص بتوقيت عدن ' + checkedAt] : []),
       `الخلاصة: ${data.overallSummaryAr}`,
       `وضع المصادقة: ${data.authMode === 'radius' ? 'RADIUS مركزي' : 'محلي (Local)'}`,
-      `الجلسات المفتوحة: ${data.radiusAccounting.activeSessionsCount ?? 0} | العالقة: ${data.radiusAccounting.staleSessionsCount ?? 0}`,
+      `الجلسات المفتوحة: ${data.radiusAccounting.activeSessionsCount ?? 'غير متاح'} | العالقة: ${data.radiusAccounting.staleSessionsCount ?? 'غير متاح'}`,
       '--- نتائج الفحوصات ---',
       ...data.checks.map(
-        (c, idx) => `${idx + 1}. [${statusBadge(c.status).label}] ${c.titleAr}: ${c.detailAr}`,
+        (c, idx) => `${idx + 1}. [${statusBadge(c).label}] ${c.titleAr}: ${c.detailAr}`,
       ),
     ];
     try {
@@ -153,14 +170,15 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
   };
 
   return (
-    <div
+    <dialog
+      ref={dialog}
       dir="rtl"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-3 sm:p-4"
-      role="dialog"
-      aria-modal="true"
+      style={{ margin: 'auto' }}
+      className="w-full max-w-2xl overflow-visible border-0 bg-transparent p-3 sm:p-4 backdrop:bg-black/55"
+      onCancel={onClose}
       aria-label="معالج تشخيص الراوتر وRADIUS"
     >
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-2xl border border-border bg-card shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-border bg-gradient-to-l from-[#800020]/10 via-transparent to-transparent">
           <div className="min-w-0">
@@ -190,7 +208,7 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4" aria-live="polite">
           {loading ? (
             <div className="py-12 flex flex-col items-center justify-center gap-3 text-muted-foreground">
               <Loader2 className="w-7 h-7 animate-spin text-[#800020] dark:text-rose-400" />
@@ -205,6 +223,7 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
               {/* Summary banner */}
               <div className="rounded-xl border border-[#800020]/20 bg-[#800020]/5 dark:bg-[#800020]/15 px-4 py-3 text-sm text-foreground">
                 <p className="font-semibold">{data.overallSummaryAr}</p>
+                {checkedAt && <p className="mt-1 text-xs text-muted-foreground">وقت الفحص بتوقيت عدن <bdi>{checkedAt}</bdi></p>}
               </div>
 
               {/* 3 Independent Service Pills (never conflating API with RADIUS) */}
@@ -212,10 +231,10 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
                 <div className="rounded-xl border border-border bg-muted/35 p-3">
                   <p className="text-[11px] font-semibold text-muted-foreground">منفذ MikroTik API</p>
                   <p className="mt-1 text-sm font-bold text-foreground">
-                    {data.api.tcpReachable ? 'قابل للوصول' : 'غير متصل'}
+                    {data.api.tcpReachable == null ? 'غير مدعوم' : data.api.tcpReachable ? 'قابل للوصول' : 'تعذّر الوصول'}
                     {data.api.latencyMs != null && (
-                      <span className="hr-mono-num text-xs font-normal text-muted-foreground mr-1.5">
-                        ({data.api.latencyMs}ms)
+                      <span className="text-xs font-normal text-muted-foreground mr-1.5">
+                        ({data.api.latencyMs < 1 ? 'أقل من 1 ملّي ثانية' : data.api.latencyMs + 'ms'})
                       </span>
                     )}
                   </p>
@@ -223,7 +242,7 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
                 <div className="rounded-xl border border-border bg-muted/35 p-3">
                   <p className="text-[11px] font-semibold text-muted-foreground">محاسبة RADIUS</p>
                   <p className="mt-1 text-sm font-bold text-foreground">
-                    <span className="hr-mono-num">{data.radiusAccounting.activeSessionsCount ?? 0}</span> جلسة نشطة
+                    {data.radiusAccounting.activeSessionsCount == null ? 'العدد غير متاح' : `${data.radiusAccounting.activeSessionsCount} جلسة مفتوحة`}
                     {(data.radiusAccounting.staleSessionsCount ?? 0) > 0 && (
                       <span className="text-xs font-medium text-amber-700 dark:text-amber-400 mr-1.5">
                         ({data.radiusAccounting.staleSessionsCount} عالقة)
@@ -234,9 +253,10 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
                 <div className="rounded-xl border border-border bg-muted/35 p-3">
                   <p className="text-[11px] font-semibold text-muted-foreground">أوامر الفصل CoA</p>
                   <p className="mt-1 text-sm font-bold text-foreground">
-                    {data.coa.radclientAvailable ? 'radclient جاهز' : 'غير متوفر'}
+                    {data.coa.state === 'configured' ? 'الاستقبال مفعّل' : data.coa.incomingCoaEnabled === false ? 'الاستقبال معطّل'
+                      : data.coa.radclientAvailable === false ? 'لا تتوفر radclient' : 'غير مؤكّد'}
                     {data.coa.incomingCoaPort != null && (
-                      <span className="hr-mono-num text-xs font-normal text-muted-foreground mr-1.5">
+                      <span className="text-xs font-normal text-muted-foreground mr-1.5">
                         (:{data.coa.incomingCoaPort})
                       </span>
                     )}
@@ -246,8 +266,8 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
 
               {/* Checklist */}
               <div className="space-y-2.5">
-                {data.checks.map((item) => {
-                  const badge = statusBadge(item.status);
+                {data.checks.filter(item => item.id !== 'routeros_readonly').map((item) => {
+                  const badge = statusBadge(item);
                   return (
                     <div
                       key={item.id}
@@ -263,7 +283,7 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
                             {badge.label}
                           </span>
                         </div>
-                        <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
+                        <p className="mt-1 text-xs text-muted-foreground leading-relaxed break-words">
                           {item.detailAr}
                         </p>
                       </div>
@@ -291,7 +311,7 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
               type="button"
               onClick={() => runDiagnostics(true)}
               disabled={loading || deepRunning}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#800020] hover:bg-[#660019] text-white text-xs font-semibold transition disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg ao-gradient-primary hover:brightness-110 text-white text-xs font-semibold transition disabled:opacity-50"
             >
               {deepRunning ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -323,6 +343,6 @@ export function RouterDiagnosticModal({ router, onClose }: RouterDiagnosticModal
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

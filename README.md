@@ -4,7 +4,7 @@
 
 > الإصدار المحلي **24.0.3**، مرشّح اختبار لم يحصل على اعتماد النشر. الواجهة عربية باتجاه RTL، والتوقيت `Asia/Aden`، والعملة ر.ي.
 >
-> **[سجل تطوير النظام ونتائج المراحل](docs/GITHUB-INTEGRATION-AR.md)** · [المرحلة الرابعة بالصور](docs/PHASE-04-AR.md) · [إقلاع الخادم وتشخيص الفلاش والاستعادة](docs/PHASE-05A-AR.md) · [سلامة الحسابات والشحن](docs/PHASE-05B1-AR.md) · [المشتركون وقياس الأداء](docs/PHASE-05B2-AR.md) · [خطة التطوير](docs/DEVELOPMENT-ROADMAP-AR.md) · [المرجعيات](docs/DEVELOPMENT-REFERENCES-AR.md)
+> **[سجل تطوير النظام ونتائج المراحل](docs/GITHUB-INTEGRATION-AR.md)** · [المرحلة الرابعة بالصور](docs/PHASE-04-AR.md) · [إقلاع الخادم وتشخيص الفلاش والاستعادة](docs/PHASE-05A-AR.md) · [سلامة الحسابات والشحن](docs/PHASE-05B1-AR.md) · [المشتركون وقياس الأداء](docs/PHASE-05B2-AR.md) · [الشبكات والجرد](docs/PHASE-05C1-AR.md) · [خطة التطوير](docs/DEVELOPMENT-ROADMAP-AR.md) · [المرجعيات](docs/DEVELOPMENT-REFERENCES-AR.md)
 >
 > [تجهيز مفتاح الناشر والمشرف والاستعادة عند التنصيب الأول](docs/RADIUSPLUS-FIRST-INSTALL-AR.md)
 >

@@ -3,14 +3,15 @@
 // a routine upgrade with unchanged protected paths.
 import { protectedPaths, routineUpgrade } from '../backend/src/server/update-readiness.ts';
 
-// The phase 5B.1 schema commit pins file contents, modes and the reviewed schema.
+// The phase 5C.1 schema commit pins file contents, modes and the reviewed schema.
 // Any further change to protected files needs a separate migration plan.
-const schemaRevision = 'ff0cf02c8efa1523a7a1cd3206b7429ebfd4ee51';
+const schemaRevision = 'da5f72182ee85f5ca62208421a2db36d865565a7';
 const expected = [
   'backend/prisma/migrations/20261219003000_v24_voucher_batches_and_numbers/migration.sql',
   'backend/prisma/migrations/20261219004000_v24_session_reads_and_invoice_terms/migration.sql',
   'backend/prisma/migrations/20261219004500_v24_preserve_closed_session_start/migration.sql',
   'backend/prisma/migrations/20261220001000_v24_topup_requests/migration.sql',
+  'backend/prisma/migrations/20261220002000_v24_network_inventory/migration.sql',
   'backend/prisma/schema.prisma',
   'deploy/check-migration-history.mjs',
   'deploy/migrations-v24.json',
@@ -24,5 +25,5 @@ export function switchPlan(git, baseline, target) {
       !routineUpgrade(git, schemaRevision, target)) {
     throw new Error('Requires separate maintenance qualification');
   }
-  return 'maintenance-9-to-13';
+  return 'maintenance-9-to-14';
 }

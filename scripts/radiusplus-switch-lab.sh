@@ -26,8 +26,8 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-13)
-    echo 'Routine update blocked. Running separate 9-to-13 maintenance rehearsal.'
+  maintenance-9-to-14)
+    echo 'Routine update blocked. Running separate 9-to-14 maintenance rehearsal.'
     bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
     ;;
   *) exit 1 ;;
@@ -58,6 +58,29 @@ for scenario in b01 b02 b03 b04 b05 b07 b08 b09 subscriber_payment; do
     case "$scenario" in
       b0[1-5]) bash scripts/phase5b-finance-lab.sh "$scenario" ;;
       *) bash scripts/phase5b-subscribers-lab.sh "$scenario" ;;
+    esac
+  )
+done
+
+# All network adapters are simulated. No router endpoint is used in this lab.
+(
+  cd backend
+  node --import tsx --test tests/realtime-sources.lab.cjs
+  node node_modules/vitest/vitest.mjs run --config tests/router-settings.lab.config.ts
+  node node_modules/vitest/vitest.mjs run --config tests/router-diagnostics.lab.config.ts
+)
+for scenario in observations network_inventory; do
+  name="radiusplus_${scenario}_lab"
+  mariadb -uroot -e "CREATE DATABASE ${name};
+    GRANT ALL PRIVILEGES ON ${name}.* TO 'fixture'@'127.0.0.1';"
+  (
+    export DATABASE_URL="${DATABASE_URL%/*}/$name" V24_DISPOSABLE_DB=yes
+    export TEST_DATABASE_URL="$DATABASE_URL"
+    pnpm --filter @salfanet/backend exec prisma migrate deploy
+    cd backend
+    case "$scenario" in
+      observations) node node_modules/vitest/vitest.mjs run --config tests/router-observations.lab.config.ts ;;
+      network_inventory) node node_modules/vitest/vitest.mjs run --config tests/network-inventory.lab.config.ts ;;
     esac
   )
 done
