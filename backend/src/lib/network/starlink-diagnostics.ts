@@ -2,24 +2,29 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { access, lstat } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { privateIPv4, uniqueSettings } from './starlink-inventory.ts';
+import { privateIPv4, uniqueSettings, identityPattern, compileStarlinkInventory, configuredStarlinkInventory } from './starlink-inventory.ts';
 
 const run = promisify(execFile);
 const binary = '/usr/local/bin/grpcurl';
 const protoDir = '/etc/hadramout-radius/starlink';
-const identityPattern = /^ut[a-zA-Z0-9_-]{3,96}$/;
 const alertKeys = ['dishIsHeating','dishThermalThrottle','dishThermalShutdown','powerSupplyThermalThrottle','motorsStuck','mastNotNearVertical','slowEthernetSpeeds','softwareInstallPending','movingTooFastForPolicy','obstructed'] as const;
 type Diagnostics = { id:string; hardwareVersion:string|null; softwareVersion:string|null; disablementCode:string|null; activeAlerts:string[]|null };
 type Result = {state:'diagnostics-verified'; diagnostics:Diagnostics} | {state:'identity-unconfigured'|'identity-mismatch'|'diagnostics-unavailable'|'diagnostics-failed'};
 
-export function expectedStarlinkIdentity(key:string|null, raw=process.env.HADRAMOUT_STARLINK_DEVICE_IDS||'') {
-  return uniqueSettings(raw, value => identityPattern.test(value))(key);
+export function expectedStarlinkIdentity(key: string | null, raw?: string) {
+  return raw === undefined ? configuredStarlinkInventory().identity(key) : uniqueSettings(raw, value => identityPattern.test(value))(key);
 }
 
-export function starlinkReadiness(endpoints=process.env.HADRAMOUT_STARLINK_ENDPOINTS||'', ids=process.env.HADRAMOUT_STARLINK_DEVICE_IDS||'') {
-  const endpoint = uniqueSettings(endpoints,privateIPv4);
-  const identity = uniqueSettings(ids,value => identityPattern.test(value));
-  return (key:string|null) => ({routeConfigured:!!endpoint(key),identityConfigured:!!identity(key)});
+export function starlinkReadiness(endpoints?: string, ids?: string, inventory?: string) {
+  const settings = endpoints === undefined && ids === undefined && inventory === undefined
+    ? configuredStarlinkInventory() : compileStarlinkInventory(endpoints ?? '', ids ?? '', inventory);
+  const readiness = (key: string | null) => ({
+    routeConfigured: !!settings.endpoint(key), identityConfigured: !!settings.identity(key),
+  });
+  // Server-only lookup for comparing persisted probe bindings. A readiness
+  // row exposes the flags above, never the values returned here.
+  const binding = (key: string | null) => ({ host: settings.endpoint(key), expected: settings.identity(key) });
+  return Object.assign(readiness, { configuration: settings.configuration, binding });
 }
 
 async function provisioned(path:string,mode:number,directory=false) {

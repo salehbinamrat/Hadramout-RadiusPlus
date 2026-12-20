@@ -28,7 +28,7 @@ test('routine rehearsal still requires unchanged protected paths', () => {
 test('maintenance rehearsal does not authorize a panel upgrade', () => {
   const git = fixture(paths);
   assert.equal(routineUpgrade(git, base, target), false);
-  assert.equal(switchPlan(git, base, target), 'maintenance-9-to-14');
+  assert.equal(switchPlan(git, base, target), 'maintenance-9-to-15');
 });
 test('a partial schema, unrelated revision or changed protected files block the rehearsal', () => {
   for (const git of [fixture(paths.slice(1)), fixture(paths, [], base),

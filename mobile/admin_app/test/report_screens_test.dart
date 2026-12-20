@@ -311,7 +311,8 @@ void main() {
         expect(find.text('الجلسات المتصلة'), findsOneWidget);
         expect(find.text('الراوترات / NAS'), findsOneWidget);
         expect(find.text('جرد أجهزة الشبكة'), findsOneWidget);
-        expect(find.byType(ListTile), findsNWidgets(4));
+        expect(find.text('ستارلينك'), findsOneWidget);
+        expect(find.byType(ListTile), findsNWidgets(5));
         for (final oldLabel in ['Trace Fiber', 'Telusuri Fiber', 'ODC', 'ODP', 'Core Fiber']) {
           expect(find.text(oldLabel), findsNothing);
         }

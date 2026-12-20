@@ -25,17 +25,20 @@ const api = `
     window.calls.push(url);
     if (opts?.method) throw Error('Unexpected map mutation');
     if (url.startsWith('/api/network/nodes')) return {
+      success:true, scopeToken:mode, pagination:{page:1,limit:2000,total:1,totalPages:1,hasMore:false},
       capabilities: { connections: mode === 'global' }, data: [{
         id:'one', type:'ODC', code:'A', name:'نقطة اختبار', status:'active',
         latitude:window.center[0], longitude:window.center[1], metadata:{portCount:4},
       }],
     };
-    if (url.startsWith('/api/customers/with-location')) return { data:[] };
-    if (url === '/api/network/connections') return { connections:[] };
+    if (url.startsWith('/api/customers/with-location')) return { success:true, scopeToken:mode, pagination:{page:1,limit:2000,total:0,totalPages:0,hasMore:false}, data:[] };
+    if (url === '/api/network/connections') return { scopeToken:mode, connections:[] };
     throw Error(url);
   }
 `;
 const fixtures={
+  '@/lib/tracking-default-map':"export const SUWAYRI_CENTER=[0,-1],SUWAYRI_ZOOM=10;",
+
   '@/app/admin/admin-context':`
     const mode = new URLSearchParams(location.search).get('mode');
     export const useAdminPermissions = () => mode === 'denied' ? [] :
@@ -44,7 +47,7 @@ const fixtures={
   '@/lib/api':api,
   '@/lib/api/client':api,
   'next/dynamic':"import React from 'react'; export default fn => React.lazy(fn);",
-  'next/navigation':"const router={push:p=>location.assign(p+'?mode=enabled')};export const useRouter=()=>router; export const usePathname=()=>location.pathname;",
+  'next/navigation':"const router={push:p=>location.assign(p+'?mode=enabled')};export const useRouter=()=>router; export const usePathname=()=>location.pathname;export const useSearchParams=()=>new URLSearchParams(location.search);",
   'next/image':'export default function Image(){return null}',
   '@/components/HadramoutBrand':'export const HadramoutBrand=()=>null;',
   '@/hooks/useApkRelease':'export const useApkRelease=()=>null;',
@@ -61,7 +64,7 @@ const bundle=await build({
     import MapPage from './src/app/admin/network/unified-map/page';
     import Layout from './src/app/customer/CustomerClientLayout';
     import Wifi from './src/app/customer/wifi/page';
-    import { SUWAYRI_CENTER } from './src/lib/tracking-default-map';
+    import { SUWAYRI_CENTER } from '@/lib/tracking-default-map';
     window.calls=[];
     window.center=SUWAYRI_CENTER;
     localStorage.setItem('customer_token','fixture');
@@ -128,8 +131,8 @@ try{
       await page.locator('.custom-marker').first().click();
       await page.getByRole('button',{name:'عرض التفاصيل'}).click();
       await page.getByText('عدد المنافذ').waitFor();
-      const expected = ['/api/network/nodes?limit=2000'];
-      if(mode==='global') expected.push('/api/customers/with-location?limit=2000','/api/network/connections');
+      const expected = ['/api/network/nodes?page=1&limit=2000'];
+      if(mode==='global') expected.push('/api/customers/with-location?page=1&limit=2000','/api/network/connections');
       assert.deepEqual((await calls()).sort(),expected.sort());
     }
     assert.deepEqual(errors,[]);

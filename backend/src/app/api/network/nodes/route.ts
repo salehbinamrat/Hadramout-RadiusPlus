@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { located, mapPagination, mapScopeToken } from '@/server/services/map-scope';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { intersectRouterScope } from '@/server/auth/tenant-scope';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -33,95 +34,95 @@ export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
     const operator = await resolveSessionOperatorScope(authCheck.session);
-    const scope = intersectRouterScope(operator,searchParams.get('routerId'),'id');
-    if (!scope.allowed) return NextResponse.json({error:'تعذر عرض هذه الشبكة.'},{status:403});
-    const restricted = !operator.isGlobal || Object.keys(scope.where).length>0;
-    const oltScope = restricted ? {routers:{some:{isActive:true,router:scope.where}}} : {};
-    const max=10000;
-    const typeFilter = searchParams.get('type'); // OLT, ODC, ODP, OTB, JOINT_CLOSURE
-    const statusFilter = searchParams.get('status');
+    const routerId = searchParams.get('routerId');
+    const scope = intersectRouterScope(operator, routerId, 'id');
+    if (!scope.allowed) return NextResponse.json({ error: 'تعذر عرض هذه الشبكة.' }, { status: 403 });
+
+    const restricted = !operator.isGlobal || Object.keys(scope.where).length > 0;
+    const oltScope = restricted ? { routers: { some: { isActive: true, router: scope.where } } } : {};
+    const type = searchParams.get('type');
+    const status = searchParams.get('status')?.toLowerCase();
     const search = searchParams.get('search');
-    const q = search ? search.toLowerCase() : null;
+    const page = Math.max(1, Math.min(100000, Number.parseInt(searchParams.get('page') || '', 10) || 1));
+    const limit = Math.max(1, Math.min(10000, Number.parseInt(searchParams.get('limit') || '', 10) || 10000));
 
-    const wants = (t: string) => !typeFilter || typeFilter === t;
-    const matches = (n: AggregatedNode) =>
-      (!statusFilter || n.status.toLowerCase() === statusFilter.toLowerCase()) &&
-      (!q || n.name.toLowerCase().includes(q) || n.code.toLowerCase().includes(q) || (n.address ?? '').toLowerCase().includes(q));
+    const named = search ? { name: { contains: search } } : {};
+    const byIp = search ? { OR: [named, { ipAddress: { contains: search } }] } : {};
+    const byCode = search ? { OR: [named, { code: { contains: search } }] } : {};
+    const base = { ...located, ...(status ? { status } : {}) };
+    const olt = { ...base, ...oltScope, ...byIp };
+    const odc = { ...base, ...named, ...(restricted ? { olt: oltScope } : {}) };
+    const odp = { ...base, ...named, ...(restricted ? { OR: [{ olt: oltScope }, { odc: { olt: oltScope } }] } : {}) };
+    const otb = { ...base, ...byCode, ...(restricted ? { olt: oltScope } : {}) };
+    const joint = { ...base, ...byCode };
+    const router = { ...located, ...scope.where, ...byIp, ...(status ? { isActive: status === 'active' } : {}) };
+    const wants = (t: AggregatedNode['type']) => !type || type === t;
 
-    const [olts, odcs, odps, otbs, jcs, routers] = await Promise.all([
-      wants('OLT') ? prisma.networkOLT.findMany({ take:max+1,where:oltScope,select: { id: true, name: true, ipAddress: true, latitude: true, longitude: true, status: true } }) : [],
-      wants('ODC') ? prisma.networkODC.findMany({ take:max+1,where:{olt:oltScope},select: { id: true, name: true, latitude: true, longitude: true, status: true, oltId: true,otbId:true,portCount:true,ponPort:true } }) : [],
-      wants('ODP') ? prisma.networkODP.findMany({ take:max+1,where:restricted ? {OR:[{olt:oltScope},{odc:{olt:oltScope}}]} : {},select: { id: true, name: true, latitude: true, longitude: true, status: true, odcId: true,oltId:true,parentOdpId:true,portCount:true } }) : [],
-      wants('OTB') ? prisma.network_otbs.findMany({ take:max+1,where:restricted ? {olt:oltScope} : {},select: { oltId:true,portCount:true,id: true, name: true, code: true, latitude: true, longitude: true, status: true } }) : [],
-      wants('JOINT_CLOSURE') && !restricted ? prisma.network_joint_closures.findMany({ take:max+1,where:{},select: { id: true, name: true, code: true, latitude: true, longitude: true, status: true } }) : [],
-      wants('ROUTER') ? prisma.router.findMany({
-        take:max+1, where: { ...scope.where, latitude: { not: null }, longitude: { not: null } },
-        select: { id: true, name: true, ipAddress: true, latitude: true, longitude: true, isActive: true, type: true },
-      }) : [],
-    ]);
+    // Page through the union by type, then name and ID. Each table contributes
+    // only its intersection with this page. Count and rows use one snapshot.
+    const { nodes, total } = await prisma.$transaction(async db => {
+      const counts = await Promise.all([
+        wants('JOINT_CLOSURE') && !restricted ? db.network_joint_closures.count({ where: joint }) : 0,
+        wants('ODC') ? db.networkODC.count({ where: odc }) : 0,
+        wants('ODP') ? db.networkODP.count({ where: odp }) : 0,
+        wants('OLT') ? db.networkOLT.count({ where: olt }) : 0,
+        wants('OTB') ? db.network_otbs.count({ where: otb }) : 0,
+        wants('ROUTER') && (!status || ['active', 'inactive'].includes(status)) ? db.router.count({ where: router }) : 0,
+      ]);
+      const start = (page - 1) * limit;
+      let total = 0;
+      const [jcPage, odcPage, odpPage, oltPage, otbPage, routerPage] = counts.map(count => {
+        const skip = Math.max(0, start - total);
+        const take = Math.max(0, Math.min(count, start + limit - total) - skip);
+        total += count;
+        return { skip, take, orderBy: [{ name: 'asc' as const }, { id: 'asc' as const }] };
+      });
+      const common = { id: true, name: true, latitude: true, longitude: true } as const;
+      const [jcs, odcs, odps, olts, otbs, routers] = await Promise.all([
+        jcPage.take ? db.network_joint_closures.findMany({ ...jcPage, where: joint,
+          select: { ...common, code: true, status: true } }) : [],
+        odcPage.take ? db.networkODC.findMany({ ...odcPage, where: odc,
+          select: { ...common, status: true, oltId: true, otbId: true, portCount: true, ponPort: true } }) : [],
+        odpPage.take ? db.networkODP.findMany({ ...odpPage, where: odp,
+          select: { ...common, status: true, odcId: true, oltId: true, parentOdpId: true, portCount: true } }) : [],
+        oltPage.take ? db.networkOLT.findMany({ ...oltPage, where: olt,
+          select: { ...common, status: true, ipAddress: true } }) : [],
+        otbPage.take ? db.network_otbs.findMany({ ...otbPage, where: otb,
+          select: { ...common, status: true, code: true, oltId: true, portCount: true } }) : [],
+        routerPage.take ? db.router.findMany({ ...routerPage, where: router,
+          select: { ...common, ipAddress: true, isActive: true, type: true } }) : [],
+      ]);
 
-    if ([olts,odcs,odps,otbs,jcs,routers].some(rows=>rows.length>max)) {
-      return NextResponse.json({error:'حدّد نوع الأجهزة أو الراوتر لتقليل حجم النتيجة.'},{status:413});
-    }
-    const nodes: AggregatedNode[] = [
-      ...olts.map((o): AggregatedNode => ({
-        id: o.id, type: 'OLT', code: o.name, name: o.name,
-        latitude: o.latitude, longitude: o.longitude,
-        address: o.ipAddress ?? null, status: o.status ?? 'active', upstreamId: null,
-        metadata: { ipAddress: o.ipAddress },
-      })),
-      ...odcs.map((o): AggregatedNode => ({
-        id: o.id, type: 'ODC', code: o.name, name: o.name,
-        latitude: o.latitude, longitude: o.longitude,
-        address: null, status: o.status ?? 'active', upstreamId: o.oltId ?? null,
-        metadata: {oltId:o.oltId,otbId:o.otbId,portCount:o.portCount,ponPort:o.ponPort},
-      })),
-      ...odps.map((o): AggregatedNode => ({
-        id: o.id, type: 'ODP', code: o.name, name: o.name,
-        latitude: o.latitude, longitude: o.longitude,
-        address: null, status: o.status ?? 'active', upstreamId: o.odcId ?? null,
-        metadata: {odcId:o.odcId,oltId:o.oltId,portCount:o.portCount,parentOdpId:o.parentOdpId},
-      })),
-      ...otbs.map((o): AggregatedNode => ({
-        id: o.id, type: 'OTB', code: o.code, name: o.name,
-        latitude: o.latitude, longitude: o.longitude,
-        address: null, status: o.status ?? 'active', upstreamId: null,
-        metadata: {oltId:o.oltId,portCount:o.portCount},
-      })),
-      ...jcs.map((o): AggregatedNode => ({
-        id: o.id, type: 'JOINT_CLOSURE', code: o.code, name: o.name,
-        latitude: o.latitude, longitude: o.longitude,
-        address: null, status: o.status ?? 'active', upstreamId: null,
-        metadata: {},
-      })),
-      ...routers.map((o): AggregatedNode => ({
-        id: o.id, type: 'ROUTER', code: o.name, name: o.name,
-        latitude: Number(o.latitude), longitude: Number(o.longitude),
-        address: o.ipAddress ?? null, status: o.isActive ? 'active' : 'inactive', upstreamId: null,
-        metadata: { ipAddress: o.ipAddress, routerType: o.type },
-      })),
-    ];
-
-    const filtered = q || statusFilter ? nodes.filter(matches) : nodes;
-    // Stable canvas order: device types grouped, then by name.
-    filtered.sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
-
-    const page = Math.max(1,Math.min(100000,Number.parseInt(searchParams.get('page')||'1',10)||1));
-    const limit = Math.max(1,Math.min(max,Number.parseInt(searchParams.get('limit')||'10000',10)||10000));
-    const start = (page - 1) * limit;
-    const paged = filtered.slice(start, start + limit);
+      const nodes: AggregatedNode[] = [
+        ...jcs.map((o): AggregatedNode => ({ ...o, type: 'JOINT_CLOSURE', address: null, upstreamId: null, metadata: {} })),
+        ...odcs.map(({ oltId, otbId, portCount, ponPort, ...o }): AggregatedNode => ({
+          ...o, type: 'ODC', code: o.name, address: null, upstreamId: oltId,
+          metadata: { oltId, otbId, portCount, ponPort },
+        })),
+        ...odps.map(({ odcId, oltId, portCount, parentOdpId, ...o }): AggregatedNode => ({
+          ...o, type: 'ODP', code: o.name, address: null, upstreamId: odcId,
+          metadata: { odcId, oltId, portCount, parentOdpId },
+        })),
+        ...olts.map(({ ipAddress, ...o }): AggregatedNode => ({
+          ...o, type: 'OLT', code: o.name, address: ipAddress, upstreamId: null, metadata: { ipAddress },
+        })),
+        ...otbs.map(({ oltId, portCount, ...o }): AggregatedNode => ({
+          ...o, type: 'OTB', address: null, upstreamId: null, metadata: { oltId, portCount },
+        })),
+        ...routers.map((o): AggregatedNode => ({
+          id: o.id, type: 'ROUTER', code: o.name, name: o.name,
+          latitude: Number(o.latitude), longitude: Number(o.longitude),
+          address: o.ipAddress, status: o.isActive ? 'active' : 'inactive', upstreamId: null,
+          metadata: { ipAddress: o.ipAddress, routerType: o.type },
+        })),
+      ];
+      return { nodes, total };
+    }, { isolationLevel: 'RepeatableRead' });
 
     return NextResponse.json({
-      success: true,
-      data: paged,
-      capabilities: { connections: !restricted },
-      pagination: {
-        page,
-        limit,
-        total: filtered.length,
-        totalPages: Math.ceil(filtered.length / limit),
-      },
-    });
+      success: true, data: nodes, scopeToken: mapScopeToken(operator, routerId),
+      capabilities: { connections: !restricted }, pagination: mapPagination(page, limit, total),
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     return NextResponse.json(
       { error: 'تعذّر تحميل أجهزة الشبكة.' },

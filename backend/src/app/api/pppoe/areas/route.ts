@@ -168,7 +168,7 @@ export async function DELETE(request: NextRequest) {
       where: { id },
       include: {
         _count: {
-          select: { users: true, networkDevices: true },
+          select: { users: true, networkDevices: true, starlinkTerminals: true },
         },
       },
     });
@@ -177,6 +177,9 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Area غير موجود' }, { status: 404 });
     }
 
+    if (area._count.starlinkTerminals > 0) {
+      return NextResponse.json({ error: 'انقل صحون ستارلينك المرتبطة قبل حذف المنطقة.' }, { status: 409 });
+    }
     if (area._count.networkDevices > 0) {
       return NextResponse.json({ error: 'انقل الأجهزة المرتبطة من جرد الشبكة قبل حذف المنطقة.' }, { status: 409 });
     }
