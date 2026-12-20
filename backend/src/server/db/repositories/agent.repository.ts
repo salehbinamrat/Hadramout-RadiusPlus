@@ -52,9 +52,12 @@ export const agentRepository = {
     return prisma.$transaction(async tx => {
       // Serialize with issuance and FK inserts before checking cascade targets.
       await tx.$queryRaw`SELECT id FROM agents WHERE id = ${id} FOR UPDATE`
+      // Keep the self-reference out of the DELETE subquery. The parent lock
+      // also serializes new child links until the transaction commits.
+      if (await tx.agent.count({ where: { parentAgentId: id } })) return { count: 0 }
       return tx.agent.deleteMany({
         where: {
-          id, routerId, balance: 0, distributors: { none: {} },
+          id, routerId, balance: 0,
           vouchers: { none: {} }, sales: { none: {} }, deposits: { none: {} },
         },
       })

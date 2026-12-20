@@ -55,4 +55,14 @@ jobs:
       - run: pnpm --filter @salfanet/backend exec prisma generate
       - run: pnpm --filter @salfanet/backend exec prisma migrate deploy
       - working-directory: backend
-        run: node --conditions=react-server --import tsx --test tests/${{ matrix.lab }}.lab.cjs
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only expose the static subtest label and source coordinates in annotations.
+          if node --conditions=react-server --import tsx --test --test-reporter=tap tests/${{ matrix.lab }}.lab.cjs | tee "$RUNNER_TEMP/agent.tap"; then
+            exit 0
+          else
+            result=$?
+            sed -nE 's/^[[:space:]]*not ok [0-9]+ - ([a-zA-Z0-9 ,|.-]+)$/::error::\1/p; s/^.*(tests\/[a-z-]+\.lab\.cjs:[0-9]+:[0-9]+).*$/::error::\1/p' "$RUNNER_TEMP/agent.tap" | sort -u
+            exit "$result"
+          fi
