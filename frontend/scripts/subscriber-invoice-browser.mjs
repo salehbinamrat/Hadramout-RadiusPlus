@@ -45,11 +45,17 @@ export async function checkSubscriberInvoice({ frontend, browser, build, css }) 
     let reads = 0;
     page.on('pageerror', e => errors.push(e.message));
     await page.route('**/*', async route => {
-      const request = route.request(), { pathname } = new URL(request.url());
+      const request = route.request(), { origin, pathname } = new URL(request.url());
+      if (origin !== 'http://localhost') {
+        blocked.push(origin + pathname);
+        return route.abort();
+      }
       const send = (json, status=200) => route.fulfill({ status, json });
       if (pathname === '/') return route.fulfill({ contentType: 'text/html',
         body: '<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8"><body><div id="root"></div></body></html>' });
-      if (request.resourceType() === 'font' && pathname.startsWith('/_next/static/media/')) {
+      // Injected styles resolve relative ../media URLs at /media. Some builds emit absolute URLs.
+      if (request.resourceType() === 'font' &&
+          /^\/(?:_next\/static\/)?media\/[A-Za-z0-9_.-]+\.(?:ttf|woff2?)$/.test(pathname)) {
         return route.fulfill({ path: path.join(frontend, '.next/static/media', path.basename(pathname)) });
       }
       if (pathname.endsWith('/permissions')) {
@@ -88,6 +94,11 @@ export async function checkSubscriberInvoice({ frontend, browser, build, css }) 
       await review.click();
       await issue.waitFor();
       assert.match(await dialog.innerText(), /9,900/);
+      const failedFonts = await page.evaluate(async () => {
+        await document.fonts.ready;
+        return [...document.fonts].filter(font => font.status === 'error').map(font => font.family);
+      });
+      assert.deepEqual(failedFonts, []);
       const rect = await dialog.boundingBox();
       assert.ok(rect && rect.x >= -1 && rect.x + rect.width <= width + 1);
       await month.fill('2028-03');
