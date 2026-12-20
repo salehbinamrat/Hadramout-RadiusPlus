@@ -1824,7 +1824,7 @@ test('Arabic agent dashboard preserves voucher generation and deposit contracts'
 
 test('agent company contact never assumes country or accepts a placeholder', () => {
   const login = read('frontend/src/app/agent/page.tsx');
-  for (const term of ["fetch('/api/public/company', { cache: 'no-store' })", "normalizeCompanyWhatsApp(data.company.phone)", "step === 'phone' && companyPhone &&", 'https://wa.me/${companyPhone}', 'rel="noopener noreferrer"', '/api/agent/login', 'body: JSON.stringify({ phone })', '/api/agent/verify-otp', 'otpCode: otp', 'otp.length !== 6']) assert.ok(login.includes(term), term);
+  for (const term of ["fetch('/api/public/company', { cache: 'no-store' })", "normalizeCompanyWhatsApp(data.company.phone)", "step === 'phone' && companyPhone &&", 'https://wa.me/${companyPhone}', 'rel="noopener noreferrer"', '/api/agent/login', 'body: JSON.stringify({ phone, password })', 'autoComplete="current-password"', '/api/agent/verify-otp', 'otpCode: otp, challengeId', 'otp.length !== 6']) assert.ok(login.includes(term), term);
   assert.ok(!login.includes("formattedPhone"));
   assert.ok(!login.includes("startsWith('62')"));
 });

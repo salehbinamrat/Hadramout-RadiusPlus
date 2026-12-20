@@ -42,6 +42,8 @@ interface Agent {
   id: string;
   name: string;
   phone: string;
+  hasPassword: boolean;
+  requireOtp: boolean;
   email: string | null;
   address: string | null;
   isActive: boolean;
@@ -240,7 +242,7 @@ export default function AgentPage() {
   const currentMonthName = formatWIB(new Date(), 'MMMM yyyy');
 
   const {data:catalog} = useApiQuery<{profiles:{id:string;name:string;isActive:boolean;agentAccess:boolean}[]}>('/api/hotspot/profiles');
-  const defaultPolicy = {accrualPoint:'ISSUE',allowedProfileIds:null as string[]|null, printContact:false,creditLimit:'0',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
+  const defaultPolicy = {password:'', requireOtp:true, accrualPoint:'ISSUE',allowedProfileIds:null as string[]|null, printContact:false,creditLimit:'0',parentShareBps:'0',parentAgentId:'', canIssue:true, canPrint:true, canSell:false, dailyIssueLimit:'', monthlyIssueLimit:''};
   const [formData, setFormData] = useState({
     ...defaultPolicy,
     name: '',
@@ -257,7 +259,7 @@ export default function AgentPage() {
       const url = '/api/hotspot/agents';
       const method = editingAgent ? 'PUT' : 'POST';
       const payload = {
-        ...formData, ...(editingAgent && { id: editingAgent.id }),
+        ...formData, password: formData.password || undefined, ...(editingAgent && { id: editingAgent.id }),
         creditLimit:Number(formData.creditLimit),
         parentShareBps:Math.round(Number(formData.parentShareBps)*100),
         parentAgentId: formData.parentAgentId || null,
@@ -289,6 +291,7 @@ export default function AgentPage() {
       dailyIssueLimit: String(agent.dailyIssueLimit ?? ''), monthlyIssueLimit: String(agent.monthlyIssueLimit ?? ''),
       name: agent.name,
       phone: agent.phone,
+      password: '', requireOtp: agent.requireOtp ?? true,
       email: agent.email || '',
       address: agent.address || '',
       routerId: agent.routerId || '',
@@ -578,7 +581,8 @@ export default function AgentPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs mb-3">
                   <div>
                     <div className="text-[11px] text-muted-foreground">{t('common.phone')}</div>
-                    <div>{agent.phone}</div>
+                    <div dir="ltr">{agent.phone}</div>
+                    <div className="text-xs">{!agent.hasPassword ? 'يلزم تعيين كلمة مرور' : agent.requireOtp ? 'كلمة مرور ورمز واتساب' : 'كلمة مرور'}</div>
                   </div>
                   <div>
                     <div className="text-[11px] text-muted-foreground">{t('agent.router')}</div>
@@ -671,7 +675,9 @@ export default function AgentPage() {
                         <div className="font-medium text-xs text-foreground">{agent.name}</div>
                         {agent.email && <div className="text-[11px] text-muted-foreground">{agent.email}</div>}
                       </td>
-                      <td className="px-3 py-2 text-xs hidden sm:table-cell">{agent.phone}</td>
+                      <td className="px-3 py-2 text-xs hidden sm:table-cell"><bdi dir="ltr">{agent.phone}</bdi>
+                        <div className="text-muted-foreground">{!agent.hasPassword ? 'يلزم تعيين كلمة مرور' : agent.requireOtp ? 'كلمة مرور ورمز واتساب' : 'كلمة مرور'}</div>
+                      </td>
                       <td className="px-3 py-2 hidden md:table-cell">
                         {agent.router ? (
                           <div>
@@ -778,7 +784,25 @@ export default function AgentPage() {
                 <ModalLabel required>{t('common.phone')}</ModalLabel>
                 <ModalInput type="tel" dir="ltr" aria-describedby="agent-login-phone" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} placeholder="+967 7XX XXX XXX" required />
                 <p id="agent-login-phone" className="mt-1 text-xs text-muted-foreground">
-                  هذا رقم دخول تطبيق الموزعين. سيصله رمز التحقق عبر واتساب. يُحفظ الرقم اليمني مع رمز الدولة <bdi dir="ltr">+967</bdi>.
+                  هذا رقم دخول تطبيق الموزعين. يُحفظ الرقم اليمني مع رمز الدولة <bdi dir="ltr">+967</bdi>.
+                </p>
+              </div>
+              <div>
+                <ModalLabel required={!editingAgent?.hasPassword}>{editingAgent?.hasPassword ? 'تغيير كلمة المرور' : 'كلمة مرور الموزع'}</ModalLabel>
+                <ModalInput type="password" autoComplete="new-password" minLength={12} maxLength={72}
+                  required={!editingAgent?.hasPassword} value={formData.password}
+                  onChange={e => setFormData({ ...formData, password: e.target.value })}
+                  placeholder={editingAgent?.hasPassword ? 'اتركها فارغة للإبقاء على الحالية' : '12 حرفًا على الأقل'} />
+                <p className="mt-1 text-xs text-muted-foreground">من 12 حرفًا حتى 72 بايت. سلّمها للموزع عبر قناة آمنة.</p>
+              </div>
+              <div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={formData.requireOtp}
+                    onChange={e => setFormData({ ...formData, requireOtp: e.target.checked })} />
+                  طلب رمز واتساب بعد كلمة المرور
+                </label>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {formData.requireOtp ? 'يتطلب مزوّد واتساب نشطًا وتفعيل خدمة التحقق. يتوقف الدخول إذا تعذّر إرسال الرمز.' : 'يستخدم هذا الموزع رقم الهاتف وكلمة المرور فقط.'}
                 </p>
               </div>
               <div>

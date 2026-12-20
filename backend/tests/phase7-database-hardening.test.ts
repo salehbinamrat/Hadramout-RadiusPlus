@@ -117,7 +117,8 @@ describe('Phase 7 — Database & Final Backend Hardening', () => {
     it('OTP delivery uses the real service without logging the raw code', () => {
       expect(otp).toContain('sendOtpMessage({phone,otpCode:code,expiryMinutes:expiry})');
       expect(otp).not.toMatch(/console\.(log|info|warn|error)\s*\(/);
-      expect(otp).toContain('otpDigest(owner,phone,code)');
+      expect(otp).toContain('otpDigest(scope,phone,code)');
+      expect(otp).toContain('${owner}:${account.sessionVersion}:${challengeId}');
     });
     it('OTP success response excludes the code and stores only the digest', () => {
       expect(customer).toContain('NextResponse.json({success:true,expiresIn:result.expiresIn})');

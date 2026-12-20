@@ -16,6 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - database: phase2_login
+            lab: agent-login
           - database: phase2_agent
             lab: agent-quote
           - database: phase5b_b05
