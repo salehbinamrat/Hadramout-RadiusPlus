@@ -57,6 +57,10 @@ android {
 
     buildTypes {
         release {
+            if (System.getenv("PREVIEW_APK") == "true") {
+                applicationIdSuffix = ".preview"
+                versionNameSuffix = "-preview"
+            }
             signingConfig = if (keyProps.isEmpty) null else signingConfigs.getByName("release")
         }
     }
