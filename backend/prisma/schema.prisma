@@ -57,6 +57,9 @@ model agentDeposit {
 }
 
 model agent {
+  accrualPoint String @default("ISSUE") @db.VarChar(16)
+  creditReserved Int @default(0)
+  balanceReserved Int @default(0)
   allowedProfileIds String? @db.Text
   printContact Boolean @default(false)
   creditLimit       Int                     @default(0)
@@ -242,6 +245,10 @@ model voucherCodeHistory {
 }
 
 model hotspotVoucher {
+  settlementPoint String? @db.VarChar(16)
+  fundingSource String? @db.VarChar(12)
+  settledAt DateTime?
+  cancelledAt DateTime?
   agentPrintCount Int @default(0)
   agentPrintedAt DateTime?
   soldAt            DateTime?
