@@ -13,10 +13,10 @@ const invalid = (status = 400) => NextResponse.json(
   { success: false, error: 'أرفق صورة هوية JPG أو PNG أو WebP صالحة لا تتجاوز 3 ميجابايت.' }, { status },
 );
 
-export async function POST(request: NextRequest) {
+export async function POST(request: NextRequest): Promise<Response> {
   try {
     const limited = await rateLimit(request, { max: 10, windowMs: 60000 });
-    if (limited) return limited;
+    if (limited) return NextResponse.json({ success: false, error: 'طلبات كثيرة. حاول بعد دقيقة.' }, { status: 429 });
     if (Number(request.headers.get('content-length')) > limit + 65536) return invalid(413);
     const form = await request.formData().catch(() => null);
     const input = form?.get('file');

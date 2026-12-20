@@ -21,9 +21,33 @@ const expected = [
   'deploy/migrations-v24.json',
 ];
 
+// The upload migration has a separate, disposable rehearsal. Pin the
+// entire protected tree plus the exact gateway inputs, not just four names.
+// Nothing here changes routineUpgrade or gives the panel permission to run it.
+const uploadRevision = 'ec9c1a74bfb5a3c9e72560ab4b80047035ba3cb9';
+const uploadChanges = [
+  'frontend/vps-install/safe-update/debian-runtime-test.sh',
+  'frontend/vps-install/safe-update/host-readiness-test.sh',
+  'frontend/vps-install/safe-update/host-readiness.sh',
+  'frontend/vps-install/safe-update/nginx-fixture-test.sh',
+];
+const gatewayInputs = [
+  'backend/tests/attachment-proxy-runtime-fixture.mjs', 'deploy/fix-nginx-uploads.sh',
+  'deploy/nginx', 'deploy/nginx-salfanet.conf', 'deploy/salfanet-subdomains.conf',
+  'frontend/production/nginx-salfanet-radius.conf', 'frontend/vps-install/install-nginx.sh',
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
+  if (changed === [...expected, ...uploadChanges].join('\0') + '\0' &&
+      git(['merge-base', schemaRevision, uploadRevision]).trim() === schemaRevision &&
+      git(['merge-base', uploadRevision, target]).trim() === uploadRevision &&
+      git(['diff', '--name-only', '--no-renames', '-z', schemaRevision, uploadRevision, '--', ...protectedPaths])
+        === uploadChanges.join('\0') + '\0' &&
+      git(['diff', '--name-only', '--no-renames', '-z', uploadRevision, target, '--', ...protectedPaths, ...gatewayInputs]) === '') {
+    return 'maintenance-9-to-18-uploads';
+  }
   if (changed !== expected.join('\0') + '\0' ||
       git(['merge-base', schemaRevision, target]).trim() !== schemaRevision ||
       !routineUpgrade(git, schemaRevision, target)) {

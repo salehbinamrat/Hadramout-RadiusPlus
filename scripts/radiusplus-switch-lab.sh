@@ -26,7 +26,12 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-18)
+  maintenance-9-to-18|maintenance-9-to-18-uploads)
+    if [ "$switch_plan" = maintenance-9-to-18-uploads ]; then
+      echo 'Running the pinned gateway maintenance checks after the real attachment access and revocation fixture.'
+      bash frontend/vps-install/safe-update/host-readiness-test.sh
+      node --test scripts/upload-proxy.test.mjs
+    fi
     echo 'Routine update blocked. Running separate 9-to-18 maintenance rehearsal.'
     bash scripts/radiusplus-maintenance-db-lab.sh "$baseline" "$DIR"
     ;;

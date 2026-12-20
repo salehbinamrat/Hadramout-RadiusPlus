@@ -187,3 +187,24 @@ for (const profile of ['admin', 'technician']) {
     assert.equal(f.written.length, cases.length);
   });
 }
+
+test('public registration returns an HTTP 429 before parsing any upload, then checks the bytes on retry', async () => {
+  let limited = true, parsed = 0;
+  const { POST } = load('app/api/public/upload-registration/route', {
+    'next/server': {NextResponse: Response}, 'node:crypto': crypto, 'node:path': path, 'node:fs/promises': {},
+    '@/server/auth/portal-cookie': {}, '@/lib/upload-dir': {}, '@/server/services/upload-claim': {},
+    '@/server/middleware/rate-limit': {rateLimit: async () => limited},
+    '@/server/services/mobile-photo-upload': photo,
+  });
+  const request = { headers: new Headers(), formData: async () => {
+    parsed++;
+    return upload('not an image', 'image/png', 'idCard');
+  }};
+  const blocked = await POST(request);
+  assert.ok(blocked instanceof Response);
+  assert.equal(blocked.status, 429);
+  assert.equal(parsed, 0);
+  limited = false;
+  assert.equal((await POST(request)).status, 400);
+  assert.equal(parsed, 1);
+});
