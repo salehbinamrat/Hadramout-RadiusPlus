@@ -7,6 +7,7 @@ source "$root/frontend/vps-install/radiusplus-authorization.sh"
 usage() {
     echo 'bash scripts/radiusplus-publisher.sh init KEY_DIR | authorize KEY_DIR TRANSFER_DIR | check TRANSFER_DIR SHA256' >&2
     echo 'bash scripts/radiusplus-publisher.sh release KEY_DIR BASE_SHA --lab-accepted TARGET_SHA NOTES_FILE NEW_DIR' >&2
+    echo 'For the qualified AirMAX transition only, replace --lab-accepted with --airmax-24-to-25-lab-accepted.' >&2
     exit 2
 }
 outside() {

@@ -1,6 +1,6 @@
 // Select a test in the disposable Debian fixture. This is never an update
-// authorization. The panel, publisher and privileged worker still require
-// a routine upgrade with unchanged protected paths.
+// authorization. Only the signed release policy can authorize a controlled expansion.
+// Normal updates still require unchanged protected paths.
 import { protectedPaths, routineUpgrade } from '../backend/src/server/update-readiness.ts';
 
 // The manual top-up retry schema commit pins file contents, modes and the reviewed schema.

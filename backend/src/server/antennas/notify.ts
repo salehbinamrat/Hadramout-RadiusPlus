@@ -93,7 +93,20 @@ export async function dispatch(
     },
     take: 100,
     orderBy: [{ at: 'asc' }, { id: 'asc' }],
-    include: { node: true },
+    // Keep the encrypted vault, station list and telemetry out of the push queue.
+    include: {
+      node: {
+        select: {
+          routerId: true,
+          areaId: true,
+          config: true,
+          state: true,
+          name: true,
+          maintenanceFrom: true,
+          maintenanceTo: true,
+        },
+      },
+    },
   })
   const groups = new Map<string, typeof queue>()
   for (const e of queue) {

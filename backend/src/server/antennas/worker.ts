@@ -26,7 +26,7 @@ type Track = Continuity & {
 }
 const fatal = ['AUTH', 'FINGERPRINT', 'IDENTITY', 'UNSUPPORTED', 'POLICY']
 const nowOrEarlier = (d: Date | null, at: Date) => d !== null && +d <= +at
-export function maintaining(n: antennaNode, at: Date) {
+export function maintaining(n: Pick<antennaNode, 'maintenanceFrom' | 'maintenanceTo'>, at: Date) {
   return nowOrEarlier(n.maintenanceFrom, at) && n.maintenanceTo !== null && +n.maintenanceTo > +at
 }
 export async function events(
