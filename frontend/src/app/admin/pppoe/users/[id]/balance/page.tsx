@@ -28,7 +28,6 @@ interface BalanceTransaction {
   id: string;
   amount: number;
   type: string;
-  category: string;
   description: string | null;
   paymentMethod: string;
   status: string;
@@ -75,6 +74,7 @@ export default function BalanceManagementPage() {
   const transactions = balanceData?.transactions || [];
 
   const paymentMethodLabel = (method: string) => {
+    if (method === 'wallet') return 'المحفظة';
     if (method === 'CASH') return t('pppoe.cash');
     if (method === 'TRANSFER') return t('pppoe.bankTransfer');
     if (method === 'EWALLET') return t('pppoe.eWallet');
@@ -90,12 +90,15 @@ export default function BalanceManagementPage() {
     // CSV Header
     const headers = [t('pppoe.balance.csvDate'), t('pppoe.balance.csvType'), t('pppoe.balance.csvDescription'), t('pppoe.balance.csvMethod'), t('pppoe.balance.csvAmount'), t('pppoe.balance.csvStatus')];
 
-    // CSV Rows
+    const cell = (value: string) => {
+      const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
+      return '"' + safe.replace(/"/g, '""') + '"';
+    };
     const rows = transactions.map(tx => [
       tx.createdAt,
       tx.type === 'DEPOSIT' ? t('pppoe.balance.topUp') : t('pppoe.balance.autoRenewalLabel'),
-      `"${(tx.description || '-').replace(/"/g, '""')}"`,
-      tx.paymentMethod || '-',
+      cell(tx.description || '-'),
+      cell(tx.paymentMethod || '-'),
       tx.amount,
       tx.status
     ]);
@@ -118,8 +121,8 @@ export default function BalanceManagementPage() {
   const handleTopUp = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    const amount = parseInt(topUpData.amount);
-    if (isNaN(amount) || amount <= 0) {
+    const amount = Number(topUpData.amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 2147483647) {
       showError(t('pppoe.topUpAmount'));
       return;
     }
@@ -143,7 +146,7 @@ export default function BalanceManagementPage() {
         requestId = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
         localStorage.setItem(slot, requestId);
       }
-      const result = await apiAdmin<{ data: { newBalance: number } }>(`/api/admin/pppoe/users/${userId}/deposit`, {
+      const result = await apiAdmin<{ data: { newBalance: number; replayed: boolean } }>(`/api/admin/pppoe/users/${userId}/deposit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -156,6 +159,7 @@ export default function BalanceManagementPage() {
       if (localStorage.getItem(slot) === requestId) localStorage.removeItem(slot);
       showSuccess(
         t('pppoe.topUpSuccess'),
+        result.data.replayed ? 'تم تأكيد إيداع سابق دون إضافة جديدة. راجع الرصيد الحالي في الكشف.' :
         t('pppoe.topUpSuccessMsg').replace('{amount}', amount.toLocaleString('en-US')).replace('{newBalance}', result.data.newBalance.toLocaleString('en-US'))
       );
 
@@ -288,7 +292,7 @@ export default function BalanceManagementPage() {
             {totalDeposit.toLocaleString('en-US')} ر.ي
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            {t('pppoe.allDeposits')}
+            الإيداعات الإدارية ضمن آخر 50 حركة معروضة
           </p>
         </div>
 
@@ -302,7 +306,7 @@ export default function BalanceManagementPage() {
             {totalSpent.toLocaleString('en-US')} ر.ي
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            {t('pppoe.autoRenewalPayments')}
+            التجديد من الرصيد ضمن آخر 50 حركة معروضة
           </p>
         </div>
       </div>

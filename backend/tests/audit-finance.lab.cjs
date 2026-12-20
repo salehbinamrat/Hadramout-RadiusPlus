@@ -44,7 +44,23 @@ test('customer deposit receipt and reconciliation',async t=>{
    assert.equal((await send({...input,requestId:randomUUID()})).status,200)
    assert.equal((await (await send()).json()).data.newBalance,1000)
    assert.equal((await db.pppoeUser.findUnique({where:{id}})).balance,2000)
-   assert.equal((await (await GET(null,ctx)).json()).transactions.length,2)
+   const history=async()=>(await (await GET(null,ctx)).json()).transactions
+   assert.equal((await history()).length,2)
+   const entry={categoryId:rows[0].categoryId,type:'INCOME',description:'lab',amount:600}
+   const legacy=randomUUID(), other=randomUUID(), renewal=randomUUID()
+   try{
+    await db.transaction.createMany({data:[
+     {...entry,id:legacy,reference:'DEPOSIT-'+id+'-1700000000000',notes:'Payment Method: TRANSFER'},
+     {...entry,id:other,reference:'DEPOSIT-'+id+'-other-1700000000000'},
+     {...entry,id:renewal,pppoeUserId:id,amount:-300,reference:'AUTO-RENEW-'+id},
+    ]})
+    const records=await history()
+    assert.equal(records.length,4)
+    assert.equal(records.find(r=>r.id===legacy).paymentMethod,'TRANSFER')
+    assert.equal(records.find(r=>r.id===renewal).type,'AUTO_RENEWAL')
+    assert.equal(records.filter(r=>r.type==='DEPOSIT').reduce((sum,r)=>sum+r.amount,0),2600)
+    assert.ok(records.every(r=>r.status==='SUCCESS' && !('notes' in r)))
+   }finally{await db.transaction.deleteMany({where:{id:{in:[legacy,other,renewal]}}})}
    await assert.rejects(deleteManualLedgerRows(db,{id:rows[0].id},1),/محمي/)
    allowed=false
    assert.equal((await send()).status,404)

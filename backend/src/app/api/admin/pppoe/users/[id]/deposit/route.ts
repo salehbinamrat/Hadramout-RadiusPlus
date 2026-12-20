@@ -120,24 +120,37 @@ export async function GET(
     // Old receipts had no customer FK and ended with a millisecond timestamp.
     const prefix = 'DEPOSIT-' + id + '-'
     const rows = await prisma.transaction.findMany({
-      where: {category:{name:'إيداع رصيد'}, OR:[
-        {pppoeUserId:id}, {pppoeUserId:null, reference:{startsWith:prefix}},
-      ]},include:{category:true},orderBy:[{createdAt:'desc'},{id:'desc'}],take:50,
+      where: { type: 'INCOME', OR: [
+        { pppoeUserId: id, amount: { gt: 0 }, reference: { startsWith: 'DEPOSIT-' } },
+        { pppoeUserId: null, amount: { gt: 0 }, category: { name: 'إيداع رصيد' }, reference: { startsWith: prefix } },
+        { pppoeUserId: id, amount: { lt: 0 }, reference: { startsWith: 'AUTO-RENEW-' } },
+      ] },
+      select: { id:true, amount:true, description:true, createdAt:true, reference:true, notes:true, pppoeUserId:true },
+      orderBy: [{ createdAt:'desc' }, { id:'desc' }], take:50,
     })
+    // Present wallet movements, not the underlying income ledger type.
     const transactions = rows.filter(row => row.pppoeUserId === id ||
-      (row.reference?.startsWith(prefix) && /^\d+$/.test(row.reference.slice(prefix.length))))
-      .map(row => {
-        let paymentMethod = row.notes?.replace(/^Payment Method: /,'')
-        if (row.id.startsWith('deposit_')) paymentMethod = JSON.parse(row.notes || '{}').paymentMethod
-        return {...row, notes:undefined, paymentMethod, status:'completed', category:row.category.name}
+      (row.reference?.startsWith(prefix) && /^\d{13}$/.test(row.reference.slice(prefix.length))))
+      .map(({id, amount, description, createdAt, notes}) => {
+        const renewal = amount < 0
+        let paymentMethod = renewal ? 'wallet' : 'MANUAL'
+        if (!renewal && notes?.startsWith('Payment Method: ')) paymentMethod = notes.slice(16)
+        if (!renewal && id.startsWith('deposit_')) {
+          try {
+            const value = JSON.parse(notes || '{}').paymentMethod
+            if (typeof value === 'string') paymentMethod = value
+          } catch { /* A malformed legacy note must not hide other receipts. */ }
+        }
+        return { id, amount, description, createdAt, paymentMethod, status: 'SUCCESS',
+          type: renewal ? 'AUTO_RENEWAL' : 'DEPOSIT' }
       })
     return NextResponse.json({
       user,
       transactions
     })
 
-  } catch (error: any) {
-    console.error('[Get Deposit History Error]', error)
+  } catch {
+    console.error('[Get Deposit History Error]')
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }
