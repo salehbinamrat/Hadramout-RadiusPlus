@@ -52,7 +52,8 @@ async function expect(response, status) {
 }
 const create = async body => (await (await expect(make(body), 201)).json()).job;
 async function main() {
-  await db.agent.create({data:{id:root,name:root,phone:root}});
+  await db.router.create({data:{id:root,name:root,shortname:root,nasname:'192.0.2.38',ipAddress:'192.0.2.38',secret:randomUUID()}});
+  await db.agent.createMany({data:[root,root+'other'].map(id=>({id,name:id,phone:id,routerId:root}))});
   await db.voucherTemplate.create({data:{ id:root,name:root,htmlTemplate:
     '<div class="hr-voucher-card" style="width:48mm;height:30mm">اختبار محلي · {{serial}} · {{price}} ر.ي · {{username}}</div>' }});
   await db.hotspotProfile.create({data:{id:root,name:root,costPrice:150,sellingPrice:200,speed:'1M',
@@ -60,7 +61,7 @@ async function main() {
   const codes = Array.from({length:501},(_,i)=>root+String(i+1).padStart(4,'0'));
   const last = codes[500], when = new Date();
   await db.hotspotVoucher.createMany({data:codes.map(code=>({id:code,profileId:root,code,batchCode:root,createdAt:when,
-    agentId:code===codes[0]?root:null, snapshotSellingPrice:200,voucherType:'username_only'}))});
+    routerId:root, agentId:code===codes[0]?root:null, snapshotSellingPrice:200,voucherType:'username_only'}))});
   const { id, totalVouchers, chunks } = await create({ chunkSize:500 });
   assert.equal(totalVouchers,501);
   assert.deepEqual(chunks.map(c=>c.count),[500,1]);
@@ -185,7 +186,8 @@ main().catch(error=>{ console.error(error); process.exitCode=1; }).finally(async
   await db.hotspotVoucher.deleteMany({where:{profileId:root}});
   await db.hotspotProfile.deleteMany({where:{id:root}});
   await db.voucherTemplate.deleteMany({where:{id:root}});
-  await db.agent.deleteMany({where:{id:root}});
+  await db.agent.deleteMany({where:{id:{in:[root,root+'other']}}});
+  await db.router.deleteMany({where:{id:root}});
   await db.$disconnect();
   fs.rmSync(dir,{recursive:true,force:true});
 });

@@ -108,6 +108,25 @@ test('B05 | agent dashboard uses historical prices and Aden sale times', async t
       assert.equal(empty.stats.allTime.count,0);
       await assert.rejects(stock(routerId), {code:'FORBIDDEN'});
     });
+    await t.test('deletion preserves cards, deposits and balances, even after reassignment',async()=>{
+      const {agentRepository} = require('@/server/db/repositories/agent.repository');
+      const remove = (id,router) => agentRepository.deleteUnused(id,router).then(r=>r.count);
+      assert.equal(await remove(agentId,null),0);
+      const id = key+'unused';
+      await db.agent.create({data:{id,name:id,phone:id,routerId,balance:1}});
+      try {
+        assert.equal(await remove(id,routerId),0);
+        await db.agent.update({where:{id},data:{balance:0}});
+        assert.equal(await remove(id,away),0);
+        await db.agentDeposit.create({data:{id,agentId:id,amount:1}});
+        assert.equal(await remove(id,routerId),0);
+        assert.equal(await db.agentDeposit.count({where:{agentId:id}}),1);
+        await db.agentDeposit.delete({where:{id}});
+        assert.equal(await remove(id,routerId),1);
+      } finally {
+        await db.agent.deleteMany({where:{id}});
+      }
+    });
   } finally {
     await db.hotspotVoucher.deleteMany({where:{profileId}});
     await db.agent.deleteMany({where:{id:{in:[agentId,other]}}});

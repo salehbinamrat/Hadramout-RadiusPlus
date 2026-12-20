@@ -1,3 +1,4 @@
+import { agentRepository } from '@/server/db/repositories/agent.repository';
 import { NextRequest, NextResponse } from 'next/server';
 import { WhatsAppService } from '@/server/services/notifications/whatsapp.service';
 import { parseAdenMonthRange, ADEN_TIMEZONE } from '@/server/finance/aden-period';
@@ -251,9 +252,13 @@ export async function PUT(request: NextRequest) {
       }
     }
 
+    const revoke = isActive === false ||
+      (routerId !== undefined && (routerId || null) !== existing.routerId) ||
+      (phone && phone !== existing.phone);
     const agent = await prisma.agent.update({
-      where: { id },
+      where: { id, routerId: existing.routerId, sessionVersion: existing.sessionVersion },
       data: {
+        ...(revoke && { sessionVersion: { increment: 1 } }),
         ...(name && { name }),
         ...(phone && { phone }),
         ...(email !== undefined && { email: email || null }),
@@ -304,9 +309,12 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    await prisma.agent.delete({
-      where: { id },
-    });
+    const result = await agentRepository.deleteUnused(existing.id, existing.routerId);
+    if (result.count !== 1) {
+      return NextResponse.json({
+        error: 'تعذّر حذف الوكيل. راجع التخصيص والرصيد والكروت والسجلات المالية أو أوقف الحساب.',
+      }, { status: 409 });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

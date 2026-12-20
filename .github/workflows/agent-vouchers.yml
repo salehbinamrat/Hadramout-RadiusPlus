@@ -20,6 +20,8 @@ jobs:
             lab: agent-quote
           - database: phase5b_b05
             lab: agent-dashboard
+          - database: phase2_print
+            lab: print-stock
     services:
       mariadb:
         image: mariadb:11.4
@@ -33,6 +35,7 @@ jobs:
         options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=12
     env:
       DATABASE_URL: mysql://fixture:fixture@127.0.0.1:3306/${{ matrix.database }}
+      TEST_DATABASE_URL: mysql://fixture:fixture@127.0.0.1:3306/${{ matrix.database }}
       V24_DISPOSABLE_DB: 'yes'
     steps:
       - uses: actions/checkout@v4
