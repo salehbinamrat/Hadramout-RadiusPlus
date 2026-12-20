@@ -96,6 +96,7 @@ export default function AgentVouchersPage() {
       const token = localStorage.getItem('agentToken');
       if (!token) { router.push('/agent'); return; }
       const params = new URLSearchParams({
+        view: 'vouchers',
         page: page.toString(),
         limit: limit.toString(),
       });

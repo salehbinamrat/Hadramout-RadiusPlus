@@ -273,6 +273,7 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
     setDrafts(prev => prev.filter(d => d.batchCode !== draft.batchCode));
   };
 
+  const [stockOnly, setStockOnly] = useState(false)
   const [pdfTemplateId, setPdfTemplateId] = useState('')
   const [pdf, setPdf] = useState<{ draft: PdfDraft; url?: string; error?: string; busy: boolean }>()
   const preparing = useRef(false)
@@ -325,7 +326,7 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
     if (!canIssue || issuing.current || !operatorId || draft.operatorId !== operatorId) return;
     if (preparing.current) return
     issuing.current = true;
-    const tab = reserveWindow()
+    const tab = draft.stockOnly ? null : reserveWindow()
     const { batchCode: lastBatchCode, totalQuantity: total } = draft;
     const remember = (entry: VoucherIssueDraft) => {
       setDrafts(prev => [entry, ...prev.filter(d => d.batchCode !== entry.batchCode)]);
@@ -346,7 +347,8 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
       });
       forgetDraft(draft);
       setPdfTemplateId('')
-      void openBatchPdf(draft, tab)
+      if (!draft.stockOnly) void openBatchPdf(draft, tab)
+      setStockOnly(false)
       clearFilters(); setFilterBatch(lastBatchCode);
       setGenOverlay(prev => ({ ...prev, phase: 'done', count: total }));
       setFormData({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper" });
@@ -369,7 +371,7 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
     if (totalQuantity > capacity) { await showError('العدد أكبر من سعة النمط. زد طول الرمز أو اختر بادئة أقصر.'); return }
     if (!Number.isInteger(totalQuantity) || totalQuantity < 1 || totalQuantity > 25000) return;
     const batchCode = 'BATCH-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
-    await runGeneration({ operatorId, batchCode, totalQuantity, pdfTemplateId, confirmed: 0, options: { ...options, codeLength: Number(codeLength) } });
+    await runGeneration({ operatorId, batchCode, totalQuantity, pdfTemplateId, stockOnly, confirmed: 0, options: { ...options, codeLength: Number(codeLength) } });
   };
 
 
@@ -1001,28 +1003,19 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
                         </SelectContent>
                       </Select>
                     </div>
-                    <div>
-                      <Label className="text-xs text-muted-foreground">{t('nav.agent')}</Label>
-                      <Select value={formData.agentId} onValueChange={(v) => setFormData({ ...formData, agentId: v === 'none' ? '' : v })}>
-                        <SelectTrigger className="h-9 text-sm mt-1">
-                          <SelectValue placeholder={t('hotspot.noAgent')} />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="none">{t('hotspot.noAgent')}</SelectItem>
-                          {agents.map(a => (
-                            <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={stockOnly} onChange={e => setStockOnly(e.target.checked)} />
+                      إصدار مخزون للتخصيص دون تجهيز PDF
+                    </label>
                   </div>
+                  {stockOnly ? <p className="text-xs text-muted-foreground">بعد الإصدار حدّد الكروت واختر تعديل الوكيل لمراجعة صافي التخصيص قبل الطباعة.</p> :
                   <label className="block space-y-1 text-sm">قالب الصورة لملف PDF
                     <select aria-label="قالب الصورة لملف PDF" className="block w-full border rounded bg-background p-2"
                       value={pdfTemplateId} onChange={e => setPdfTemplateId(e.target.value)}>
                       {templateOptions(formData.profileId)}
                     </select>
                     <span className="block text-xs text-muted-foreground">يفتح الملف بعد اكتمال الدفعة. اختيار قالب آخر هنا يخص هذه الدفعة فقط.</span>
-                  </label>
+                  </label>}
                   <div className="flex items-center justify-between p-3 bg-muted rounded-lg border border-border">
                     <div>
                       <p className="text-sm font-medium">ربط الكرت بأول جهاز</p>

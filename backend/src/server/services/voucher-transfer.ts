@@ -1,4 +1,6 @@
 import { commissionRows } from '../finance/agent-accrual';
+import { transferPrefix } from '../finance/agent-recovery';
+import { allocateCommission } from '../finance/distribution-terms';
 import { distributionAccess, parentSelection, tree } from '@/server/auth/agent-distribution';
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
@@ -17,7 +19,7 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
     throw voucherInputError('حدّد حتى 500 كرت مختلف من الصفحة الحالية.');
   }
   return prisma.$transaction(async tx => {
-    const where = { id: { in: ids }, ...scope, status: 'WAITING' as const, pausedAt: null,
+    const where = { id: { in: ids }, ...scope, status: 'WAITING' as const, pausedAt: null, soldAt:null, cancelledAt:null,
       OR: [{expiresAt:null},{expiresAt:{gt:new Date()}}] };
     const stock = await tx.hotspotVoucher.findMany({ where, select: { ...attributes, profile: { select: {name:true, isActive:true, agentAccess:true} }, snapshotSellingPrice:true,snapshotCostPrice:true,snapshotResellerFee:true,settlementPoint:true }, orderBy: {id:'asc'} });
     if (stock.length !== ids.length || (await unlinkedRows(tx, stock)).length !== stock.length)
@@ -117,11 +119,19 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
       const routerId = nextRouter === undefined ? v.routerId : nextRouter;
       const profileId = target?.id ?? v.profileId;
       if (agentId === v.agentId && routerId === v.routerId && profileId === v.profileId) return [];
+      // Persist today's recipients and integer amounts for a later first login.
+      // Changes to the hierarchy must not reprice an already transferred card.
+      const owner = agents.find(a=>a.id===agentId);
+      const fee = target && target.id!==v.profileId ? target.resellerFee : v.snapshotResellerFee;
+      const terms = owner && fee != null && fee >= 0 ? {
+        agentId:owner.id, parentId:owner.parentAgent?.id, principalId:owner.parentAgent?.parentAgent?.id,
+        split:allocateCommission(owner,fee), profileName:target?.name ?? v.profile.name,
+      } : null;
       return [{
-        id: crypto.randomUUID(), userId: actor, username: actor, module: 'voucher',
+        id: transferPrefix(v.id) + crypto.randomUUID(), userId: actor, username: actor, module: 'voucher',
         action: 'VOUCHER_STOCK_TRANSFER', description: 'تغيير تخصيص كرت غير مستخدم',
         metadata: JSON.stringify({
-          voucherId: v.id, batchCode: v.batchCode,
+          voucherId: v.id, batchCode: v.batchCode, terms,
           from: { agentId: v.agentId, routerId: v.routerId, profileId: v.profileId },
           to: { agentId, routerId, profileId },
         }),

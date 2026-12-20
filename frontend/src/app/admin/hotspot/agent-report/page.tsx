@@ -2,7 +2,6 @@
 
 import { useState, Fragment } from 'react';
 import { RefreshCw, ChevronLeft, ChevronRight, Users, Ticket, Wallet, TrendingUp, Package, Phone, Router } from 'lucide-react';
-import { formatWIB, nowWIB, todayWIBStr } from '@/lib/timezone';
 import { formatCurrency } from '@/lib/utils';
 import { useApiQuery } from '@/lib/api/hooks';
 import { formatSettlementDay } from '@/lib/collector-settlements-display';
@@ -44,6 +43,11 @@ interface AgentReportItem extends HistoricalGaps {
   paidAmount: number;
   unpaidCount: number;
   unpaidAmount: number;
+  grossCommission: number;
+  reservedAmount: number;
+  cancelledAmount: number;
+  pausedStock: number;
+  cancelledStock: number;
   currentStock: number;
   stockValue: number;
   profileBreakdown: ProfileBreakdown[];
@@ -69,13 +73,20 @@ interface AgentReportResponse {
     totalPaidAmount: number;
     totalUnpaidAmount: number;
   };
-  agents: { id: string; name: string }[];
+  agentId: string | null;
+  routerId: string | null;
+  agents: { id: string; name: string; router:{id:string;name:string}|null }[];
+}
+
+function adenDate() {
+  return new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
 }
 
 export default function AgentReportPage() {
   const [reportType, setReportType] = useState<'daily' | 'monthly'>('daily');
-  const [dateValue, setDateValue] = useState<string>(() => todayWIBStr());
-  const [monthValue, setMonthValue] = useState<string>(() => formatWIB(nowWIB(), 'yyyy-MM'));
+  const [dateValue, setDateValue] = useState<string>(adenDate);
+  const [monthValue, setMonthValue] = useState<string>(() => adenDate().slice(0, 7));
+  const [filterRouter, setFilterRouter] = useState('');
   const [filterAgent, setFilterAgent] = useState<string>('');
   const [expandedAgent, setExpandedAgent] = useState<string | null>(null);
 
@@ -100,6 +111,7 @@ export default function AgentReportPage() {
   const queryParams: Record<string, string> = {
     type: reportType,
     ...(reportType === 'daily' ? { date: dateValue } : { month: monthValue }),
+    ...(filterRouter ? { routerId: filterRouter } : {}),
     ...(filterAgent && filterAgent !== 'all' ? { agentId: filterAgent } : {}),
   };
 
@@ -109,11 +121,13 @@ export default function AgentReportPage() {
   );
 
   const periodKey = reportType === 'daily' ? dateValue : monthValue;
-  const matchesPeriod = reportData?.type === reportType && reportData?.periodKey === periodKey;
+  const matchesPeriod = reportData?.type === reportType && reportData?.periodKey === periodKey &&
+    (reportData.routerId ?? '') === filterRouter && (reportData.agentId ?? '') === filterAgent;
   const report = matchesPeriod && !loadError ? reportData?.report || [] : [];
   const priceNotice = priceGapNotice(report);
   const summary = matchesPeriod && !loadError ? reportData?.summary : undefined;
   const agents = reportData?.agents || [];
+  const networks = new Map(agents.flatMap(a=>a.router ? [[a.router.id, a.router.name] as const] : []));
   const periodLabel = getPeriodLabel();
 
   return (
@@ -127,7 +141,7 @@ export default function AgentReportPage() {
               تقارير الموزعين
             </h1>
             <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-              تُصنَّف الكروت بحسب تاريخ إنشائها، ويُعرض المخزون الحالي لكل موزع.
+              يُحسب الإصدار بتاريخه والمبيع بتاريخ البيع أو أول استخدام، بتوقيت عدن. تُعرض حصص العمولات بتاريخ الاستحقاق والمخزون المتاح حاليًا.
             </p>
           </div>
           <button
@@ -181,6 +195,18 @@ export default function AgentReportPage() {
               </button>
             </div>
 
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              الشبكة
+              <select
+                value={filterRouter}
+                onChange={e=>{ setExpandedAgent(null); setFilterAgent(''); setFilterRouter(e.target.value); }}
+                className="px-2.5 py-1.5 text-xs border border-border rounded-md bg-card"
+              >
+                <option value="">جميع الشبكات المصرح بها</option>
+                {filterRouter && !networks.has(filterRouter) && <option value={filterRouter}>الشبكة المحددة</option>}
+                {[...networks].map(([id,name])=><option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
             <div className="flex items-center gap-2">
               <span className="text-xs text-muted-foreground">الموزع:</span>
               <select
@@ -230,7 +256,7 @@ export default function AgentReportPage() {
             </div>
             <div className="bg-card p-3 rounded-lg border border-border ">
               <div className="text-[11px] text-primary font-bold mb-1 flex items-center gap-1">
-                <TrendingUp className="w-3 h-3" /> العمولات
+                <TrendingUp className="w-3 h-3" /> حصص العمولات المستحقة
               </div>
               <div className="text-sm font-bold text-primary">{formatCurrency(summary.totalCommission)}</div>
             </div>
@@ -270,7 +296,7 @@ export default function AgentReportPage() {
                     <th className="px-3 py-2 font-medium text-center">المخزون</th>
                     <th className="px-3 py-2 font-medium text-center">المباع</th>
                     <th className="px-3 py-2 font-medium text-end">الإيرادات</th>
-                    <th className="px-3 py-2 font-medium text-end">العمولة</th>
+                    <th className="px-3 py-2 font-medium text-end">حصة الموزع</th>
                     <th className="px-3 py-2 font-medium text-end">حصة الإدارة</th>
                     <th className="px-3 py-2 font-medium text-center">الرصيد</th>
                     <th className="px-3 py-2 font-medium text-center">التفاصيل</th>
@@ -328,15 +354,20 @@ export default function AgentReportPage() {
                                   <div className="font-bold text-foreground">{formatCurrency(item.totalSalesAmount)}</div>
                                 </div>
                                 <div className="bg-card rounded p-2 border border-success/30">
-                                  <div className="text-success">مسدد</div>
+                                  <div className="text-success">عمولة مسددة</div>
                                   <div className="font-bold text-success">{item.paidCount}x / {formatCurrency(item.paidAmount)}</div>
                                 </div>
                                 <div className="bg-card rounded p-2 border border-warning/30">
-                                  <div className="text-warning">غير مسدد</div>
+                                  <div className="text-warning">عمولة غير مسددة</div>
                                   <div className="font-bold text-warning">{item.unpaidCount}x / {formatCurrency(item.unpaidAmount)}</div>
                                 </div>
                               </div>
 
+                              <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+                                <span>عمولة المبيعات قبل التقسيم {formatCurrency(item.grossCommission)}</span>
+                                <span>حصص محجوزة {formatCurrency(item.reservedAmount)}</span>
+                                <span>حصص ملغاة {formatCurrency(item.cancelledAmount)}</span>
+                              </div>
                               {/* Profile breakdown */}
                               {item.profileBreakdown.length > 0 && (
                                 <div>
@@ -350,7 +381,7 @@ export default function AgentReportPage() {
                                           <th className="px-2 py-1 font-medium text-center">المخزون</th>
                                           <th className="px-2 py-1 font-medium text-center">المباع</th>
                                           <th className="px-2 py-1 font-medium text-end">سعر البيع</th>
-                                          <th className="px-2 py-1 font-medium text-end">العمولة</th>
+                                          <th className="px-2 py-1 font-medium text-end">عمولة الكروت قبل التقسيم</th>
                                           <th className="px-2 py-1 font-medium text-end">الإيرادات</th>
                                         </tr>
                                       </thead>
@@ -378,7 +409,7 @@ export default function AgentReportPage() {
                               {/* Stock value */}
                               <div className="text-[11px] text-muted-foreground">
                                 قيمة المخزون الحالي: <span className="font-bold text-success">{formatCurrency(item.stockValue)}</span>
-                                {' '}({item.currentStock} كرت غير مستخدم)
+                                {' '}({item.currentStock} متاح، {item.pausedStock} معلّق، {item.cancelledStock} ملغى)
                               </div>
                             </div>
                           </td>

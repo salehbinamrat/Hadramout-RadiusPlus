@@ -243,6 +243,11 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     if (prior?.number === part && prior.count === quantity) {
       return { count: prior.count, issued: batch.issued, replayed: true, profileName: '' };
     }
+    // Keep acknowledgements for already committed legacy parts idempotent.
+    // Only transferStock can validate and debit an agent against a reviewed allocation.
+    if (agentId) {
+      throw voucherInputError('أصدر مخزونًا دون وكيل ودون تجهيز ملف الطباعة، ثم خصّص الكروت عبر تعديل الوكيل ومراجعة صافي الخصم.');
+    }
     if (offset !== batch.issued || parts.length !== part - 1) {
       throw voucherInputError('أكمل الجزء السابق من الدفعة أولاً.');
     }
@@ -251,9 +256,6 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     if (!profile?.isActive) throw voucherInputError('الباقة غير موجودة أو موقوفة.', 'NOT_FOUND');
     if (routerId && !(await tx.router.findUnique({ where: { id: routerId }, select: { id: true } }))) {
       throw voucherInputError('الراوتر غير موجود.', 'NOT_FOUND');
-    }
-    if (agentId && !(await tx.agent.findUnique({ where: { id: agentId }, select: { id: true } }))) {
-      throw voucherInputError('الوكيل غير موجود.', 'NOT_FOUND');
     }
     const prices = snapshotVoucherPrices(profile);
     const profileSnapshot = JSON.stringify({
@@ -271,7 +273,7 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       () => generateVoucherCode(codeLength, normalizedPrefix, codeType));
     const voucherData: Prisma.hotspotVoucherCreateManyInput[] = Array.from(choices.values(), code => ({
       id: crypto.randomUUID(), code, password: voucherType === 'different' ? generatePassword(codeLength, codeType, code) : null,
-      profileId, routerId: routerId || null, agentId: agentId || null, voucherType, codeType, batchCode,
+      profileId, routerId: routerId || null, agentId: null, voucherType, codeType, batchCode,
       status: 'WAITING', ...prices,
     }));
     const result = await tx.hotspotVoucher.createMany({ data: voucherData });
@@ -343,19 +345,6 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     });
   } catch (logError) {
     console.error('Activity log error:', logError);
-  }
-
-  // Notify agent if vouchers were assigned to one
-  if (agentId && result.count > 0) {
-    try {
-      await createAgentNotificationAndPush(agentId, {
-        type: 'voucher_generated',
-        title: 'تمت إضافة كروت من الإدارة',
-        message: `أضافت الإدارة ${result.count} كرت من باقة ${result.profileName} إلى حسابك (دفعة: ${batchCode}).`,
-      });
-    } catch (notifError) {
-      console.error('Failed to notify agent about voucher generation:', notifError);
-    }
   }
 
   return response;

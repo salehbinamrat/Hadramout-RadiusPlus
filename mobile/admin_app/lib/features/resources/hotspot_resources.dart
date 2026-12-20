@@ -651,7 +651,7 @@ CrudConfig vouchersConfig() {
         helper: 'عند انقطاع الاتصال أعد الإرسال من هذا النموذج حتى لا يتكرر الإصدار.'),
       const FieldSpec('quantity', 'عدد الكروت', type: FieldType.integer, required: true, initial: 10, min: 1, max: 25000),
       FieldSpec('routerId', 'الراوتر', type: FieldType.select, loadOptions: Lookups.routers, helper: 'اتركه فارغاً ليعمل على جميع الراوترات.'),
-      FieldSpec('agentId', 'الوكيل', type: FieldType.select, loadOptions: Lookups.agents),
+      const FieldSpec.note('للتخصيص بعد الإصدار، حدّد الكروت واختر تعديل الوكيل لمراجعة صافي الخصم قبل الطباعة.'),
       const FieldSpec.section('تنسيق رمز الكرت'),
       const FieldSpec('prefix', 'البادئة (حروف إنجليزية وأرقام)', helper: 'يُسمح بالحروف الإنجليزية والأرقام والرموز (- _ .) مثل HS-'),
       const FieldSpec('codeLength', 'طول الرمز', type: FieldType.integer, initial: 6, min: 4, max: 16),
@@ -779,7 +779,8 @@ CrudConfig vouchersConfig() {
               throw ApiException('تعذّرت معاينة النقل.');
             }
             final confirmed = await confirmAction(ctx, title: 'مراجعة التعديل',
-              message: "عدد الكروت ${preview['count']} · تغيير الباقة ${preview['moving']} · السعر ${preview['price'] ?? 'دون تغيير'}",
+              message: (preview['charge'] == null ? '' : "سيخصم صافي التخصيص من رصيد الوكيل بمبلغ ${preview['charge']} ر.ي وتستحق العمولة فورًا. ") +
+                  "عدد الكروت ${preview['count']} · تغيير الباقة ${preview['moving']} · السعر ${preview['price'] ?? 'دون تغيير'}",
               confirmLabel: 'تأكيد');
             if (!confirmed) throw ApiException('لم يتم التعديل.');
             await _api.patch(path, data: {...body, 'snapshot': preview['snapshot']});

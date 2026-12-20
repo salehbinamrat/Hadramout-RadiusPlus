@@ -10,40 +10,7 @@ import { reconcilePppoeSessions, type PppoeSyncOptions } from '@/server/services
 import { storeSessionObservations } from '@/server/services/session-sync-report';
 export { runHotspotSync, runVoucherStatusSync } from './voucher-minute';
 
-// ─── agent_sales ────────────────────────────────────────────────────────────
-/**
- * Catat penjualan voucher agent:
- *   - Cari voucher dengan status ACTIVE/EXPIRED yang punya agentId & firstLoginAt
- *     yang belum tercatat di agent_sales
- *   - Buat record agent_sale untuk tracking komisi/setoran
- */
-export async function runAgentSales(): Promise<{ recorded: number; total: number; errors: string[] }> {
-  const errors: string[] = [];
-
-  try {
-    const pending = await prisma.$queryRaw<Array<{
-      id: string; code: string; agentId: string; profileName: string; amount: number; firstLoginAt: Date;
-    }>>`
-      SELECT v.id, v.code, v.agentId, p.name AS profileName, v.snapshot_reseller_fee AS amount, v.firstLoginAt
-      FROM hotspot_vouchers v
-      JOIN hotspot_profiles p ON p.id = v.profileId
-      WHERE v.status IN ('ACTIVE','EXPIRED','SOLD') AND v.agentId IS NOT NULL
-        AND v.firstLoginAt IS NOT NULL AND v.snapshot_reseller_fee IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM agent_sales s WHERE s.voucherCode = v.code)
-      ORDER BY v.firstLoginAt, v.id LIMIT 500`;
-    if (!pending.length) return { recorded: 0, total: 0, errors };
-    // A deterministic primary key makes duplicate cron executions idempotent.
-    const result = await prisma.agentSale.createMany({
-      data: pending.map(v => ({
-        id: 'sale_' + v.id, agentId: v.agentId, voucherCode: v.code,
-        profileName: v.profileName, amount: v.amount, createdAt: v.firstLoginAt,
-      })), skipDuplicates: true,
-    });
-    return { recorded: result.count, total: pending.length, errors };
-  } catch {
-    return { recorded: 0, total: 0, errors: ['تعذر تسجيل عمولات الوكلاء'] };
-  }
-}
+export { runAgentSales } from '../finance/agent-recovery';
 
 // ─── session_monitor ────────────────────────────────────────────────────────
 /**

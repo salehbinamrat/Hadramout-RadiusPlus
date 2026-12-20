@@ -6,12 +6,22 @@ export const shareKeys = (id:string) => ['sale_'+id,'parent_'+id,'principal_'+id
 
 export function commissionRows(account:Parameters<typeof allocateCommission>[0], v:{id:string;code:string},
   profileName:string,fee:number,reserved:boolean,createdAt:Date) {
-  const split = allocateCommission(account,fee);
+  return bookedShares(v, profileName, reserved, createdAt, {
+    agentId: account.id,
+    parentId: account.parentAgent?.id,
+    principalId: account.parentAgent?.parentAgent?.id,
+    split: allocateCommission(account,fee),
+  });
+}
+
+export function bookedShares(v:{id:string;code:string}, profileName:string, reserved:boolean, createdAt:Date,
+  terms: {agentId:string; parentId?:string; principalId?:string; split:ReturnType<typeof allocateCommission>}) {
+  const {split} = terms;
   const common = {voucherCode:v.code,profileName,createdAt,paymentStatus:reserved?'RESERVED':'UNPAID'};
   return [
-    {...common,id:'sale_'+v.id,agentId:account.id,amount:split.own},
-    ...(split.parent ? [{...common,id:'parent_'+v.id,agentId:account.parentAgent!.id,amount:split.parent}] : []),
-    ...(split.principal ? [{...common,id:'principal_'+v.id,agentId:account.parentAgent!.parentAgent!.id,amount:split.principal}] : []),
+    {...common,id:'sale_'+v.id,agentId:terms.agentId,amount:split.own},
+    ...(split.parent ? [{...common,id:'parent_'+v.id,agentId:terms.parentId!,amount:split.parent}] : []),
+    ...(split.principal ? [{...common,id:'principal_'+v.id,agentId:terms.principalId!,amount:split.principal}] : []),
   ];
 }
 
