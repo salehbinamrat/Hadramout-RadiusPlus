@@ -137,6 +137,8 @@ check_history login
 prisma migrate deploy
 check_history complete
 [[ $(sql "SELECT COUNT(*) FROM antenna_nodes") = 0 ]]
+ANTENNA_DISPOSABLE=yes node backend/tests/antennas/database.lab.mjs
+[[ $(sql "SELECT COUNT(*) FROM antenna_nodes") = 0 ]]
 [[ $(sql "SELECT sessionVersion FROM agents WHERE id='distribution-fixture'") = "$((prior_version + 1))" ]]
 [[ $(sql 'SELECT COUNT(*) FROM agent_login_credentials') = 0 ]]
 [[ $(sql "SELECT COUNT(*) FROM hotspot_profiles WHERE id='lab-profile' AND commissionBps IS NULL") = 1 ]]
