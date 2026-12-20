@@ -21,9 +21,10 @@ test('sector alerts and recovery span equal-timestamp pages with two workers',as
     address:'10.220.'+Math.floor(i/250)+'.'+(i%250+1),fingerprint:randomUUID(),vault:'test',
     state:'ONLINE',config:{site:'site',tower:'tower',sector:'sector'}}))
   await db.antennaNode.createMany({data:nodes})
-  for(const count of [99,100,101,500]) await t.test(String(count),async()=>{
-   const at=new Date(Date.now()-30000)
+  for(const count of [2,99,100,101,500]) await t.test(String(count),async()=>{
+   const at=new Date(Date.now()-(count===2?12000:30000))
    const events=nodes.slice(0,count).map(n=>({id:randomUUID(),nodeId:n.id,at,code:'UNREACHABLE',kind:'ALERT',context:{due:0}}))
+   if(count===2)events[1].at=new Date(+at+9000)
    const messages=[]
    const deliver=()=>dispatchCycle(fixture,async()=>true,async(id,msg)=>{messages.push(msg);return {sent:1}})
    for(const batch of [events,events.map(e=>({...e,id:randomUUID(),kind:'RECOVERY',context:{due:0,parent:e.id}}))]){

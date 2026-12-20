@@ -111,10 +111,12 @@ export async function dispatch(
       },
     },
   })
-  let queue = await page(cutoff)
-  if (!queue.length) return
+  // Only mature incidents may start a group. Younger members in the
+  // same window must join now or a staggered outage splits on the next tick.
+  let queue = await page(+now)
+  if (!queue.length || +queue[0].at > cutoff) return
   const groups = new Map<string, typeof queue>()
-  const until = Math.min(cutoff, +queue[queue.length - 1].at + 10000)
+  const until = Math.min(+now, +queue[queue.length - 1].at + 10000)
   let firstPage = true
   while (queue.length) {
     for (const e of queue) {
@@ -124,7 +126,7 @@ export async function dispatch(
       const group = groups.get(key)
       if (group) {
         if (+e.at - +group[0].at <= 10000) group.push(e)
-      } else if (firstPage) groups.set(key, [e])
+      } else if (firstPage && +e.at <= cutoff) groups.set(key, [e])
     }
     if (queue.length < 100) break
     firstPage = false
