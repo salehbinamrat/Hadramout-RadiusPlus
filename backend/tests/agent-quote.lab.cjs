@@ -300,6 +300,9 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
       try {
         await setProfile({costPrice:160,sellingPrice:200,commissionBps:2000,resellerFee:40});
         await setAgent({balance:0,creditLimit:160,parentShareBps:2500,parentAgentId:sub,monthlyIssueLimit:null});
+        await db.agent.update({where:{id:main},data:{allowedProfileIds:'[]'}});
+        assert.equal((await offer()).status,403);
+        await db.agent.update({where:{id:main},data:{allowedProfileIds:JSON.stringify([profileId])}});
         const a=(await (await offer()).json()).quote;
         const b=(await (await offer()).json()).quote;
         assert.deepEqual(a.allocation,{own:30,parent:5,principal:5});

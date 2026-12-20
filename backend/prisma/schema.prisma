@@ -57,6 +57,8 @@ model agentDeposit {
 }
 
 model agent {
+  allowedProfileIds String? @db.Text
+  printContact Boolean @default(false)
   creditLimit       Int                     @default(0)
   creditUsed        Int                     @default(0)
   parentShareBps    Int                     @default(0)
@@ -240,6 +242,8 @@ model voucherCodeHistory {
 }
 
 model hotspotVoucher {
+  agentPrintCount Int @default(0)
+  agentPrintedAt DateTime?
   soldAt            DateTime?
   @@index([soldAt, routerId])
   pausedAt          DateTime?

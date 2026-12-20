@@ -291,12 +291,15 @@ class _VouchersScreenState extends State<VouchersScreen> {
               _kv(ctx, 'السرعة', str(v, 'speed')),
               _kv(ctx, 'الحصة', str(v, 'usageQuota')),
               _kv(ctx, 'سعر البيع', formatCurrency(numOf(v, 'sellingPrice'))),
-              _kv(ctx, 'العمولة', formatCurrency(numOf(v, 'resellerFee'))),
+              _kv(ctx, 'عمولة الباقة قبل التوزيع', formatCurrency(numOf(v, 'resellerFee'))),
               _kv(ctx, 'الدفعة', str(v, 'batchCode')),
               _kv(ctx, 'الراوتر', str(v, 'routerName')),
               _kv(ctx, 'تاريخ الإنشاء', formatDateTimeOrNull(dateOf(v, 'createdAt')?.toLocal())),
               _kv(ctx, 'أول استخدام', formatDateTimeOrNull(dateOf(v, 'firstLoginAt')?.toLocal())),
               _kv(ctx, 'تاريخ الانتهاء', formatDateTimeOrNull(dateOf(v, 'expiresAt')?.toLocal())),
+              if (v['agentPrintCount'] != null)
+                _kv(ctx, 'الطبعات المؤكدة', str(v, 'agentPrintCount')),
+              _kv(ctx, 'آخر تأكيد طباعة', formatDateTimeOrNull(dateOf(v, 'agentPrintedAt')?.toLocal())),
               if (v['online'] != null)
                 _kv(ctx, 'الجلسة', v['online'] == true ? 'متصلة' : 'غير متصلة'),
               if (v['remainingSeconds'] is int)

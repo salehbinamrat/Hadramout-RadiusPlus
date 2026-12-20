@@ -210,8 +210,8 @@ describe('Phase 8 — Final Production Hardening', () => {
       // a digit before '_' and reverses two same-day historical migrations.
       const qualified = JSON.parse(readFile(path.join(ROOT, '../deploy/migrations-v24.json')));
       expect(Object.keys(qualified).slice(0, 2)).toEqual(['0_init', '20261213_p0_central_radius_and_templates']);
-      expect(Object.keys(qualified)).toHaveLength(21);
-      expect(Object.keys(qualified).slice(-9)).toEqual(['20261220001000_v24_topup_requests', '20261220002000_v24_network_inventory', '20261220003000_v24_voucher_code_history','20261220004000_v24_starlink_links','20261220005000_v24_voucher_pause','20261220006000_v24_topup_retry','20261220007000_agent_distribution','20261220008000_agent_cash','20261220009000_agent_credit']);
+      expect(Object.keys(qualified)).toHaveLength(22);
+      expect(Object.keys(qualified).slice(-10)).toEqual(['20261220001000_v24_topup_requests', '20261220002000_v24_network_inventory', '20261220003000_v24_voucher_code_history','20261220004000_v24_starlink_links','20261220005000_v24_voucher_pause','20261220006000_v24_topup_retry','20261220007000_agent_distribution','20261220008000_agent_cash','20261220009000_agent_credit','20261220010000_agent_profile_access']);
       expect(dirs.sort()).toEqual(Object.keys(qualified).sort());
       for (const dir of dirs) {
         const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, dir, 'migration.sql'));

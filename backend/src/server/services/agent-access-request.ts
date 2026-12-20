@@ -18,6 +18,8 @@ async function owner(tx: Tx, agentId: string, voucherId: string) {
     where:{...agentInventory(agentId,agent.routerId),id:voucherId},
   });
   if (!v || v.id !== voucherId || v.agentId !== agentId) throw conflict();
+  const {profileIds} = distributionAccess(agent);
+  if (profileIds && !profileIds.includes(v.profileId)) throw conflict();
   return {agent,v};
 }
 

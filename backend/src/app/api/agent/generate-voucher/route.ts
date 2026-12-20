@@ -71,6 +71,8 @@ export async function POST(request: NextRequest) {
     const choices = new Map<string, string>();
     const issue = () => prisma.$transaction(async (tx) => {
       const agent = await readVoucherAgent(tx, agentId, true);
+      const {profileIds} = distributionAccess(agent);
+      if (profileIds && !profileIds.includes(profileId)) throw new AgentQuoteError(403,'الباقة غير متاحة.');
       const receipt = await tx.activityLog.findUnique({ where: { id: receiptId } });
       if (receipt) {
         // A lost response must not create another batch, even if the balance

@@ -55,7 +55,7 @@ async function main() {
   await db.router.create({data:{id:root,name:root,shortname:root,nasname:'192.0.2.38',ipAddress:'192.0.2.38',secret:randomUUID()}});
   await db.agent.createMany({data:[root,root+'other'].map(id=>({id,name:id,phone:id,routerId:root}))});
   await db.voucherTemplate.create({data:{ id:root,name:root,htmlTemplate:
-    '<div class="hr-voucher-card" style="width:48mm;height:30mm">اختبار محلي · {{serial}} · {{price}} ر.ي · {{username}}</div>' }});
+    '<div class="hr-voucher-card" style="width:48mm;height:30mm">اختبار محلي · {{serial}} · {{price}} ر.ي · {{username}} · {{agentContact}}</div>' }});
   await db.hotspotProfile.create({data:{id:root,name:root,costPrice:150,sellingPrice:200,speed:'1M',
     validityUnit:'DAYS',validityValue:1,voucherTemplateId:root}});
   const codes = Array.from({length:501},(_,i)=>root+String(i+1).padStart(4,'0'));
@@ -99,7 +99,12 @@ async function main() {
   const rendered = await (await expect(directVoucherPrint(thermal,{agentId:root}),200)).json();
   assert.deepEqual(rendered.times,checked.times);
   const {finishAgentPrint} = fromBackend('./src/server/services/agent-print-attempt.ts');
+  assert.ok(!rendered.parts[0].includes(root+' · '+root));
+  await db.agent.update({where:{id:root},data:{allowedProfileIds:'[]'}});
+  await expect(directVoucherPrint(thermal,{agentId:root}),409);
+  await db.agent.update({where:{id:root},data:{allowedProfileIds:JSON.stringify([root]),printContact:true}});
   const tracked = await (await expect(directVoucherPrint({...thermal,trackAttempt:true},{agentId:root}),200)).json();
+  assert.ok(tracked.parts[0].includes(root+' · '+root));
   const attempt = tracked.attemptId;
   assert.match(attempt,/^print_/);
   const log = await db.activityLog.findUniqueOrThrow({where:{id:attempt}});
@@ -115,7 +120,12 @@ async function main() {
   assert.equal(await finishAgentPrint(root,attempt,'CONFIRMED'),false);
   const next = await (await expect(directVoucherPrint({...thermal,trackAttempt:true},{agentId:root}),200)).json();
   assert.notEqual(next.attemptId,attempt);
+  assert.equal((await db.hotspotVoucher.findUniqueOrThrow({where:{id:codes[0]}})).agentPrintCount,0);
   assert.equal(await finishAgentPrint(root,next.attemptId,'CONFIRMED'),true);
+  assert.equal(await finishAgentPrint(root,next.attemptId,'CONFIRMED'),true);
+  const printed = await db.hotspotVoucher.findUniqueOrThrow({where:{id:codes[0]}});
+  assert.equal(printed.agentPrintCount,1);
+  assert.ok(printed.agentPrintedAt);
   assert.equal(await db.agentSale.count({where:{agentId:root}}),0);
   assert.equal((await db.agent.findUniqueOrThrow({where:{id:root}})).balance,0);
   assert.ok(rendered.parts[0].includes(codes[0]));

@@ -58,7 +58,8 @@ export async function GET(request: NextRequest) {
       });
     }
     const scope = agentInventory(agentId, agent.routerId);
-    const voucherWhere: Prisma.hotspotVoucherWhereInput = { ...scope };
+    const voucherWhere: Prisma.hotspotVoucherWhereInput = { ...scope,
+      ...(access.profileIds && {AND:{profileId:{in:access.profileIds}}}) };
     if (status === 'PAUSED') {
       voucherWhere.pausedAt = {not:null};
     } else if (status && status !== 'ALL') {
@@ -117,7 +118,7 @@ export async function GET(request: NextRequest) {
         });
         const incompleteToday = today.summary.unestablishedCount > 0
           ? await tx.hotspotVoucher.findMany({
-              where: { AND: [todayWhere, incompleteSnapshot] },
+              where: { AND: [todayWhere, incompleteSnapshot], ...(access.profileIds && {profileId:{in:access.profileIds}}) },
               select: { id: true, code: true, snapshotSellingPrice: true, snapshotResellerFee: true, snapshotCostPrice: true },
               orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
               take: 10,
@@ -161,6 +162,7 @@ export async function GET(request: NextRequest) {
     const profiles = await prisma.hotspotProfile.findMany({
       where: {
         agentAccess: true,
+        ...(access.profileIds && {id:{in:access.profileIds}}),
         isActive: true,
       },
       orderBy: { name: 'asc' },
@@ -245,7 +247,7 @@ export async function GET(request: NextRequest) {
         id: v.id,
         code: v.code,
         batchCode: v.batchCode, soldAt:v.soldAt,
-        status: v.status,
+        status: v.status, agentPrintCount:v.agentPrintCount, agentPrintedAt:v.agentPrintedAt,
         online:(online.get(v.code) ?? 0) >= v.createdAt.getTime(), pausedAt:v.pausedAt, pauseRevision:v.pauseRevision,
         pauseFreeze:v.pauseFreeze, disconnectState:v.disconnectState,
         remainingSeconds:v.pauseFreeze && v.pausedAt && v.pauseDeadline

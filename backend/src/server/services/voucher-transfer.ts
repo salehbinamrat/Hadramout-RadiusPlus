@@ -1,3 +1,4 @@
+import { distributionAccess, parentSelection, tree } from '@/server/auth/agent-distribution';
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/server/db/client';
@@ -30,7 +31,8 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
     if (nextRouter && !await tx.router.findFirst({where:{id:nextRouter,isActive:true,authMode:'radius'}}))
       throw invalid('حدّد راوتر RADIUS نشطًا.');
     const agentIds = [...new Set(stock.map(v=>nextAgent === undefined ? v.agentId : nextAgent).filter((id): id is string=>!!id))];
-    const agents = await tx.agent.findMany({where:{id:{in:agentIds},isActive:true},select:{id:true,routerId:true}});
+    const agents = await tx.agent.findMany({where:{id:{in:agentIds},isActive:true},select:{...parentSelection,...tree}});
+    const rules = new Map(agents.map(a=>[a.id,distributionAccess(a)]));
     const activeNetworks = agentIds.length ? new Set((await tx.router.findMany({
       where:{id:{in:agents.flatMap(a=>a.routerId ? [a.routerId] : [])},isActive:true,authMode:'radius'},select:{id:true},
     })).map(r=>r.id)) : new Set<string>();
@@ -38,7 +40,8 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
       const agent = nextAgent === undefined ? v.agentId : nextAgent;
       const router = nextRouter === undefined ? v.routerId : nextRouter;
       const profile = target ?? v.profile;
-      if (agent && (!router || !activeNetworks.has(router) || !agents.some(a=>a.id===agent && a.routerId===router) ||
+      const rule = agent ? rules.get(agent) : null;
+      if (agent && (!rule?.active || (rule.profileIds && !rule.profileIds.includes(target?.id ?? v.profileId)) || !router || !activeNetworks.has(router) || !agents.some(a=>a.id===agent && a.routerId===router) ||
           !profile.isActive || !profile.agentAccess))
         throw invalid('ارتباط الوكيل لا يطابق الشبكة أو صلاحيات الباقة.');
     }

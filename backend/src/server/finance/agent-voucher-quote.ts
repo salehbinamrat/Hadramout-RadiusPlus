@@ -51,7 +51,9 @@ export async function quoteAgentVouchers(
     await tx.$queryRaw`SELECT id FROM hotspot_profiles WHERE id = ${profileId} LOCK IN SHARE MODE`;
   }
   const profile = await tx.hotspotProfile.findUnique({ where: { id: profileId } });
-  if (!profile?.isActive || !profile.agentAccess) {
+  const {profileIds} = distributionAccess(agent);
+  if (!profile?.isActive || !profile.agentAccess || profile.id !== profileId ||
+      (profileIds && !profileIds.includes(profileId))) {
     throw new AgentQuoteError(403, 'الباقة غير متاحة للوكيل حاليًا.');
   }
   if (agent.dailyIssueLimit !== null || agent.monthlyIssueLimit !== null) {

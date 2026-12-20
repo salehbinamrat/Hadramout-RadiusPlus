@@ -39,7 +39,7 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   const lock=JSON.parse(readFileSync(new URL('../../deploy/migrations-v24.json',import.meta.url),'utf8'));
   const rows=Object.entries(lock).map(([name,digest],i)=>[name,digest,'1','20260101000000.'+String(i).padStart(6,'0')].join('\t'));
   const text=rows.join('\n')+'\n';
-  assert.equal(verifyMigrationFiles(),21);
+  assert.equal(verifyMigrationFiles(),22);
   assert.equal(checkMigrationHistory(rows.slice(0,6).join('\n'),'23.0.0'),6);
   const published=rows.slice(0,9).join('\n');
   for(const mode of ['24.0.0','24.0.1','24.0.2','24.0.3']) {
@@ -80,7 +80,11 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   assert.equal(checkMigrationHistory(cash,'cash'),20);
   assert.throws(()=>checkMigrationHistory(cash,'complete'));
   assert.throws(()=>checkMigrationHistory(text,'cash'));
-  assert.equal(checkMigrationHistory(text,'complete'),21);
+  const credit=rows.slice(0,21).join('\n');
+  assert.equal(checkMigrationHistory(credit,'credit'),21);
+  assert.throws(()=>checkMigrationHistory(credit,'complete'));
+  assert.throws(()=>checkMigrationHistory(text,'credit'));
+  assert.equal(checkMigrationHistory(text,'complete'),22);
   assert.throws(()=>checkMigrationHistory(text.replace(rows[19].split('\t')[1],'0'.repeat(64)),'complete'));
   assert.throws(()=>checkMigrationHistory(text.replace(rows[18].split('\t')[1],'0'.repeat(64)),'complete'));
   assert.throws(()=>checkMigrationHistory(text.replace(rows[17].split('\t')[1],'0'.repeat(64)),'complete'));
@@ -93,7 +97,7 @@ test('Migration preflight matches each completed checksum, count, timestamp orde
   try {
     const dir=join(folder,'backend/prisma/migrations');
     cpSync(new URL('../prisma/migrations/',import.meta.url),dir,{recursive:true});
-    assert.equal(verifyMigrationFiles(folder),21);
+    assert.equal(verifyMigrationFiles(folder),22);
     writeFileSync(join(dir,'0_init/migration.sql'),'-- local fixture');
     assert.throws(()=>verifyMigrationFiles(folder));
   } finally {rmSync(folder,{recursive:true,force:true});}

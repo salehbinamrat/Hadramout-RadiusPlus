@@ -89,6 +89,11 @@ export async function printVoucherHtml(
       where: { isActive: true, isDefault: true }, orderBy: { id: 'asc' },
     })) ?? (await prisma.voucherTemplate.findFirst({ where: { isActive: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }));
     const company = await prisma.company.findFirst({ select: { name: true } });
+    const issuer = agentId && vouchers.some(v=>v.profile.voucherTemplate?.htmlTemplate.includes('{{agentContact}}') ||
+      explicit?.htmlTemplate.includes('{{agentContact}}') || fallback?.htmlTemplate.includes('{{agentContact}}'))
+      ? await prisma.agent.findFirst({
+      where:{id:agentId,isActive:true,printContact:true},select:{name:true,phone:true},
+    }) : null;
     const unitAr: Record<string, string> = { MINUTES: 'دقيقة', HOURS: 'ساعة', DAYS: 'يوم', MONTHS: 'شهر' };
     const usedTemplates = new Map<string, { id: string; name: string }>();
     const resolved = vouchers.map((v, idx) => {
@@ -174,13 +179,14 @@ export async function printVoucherHtml(
           const qrData = isUserOnly ? v.code : `${v.code}:${passwordDisplay}`;
           // Local QR generation; credentials never leave this server.
           const qrImage = template.htmlTemplate.includes('{{qr}}')
-            ? `<img src="${await QRCode.toDataURL(qrData, { width: 240, margin: 2, errorCorrectionLevel: 'M' })}" alt="QR" style="display:block;width:100%;height:100%;object-fit:contain;" />` : '';
+            ? `<img src="${await QRCode.toDataURL(qrData, { width: 240, margin: 4, errorCorrectionLevel: 'M' })}" alt="QR" style="display:block;width:100%;height:100%;object-fit:contain;" />` : '';
           return fillVisualVoucher(template.htmlTemplate, {
             username: v.code, password: passwordDisplay, profile: v.profile.name,
             price: v.snapshotSellingPrice == null ? 'غير مثبت' : String(v.snapshotSellingPrice), quota: formatQuotaBytes(v.profile.usageQuota),
             duration: v.profile.usageDuration ? `${v.profile.usageDuration} ${unitAr[v.profile.usageDurationUnit] || v.profile.usageDurationUnit}` : 'غير محدود',
             validity: `${v.profile.validityValue} ${unitAr[v.profile.validityUnit] || v.profile.validityUnit}`,
             serial: `${v.batchCode || 'HR'}-${serial}${copyTag}`, network: networkName,
+            agentContact: issuer ? [issuer.name,issuer.phone].join(' · ') : '',
           }, qrImage, template.backgroundImage, {
             backgroundClassName: templateBgClass.get(template.id) ?? null,
           });

@@ -20,6 +20,8 @@ export async function registerCashSale(db: PrismaClient, agentId: string, vouche
       where:{...agentInventory(agentId,agent.routerId),id:voucherId},
     });
     if (!v || v.id !== voucherId) throw new SaleConflict(404,'الكرت غير متاح.');
+    const {profileIds} = distributionAccess(agent);
+    if (profileIds && !profileIds.includes(v.profileId)) throw new SaleConflict(403,'الباقة غير مصرح بها.');
     const price = v.snapshotSellingPrice;
     const fee = v.snapshotResellerFee;
     const id = 'cash-' + v.id;

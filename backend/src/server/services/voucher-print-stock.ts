@@ -94,7 +94,8 @@ export async function currentPrintStock(scope: OperatorScope | { agentId: string
     if (!agent?.routerId || !distributionAccess(agent).canPrint || (routerId && routerId !== agent.routerId)) {
       throw voucherInputError('لا تملك صلاحية طباعة كروت هذه الشبكة.', 'FORBIDDEN');
     }
-    where = agentInventory(scope.agentId, agent.routerId);
+    const {profileIds} = distributionAccess(agent);
+    where = {...agentInventory(scope.agentId,agent.routerId), ...(profileIds && {profileId:{in:profileIds}})};
   } else {
     where = scopedWhere(scope, routerId);
   }
