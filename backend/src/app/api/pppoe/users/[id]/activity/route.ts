@@ -1,4 +1,5 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
+import { subscriberNasAddresses } from '@/server/services/radius/access-policy';
 import { prisma } from '@/server/db/client';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
@@ -16,11 +17,17 @@ export async function GET(
     const { searchParams } = request.nextUrl;
     const type = searchParams.get('type') || 'sessions';
     const limit = Math.max(1, Math.min(500, parseInt(searchParams.get('limit') || '20') || 20));
-    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
+    const operator = await resolveSessionOperatorScope(authCheck.session);
+    const scope = buildPppoeScopeWhere(operator);
     if (!scope.allowed) return NextResponse.json({ error: 'لا يمكن عرض هذا المشترك.' }, { status: 403 });
     const user = await prisma.pppoeUser.findFirst({
       where: { id, AND: [scope.where] },
-      select: { username: true },
+      select: {
+        username: true,
+        router: type === 'sessions' && !operator.isGlobal && {
+          select: { id: true, nasname: true, ipAddress: true, authMode: true, isActive: true },
+        },
+      },
     });
 
     if (!user) {
@@ -31,9 +38,12 @@ export async function GET(
     }
 
     if (type === 'sessions') {
+      const addresses = operator.isGlobal ? null : await subscriberNasAddresses(prisma, user.router);
+      if (addresses?.length === 0) return NextResponse.json({ success: true, data: [] });
       const sessions = await prisma.radacct.findMany({
         where: {
           username: user.username,
+          ...(addresses && { nasipaddress: { in: addresses } }),
         },
         orderBy: {
           acctstarttime: 'desc',

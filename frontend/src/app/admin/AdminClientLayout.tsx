@@ -1,5 +1,6 @@
 'use client';
 
+import { usePermissions } from '@/hooks/usePermissions';
 import { HadramoutBrand } from '@/components/HadramoutBrand';
 
 import { useState, useEffect, useCallback, Suspense, useRef } from 'react';
@@ -657,7 +658,7 @@ function AdminLayoutContent({
     registerGlobalConfirm(confirm);
   }, [addToast, confirm]);
 
-  const [userPermissions, setUserPermissions] = useState<string[]>([]);
+  const { permissions: userPermissions } = usePermissions();
   const [showIdleWarning, setShowIdleWarning] = useState(false);
   const [idleCountdown, setIdleCountdown] = useState(60);
   const { company, setCompany } = useAppStore();
@@ -816,21 +817,6 @@ function AdminLayoutContent({
       }
     };
   }, [status, isLoginPage, router]);
-
-  useEffect(() => {
-    if (status !== 'authenticated' || !session?.user) return;
-
-    const userId = session.user.id;
-    if (userId) {
-      apiAdmin<{ success: boolean; permissions: string[] }>(`/api/admin/users/${userId}/permissions`)
-        .then((data) => {
-          if (data.success) {
-            setUserPermissions(data.permissions);
-          }
-        })
-        .catch(console.error);
-    }
-  }, [session, status]);
 
   // Load company data (use public endpoint - works before login)
   // Throttled: only fetch once per 5 minutes (matches server Cache-Control)

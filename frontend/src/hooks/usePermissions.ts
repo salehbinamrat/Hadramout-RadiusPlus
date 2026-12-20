@@ -15,28 +15,36 @@ import { apiAdmin } from '@/lib/api';
  * }
  */
 export function usePermissions() {
-  const { data: session } = useSession();
-  const [permissions, setPermissions] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data: session, status } = useSession();
+  const userId = session?.user?.id;
+  const subject = userId && JSON.stringify([userId, session?.user?.role, session?.expires]);
+  const [grants, setGrants] = useState<{ subject: string; keys: string[] } | null>(null);
 
   useEffect(() => {
-    if (session?.user) {
-      const userId = session.user.id;
-      if (userId) {
-        setLoading(true);
-        apiAdmin<{ success?: boolean; permissions?: string[] }>(`/api/admin/users/${userId}/permissions`)
-          .then((data) => {
-            if (data.success) {
-              setPermissions(data.permissions || []);
-            }
-          })
-          .catch((error) => console.error('Error loading permissions:', error))
-          .finally(() => setLoading(false));
+    setGrants(null);
+    if (!userId || !subject) return;
+    const controller = new AbortController();
+    const read = async () => {
+      let keys: string[] = [];
+      try {
+        const data = await apiAdmin<{ success?: boolean; permissions?: string[] }>(
+          `/api/admin/users/${encodeURIComponent(userId)}/permissions`, { signal: controller.signal },
+        );
+        if (data.success === true && Array.isArray(data.permissions) &&
+            data.permissions.every(key => typeof key === 'string')) keys = data.permissions;
+      } catch {
+        // A failed or cancelled request cannot preserve a previous account's grants.
       }
-    } else {
-      setLoading(false);
-    }
-  }, [session]);
+      if (!controller.signal.aborted) setGrants({ subject, keys });
+    };
+    void read();
+    return () => controller.abort();
+  }, [userId, subject]);
+
+  // Effects run after rendering. Never expose a stale account for even one render.
+  const current = grants && grants.subject === subject ? grants : null;
+  const permissions = current?.keys ?? [];
+  const loading = status === 'loading' || Boolean(userId && !current);
 
   const hasPermission = (permissionKey: string): boolean => {
     return permissions.includes(permissionKey);

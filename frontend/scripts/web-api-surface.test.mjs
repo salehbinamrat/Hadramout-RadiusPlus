@@ -71,7 +71,41 @@ function requestMethods(node, fn) {
   return (ts.isConditionalExpression(value) ? [value.whenTrue,value.whenFalse] : [value]).map(literal);
 }
 
-test('direct web API paths and HTTP verbs have exported Next.js handlers', t=>{
+const apiPath = node => literal(node).replace(/^:arg\//,'/').split(/[?#]/)[0].replace(/\/$/,'');
+
+// These helpers add the host, not an API path. Check literal arguments to
+// them without losing the distinction between direct and indirect sites.
+function wrappedTargets(node, fn) {
+  const wrapper = node.arguments[0];
+  if (!wrapper || !ts.isCallExpression(wrapper) ||
+      !['buildUrl','resolveApiUrl'].includes(wrapper.expression.getText())) return [];
+  const value = wrapper.arguments[0];
+  if (!value) return [];
+  if (!ts.isConditionalExpression(value)) {
+    const path = apiPath(value);
+    return path.startsWith('/api/') ? [{path, methods:requestMethods(node, fn)}] : [];
+  }
+  // A template update uses PUT on /[id], creation uses POST on the collection.
+  // Only pair branches when the path and method use the same condition.
+  const options = node.arguments[1];
+  const method = options && ts.isObjectLiteralExpression(options)
+    && options.properties.find(p=>p.name?.getText()==='method')?.initializer;
+  if (!method || !ts.isConditionalExpression(method) ||
+      method.condition.getText() !== value.condition.getText()) return [];
+  const branches = ['whenTrue','whenFalse'].map(key=>({
+    path:apiPath(value[key]), methods:[literal(method[key])],
+  }));
+  return branches.every(target=>target.path.startsWith('/api/')) ? branches : [];
+}
+
+function indirectKind(file, node, path, requests) {
+  if (requests.length) return 'wrapped';
+  if (path.startsWith('/fonts/')) return 'asset';
+  const owner = ts.findAncestor(node, ts.isFunctionDeclaration)?.name?.text;
+  return pathOf(file).startsWith('frontend/src/lib/api/') && calls.has(owner) ? 'shared' : 'review';
+}
+
+test('direct and wrapped web API paths and HTTP verbs have exported Next.js handlers', t=>{
   const routes=new Map();
   for (const service of ['backend','frontend']) {
     const base=join(service,'src','app');
@@ -83,17 +117,29 @@ test('direct web API paths and HTTP verbs have exported Next.js handlers', t=>{
   const dynamic=[...routes.entries()].filter(([p])=>p.includes('[')).sort(([a],[b])=>b.indexOf('[')-a.indexOf('['));
   const errors=[];
   let direct=0, indirect=0;
+  const breakdown={wrapped:0, shared:0, asset:0, review:0};
   for (const file of files('frontend/src')) {
     const source=read(file);
     function visit(node) {
       if (ts.isCallExpression(node)) {
         const fn=node.expression.getText().split('.').at(-1);
         if (calls.has(fn)) {
-          const path=literal(node.arguments[0]).replace(/^:arg\//,'/').split(/[?#]/)[0].replace(/\/$/,'');
-          if (!path.startsWith('/api/')) indirect++;
-          else {
+          const path=apiPath(node.arguments[0]);
+          let requests;
+          if (!path.startsWith('/api/')) {
+            indirect++;
+            requests=wrappedTargets(node,fn);
+            const kind=indirectKind(file,node,path,requests);
+            breakdown[kind]++;
+            if (process.env.WEB_API_INVENTORY === '1') {
+              const line=source.getLineAndCharacterOfPosition(node.getStart()).line+1;
+              t.diagnostic(JSON.stringify({file:pathOf(file),line,fn,kind,requests}));
+            }
+          } else {
             direct++;
-            const methods=requestMethods(node,fn);
+            requests=[{path,methods:requestMethods(node,fn)}];
+          }
+          for (const {path,methods} of requests) {
             const targets=path==='/api/freeradius/:arg' ? ['start','stop','restart'].map(k=>'/api/freeradius/'+k) : [path];
             for (const url of targets) {
               const route=routes.get(url) || dynamic.find(([,r])=>r.pattern.test(url))?.[1];
@@ -109,7 +155,7 @@ test('direct web API paths and HTTP verbs have exported Next.js handlers', t=>{
     }
     visit(source);
   }
-  t.diagnostic(JSON.stringify({routes:routes.size,direct,indirect}));
+  t.diagnostic(JSON.stringify({routes:routes.size,direct,indirect,breakdown}));
   assert.ok(routes.size && direct);
   assert.deepEqual(errors,[]);
 });

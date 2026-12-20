@@ -176,3 +176,39 @@ test('router reassignment is respected by detail, billing, activity, live status
     await db.adminUser.update({ where: { id: admin }, data: { role: 'SUPER_ADMIN' } });
   }
 });
+
+test('a moved login exposes only the assigned NAS to the current branch, before limiting history', async () => {
+  // A former router still reports a newer open session for the same login.
+  const username = id(50);
+  const current = '192.0.2.1', previous = '192.0.2.2';
+  const read = async () => {
+    const info = await detail(request('/' + username), reqId(50));
+    const sessions = await activity(request('/activity?type=sessions&limit=1'), reqId(50));
+    expect([info.status, sessions.status]).toEqual([200, 200]);
+    return { ...(await info.json()), sessions: (await sessions.json()).data };
+  };
+  try {
+    await db.radacct.createMany({ data: [current, previous].map((nasipaddress, n) => ({
+      username, nasipaddress, acctsessionid: id(800 + n), acctuniqueid: crypto.randomUUID().replaceAll('-', ''),
+      acctstarttime: new Date(Date.UTC(2026, 0, 1 + n)), acctterminatecause: '',
+      calledstationid: '', callingstationid: '', framedipaddress: '198.51.100.' + (n + 1),
+    })) });
+    expect((await read()).activeSession.nasipaddress).toBe(previous); // Global view is unchanged.
+    await db.adminUser.update({ where: { id: admin }, data: { role: 'COLLECTOR', collectorRouterIds: [id(1)] } });
+    const scoped = await read();
+    expect(scoped.activeSession.nasipaddress).toBe(current);
+    expect(scoped.sessions.map((s: { nasIp: string }) => s.nasIp)).toEqual([current]);
+    await db.radacct.updateMany({ where: { username, nasipaddress: current }, data: { acctstoptime: new Date() } });
+    const closed = await read();
+    expect(closed.activeSession).toBeNull();
+    expect(closed.user.isOnline).toBe(false);
+    expect(closed.sessions[0].nasIp).toBe(current);
+    // Address reuse outside this operator's scope must not confer ownership.
+    await db.router.update({ where: { id: id(2) }, data: { ipAddress: current } });
+    expect((await read()).sessions).toEqual([]);
+  } finally {
+    await db.radacct.deleteMany({ where: { username } });
+    await db.router.update({ where: { id: id(2) }, data: { ipAddress: previous } });
+    await db.adminUser.update({ where: { id: admin }, data: { role: 'SUPER_ADMIN', collectorRouterIds: [] } });
+  }
+});

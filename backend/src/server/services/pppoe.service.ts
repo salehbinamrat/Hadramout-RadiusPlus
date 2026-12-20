@@ -8,7 +8,8 @@ import { parseAdenMonthRange } from '@/server/finance/aden-period';
 import { installerIdForTechnician, validateInstallerId } from '@/server/services/installer.service';
 import { prisma } from '@/server/db/client';
 import { logActivity } from '@/server/services/activity-log.service';
-import { shouldCreatePppSecret, getMikrotikProfileName } from '@/server/services/mikrotik/ppp-secret.service';
+import { subscriberNasAddresses } from '@/server/services/radius/access-policy';
+import { batchListPppActive, shouldCreatePppSecret, getMikrotikProfileName } from '@/server/services/mikrotik/ppp-secret.service';
 import { resolveOnlineUsernames } from '@/server/services/radius/online-status.service';
 import { invalidateKey, CACHE_KEYS } from '@/server/cache/redis';
 import { generateUniqueReferralCode } from '@/server/services/referral.service';
@@ -239,12 +240,12 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
 
 // â”€â”€â”€ Get one â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-export async function getPppoeUserById(id: string, scopeWhere: Record<string, unknown>) {
+export async function getPppoeUserById(id: string, scopeWhere: Record<string, unknown>, isGlobal: boolean) {
   const user = await prisma.pppoeUser.findFirst({
     where: { id, AND: [scopeWhere] },
     include: {
       profile: true,
-      router: { select: { id: true, name: true, nasname: true, ipAddress: true, shortname: true, authMode: true } },
+      router: { select: { id: true, name: true, nasname: true, ipAddress: true, shortname: true, authMode: true, isActive: true } },
       area: { select: { id: true, name: true } },
       installer: { select: { id: true, name: true, isActive: true } },
     },
@@ -252,8 +253,12 @@ export async function getPppoeUserById(id: string, scopeWhere: Record<string, un
 
   if (!user) return null;
 
-  const activeSession = await prisma.radacct.findFirst({
-    where: { username: user.username, acctstoptime: null },
+  const addresses = isGlobal ? null : await subscriberNasAddresses(prisma, user.router);
+  const activeSession = addresses?.length === 0 ? null : await prisma.radacct.findFirst({
+    where: {
+      username: user.username, acctstoptime: null,
+      ...(addresses && { nasipaddress: { in: addresses } }),
+    },
     orderBy: { acctstarttime: 'desc' },
     select: {
       radacctid: true,
@@ -267,9 +272,17 @@ export async function getPppoeUserById(id: string, scopeWhere: Record<string, un
     },
   });
 
-  // The detail view used to return no online flag at all, so the admin
-  // app showed every customer as offline on their own detail page.
-  const isOnline = user.status !== 'stop' && (activeSession != null || (await resolveOnlineUsernames([user])).has(user.username));
+  // Do not retry accounting by username alone, or poll the whole fleet for
+  // an unassigned subscriber, when the operator is restricted to a branch.
+  let isOnline = user.status !== 'stop' && activeSession !== null;
+  if (user.status !== 'stop' && !activeSession) {
+    if (isGlobal) {
+      isOnline = (await resolveOnlineUsernames([user])).has(user.username);
+    } else if (user.router?.isActive && (user.router.authMode === 'local' ||
+        addresses?.includes(user.router.ipAddress || user.router.nasname))) {
+      isOnline = (await batchListPppActive([user.router.id])).has(user.username);
+    }
+  }
 
   // radacctid and the octet counters are BigInt columns; NextResponse.json
   // can't serialize BigInt, so returning them raw made this endpoint 500

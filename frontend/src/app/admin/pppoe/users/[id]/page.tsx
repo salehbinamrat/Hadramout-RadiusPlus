@@ -3,6 +3,8 @@
 import { yemenMobile } from '@/lib/yemen-phone';
 import { useRef, useState, use } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { SubscriberInvoiceDialog } from './SubscriberInvoiceDialog';
+import { canInvoiceSubscriber } from './subscriber-invoice';
 import { useSubscriberBilling } from '@/hooks/useSubscriberBilling';
 import { usePermissions } from '@/hooks/usePermissions';
 import { showConfirm, showError } from '@/lib/sweetalert';
@@ -14,7 +16,7 @@ import {
   Phone, Mail, MapPin, Calendar, CreditCard, Copy, ExternalLink, RefreshCw,
   AlertTriangle, FileText, Clock, Zap, Check, Activity, Eye, EyeOff,
   Hash, MessageCircle, Download, Upload, Timer, Server,
-  ChevronDown, ChevronUp, Plus, SendHorizonal, Laptop,
+  ChevronDown, ChevronUp, SendHorizonal, Laptop,
 } from 'lucide-react';
 
 interface PppoeUserDetail {
@@ -92,7 +94,7 @@ function SubscriberDetail({ id }: { id: string }) {
     queryFn: ({ signal }) => apiAdmin<{ user: PppoeUserDetail; activeSession: ActiveSession | null }>(endpoint, { signal }),
     retry: false, gcTime: 0,
   });
-  const user = profile.data?.user;
+  const user = profile.data?.user?.id === id ? profile.data.user : undefined;
   const activeSession = profile.data?.activeSession;
   const billing = useSubscriberBilling(id, !!user && canReadDebt);
   const history = useQuery({
@@ -454,13 +456,10 @@ function SubscriberDetail({ id }: { id: string }) {
               فتح واتساب
             </a>
           )}
-          <a
-            href={`/admin/invoices/create?userId=${user.id}`}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium bg-primary/10 border border-primary/30 rounded text-primary hover:bg-primary/20 transition"
-          >
-            <Plus className="w-3 h-3" />
-            إنشاء فاتورة
-          </a>
+          {!checkingPermission && !changingStatus && canInvoiceSubscriber(id, user, hasPermission('invoices.create')) && (
+            <SubscriberInvoiceDialog key={JSON.stringify([user.id, user.updatedAt, user.username, user.name, user.status, user.profile?.id, user.profile?.name])}
+              user={user} />
+          )}
           <a
             href={`/isolated?username=${user.username}`}
             target="_blank"

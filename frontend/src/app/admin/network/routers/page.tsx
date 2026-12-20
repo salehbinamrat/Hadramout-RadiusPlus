@@ -67,7 +67,9 @@ interface RadiusSetupResponse {
 }
 
 export default function RouterPage() {
-  const { hasPermission } = usePermissions()
+  const { hasPermission, loading: permissionsLoading } = usePermissions()
+  const canViewRadius = !permissionsLoading && hasPermission('settings.view')
+  const canViewVpn = !permissionsLoading && hasPermission('vpn.view')
   const { t } = useTranslation()
   const { addToast } = useToast();
   const queryClient = useQueryClient()
@@ -414,7 +416,7 @@ export default function RouterPage() {
                 <div className="px-6 pb-6 border-t border-brand-500/10">
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-5">
                     {[
-                      { step: 1, icon: <Wifi className="w-4 h-4 text-primary" />, color: 'border-border bg-primary/10', title: 'الاتصال بشبكة VPN', desc: 'تأكد من اتصال الراوتر/NAS بشبكة VPN (L2TP أو WireGuard أو SSTP) عبر قائمة عملاء VPN.', link: '/admin/network/vpn-client', linkLabel: '← قائمة عملاء VPN' },
+                      { step: 1, icon: <Wifi className="w-4 h-4 text-primary" />, color: 'border-border bg-primary/10', title: 'الاتصال بشبكة VPN', desc: 'تأكد من اتصال الراوتر/NAS بشبكة VPN (L2TP أو WireGuard أو SSTP) عبر قائمة عملاء VPN.', link: canViewVpn ? '/admin/network/vpn-client' : null, linkLabel: '← قائمة عملاء VPN' },
                       { step: 2, icon: <Plus className="w-4 h-4 text-brand-600 dark:text-brand-400" />, color: 'border-brand-500/40 bg-brand-500/5', title: 'إضافة NAS/Router', desc: 'اضغط "+ إضافة راوتر/NAS"، وأدخل الاسم وعنوان IP لـ VPN (مثال: 10.20.30.10) وبيانات دخول Winbox/API.', link: null, linkLabel: null },
                       { step: 3, icon: <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />, color: 'border-green-500/40 bg-green-500/5', title: 'اختبار وحفظ', desc: 'اضغط "اختبار الاتصال" للتحقق من إمكانية الوصول إلى واجهة MikroTik API ثم احفظ لتسجيل الجهاز كعميل RADIUS.', link: null, linkLabel: null },
                       { step: 4, icon: <Shield className="w-4 h-4 text-amber-700 dark:text-amber-400" />, color: 'border-amber-500/40 bg-amber-500/5', title: 'توليد سكربت RADIUS', desc: 'اضغط "سكربت RADIUS" في بطاقة NAS، وانسخ سكربت RouterOS والصقه في طرفية MikroTik/WinBox.', link: null, linkLabel: null },
@@ -438,18 +440,22 @@ export default function RouterPage() {
 
                   {/* Troubleshooting: unknown client */}
                   <div className="mt-3 p-4 rounded-xl border border-amber-500/30 bg-amber-500/5">
-                    <p className="text-xs font-bold text-amber-400 mb-2">Troubleshooting - FreeRADIUS: &quot;unknown client&quot;</p>
+                    <p className="text-xs font-bold text-amber-400 mb-2">تشخيص خطأ «unknown client» في FreeRADIUS</p>
                     <p className="text-xs text-muted-foreground mb-3">إذا رفض خادم FreeRADIUS طلب جهاز NAS بالخطأ <code className="bg-muted text-foreground border border-border px-1.5 py-0.5 rounded font-mono">Ignoring request from unknown client X.X.X.X</code>، اتبع الخطوات التالية:</p>
                     <ol className="text-xs text-muted-foreground space-y-1.5 list-decimal list-inside">
-                      <li>تأكد من إضافة جهاز NAS عبر هذه الصفحة (وليس مباشرة في قاعدة البيانات). وإذا أُضيف يدويًا، احذفه وأعد إضافته من الواجهة.</li>
+                      <li>تأكد من وجود جهاز NAS الصحيح في قائمة الراوترات وراجع بياناته قبل أي تعديل.</li>
                       <li>تحقق من أن عنوان IP في عمود <span className="text-foreground font-medium">IP NAS</span> يطابق العنوان الذي يرسله الراوتر إلى FreeRADIUS (سواء IP VPN أو IP LAN).</li>
                       <li>انقر على <span className="text-amber-400 font-medium">RADIUS Script</span> ← انسخ السكربت ← الصقه في طرفية MikroTik NAS، وتأكد من أن <code className="bg-slate-800 px-1 rounded text-green-600 dark:text-green-400">src-address</code> في السكربت يطابق عنوان IP المسجل لجهاز NAS.</li>
-                      <li>راجع سجل FreeRADIUS من قائمة <a href="/admin/freeradius/logs" className="text-brand-500 underline">FreeRADIUS ← السجل المباشر</a>. خطأ &quot;unknown client&quot; يعني أن عنوان IP المرسِل لا يطابق nasname في قاعدة البيانات.</li>
-                      <li>إذا كان جهاز NAS يستخدم VPN، فتأكد من اتصال عميل VPN وتسجيل عنوان IP الخاص به من قائمة <a href="/admin/network/vpn-client" className="text-brand-500 underline">VPN Client</a>.</li>
+                      {canViewRadius && (
+                        <li>راجع <a href="/admin/freeradius/logs" className="text-brand-500 underline">السجل المباشر لخادم FreeRADIUS</a> وطابق عنوان المرسِل مع عنوان جهاز NAS المسجّل.</li>
+                      )}
+                      <li>إذا كان جهاز NAS يستخدم VPN، فتحقق من اتصال العميل وعنوانه{canViewVpn && <> في <a href="/admin/network/vpn-client" className="text-brand-500 underline">قائمة عملاء VPN</a></>}.</li>
                     </ol>
-                    <p className="text-xs text-muted-foreground mt-2 border-t border-amber-500/20 pt-2">
-                      بعد التصحيح، ستتم مزامنة FreeRADIUS تلقائيًا خلال حد أقصى <span className="text-foreground font-medium">5 دقائق</span>. وللمزامنة الفورية أعد تشغيل FreeRADIUS من قائمة <a href="/admin/freeradius" className="text-brand-500 underline">FreeRADIUS → Status</a>.
-                    </p>
+                    {canViewRadius && (
+                      <p className="text-xs text-muted-foreground mt-2 border-t border-amber-500/20 pt-2">
+                        بعد التصحيح، تحقّق من <a href="/admin/freeradius/status" className="text-brand-500 underline">حالة FreeRADIUS</a> وراجع السجل عند وصول طلب مصادقة جديد.
+                      </p>
+                    )}
                   </div>
                 </div>
               )}

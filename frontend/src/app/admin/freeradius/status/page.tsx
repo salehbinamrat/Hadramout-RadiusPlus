@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from '@/hooks/useTranslation';
+import { usePermissions } from '@/hooks/usePermissions';
 import {
     Server, RefreshCw, Play, Square, RotateCcw, Activity,
     Cpu, HardDrive, Clock, CheckCircle, XCircle, AlertTriangle,
@@ -30,16 +31,27 @@ interface RadiusStatus {
 
 export default function FreeRADIUSStatusPage() {
     const { t } = useTranslation();
+    const { hasPermission, permissions, loading: permissionsLoading } = usePermissions();
+    const canView = !permissionsLoading && hasPermission('settings.view');
+    const canEdit = canView && hasPermission('settings.edit');
     const { addToast, confirm } = useToast();
     const queryClient = useQueryClient();
     const [refreshing, setRefreshing] = useState(false);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
     const [showDebugInfo, setShowDebugInfo] = useState(false);
 
+    // The shared confirmation dialog can outlive this page or its current operator.
+    // A new permissions result invalidates the dialog even for another editor.
+    const pendingConfirmation = useRef<symbol | null>(null);
+    useLayoutEffect(() => () => {
+        pendingConfirmation.current = null;
+    }, [permissions, canEdit]);
+
     const statusQueryKey = buildQueryKey('/api/freeradius/status');
 
     // ─── React Query: Status (auto-refresh every 10 seconds) ─────────────────────
     const { data: statusData, isLoading: loading, error: statusError, refetch } = useApiQuery<{ success: boolean; status: RadiusStatus }>('/api/freeradius/status', {
+        enabled: canView,
         refetchInterval: 10000,
     });
     const status = statusData?.success === true ? statusData.status : null;
@@ -55,6 +67,7 @@ export default function FreeRADIUSStatusPage() {
     };
 
     const handleAction = async (action: 'start' | 'stop' | 'restart') => {
+        if (!canEdit) return;
         const actionMessages = {
             start: { title: `${t('radius.startService')}?`, confirmText: t('radius.startService'), successText: t('radius.success') },
             stop: { title: `${t('radius.stopService')}?`, confirmText: t('radius.stopService'), successText: t('radius.success') },
@@ -63,31 +76,37 @@ export default function FreeRADIUSStatusPage() {
 
         const msg = actionMessages[action];
 
-        if (!await confirm({
+        const ticket = Symbol(action);
+        pendingConfirmation.current = ticket;
+        const accepted = await confirm({
             title: msg.title,
             message: action === 'stop' ? t('radius.warningStop') : t('radius.warningRestart'),
             confirmText: msg.confirmText,
             cancelText: t('common.cancel'),
             variant: action === 'stop' ? 'danger' : 'warning',
-        })) return;
+        });
+        if (pendingConfirmation.current !== ticket) return;
+        pendingConfirmation.current = null;
+        if (!accepted) return;
         setActionLoading(action);
-            try {
-                const data = await apiAdmin<{ success: boolean; message?: string; error?: string }>(`/api/freeradius/${action}`, { method: 'POST' });
+        try {
+            const data = await apiAdmin<{ success: boolean; message?: string; error?: string }>(`/api/freeradius/${action}`, { method: 'POST' });
 
-                if (data.success) {
-                    addToast({ type: 'success', title: t('common.success'), description: msg.successText || data.message, duration: 2000 });
-                    setTimeout(() => queryClient.invalidateQueries({ queryKey: statusQueryKey }), 2000);
-                } else {
-                    throw new Error(data.error || 'تعذر تنفيذ العملية');
-                }
-            } catch (error: unknown) {
-                addToast({ type: 'error', title: t('common.error'), description: (error instanceof Error ? error.message : String(error)) || 'تعذر تنفيذ العملية' });
-            } finally {
-                setActionLoading(null);
+            if (data.success) {
+                addToast({ type: 'success', title: t('common.success'), description: msg.successText || data.message, duration: 2000 });
+                setTimeout(() => queryClient.invalidateQueries({ queryKey: statusQueryKey }), 2000);
+            } else {
+                throw new Error(data.error || 'تعذر تنفيذ العملية');
             }
+        } catch (error: unknown) {
+            addToast({ type: 'error', title: t('common.error'), description: (error instanceof Error ? error.message : String(error)) || 'تعذر تنفيذ العملية' });
+        } finally {
+            setActionLoading(null);
+        }
     };
 
     const handleCleanupStale = async () => {
+        if (!canEdit) return;
         setActionLoading('cleanup');
         try {
             const data = await apiAdmin<{ success: boolean; message?: string; error?: string }>('/api/freeradius/cleanup-stale', { method: 'POST' });
@@ -104,7 +123,7 @@ export default function FreeRADIUSStatusPage() {
         }
     };
 
-    if (loading) {
+    if (permissionsLoading || loading) {
         return (
             <div className="flex items-center justify-center h-64">
                 <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -112,6 +131,7 @@ export default function FreeRADIUSStatusPage() {
         );
     }
 
+    if (!canView) return <div dir="rtl" role="alert" className="ao-card p-4">لا تملك صلاحية عرض حالة FreeRADIUS.</div>;
     if (statusError || !status) return <div dir="rtl" role="alert" className="ao-card p-4 space-y-3"><p>تعذر التحقق من حالة FreeRADIUS؛ لا يمكن تحديد حالة الخدمة الآن.</p><button type="button" onClick={() => void refetch()} className="rounded-lg border border-border px-4 py-2">إعادة المحاولة</button></div>;
 
     return (
@@ -166,7 +186,7 @@ export default function FreeRADIUSStatusPage() {
                         </div>
 
                         {/* Action Buttons */}
-                        <div className="flex items-center gap-2 flex-wrap">
+                        {canEdit && <div className="flex items-center gap-2 flex-wrap">
                             {status?.staleSessions != null && status.staleSessions > 0 && (
                                 <button
                                     onClick={handleCleanupStale}
@@ -222,7 +242,7 @@ export default function FreeRADIUSStatusPage() {
                                     {t('radius.startService')}
                                 </button>
                             )}
-                        </div>
+                        </div>}
                     </div>
 
                     {/* Stats Grid */}
@@ -318,8 +338,8 @@ export default function FreeRADIUSStatusPage() {
                 )}
             </div>
 
-            {/* Debug Mode Section */}
-            <div className="ao-card p-6">
+            {/* These manual diagnostic instructions require stopping the service. */}
+            {canEdit && <div className="ao-card p-6">
                 <div className="flex items-center justify-between mb-4">
                     <div className="flex items-center gap-2">
                         <Terminal className="w-5 h-5 text-primary" />
@@ -331,10 +351,12 @@ export default function FreeRADIUSStatusPage() {
                     {t('radius.debugDesc')}
                 </p>
                 <button
-                    onClick={() => setShowDebugInfo(!showDebugInfo)}                    
+                    type="button"
+                    aria-expanded={showDebugInfo}
+                    onClick={() => setShowDebugInfo(!showDebugInfo)}
                     className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-muted hover:bg-gray-200 dark:hover:bg-gray-700 text-foreground rounded-lg transition-colors">
                     <Terminal className="w-4 h-4" />
-                    {t('radius.runDebug')}
+                    {showDebugInfo ? 'إخفاء تعليمات التشخيص اليدوي' : 'عرض تعليمات التشخيص اليدوي'}
                 </button>
                 {showDebugInfo && (
                   <div className="mt-3 p-3 bg-gray-800 border border-gray-600 rounded text-sm">
@@ -342,7 +364,7 @@ export default function FreeRADIUSStatusPage() {
                     <code className="block bg-gray-900 px-3 py-2 rounded text-green-600 dark:text-green-400 text-xs">systemctl stop freeradius &amp;&amp; freeradius -X</code>
                   </div>
                 )}
-            </div>
+            </div>}
         </div>
     );
 }

@@ -15,9 +15,10 @@ export async function GET(
 
   try {
     const { id } = await params;
-    const scope = buildPppoeScopeWhere(await resolveSessionOperatorScope(authCheck.session));
+    const operator = await resolveSessionOperatorScope(authCheck.session);
+    const scope = buildPppoeScopeWhere(operator);
     if (!scope.allowed) return notFound('User');
-    const result = await getPppoeUserById(id, scope.where);
+    const result = await getPppoeUserById(id, scope.where, operator.isGlobal);
     if (!result) return notFound('User');
     return ok(result);
   } catch (error) {
