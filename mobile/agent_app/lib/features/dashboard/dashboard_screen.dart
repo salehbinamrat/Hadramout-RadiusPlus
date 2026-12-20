@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/entity_tile.dart';
 import '../../core/widgets/state_views.dart';
 import '../../core/widgets/underline_tabs.dart';
+import '../vouchers/batch_history.dart';
 import '../deposit/deposit_screen.dart';
 import '../notifications/notifications_screen.dart';
 import 'period_summary.dart';
@@ -44,7 +45,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _error = null;
     });
     try {
-      final res = await ApiClient.instance.get('/api/agent/dashboard', query: {'limit': 1});
+      final res = await ApiClient.instance.get('/api/agent/dashboard', query: {'limit': 1, 'recent': 1});
       if (!mounted) return;
       setState(() => _data = res is Map ? Map<String, dynamic>.from(res) : null);
       try {
@@ -142,7 +143,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             children: [
               stat('المخزون', numOf(stats, 'waiting')),
               gap(),
-              stat('تاريخ الإنشاء', numOf(stats, 'generated')),
+              stat('المنشأة', numOf(stats, 'generated')),
               gap(),
               stat('مستخدم', numOf(stats, 'used')),
             ],
@@ -280,6 +281,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final agent = mapOf(_data, 'agent');
     final stats = mapOf(_data, 'stats');
     final deposits = (_data?['deposits'] as List?)?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ?? const [];
+    final recent = (_data?['recentOperations'] as List?)?.whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e)).toList() ?? <Map<String, dynamic>>[];
     final vouchers = (_data?['vouchers'] as List?)?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ?? const [];
     final open = widget.onOpenTab;
 
@@ -340,7 +343,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       children: [
                         _quick(context, Icons.add_circle_outline_rounded, Tone.primary, 'إنشاء كروت', () => open?.call(1, generate: true)),
                         _quick(context, Icons.receipt_long_rounded, Tone.violet, 'سجل المبيعات', () => open?.call(2)),
-                        _quick(context, Icons.account_balance_wallet_outlined, Tone.success, 'Deposit', _topUp),
+                        _quick(context, Icons.account_balance_wallet_outlined, Tone.success, 'شحن الرصيد', _topUp),
                         _quick(context, Icons.print_outlined, Tone.warning, 'طباعة الكروت', () => open?.call(1)),
                       ],
                     ),
@@ -348,6 +351,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
                 const SizedBox(height: Gap.lg),
                 _periodCard(context, stats),
+                const SizedBox(height: Gap.md),
+                SectionHeader('آخر العمليات', action: 'دفعات الإصدار', onAction: () =>
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BatchHistory()))),
+                for (final event in recent)
+                  ListTile(
+                    leading: Icon(event['kind'] == 'print' ? Icons.print_outlined : Icons.confirmation_number_outlined),
+                    title: Text(event['kind'] == 'print'
+                        ? "طباعة ${event['count']} كرت · ${switch (event['status']) {
+                            'CONFIRMED' => 'مؤكدة', 'FAILED' => 'فشلت', _ => 'غير مؤكدة'}}"
+                        : "${event['profile']} · ${event['count']} كرت"),
+                    subtitle: Text(formatDateTimeOrNull(dateOf(event, 'createdAt')) ?? ''),
+                    trailing: event['kind'] == 'issue' ? Text(formatCurrency(numOf(event, 'debit'))) : null,
+                  ),
                 if (vouchers.isNotEmpty) ...[
                   const SizedBox(height: Gap.md),
                   SectionHeader('أحدث الكروت', action: 'عرض الكل', onAction: () => open?.call(1)),
