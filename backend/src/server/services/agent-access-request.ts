@@ -4,6 +4,7 @@ import { prisma } from '@/server/db/client';
 import { agentInventory } from '@/server/auth/agent-inventory';
 import { tree, distributionAccess } from '@/server/auth/agent-distribution';
 import { voucherInputError } from './voucher-deletion';
+import { reverseUnused } from '../finance/agent-accrual';
 import { availableVouchers } from './voucher-availability';
 
 type Tx = Prisma.TransactionClient;
@@ -35,7 +36,10 @@ export function requestVoucherAccess(agentId:string, voucherId:string, action:Ac
   return prisma.$transaction(async tx=>{
     await tx.$queryRaw`SELECT id FROM agents WHERE id = ${agentId} FOR UPDATE`;
     const {agent,v} = await owner(tx,agentId,voucherId);
-    const metadata = JSON.stringify({routerId:v.routerId,voucherId,revision,action});
+    const metadata = JSON.stringify({routerId:v.routerId,voucherId,revision,action,
+      ...(action==='stop' && v.settlementPoint && v.batchCode?.startsWith('AGENT-') &&
+        {voidAmount:v.snapshotCostPrice,source:v.fundingSource}),
+    });
     const id = 'access_' + createHash('sha256').update(JSON.stringify([agentId,metadata])).digest('hex');
     const existing = await tx.activityLog.findUnique({where:{id}});
     if (existing) {
@@ -51,7 +55,7 @@ export function requestVoucherAccess(agentId:string, voucherId:string, action:Ac
 
 // Called from the very transaction which installs/removes the central RADIUS ban.
 export async function decideAccessRequest(tx:Tx, requestId:unknown, v:hotspotVoucher,
-  action:Action | 'retry', revision:number, reject:boolean) {
+  action:Action | 'retry', revision:number, reject:boolean, actor:string, cancelAmount:unknown) {
   if (typeof requestId !== 'string' || !/^access_[a-f0-9]{64}$/.test(requestId) || action === 'retry') throw conflict();
   const row = await tx.activityLog.findUnique({where:{id:requestId}});
   if (row?.action !== event || row.status !== 'PENDING' || !row.userId || row.userRole !== 'AGENT' || !row.metadata) throw conflict();
@@ -60,6 +64,10 @@ export async function decideAccessRequest(tx:Tx, requestId:unknown, v:hotspotVou
   if (!reject) {
     await owner(tx,row.userId,v.id);
     await validate(tx,v,action,revision);
+    if (cancelAmount !== undefined) {
+      if (action!=='stop' || data.voidAmount!==cancelAmount || data.source!==v.fundingSource) throw conflict();
+      await reverseUnused(tx,v,requestId,actor,cancelAmount);
+    }
   }
   const result = await tx.activityLog.updateMany({where:{id:requestId,status:'PENDING'},
     data:{status:reject?'REJECTED':'APPROVED'}});

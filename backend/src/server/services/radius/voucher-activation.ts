@@ -35,6 +35,16 @@ export async function activateVoucher(db: PrismaClient, code: string, login: Dat
       if(current?.pausedAt || current?.routerId!==v.routerId)return 'changed';
       return current?.status === 'EXPIRED' ? 'expired' : current?.firstLoginAt ? 'active' : 'changed';
     }
+    if (v.settlementPoint && !v.settledAt) {
+      const {accrueVoucher} = await import('../../finance/agent-accrual');
+      await accrueVoucher(tx,v,'ACTIVATION',login);
+      if (v.soldAt && v.settlementPoint==='ACTIVATION' && v.snapshotResellerFee) {
+        await tx.transaction.create({data:{
+          id:'cash-'+v.id+'-EXPENSE',reference:'cash-'+v.id,type:'EXPENSE',categoryId:'cat-expense-komisi',
+          amount:v.snapshotResellerFee,description:'عمولة عند تفعيل كرت مباع',date:login,
+        }});
+      }
+    }
     if (!v.orderId && !v.soldAt) {
       const entries = [
         { type: 'INCOME' as const, categoryId: 'cat-income-hotspot', amount: v.snapshotSellingPrice,

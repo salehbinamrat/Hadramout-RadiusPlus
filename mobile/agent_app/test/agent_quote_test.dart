@@ -21,6 +21,13 @@ void main() {
     expect(quote.eligible, isTrue);
     expect(quote.data, equals(offer));
   });
+  test('separates reserved credit from debt when validating available credit', () {
+    final quote = {...offer,'accrualPoint':'SALE','remaining':1700,
+      'credit':{'limit':1900,'used':300,'reserved':100,'after':1900}};
+    expect(read(quote)?.held,isTrue);
+    expect(read({...quote,'accrualPoint':'INVALID'}),isNull);
+    expect(read({...quote,'credit':{'limit':1900,'used':300,'reserved':200,'after':1900}}),isNull);
+  });
   test('honors the floor and rejects stale or partial responses', () {
     final blocked = read({...offer, 'minBalance': 300, 'deficit': 100, 'eligible': false})!;
     expect(blocked.eligible, isFalse);

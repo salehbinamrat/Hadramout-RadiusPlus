@@ -23,7 +23,13 @@ String operationTitle(Map<String, dynamic> row) {
         'add' => 'إضافة رصيد',
         _ => 'خصم رصيد',
       };
+    case 'void':
+      return 'إلغاء كرت وعكس العمولة';
+    case 'accrual':
+      return 'استحقاق حصة العمولة';
     case 'issue':
+      if (row['point'] == 'ACTIVATION') return 'حجز للتفعيل';
+      if (row['point'] == 'SALE') return 'حجز للبيع';
       return "${row['deferred'] == true ? 'شراء آجل' : 'شراء مسبق الدفع'} · ${row['count']} كرت";
     case 'print':
       return "طباعة ${row['count']} كرت · ${switch (row['status']) {
@@ -37,7 +43,7 @@ String operationAmount(Map<String, dynamic> row) {
   final field = switch (row['kind']) {
     'sale' => 'price',
     'issue' => 'debit',
-    'share' => 'commission',
+    'share' || 'accrual' || 'void' => 'commission',
     'adjustment' => 'amount',
     _ => null,
   };

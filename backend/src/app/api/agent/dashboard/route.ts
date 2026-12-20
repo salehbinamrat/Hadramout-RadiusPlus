@@ -211,7 +211,8 @@ export async function GET(request: NextRequest) {
         phone: agent.phone,
         email: agent.email,
         creditLimit: agent.creditLimit, creditUsed: agent.creditUsed,
-        availableCredit: agent.creditLimit - agent.creditUsed,
+        accrualPoint:agent.accrualPoint,creditReserved:agent.creditReserved,balanceReserved:agent.balanceReserved,
+        availableCredit: agent.creditLimit - agent.creditUsed - agent.creditReserved,
         balance: agent.balance,
         minBalance: agent.minBalance,
         lastLogin: agent.lastLogin,
@@ -247,7 +248,7 @@ export async function GET(request: NextRequest) {
         id: v.id,
         code: v.code,
         batchCode: v.batchCode, soldAt:v.soldAt,
-        status: v.status, agentPrintCount:v.agentPrintCount, agentPrintedAt:v.agentPrintedAt,
+        status: v.status, settlementPoint:v.settlementPoint,settledAt:v.settledAt,fundingSource:v.fundingSource,cancelledAt:v.cancelledAt, agentPrintCount:v.agentPrintCount, agentPrintedAt:v.agentPrintedAt,
         online:(online.get(v.code) ?? 0) >= v.createdAt.getTime(), pausedAt:v.pausedAt, pauseRevision:v.pauseRevision,
         pauseFreeze:v.pauseFreeze, disconnectState:v.disconnectState,
         remainingSeconds:v.pauseFreeze && v.pausedAt && v.pauseDeadline

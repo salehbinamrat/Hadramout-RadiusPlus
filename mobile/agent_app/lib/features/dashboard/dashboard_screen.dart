@@ -340,6 +340,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   trailing: const Icon(Icons.chevron_left),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AgentStatement())),
                 ),
+                if (numOf(agent,'balanceReserved') > 0 || numOf(agent,'creditReserved') > 0)
+                  ListTile(leading: const Icon(Icons.lock_clock_outlined),
+                    title: Text("المحجوز من الرصيد ${formatCurrency(numOf(agent,'balanceReserved'))}"),
+                    subtitle: Text("المحجوز من الائتمان ${formatCurrency(numOf(agent,'creditReserved'))}")),
                 if (numOf(agent, 'creditLimit') > 0)
                   ListTile(
                     leading: const Icon(Icons.credit_score_outlined),

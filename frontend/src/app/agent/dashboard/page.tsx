@@ -78,6 +78,9 @@ interface Profile {
 }
 
 interface VoucherQuote {
+  accrualPoint?: 'SALE'|'ACTIVATION'|'ASSIGNMENT';
+  commissionBps?:number;
+  allocation?:{own:number};
   id: string;
   agentId: string;
   routerId: string;
@@ -820,6 +823,12 @@ export default function AgentDashboardPage() {
             </div>
             {quote ? (
               <>
+                <p className="mb-3 text-sm">
+                  {quote.commissionBps!=null && <>نسبة الباقة {quote.commissionBps/100}% · </>}
+                  حصتك للكرت {formatCurrency(quote.allocation?.own ?? quote.resellerFee)} · {
+                    quote.accrualPoint==='SALE'?'حجز حتى البيع أو أول استخدام':
+                    quote.accrualPoint==='ACTIVATION'?'حجز حتى التفعيل':'استحقاق فوري'}
+                </p>
                 <dl className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
                   {([
                     ['سعر بيع الكرت', quote.sellingPrice], ['تكلفة الكرت', quote.costPrice],

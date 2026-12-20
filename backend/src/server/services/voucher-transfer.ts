@@ -1,3 +1,4 @@
+import { commissionRows } from '../finance/agent-accrual';
 import { distributionAccess, parentSelection, tree } from '@/server/auth/agent-distribution';
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
@@ -18,7 +19,7 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
   return prisma.$transaction(async tx => {
     const where = { id: { in: ids }, ...scope, status: 'WAITING' as const, pausedAt: null,
       OR: [{expiresAt:null},{expiresAt:{gt:new Date()}}] };
-    const stock = await tx.hotspotVoucher.findMany({ where, select: { ...attributes, profile: { select: {name:true, isActive:true, agentAccess:true} }, snapshotSellingPrice:true }, orderBy: {id:'asc'} });
+    const stock = await tx.hotspotVoucher.findMany({ where, select: { ...attributes, profile: { select: {name:true, isActive:true, agentAccess:true} }, snapshotSellingPrice:true,snapshotCostPrice:true,snapshotResellerFee:true,settlementPoint:true }, orderBy: {id:'asc'} });
     if (stock.length !== ids.length || (await unlinkedRows(tx, stock)).length !== stock.length)
       throw invalid('النقل متاح للمخزون غير المستخدم وغير المباع داخل نطاقك فقط.');
     const names = stock.map(v=>v.code);
@@ -31,7 +32,7 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
     if (nextRouter && !await tx.router.findFirst({where:{id:nextRouter,isActive:true,authMode:'radius'}}))
       throw invalid('حدّد راوتر RADIUS نشطًا.');
     const agentIds = [...new Set(stock.map(v=>nextAgent === undefined ? v.agentId : nextAgent).filter((id): id is string=>!!id))];
-    const agents = await tx.agent.findMany({where:{id:{in:agentIds},isActive:true},select:{...parentSelection,...tree}});
+    const agents = await tx.agent.findMany({where:{id:{in:agentIds},isActive:true},select:{...parentSelection,...tree,accrualPoint:true,balance:true,minBalance:true}});
     const rules = new Map(agents.map(a=>[a.id,distributionAccess(a)]));
     const activeNetworks = agentIds.length ? new Set((await tx.router.findMany({
       where:{id:{in:agents.flatMap(a=>a.routerId ? [a.routerId] : [])},isActive:true,authMode:'radius'},select:{id:true},
@@ -50,8 +51,22 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
     const issues = await tx.voucherIssueBatch.findMany({where:{batchCode:{in:batches}},select:{batchCode:true,issued:true,total:true,printCount:true}});
     if (issues.some(b=>b.issued!==b.total || b.printCount>0))
       throw invalid('تضم القائمة دفعة غير مكتملة أو سبق تجهيز ملفها. راجع المخزون قبل النقل.');
+    const recipient = agents.find(a=>a.id===nextAgent && a.accrualPoint==='ASSIGNMENT');
+    const assigned = recipient ? stock.filter(v=>v.agentId!==recipient.id) : [];
+    let charge = 0;
+    const now = new Date();
+    const commissions = assigned.flatMap(v=>{
+      const prices=target && v.profileId!==target.id ? snapshotVoucherPrices(target) : v;
+      const cost=prices.snapshotCostPrice, fee=prices.snapshotResellerFee;
+      if (!recipient || v.settlementPoint || cost==null || fee==null || fee<0 || cost<0 ||
+          cost+fee!==prices.snapshotSellingPrice) throw invalid('راجع أسعار الكروت قبل التخصيص المالي.');
+      charge+=cost;
+      return commissionRows(recipient,v,target?.name ?? v.profile.name,fee,false,now);
+    });
+    if (recipient && assigned.length && recipient.balance-charge < Math.max(0,recipient.minBalance))
+      throw invalid('رصيد الوكيل لا يغطي صافي التخصيص.');
     const snapshot = createHash('sha256').update(JSON.stringify([actor,changes,target?.updatedAt,stock,agents.sort((a,b)=>a.id.localeCompare(b.id))])).digest('hex');
-    const summary = {snapshot, count:stock.length, moving:moving.length, price:target?.sellingPrice ?? null};
+    const summary = {snapshot, charge:assigned.length?charge:null, count:stock.length, moving:moving.length, price:target?.sellingPrice ?? null};
     if (preview) return summary;
     if (expected !== snapshot) throw invalid('تغيّرت معاينة النقل. راجع الاختيار من جديد.');
     if (target) {
@@ -73,6 +88,30 @@ export async function transferStock(ids: string[], changes: Record<string, unkno
     }
     const result = await tx.hotspotVoucher.updateMany({where,data:changes as Prisma.hotspotVoucherUncheckedUpdateManyInput});
     if (result.count!==stock.length) throw invalid('لم يكتمل النقل. أُلغي التعديل.');
+    if (assigned.length && recipient) {
+      const debit=await tx.agent.updateMany({where:{id:recipient.id,balance:recipient.balance,isActive:true,
+        accrualPoint:'ASSIGNMENT',routerId:recipient.routerId},data:{balance:{decrement:charge}}});
+      if (debit.count!==1) throw invalid('تغيّر رصيد التخصيص.');
+      const booked=await tx.hotspotVoucher.updateMany({
+        where:{id:{in:assigned.map(v=>v.id)},agentId:recipient.id,settlementPoint:null},
+        data:{settlementPoint:'ASSIGNMENT',fundingSource:'WALLET',settledAt:now},
+      });
+      if (booked.count!==assigned.length) throw invalid('تغيّر تخصيص المخزون.');
+      await tx.agentSale.createMany({data:commissions});
+      for (const beneficiary of [recipient,recipient.parentAgent,recipient.parentAgent?.parentAgent]) {
+        if (!beneficiary) continue;
+        const rows=commissions.filter(c=>c.agentId===beneficiary.id);
+        if (!rows.length) continue;
+        await tx.activityLog.create({data:{
+          id:'allocation_'+snapshot+'_'+(beneficiary===recipient?'self':beneficiary===recipient.parentAgent?'parent':'root'),
+          userId:beneficiary.id,userRole:'AGENT',username:beneficiary.name,module:'agent',
+          action:'AGENT_ACCRUED',description:'تخصيص مخزون مع استحقاق فوري',
+          metadata:JSON.stringify({actor,routerId:recipient.routerId,batchCode:'ALLOC-'+snapshot.slice(0,12),
+            event:'ASSIGNMENT',quantity:assigned.length,amount:rows.reduce((sum,row)=>sum+row.amount,0),
+            ...(beneficiary===recipient && {cost:charge,balance:recipient.balance-charge})}),
+        }});
+      }
+    }
     const transfers = stock.flatMap(v => {
       const agentId = nextAgent === undefined ? v.agentId : nextAgent;
       const routerId = nextRouter === undefined ? v.routerId : nextRouter;

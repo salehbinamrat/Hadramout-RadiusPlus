@@ -12,7 +12,7 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
   assert.equal(url.host, '127.0.0.1:3306');
   assert.equal(url.pathname, '/phase2_agent');
   assert.equal(url.search, '');
-  const db = new PrismaClient();
+  const db = globalThis.prisma = new PrismaClient();
   const key = 'q'+crypto.randomUUID().slice(0,8);
   const profileId = key+'p', agentId = key+'a', routerId = key+'r';
   let fail = false, notices = 0;
@@ -328,6 +328,69 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
         await db.agentSale.deleteMany({where:{agentId:{in:[sub,main]}}});
         await db.agent.delete({where:{id:sub}});
         await db.agent.delete({where:{id:main}});
+      }
+    });
+    await t.test('reserved credit and wallet settle once on the reviewed event, with unused reversal',async()=>{
+      const {registerCashSale}=require('@/server/finance/agent-cash-sale');
+      const {activateVoucher}=require('@/server/services/radius/voucher-activation');
+      const {requestVoucherAccess}=require('@/server/services/agent-access-request');
+      const {changeVoucherAccess}=require('@/server/services/voucher-access');
+      const scope={userId:key,username:key,role:'ADMIN',isGlobal:true,isDenied:false,allowedRouterIds:null,allowedAreaId:null};
+      const refs=[];
+      const account=()=>db.agent.findUniqueOrThrow({where:{id:agentId}});
+      const categoryNames=[key+'income',key+'commission'];
+      await db.transactionCategory.createMany({data:[
+        {id:'cat-income-hotspot',type:'INCOME',name:categoryNames[0]},
+        {id:'cat-expense-komisi',type:'EXPENSE',name:categoryNames[1]},
+      ],skipDuplicates:true});
+      const offer=async()=>api.GET(new Request(`http://localhost/api/agent/generate-voucher?profileId=${profileId}&quantity=1&payment=CREDIT`));
+      const issue=async q=>{
+        const response=await send(q,{quantity:1});
+        assert.equal(response.status,200);
+        const card=(await response.json()).vouchers[0];
+        refs.push('cash-'+card.id,'VOUCHER-'+card.code,'COMMISSION-'+card.code);
+        return card;
+      };
+      try {
+        await setAgent({creditLimit:320,creditUsed:160,accrualPoint:'ACTIVATION',minBalance:0,canSell:true,balance:480});
+        const q=(await (await offer()).json()).quote;
+        assert.equal(q.accrualPoint,'ACTIVATION');
+        assert.equal((await send({...q,accrualPoint:'SALE'},{quantity:1})).status,409);
+        const first=await issue(q);
+        assert.equal((await account()).creditReserved,160);
+        assert.equal((await account()).creditUsed,160);
+        assert.equal((await (await offer()).json()).quote.eligible,false);
+        await setAgent({accrualPoint:'SALE'});
+        await registerCashSale(db,agentId,first.id,200);
+        assert.equal((await account()).creditReserved,160);
+        assert.equal(await db.transaction.count({where:{reference:'cash-'+first.id}}),1);
+        assert.equal(await activateVoucher(db,first.code,new Date()),'activated');
+        assert.equal(await activateVoucher(db,first.code,new Date()),'active');
+        assert.equal(await db.transaction.count({where:{reference:'cash-'+first.id}}),2);
+        assert.equal((await account()).creditReserved,0);
+        assert.equal((await account()).creditUsed,320);
+        const second=await issue((await (await get(1)).json()).quote);
+        assert.equal((await account()).balanceReserved,160);
+        await registerCashSale(db,agentId,second.id,200);
+        assert.equal((await account()).balanceReserved,0);
+        assert.equal((await account()).balance,320);
+        const unused=await issue((await (await get(1)).json()).quote);
+        const {id:requestId}=await requestVoucherAccess(agentId,unused.id,'stop',0);
+        const cancel=cancelAmount=>changeVoucherAccess(scope,{id:unused.id,reason:'unused',action:'stop',
+          revision:0,requestId,cancelAmount});
+        await assert.rejects(cancel(161),{code:'CONFLICT'});
+        assert.equal((await account()).balance,160);
+        await cancel(160);
+        await assert.rejects(cancel(160),{code:'CONFLICT'});
+        assert.equal((await account()).balance,320);
+        assert.equal((await account()).balanceReserved,0);
+        assert.equal((await db.agentSale.findUniqueOrThrow({where:{id:'sale_'+unused.id}})).paymentStatus,'CANCELLED');
+        await assert.rejects(changeVoucherAccess(scope,{id:unused.id,reason:'retry',action:'resume',revision:1}),{code:'CONFLICT'});
+        assert.equal(await activateVoucher(db,unused.code,new Date()),'changed');
+      } finally {
+        await db.transaction.deleteMany({where:{reference:{in:refs}}});
+        await db.transactionCategory.deleteMany({where:{name:{in:categoryNames}}});
+        await db.activityLog.deleteMany({where:{userId:{in:[agentId,key]}}});
       }
     });
   } finally {

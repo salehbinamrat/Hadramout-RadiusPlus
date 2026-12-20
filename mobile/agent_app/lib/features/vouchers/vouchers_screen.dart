@@ -245,7 +245,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
     final generation = ApiClient.instance.uploads.generation;
     final accepted = await confirmAction(context, title: 'طلب مراجعة الكرت',
       message: switch (action) {
-        'stop' => 'إيقاف كرت غير مستخدم للمراجعة المالية؟ لن يعاد الرصيد تلقائيًا.',
+        'stop' => 'طلب إيقاف كرت غير مستخدم؟ يجوز للإدارة اعتماد الإلغاء وعكس التكلفة والعمولة عند استيفاء الشروط.',
         'resume' => 'طلب استئناف الكرت بالمدة المتبقية؟',
         _ => 'طلب تعليق الكرت وتجميد المدة المتبقية وفصل الجلسة؟',
       }, confirmLabel: 'إرسال للإدارة');
@@ -281,7 +281,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
               Row(
                 children: [
                   Expanded(child: SelectableText(code, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: 1))),
-                  StatusPill(label: _voucherLabel(status), tone: _voucherTone(status)),
+                  StatusPill(label: v['cancelledAt'] != null ? 'ملغى' : _voucherLabel(status), tone: _voucherTone(status)),
                 ],
               ),
               const SizedBox(height: Gap.md),
@@ -297,6 +297,9 @@ class _VouchersScreenState extends State<VouchersScreen> {
               _kv(ctx, 'تاريخ الإنشاء', formatDateTimeOrNull(dateOf(v, 'createdAt')?.toLocal())),
               _kv(ctx, 'أول استخدام', formatDateTimeOrNull(dateOf(v, 'firstLoginAt')?.toLocal())),
               _kv(ctx, 'تاريخ الانتهاء', formatDateTimeOrNull(dateOf(v, 'expiresAt')?.toLocal())),
+              if (v['settlementPoint'] != null)
+                _kv(ctx, 'الاستحقاق', v['cancelledAt'] != null ? 'ملغى' : v['settledAt'] != null
+                  ? 'مستحق' : v['settlementPoint'] == 'SALE' ? 'محجوز للبيع' : 'محجوز للتفعيل'),
               if (v['agentPrintCount'] != null)
                 _kv(ctx, 'الطبعات المؤكدة', str(v, 'agentPrintCount')),
               _kv(ctx, 'آخر تأكيد طباعة', formatDateTimeOrNull(dateOf(v, 'agentPrintedAt')?.toLocal())),
@@ -318,7 +321,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
               if (v['pauseRevision'] != null && status == 'WAITING')
                 TextButton(
                   onPressed: () { Navigator.pop(ctx); _requestAccess(v, 'stop'); },
-                  child: const Text('طلب إيقاف للمراجعة المالية'),
+                  child: const Text('طلب إلغاء أو إيقاف للمراجعة'),
                 ),
               const SizedBox(height: Gap.lg),
               if (status != 'PAUSED' && status != 'EXPIRED')
@@ -346,7 +349,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
                 ],
               ),
               if (_canSell && status == 'WAITING' && numOf(v, 'sellingPrice') > 0 &&
-                  (str(v, 'batchCode') ?? '').startsWith('AGENT-'))
+                  ((str(v, 'batchCode') ?? '').startsWith('AGENT-') || v['settlementPoint'] == 'ASSIGNMENT'))
                 FilledButton.icon(
                   onPressed: () { Navigator.pop(ctx); _sell(v); },
                   icon: const Icon(Icons.payments_outlined),
@@ -482,7 +485,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
                                 children: [
                                   Container(width: 8, height: 8, decoration: BoxDecoration(color: tone, shape: BoxShape.circle)),
                                   const SizedBox(width: 6),
-                                  Text(_voucherLabel(status), style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: tone)),
+                                  Text(v['cancelledAt'] != null ? 'ملغى' : _voucherLabel(status), style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: tone)),
                                 ],
                               ),
                             ],
@@ -799,7 +802,7 @@ class _GenerateSheetState extends State<_GenerateSheet> {
               const Text('راجع عرض السعر والرصيد المتبقي قبل إصدار الكروت.'),
               if (widget.hasCredit) SwitchListTile(
                 title: const Text('شراء آجل على حسابي'),
-                subtitle: const Text('تُضاف التكلفة إلى المديونية عند الإصدار.'),
+                subtitle: const Text('راجع توقيت الاستحقاق وحد الائتمان في عرض السعر.'),
                 value: _deferred,
                 onChanged: _busy ? null : (v) => setState(() {
                   _deferred = v;
@@ -877,17 +880,23 @@ class _GenerateSheetState extends State<_GenerateSheet> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text("${quote.data['profileName']} × ${quote.data['quantity']}", style: const TextStyle(fontWeight: FontWeight.bold)),
+                    Text(switch (quote.data['accrualPoint']) {
+                      'SALE' => 'تُحجز التكلفة حتى البيع أو أول استخدام',
+                      'ACTIVATION' => 'تُحجز التكلفة حتى أول تفعيل',
+                      'ASSIGNMENT' => 'تستحق التكلفة عند تخصيص الدفعة لك فور إصدارها',
+                      _ => 'تستحق التكلفة عند الإصدار',
+                    }),
                     if (quote.data['commissionBps'] is int)
                       Text("نسبة الباقة ${quote.amount('commissionBps') / 100}%"),
                     Text('حصتك من عمولة الدفعة ${formatCurrency(quote.own * quote.amount('quantity'))}'),
                     if (quote.deferred) ...[
-                      Text("إصدار آجل · المديونية بعده ${formatCurrency(quote.data['credit']['after'])}"),
+                      Text("الائتمان المستخدم والمحجوز بعد الإصدار ${formatCurrency(quote.data['credit']['after'])}"),
                       Text("السقف ${formatCurrency(quote.data['credit']['limit'])}"),
                     ],
                     for (final row in [
                       ('سعر بيع الكرت', 'sellingPrice'), ('تكلفة الكرت', 'costPrice'),
                       ('هامش الكرت', 'margin'), ('عمولة الكرت المسجلة', 'resellerFee'),
-                      (quote.deferred ? 'زيادة المديونية' : 'إجمالي الخصم', 'totalCost'), ('الرصيد الحالي', 'balance'),
+                      (quote.held ? 'قيمة الحجز' : quote.deferred ? 'زيادة المديونية' : 'إجمالي الخصم', 'totalCost'), ('الرصيد الحالي', 'balance'),
                       ('الحد الأدنى للرصيد', 'minBalance'), ('الرصيد بعد الخصم', 'remaining'),
                     ])
                       Padding(
