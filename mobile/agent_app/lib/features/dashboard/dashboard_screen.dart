@@ -357,12 +357,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 for (final event in recent)
                   ListTile(
                     leading: Icon(event['kind'] == 'print' ? Icons.print_outlined : Icons.confirmation_number_outlined),
-                    title: Text(event['kind'] == 'print'
+                    title: Text(event['kind'] == 'sale' ? 'بيع نقدي' : event['kind'] == 'print'
                         ? "طباعة ${event['count']} كرت · ${switch (event['status']) {
                             'CONFIRMED' => 'مؤكدة', 'FAILED' => 'فشلت', _ => 'غير مؤكدة'}}"
                         : "${event['profile']} · ${event['count']} كرت"),
                     subtitle: Text(formatDateTimeOrNull(dateOf(event, 'createdAt')) ?? ''),
-                    trailing: event['kind'] == 'issue' ? Text(formatCurrency(numOf(event, 'debit'))) : null,
+                    trailing: event['kind'] == 'sale' ? Text(formatCurrency(numOf(event, 'price'))) : event['kind'] == 'issue' ? Text(formatCurrency(numOf(event, 'debit'))) : null,
                   ),
                 if (vouchers.isNotEmpty) ...[
                   const SizedBox(height: Gap.md),

@@ -49,7 +49,7 @@ export async function GET(request: NextRequest) {
         by:['agentId','status'], where: base, _count:{ _all:true,snapshotResellerFee:true }, _sum:{snapshotResellerFee:true},
       }),
       prisma.hotspotVoucher.groupBy({
-        by:['agentId'], where:{ ...base, status:{not:'WAITING'}, firstLoginAt:{gte:month.startUtc,lt:month.endExclusiveUtc} },
+        by:['agentId'], where:{ ...base, status:{not:'WAITING'}, OR:[{soldAt:{gte:month.startUtc,lt:month.endExclusiveUtc}},{soldAt:null,firstLoginAt:{gte:month.startUtc,lt:month.endExclusiveUtc}}] },
         _count:{ _all:true,snapshotResellerFee:true }, _sum:{snapshotResellerFee:true},
       }),
     ]);
@@ -81,7 +81,7 @@ export async function GET(request: NextRequest) {
         email: agent.email,
         address: agent.address,
         isActive: agent.isActive,
-        parentAgentId: agent.parentAgentId, canIssue: agent.canIssue, canPrint: agent.canPrint,
+        parentAgentId: agent.parentAgentId, canIssue: agent.canIssue, canPrint: agent.canPrint, canSell: agent.canSell,
         dailyIssueLimit: agent.dailyIssueLimit, monthlyIssueLimit: agent.monthlyIssueLimit,
         balance: agent.balance,
         minBalance: agent.minBalance,

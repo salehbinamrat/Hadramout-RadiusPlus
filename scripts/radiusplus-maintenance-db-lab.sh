@@ -105,8 +105,15 @@ git archive "$topup_schema" -- backend/prisma/schema.prisma backend/prisma/migra
 prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
 check_history topup
 sql "INSERT INTO agents (id,name,phone,balance,updatedAt) VALUES ('distribution-fixture','fixture','fixture19',400,NOW())"
+readonly distribution_schema=1bbaa0b63bca762080a2e65ca1f54af89ded9f0d
+git merge-base --is-ancestor "$distribution_schema" HEAD
+git archive "$distribution_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history distribution
 prisma migrate deploy
 check_history complete
+[[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND canSell=0") = 1 ]]
+[[ $(sql "SELECT COUNT(*) FROM hotspot_vouchers WHERE id='lab-card' AND soldAt IS NULL") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM agents WHERE id='distribution-fixture' AND balance=400 AND parentAgentId IS NULL
           AND canIssue=1 AND canPrint=1 AND dailyIssueLimit IS NULL AND monthlyIssueLimit IS NULL") = 1 ]]
 [[ $(sql "SELECT COUNT(*) FROM hotspot_vouchers WHERE id='lab-card' AND pausedAt IS NULL AND pauseRevision=0") = 1 ]]
@@ -133,4 +140,4 @@ sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,ac
 [[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
           AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
           AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
-echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 19 migrations, schema parity, retained data and both accounting triggers.'
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 20 migrations, schema parity, retained data and both accounting triggers.'

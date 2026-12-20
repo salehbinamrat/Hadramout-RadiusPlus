@@ -249,6 +249,43 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
         await db.agent.deleteMany({where:{id:parent}});
       }
     });
+    await t.test('cash receipt survives retry and activation without another debit or ledger entry',async()=>{
+      const {registerCashSale}=require('@/server/finance/agent-cash-sale');
+      const {activateVoucher}=require('@/server/services/radius/voucher-activation');
+      const card=original.vouchers[2];
+      const sell=(price=200)=>registerCashSale(db,agentId,card.id,price);
+      const reference='cash-'+card.id;
+      const before=await state();
+      const categories=[
+        {id:'cat-income-hotspot',type:'INCOME',name:key+'income'},
+        {id:'cat-expense-komisi',type:'EXPENSE',name:key+'commission'},
+      ];
+      try {
+        await assert.rejects(sell(),{status:403});
+        await setAgent({canSell:true});
+        await assert.rejects(sell(201),{status:409});
+        await db.transactionCategory.createMany({data:categories,skipDuplicates:true});
+        const replies=await Promise.all([sell(),sell(),sell()]);
+        assert.equal(replies.filter(x=>!x.replayed).length,1);
+        const sold=await db.hotspotVoucher.findUniqueOrThrow({where:{id:card.id}});
+        assert.equal(sold.status,'SOLD');
+        assert.ok(sold.soldAt);
+        assert.equal(sold.firstLoginAt,null);
+        assert.equal(await activateVoucher(db,card.code,new Date()),'activated');
+        assert.equal((await sell()).replayed,true);
+        const rows=await db.transaction.findMany({where:{reference:{in:[
+          reference,'VOUCHER-'+card.code,'COMMISSION-'+card.code,
+        ]}}});
+        assert.equal(rows.length,2);
+        assert.equal(rows.find(r=>r.type==='INCOME').amount,200);
+        assert.equal(rows.find(r=>r.type==='EXPENSE').amount,50);
+        assert.deepEqual(await state(),before);
+      } finally {
+        await db.transaction.deleteMany({where:{reference:{in:[reference,'VOUCHER-'+card.code,'COMMISSION-'+card.code]}}});
+        await db.transactionCategory.deleteMany({where:{name:{in:categories.map(c=>c.name)}}});
+        await db.activityLog.deleteMany({where:{id:reference}});
+      }
+    });
   } finally {
     await db.radgroupreply.deleteMany({where:{groupname:{startsWith:'hotspot-'+key+'-'+key}}});
     await db.radcheck.deleteMany({where:{username:{startsWith:key}}});

@@ -10,8 +10,9 @@ const DAY = 86_400_000;
 
 export function voucherSaleWhere(start: Date, end: Date): Prisma.hotspotVoucherWhereInput {
   return { OR: [
-    { status: { in: ['ACTIVE', 'EXPIRED', 'SOLD'] }, firstLoginAt: { gte: start, lt: end } },
-    { status: 'SOLD', firstLoginAt: null, createdAt: { gte: start, lt: end } },
+    { soldAt: { gte: start, lt: end } },
+    { soldAt: null, status: { in: ['ACTIVE', 'EXPIRED', 'SOLD'] }, firstLoginAt: { gte: start, lt: end } },
+    { soldAt:null, status: 'SOLD', firstLoginAt: null, createdAt: { gte: start, lt: end } },
   ] };
 }
 
@@ -51,7 +52,7 @@ export async function readDashboardFinancials(
   const inPeriod = revenueRange(previousStart, end, { previousEnd, currentStart: start });
   const voucherSales = cards.allowed ? Prisma.sql`
     UNION ALL
-    SELECT DATE_FORMAT(DATE_ADD(COALESCE(v.firstLoginAt, v.createdAt), INTERVAL 3 HOUR), '%Y-%m-%d') AS bucket,
+    SELECT DATE_FORMAT(DATE_ADD(COALESCE(v.soldAt, v.firstLoginAt, v.createdAt), INTERVAL 3 HOUR), '%Y-%m-%d') AS bucket,
       v.routerId AS site, 0, 0,
       SUM(IF(v.snapshot_selling_price >= 0, v.snapshot_selling_price, 0)), COUNT(*),
       SUM(v.snapshot_selling_price IS NULL OR v.snapshot_selling_price < 0)

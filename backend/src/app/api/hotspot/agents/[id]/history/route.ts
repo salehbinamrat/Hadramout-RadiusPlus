@@ -43,21 +43,21 @@ export async function GET(
       if (!month || !/^\d{1,2}$/.test(month) || !period.valid) return NextResponse.json({error:'الشهر غير صالح'},{status:400});
       const limit=Math.min(500,Math.max(1,Number.parseInt(searchParams.get('limit')||'500',10)||500));
       const page=Math.min(100000,Math.max(1,Number.parseInt(searchParams.get('page')||'1',10)||1));
-      const where={...scope.where,agentId:id,status:{not:'WAITING' as const},firstLoginAt:{gte:period.startUtc,lt:period.endExclusiveUtc}};
+      const where={...scope.where,agentId:id,status:{not:'WAITING' as const},OR:[{soldAt:{gte:period.startUtc,lt:period.endExclusiveUtc}},{soldAt:null,firstLoginAt:{gte:period.startUtc,lt:period.endExclusiveUtc}}]};
       const [rows, stats]=await Promise.all([
         prisma.hotspotVoucher.findMany({where,take:limit,skip:(page-1)*limit,orderBy:[{firstLoginAt:'desc'},{id:'desc'}],
-          select:{id:true,code:true,firstLoginAt:true,snapshotResellerFee:true,profile:{select:{name:true}}}}),
+          select:{id:true,code:true,soldAt:true,firstLoginAt:true,snapshotResellerFee:true,profile:{select:{name:true}}}}),
         prisma.hotspotVoucher.aggregate({where,_sum:{snapshotResellerFee:true},_count:{_all:true,snapshotResellerFee:true}}),
       ]);
       return NextResponse.json({ month:m,year:Number(year),total:stats._sum.snapshotResellerFee ?? 0,count:stats._count._all,
         page,limit,unestablishedCount:stats._count._all-stats._count.snapshotResellerFee,
-        sales:rows.map(v=>({id:v.id,voucherCode:v.code,profileName:v.profile.name,amount:v.snapshotResellerFee,createdAt:v.firstLoginAt})) });
+        sales:rows.map(v=>({id:v.id,voucherCode:v.code,profileName:v.profile.name,amount:v.snapshotResellerFee,createdAt:v.soldAt ?? v.firstLoginAt})) });
     }
     const rows=await prisma.$queryRaw<Array<{bucket:string;qty:bigint;total:bigint;missing:bigint}>>`
-      SELECT DATE_FORMAT(DATE_ADD(v.firstLoginAt,INTERVAL 3 HOUR),'%Y-%m') AS bucket,
+      SELECT DATE_FORMAT(DATE_ADD(COALESCE(v.soldAt,v.firstLoginAt),INTERVAL 3 HOUR),'%Y-%m') AS bucket,
         COUNT(*) AS qty,SUM(v.snapshot_reseller_fee) AS total, COUNT(*)-COUNT(v.snapshot_reseller_fee) AS missing
       FROM hotspot_vouchers v WHERE v.agentId=${id} AND ${routerPredicate(scope,Prisma.sql`v.routerId`)}
-        AND v.status <> 'WAITING' AND v.firstLoginAt IS NOT NULL GROUP BY bucket ORDER BY bucket DESC`;
+        AND v.status <> 'WAITING' AND COALESCE(v.soldAt,v.firstLoginAt) IS NOT NULL GROUP BY bucket ORDER BY bucket DESC`;
     const fmt=new Intl.DateTimeFormat('ar-YE-u-nu-latn',{timeZone:'UTC',month:'long',year:'numeric'});
     return NextResponse.json({history:rows.map(r=>({
       year:Number(r.bucket.slice(0,4)),month:Number(r.bucket.slice(5))-1,

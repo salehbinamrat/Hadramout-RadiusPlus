@@ -42,8 +42,9 @@ export function revenueRange(start: Date, end: Date, comparison?: Comparison) {
 
 export function voucherSalePredicate(cards: ScopedWhere, range: ReturnType<typeof revenueRange>) {
   return Prisma.sql`${routerPredicate(cards, Prisma.sql`v.routerId`)} AND (
-    (v.status IN ('ACTIVE','EXPIRED','SOLD') AND ${range(Prisma.sql`v.firstLoginAt`)})
-    OR (v.status = 'SOLD' AND v.firstLoginAt IS NULL AND ${range(Prisma.sql`v.createdAt`)})
+    ${range(Prisma.sql`v.soldAt`)}
+    OR (v.soldAt IS NULL AND v.status IN ('ACTIVE','EXPIRED','SOLD') AND ${range(Prisma.sql`v.firstLoginAt`)})
+    OR (v.soldAt IS NULL AND v.status = 'SOLD' AND v.firstLoginAt IS NULL AND ${range(Prisma.sql`v.createdAt`)})
   )`;
 }
 
@@ -73,7 +74,7 @@ export async function readRevenueSeries(
     const cards = intersectRouterScope(operator, routerId);
     const customers = buildPppoeScopeWhere(operator, routerId);
     if (cards.allowed) requests.push(db.$queryRaw<Row[]>`
-      SELECT DATE_FORMAT(DATE_ADD(COALESCE(v.firstLoginAt, v.createdAt), INTERVAL 3 HOUR), ${fmt}) AS bucket,
+      SELECT DATE_FORMAT(DATE_ADD(COALESCE(v.soldAt, v.firstLoginAt, v.createdAt), INTERVAL 3 HOUR), ${fmt}) AS bucket,
         'hotspot' AS category, SUM(v.snapshot_selling_price) AS total,
         COUNT(v.snapshot_selling_price) AS known, COUNT(*) - COUNT(v.snapshot_selling_price) AS missing
       FROM hotspot_vouchers v

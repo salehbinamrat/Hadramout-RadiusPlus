@@ -1,0 +1,64 @@
+import type { PrismaClient } from '@prisma/client';
+import { distributionAccess, tree } from '@/server/auth/agent-distribution';
+import { agentInventory } from '@/server/auth/agent-inventory';
+import { availableVouchers } from '@/server/services/voucher-availability';
+
+export class SaleConflict extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+// One terminal cash receipt per prepaid voucher. The issuance debit and
+// agentSale commission already exist. Activation must not book them again.
+export async function registerCashSale(db: PrismaClient, agentId: string, voucherId: string, expectedPrice: number) {
+  return db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM agents WHERE id = ${agentId} FOR UPDATE`;
+    const agent = await tx.agent.findUnique({where:{id:agentId},include:tree});
+    if (!agent?.routerId || !distributionAccess(agent).canSell) {
+      throw new SaleConflict(403,'البيع النقدي غير مصرح به.');
+    }
+    const v = await tx.hotspotVoucher.findFirst({
+      where:{...agentInventory(agentId,agent.routerId),id:voucherId},
+    });
+    if (!v || v.id !== voucherId) throw new SaleConflict(404,'الكرت غير متاح.');
+    const price = v.snapshotSellingPrice;
+    const fee = v.snapshotResellerFee;
+    const id = 'cash-' + v.id;
+    if (!price || price !== expectedPrice || fee === null || fee < 0) {
+      throw new SaleConflict(409,'راجع سعر الكرت والعمولة.');
+    }
+    const receipt = await tx.activityLog.findUnique({where:{id}});
+    if (receipt) {
+      if (receipt.userId !== agentId || receipt.action !== 'AGENT_CASH_SALE' || !v.soldAt) {
+        throw new SaleConflict(409,'تعذر مطابقة الإيصال.');
+      }
+      return {id, price, soldAt:v.soldAt, replayed:true};
+    }
+    const commission = await tx.agentSale.findUnique({where:{id:'sale_'+v.id}});
+    if (!v.batchCode?.startsWith('AGENT-') || !commission || commission.agentId !== agentId ||
+        commission.voucherCode !== v.code || commission.amount !== fee || v.soldAt ||
+        !(await availableVouchers(tx,[v])).length) {
+      throw new SaleConflict(409,'البيع متاح للكروت المسبقة الدفع غير المستخدمة فقط.');
+    }
+    const soldAt = new Date();
+    const result = await tx.hotspotVoucher.updateMany({
+      where:{id:v.id,agentId,routerId:agent.routerId,updatedAt:v.updatedAt,status:'WAITING',
+        soldAt:null,firstLoginAt:null,pausedAt:null,orderId:null},
+      data:{status:'SOLD',soldAt},
+    });
+    if (result.count !== 1) throw new SaleConflict(409,'تغيّرت حالة الكرت.');
+    const entries = [
+      {type:'INCOME' as const,categoryId:'cat-income-hotspot',amount:price,description:'بيع كرت نقدي'},
+      {type:'EXPENSE' as const,categoryId:'cat-expense-komisi',amount:fee,description:'عمولة كرت نقدي'},
+    ];
+    for (const entry of entries) {
+      if (!entry.amount) continue;
+      await tx.transaction.create({data:{...entry,id:id+'-'+entry.type,reference:id,date:soldAt}});
+    }
+    await tx.activityLog.create({data:{
+      id,userId:agentId,username:agent.name,userRole:'AGENT',action:'AGENT_CASH_SALE',
+      module:'agent',description:'بيع كرت نقدي',createdAt:soldAt,
+      metadata:JSON.stringify({routerId:agent.routerId,batchCode:v.batchCode,voucherIds:[v.id],price,fee}),
+    }});
+    return {id, price, soldAt, replayed:false};
+  },{isolationLevel:'Serializable'});
+}
