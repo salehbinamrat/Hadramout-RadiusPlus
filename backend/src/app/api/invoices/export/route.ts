@@ -1,3 +1,4 @@
+import { invoiceCsvPart, invoiceReportFields, invoiceState } from '@/server/services/billing/invoice-csv';
 import { listWindow } from '@/server/services/billing/list-window';
 import { NextRequest, NextResponse } from 'next/server';
 import { issuedPackageName, invoiceItemDescription } from '@/server/finance/invoice-profile';
@@ -24,8 +25,8 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
-    const window = listWindow(searchParams);
-    if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
+  const window = listWindow(searchParams);
+  if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
   const format = searchParams.get('format') || 'excel';
   const invoiceIds = searchParams.get('ids'); // comma-separated IDs for batch export
 
@@ -39,31 +40,27 @@ export async function GET(req: NextRequest) {
     }
     const baseWhere: Prisma.invoiceWhereInput = invoiceIds
       ? { id: { in: invoiceIds.split(',') } }
-      : buildInvoiceListWhere(searchParams);
+      : buildInvoiceListWhere(searchParams, window.at);
     const scopeConstraint: Prisma.invoiceWhereInput =
       Object.keys(pppoeScope.where).length > 0 ? { user: pppoeScope.where as any } : {};
-    const where: Prisma.invoiceWhereInput =
-      Object.keys(scopeConstraint).length > 0 ? { AND: [baseWhere, scopeConstraint] } : baseWhere;
+    const where: Prisma.invoiceWhereInput = {
+      AND: [baseWhere, scopeConstraint, ...(format === 'csv-part' || window.continuing ? [{ createdAt: { lte: window.at } }] : [])],
+    };
+    if (format === 'csv-part') {
+      const part = await invoiceCsvPart(where, scopeConstraint, window.at, window.after);
+      if (!part) return NextResponse.json({ error: 'تغيّرت الفواتير. ابدأ التصدير من جديد.' }, { status: 409 });
+      return NextResponse.json(part, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     const groupByInstaller = searchParams.get('groupBy') === 'installer';
-
     const invoices = await prisma.invoice.findMany({
-      where,
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            phone: true,
-            email: true,
-            username: true,
-            installer: { select: { name: true } }
-          }
-        }
-      },
+      where, select: invoiceReportFields, take: 10001,
       orderBy: groupByInstaller
-        ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }]
-        : { createdAt: 'desc' }
+        ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'asc' }]
+        : [{ createdAt: 'desc' }, { id: 'asc' }],
     });
+    if (invoices.length > 10000) return NextResponse.json({
+      error: 'تجاوز التقرير 10,000 فاتورة. استخدم تصدير CSV المجزّأ أو حدّد فترة أقصر.',
+    }, { status: 413 });
 
     const stats = {
       total: invoices.length,
@@ -77,28 +74,28 @@ export async function GET(req: NextRequest) {
 
     if (format === 'pdf') {
       // Generate PDF data for client-side rendering
-      const headers = ['No', 'Invoice #', 'Customer', 'Package', 'فنّي التركيب', 'Amount', 'Status', 'Due Date', 'Paid At'];
+      const headers = ['م', 'رقم الفاتورة', 'المشترك', 'الباقة', 'فنّي التركيب', 'المبلغ', 'الحالة', 'الاستحقاق', 'السداد'];
       const rows = invoices.map((inv, idx) => [
         idx + 1,
         inv.invoiceNumber,
-        inv.customerName || inv.user?.name || 'Deleted',
+        inv.customerName || inv.user?.name || 'محذوف',
         issuedPackageName(inv),
         installerLabel(inv.user?.installer),
         formatCurrencyExport(inv.amount),
-        inv.status === 'PAID' ? 'مدفوع' : inv.status === 'PENDING' ? 'معلّقة' : inv.status === 'OVERDUE' ? 'متأخرة' : 'ملغى',
+        invoiceState(inv.status),
         formatDateExport(inv.dueDate),
         inv.paidAt ? formatDateExport(inv.paidAt) : '-'
       ]);
 
       const summary = [
-        { label: 'Total Invoice', value: stats.total.toString() },
+        { label: 'إجمالي الفواتير', value: stats.total.toString() },
         { label: 'مدفوع', value: `${stats.paid} (${formatCurrencyExport(stats.totalPaid)})` },
         { label: 'غير مدفوع', value: `${stats.pending + stats.overdue} (${formatCurrencyExport(stats.totalUnpaid)})` }
       ];
 
       return NextResponse.json({
         pdfData: {
-          title: 'كشف الفواتير - حضرموت رايدوس',
+          title: 'كشف الفواتير - حضرموت راديوس بلس',
           headers,
           rows,
           summary,
@@ -113,14 +110,14 @@ export async function GET(req: NextRequest) {
       const invoice = invoices.find(i => i.id === invoiceId);
       
       if (!invoice) {
-        return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
+        return NextResponse.json({ error: 'الفاتورة غير موجودة' }, { status: 404 });
       }
 
       const company = await prisma.company.findFirst();
 
       const pdfBuffer = generateInvoicePDF({
         invoiceNumber: invoice.invoiceNumber,
-        customerName: invoice.customerName || invoice.user?.name || 'Unknown',
+        customerName: invoice.customerName || invoice.user?.name || 'غير معروف',
         customerAddress: invoice.user?.email || '',
         customerPhone: invoice.customerPhone || invoice.user?.phone || '',
         items: [
@@ -134,7 +131,7 @@ export async function GET(req: NextRequest) {
         dueDate: invoice.dueDate,
         status: invoice.status,
         companyInfo: {
-          name: company?.name || 'حضرموت رايدوس',
+          name: company?.name || 'حضرموت راديوس بلس',
           address: company?.address || undefined,
           phone: company?.phone || undefined,
           email: company?.email || undefined
@@ -151,36 +148,36 @@ export async function GET(req: NextRequest) {
 
     // Excel export
     const columns = [
-      { key: 'no', header: 'No', width: 6 },
-      { key: 'invoiceNumber', header: 'Invoice #', width: 20 },
-      { key: 'customerName', header: 'Customer', width: 25 },
+      { key: 'no', header: 'م', width: 6 },
+      { key: 'invoiceNumber', header: 'رقم الفاتورة', width: 20 },
+      { key: 'customerName', header: 'المشترك', width: 25 },
       { key: 'customerPhone', header: 'الهاتف', width: 15 },
-      { key: 'username', header: 'Username', width: 18 },
-      { key: 'package', header: 'Package', width: 15 },
+      { key: 'username', header: 'اسم المستخدم', width: 18 },
+      { key: 'package', header: 'الباقة', width: 15 },
       { key: 'installer', header: 'فنّي التركيب', width: 20 },
       { key: 'amount', header: 'المبلغ', width: 15 },
-      { key: 'status', header: 'Status', width: 12 },
-      { key: 'dueDate', header: 'Due Date', width: 15 },
-      { key: 'paidAt', header: 'Paid At', width: 15 },
-      { key: 'createdAt', header: 'Created', width: 15 }
+      { key: 'status', header: 'الحالة', width: 12 },
+      { key: 'dueDate', header: 'الاستحقاق', width: 15 },
+      { key: 'paidAt', header: 'السداد', width: 15 },
+      { key: 'createdAt', header: 'الإنشاء', width: 15 }
     ];
 
     const data = invoices.map((inv, idx) => ({
       no: idx + 1,
       invoiceNumber: inv.invoiceNumber,
-      customerName: inv.customerName || inv.user?.name || 'Deleted',
+      customerName: inv.customerName || inv.user?.name || 'محذوف',
       customerPhone: inv.customerPhone || inv.user?.phone || '',
       username: inv.customerUsername || inv.user?.username || '',
       package: issuedPackageName(inv),
       installer: installerLabel(inv.user?.installer),
       amount: inv.amount,
-      status: inv.status === 'PAID' ? 'مدفوع' : inv.status === 'PENDING' ? 'معلّقة' : inv.status === 'OVERDUE' ? 'متأخرة' : 'ملغى',
+      status: invoiceState(inv.status),
       dueDate: formatDateExport(inv.dueDate),
       paidAt: inv.paidAt ? formatDateExport(inv.paidAt) : '',
       createdAt: formatDateExport(inv.createdAt)
     }));
 
-    const excelBuffer = await generateExcelBuffer(data, columns, 'Invoices');
+    const excelBuffer = await generateExcelBuffer(data, columns, 'الفواتير');
 
     const filename = `Invoices-${new Date().toISOString().split('T')[0]}.xlsx`;
     
@@ -193,6 +190,6 @@ export async function GET(req: NextRequest) {
 
   } catch (error) {
     console.error('Export error:', error);
-    return NextResponse.json({ error: 'Export failed' }, { status: 500 });
+    return NextResponse.json({ error: 'تعذر تصدير الفواتير' }, { status: 500 });
   }
 }

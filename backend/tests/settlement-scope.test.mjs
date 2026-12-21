@@ -129,6 +129,7 @@ test('D03 ledger writes retain the requested router for global and area-bound op
     '@/server/auth/tenant-scope': tenant,
     '@/server/auth/resolve-operator-scope': { resolveSessionOperatorScope: async () => scope },
     '@/server/db/client': { prisma: { transaction: { findFirst: async ({ where }) => { reads.push(where); return null; } } } },
+    '@/server/services/billing/list-window': await import('../src/server/services/billing/list-window.ts'),
     '@/server/services/billing/transaction-filter.service': { buildTransactionFilters: () => ({ list: { type: 'INCOME' } }) },
     '@/server/finance/invoice-ledger-guard': {
       deleteManualLedgerRows: async (_, where, expected) => {

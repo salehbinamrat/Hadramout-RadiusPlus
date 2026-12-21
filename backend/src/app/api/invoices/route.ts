@@ -3,7 +3,7 @@ import { settleInvoice, SettlementConflict } from '@/server/finance/settle-invoi
 import { collectorInvoiceInfo, pendingCollectorTransfers } from '@/server/services/payment/collector-payment.service';
 import { getCollectorScope, inScope } from '@/server/auth/collector-scope';
 import { NextRequest, NextResponse } from 'next/server';
-import { summarizeInvoicesByInstaller } from '@/server/services/installer.service';
+import { installerTotals } from '@/server/services/billing/installer-totals';
 import { buildInvoiceListWhere } from '@/server/services/billing/invoice-filter.service';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -61,7 +61,7 @@ export async function GET(request: NextRequest) {
     const groupByInstaller = searchParams.get('groupBy') === 'installer';
 
     // Same filters as the export (status, month, search, customer, installer) + strict OperatorScope
-    const baseWhere = buildInvoiceListWhere(searchParams);
+    const baseWhere = buildInvoiceListWhere(searchParams, at);
     const cutoff = { createdAt: { lte: at } };
     const where = { AND: [baseWhere, scopeConstraint, cutoff] };
     if (window.continuing) {
@@ -76,10 +76,12 @@ export async function GET(request: NextRequest) {
     }
     const tabFilters = new URLSearchParams(searchParams);
     tabFilters.delete('status');
+    const installerSummary = groupByInstaller ? await installerTotals(pppoeScope, baseWhere, where, at) : undefined;
 
-
-
-    const [invoices, total] = await Promise.all([
+    // Reuse the status totals when the list and tabs have identical date semantics.
+    const selected = searchParams.get('status');
+    const sameTab = !selected || selected === 'all';
+    const [invoices, distinctTotal, groups] = await Promise.all([
       prisma.invoice.findMany({
         where,
         omit: { collectorProof: true },
@@ -106,24 +108,22 @@ export async function GET(request: NextRequest) {
             },
           },
         },
-        orderBy: groupByInstaller
+        orderBy: installerSummary && installerSummary.length > 1
           ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'asc' }]
           : [{ createdAt: 'desc' }, { id: 'asc' }],
         ...(after ? { cursor: { id: after }, skip: 1 } : { skip }),
         take: limit,
       }),
-      prisma.invoice.count({ where }),
+      sameTab ? null : prisma.invoice.count({ where }),
+      prisma.invoice.groupBy({
+        by: ['status'],
+        where: { AND: [scopeConstraint, cutoff, buildInvoiceListWhere(tabFilters, at)] },
+        _sum: { amount: true }, _count: { _all: true },
+      }),
     ]);
-    const installerSummary = groupByInstaller ? await summarizeInvoicesByInstaller(where) : undefined;
-
+    const total = distinctTotal ?? groups.reduce((sum, group) => sum + group._count._all, 0);
     const totalPages = Math.ceil(total / limit) || 1;
 
-    // Tab counts ignore only the selected status. Reuse the list/export scope.
-    const groups = await prisma.invoice.groupBy({
-      by: ['status'],
-      where: { AND: [scopeConstraint, cutoff, buildInvoiceListWhere(tabFilters)] },
-      _sum: { amount: true }, _count: { _all: true },
-    });
     const stats = { total: 0, unpaid: 0, paid: 0, pending: 0, overdue: 0, totalUnpaidAmount: 0, totalPaidAmount: 0 };
     for (const group of groups) {
       const count = group._count._all;

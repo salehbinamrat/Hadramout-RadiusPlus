@@ -100,7 +100,7 @@ export function useApiQuery<TData = unknown, TError = Error>(
 
   return useQuery<TData, TError>({
     queryKey,
-    queryFn: context => apiCall<TData>(fullPath, cacheScope ? { cache: 'no-store', signal: context.signal } : undefined, mode),
+    queryFn: context => apiCall<TData>(fullPath, cacheScope ? { cache: 'no-store', signal: context.signal } : { signal: context.signal }, mode),
     ...(cacheScope && { gcTime: 0 }),
     staleTime,
     refetchInterval,

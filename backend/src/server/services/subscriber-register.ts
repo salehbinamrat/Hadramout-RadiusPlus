@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { yemenPhoneVariants } from '@/lib/yemen-phone';
 import { installerUserWhere, parseInstallerFilter } from '@/server/services/installer.service';
-import { resolveOnlineUsernames, type OnlineCheckUser } from '@/server/services/radius/online-status.service';
+import { resolveOnlineUsernames, sessionLookup, type OnlineCheckUser } from '@/server/services/radius/online-status.service';
 
 export interface SubscriberFilters {
   scopeWhere: Record<string, unknown>;
@@ -22,7 +22,7 @@ export function allowFleetStatus(isGlobal: boolean, routerId?: string | null) {
 export const unpaid: Prisma.invoiceWhereInput = { status: { in: ['PENDING', 'OVERDUE'] } };
 
 export function validSubscriberFilters(session: string | null, payment: string | null) {
-  return (!session || ['online', 'offline'].includes(session)) &&
+  return (!session || ['online', 'offline', 'unknown'].includes(session)) &&
     (!payment || ['paid', 'unpaid', 'isolated'].includes(payment));
 }
 
@@ -49,14 +49,42 @@ export function subscriberWhere(params: SubscriberFilters): Prisma.pppoeUserWher
 
 // Session state combines accounting and live local-auth routers. Resolve it
 // against the matching identities before slicing, without fetching full records.
-export async function filterBySession<T extends OnlineCheckUser & { status: string }>(users: T[], filter: string, isGlobal: boolean) {
+export async function filterBySession<T extends OnlineCheckUser & { status: string }>(users: T[], filter: string, isGlobal: boolean, state = sessionLookup()) {
   const matches: T[] = [];
   for (let i = 0; i < users.length; i += 10000) {
     const batch = users.slice(i, i + 10000);
-    const online = await resolveOnlineUsernames(batch.filter(u => u.status !== 'stop'), isGlobal);
-    matches.push(...batch.filter(u => online.has(u.username) === (filter === 'online')));
+    const online = await resolveOnlineUsernames(batch.filter(u => u.status !== 'stop'), isGlobal, state);
+    matches.push(...batch.filter(u => {
+      const status = state.unknown.has(u.username) ? 'unknown' : online.has(u.username) ? 'online' : 'offline';
+      return status === filter;
+    }));
   }
   return matches;
+}
+
+// Preserve the requested sort order while retaining only a single batch
+// of candidates, the requested IDs and the request-local router responses.
+export async function sessionPage<T extends OnlineCheckUser & { status: string; id: string }>(
+  read: (after: string | undefined, take: number) => Promise<T[]>,
+  filter: string, fleet: boolean, skip: number, limit: number,
+) {
+  const ids: string[] = [];
+  const state = sessionLookup();
+  const take = 2000;
+  let total = 0;
+  let after: string | undefined;
+  for (;;) {
+    const batch = await read(after, take);
+    const matches = await filterBySession(batch, filter, fleet, state);
+    const start = Math.max(0, skip - total);
+    if (ids.length < limit) ids.push(...matches.slice(start, start + limit - ids.length).map(row => row.id));
+    total += matches.length;
+    if (batch.length < take) break;
+    const last = batch[batch.length-1].id;
+    if (last === after) throw new Error('Subscriber page did not advance');
+    after = last;
+  }
+  return { ids, total };
 }
 
 // Opt in to new columns deliberately. Authentication secrets, device tokens,

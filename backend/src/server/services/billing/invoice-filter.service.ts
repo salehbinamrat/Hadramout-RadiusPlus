@@ -17,14 +17,14 @@ import { installerInvoiceWhere, parseInstallerFilter } from '@/server/services/i
 
 const INVOICE_STATUSES: invoices_status[] = ['PENDING', 'PAID', 'OVERDUE', 'CANCELLED'];
 
-export function buildInvoiceListWhere(sp: URLSearchParams): Prisma.invoiceWhereInput {
+export function buildInvoiceListWhere(sp: URLSearchParams, asOf = new Date()): Prisma.invoiceWhereInput {
   const where: Prisma.invoiceWhereInput = {};
   const and: Prisma.invoiceWhereInput[] = [];
   const status = sp.get('status');
 
   const due = sp.get('due');
   if (due) {
-    const today = startOfAdenDayUtc();
+    const today = startOfAdenDayUtc(asOf);
     and.push({ status: { in: ['PENDING', 'OVERDUE'] }, dueDate: due === 'past'
       ? { lt: today } : { gte: today, lt: new Date(+today + 7 * 86400000) } });
   }

@@ -50,8 +50,8 @@ class _Fixtures implements HttpClientAdapter {
             'isolatedCount': 21,
             'suspendedCount': 3,
             'newRegistrations': 4,
+            'dueSummary': {'invoices': 2, 'customers': 2, 'past': 21},
             'upcomingInvoices': [
-              {'invoiceNumber': 'INV-20261005-0001', 'customerName': _long, 'customerUsername': 'u1', 'amount': 250000, 'dueDate': '2026-10-05T00:00:00Z', 'status': 'OVERDUE', 'daysUntilDue': -8},
               {'invoiceNumber': 'INV-20261013-0002', 'customerName': 'Siti', 'customerUsername': 'u2', 'amount': 150000, 'dueDate': '2026-10-13T00:00:00Z', 'status': 'PENDING', 'daysUntilDue': 0},
               {'invoiceNumber': 'INV-20261016-0003', 'customerName': 'Budi', 'customerUsername': 'u3', 'amount': 175000, 'dueDate': '2026-10-16T00:00:00Z', 'status': 'PENDING', 'daysUntilDue': 3},
             ],
@@ -87,7 +87,7 @@ class _Fixtures implements HttpClientAdapter {
       case '/api/dashboard/new-customers':
         return {
           'success': true,
-          'count': 1,
+          'count': 3000,
           'customers': [
             {'id': 'c1', 'name': 'Andi', 'username': 'andi', 'createdAt': '2026-10-02T00:00:00Z', 'profile': {'name': '20 Mbps'}, 'area': {'name': 'Utara'}},
           ],
@@ -199,22 +199,24 @@ void main() {
           'PPPoE 1 · Hotspot 0',
           'PPPoE 2 · Hotspot 0',
           'تحتاج إلى متابعة',
-          '3 مستحقة خلال 7 أيام أو متأخرة',
+          '2 خلال 7 أيام لـ 2 مشترك · 21 متأخرة',
           'استحقاقات الأيام السبعة',
-          'متأخر منذ 8 أيام',
           'اليوم',
           'بعد 3 أيام',
           'أحدث المدفوعات',
           'مخزون الكروت',
           'مصادقات RADIUS',
           'مبيعات الوكلاء',
-          'مشتركون جدد · 1',
+          'مشتركون جدد · 3000',
           'الحركة المالية لستة أشهر',
           '−${formatCurrency(30000000)}',
           'أحدث الأنشطة',
         ]) {
           expect(find.text(text), findsWidgets, reason: text);
         }
+        expect(find.textContaining('متأخر منذ'), findsNothing);
+        final preview = fixtures.requests.lastWhere((u) => u.path == '/api/dashboard/new-customers');
+        expect(preview.queryParameters['limit'], '5');
         expect(find.text('182,750,000 ر.ي'), findsNothing);
         expect(find.textContaining('دون سعر مثبت'), findsOneWidget);
       });

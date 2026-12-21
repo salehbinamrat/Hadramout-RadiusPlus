@@ -41,10 +41,12 @@ vi.mock('@/server/middleware/api-auth', () => ({
   checkPermission: (_id: string, key: string) => (key === 'customers.edit' ? counters.edit : key === 'invoices.view' && counters.invoices)
     ? { authorized: true } : { authorized: false, response: new Response(null, { status: 403 }) },
 }));
+const unavailable = new Set<string>();
 const polls: string[] = [];
 const live = new Map<string, string[]>();
 async function readRouter(routerId: string) {
   polls.push(routerId);
+  if (unavailable.has(routerId)) throw Error('Test timeout');
   return new Set(live.get(routerId) ?? (routerId === id(1) ? [id(51)] : []));
 }
 vi.mock('@/server/services/mikrotik/ppp-secret.service', () => ({
@@ -132,6 +134,19 @@ test('two pages of fifty, including outstanding invoice counts, twenty measured 
   const p95 = (values: number[]) => values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
   console.info(JSON.stringify({ loads: times.length, p95ms: Number(p95(times)?.toFixed(2)), p95SQL: p95(queries), p95Bytes: p95(sizes), failures }));
   expect(failures).toBe(0);
+});
+
+test('D24 an unavailable router is not a confirmed offline subscriber', async () => {
+  unavailable.add(id(2));
+  try {
+    const match = '&routerId=' + id(2) + '&search=' + id(61);
+    expect((await rows(match + '&session=offline')).total).toBe(0);
+    const result = await rows(match + '&session=unknown');
+    expect(result.total).toBe(1);
+    expect(result.users[0]).toMatchObject({ id: id(61), sessionUnknown: true });
+  } finally {
+    unavailable.clear();
+  }
 });
 
 test('the debtor and online subscriber in position 51 remain visible under server filters', async () => {

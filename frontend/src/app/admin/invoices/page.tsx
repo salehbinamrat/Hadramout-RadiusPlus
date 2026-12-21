@@ -30,6 +30,7 @@ import { useInvoiceFilters } from './useInvoiceFilters';
 import { CashTopupCorrection } from './CashTopupCorrection';
 import { InvoiceLoadFailure } from '@/components/invoices/InvoiceLoadFailure';
 import Link from 'next/link';
+import { InvoiceCsvDownload } from './InvoiceCsvDownload';
 import { invoiceApi, pppoeApi, apiAdmin, buildUrl } from '@/lib/api';
 import { useApiQuery, useApiMutation, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
 import type { InvoiceListResponse, InvoiceResponse, InvoiceGenerateResponse, InvoiceSendReminderResponse } from '@/types/api';
@@ -279,7 +280,7 @@ export default function InvoicesPage() {
 
   // Export functions — same filters as the list (tab, month, search,
   // installer), plus the optional date range from the export dialog.
-  const exportQuery = (format: 'excel' | 'pdf') => {
+  const exportQuery = (format: 'excel' | 'pdf' | 'csv-part') => {
     const q = new URLSearchParams({ format, status: invoiceStatus });
     if (due) q.set('due', due);
     if (routerId) q.set('routerId', routerId);
@@ -296,10 +297,11 @@ export default function InvoicesPage() {
     try {
       const url = `/api/invoices/export?${exportQuery('excel')}`;
       const res = await fetch(buildUrl(url), { credentials: 'include' });
+      if (!res.ok) throw new Error((await res.json()).error);
       const blob = await res.blob();
       const a = document.createElement('a'); a.href = window.URL.createObjectURL(blob);
       const dateSuffix = exportDateFrom && exportDateTo ? `${exportDateFrom}_to_${exportDateTo}` : new Date().toISOString().split('T')[0];
-      a.download = `Invoices-${dateSuffix}.xlsx`;
+      a.download = `فواتير-${dateSuffix}.xlsx`;
       document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(a.href);
     } catch (error) { console.error('Export error:', error); await showError(t('invoices.exportFailed')); }
   };
@@ -309,20 +311,10 @@ export default function InvoicesPage() {
       const url = `/api/invoices/export?${exportQuery('pdf')}`;
       const data = await apiAdmin<PdfExportResponse>(url);
       if (data.pdfData) {
-        const jsPDF = (await import('jspdf')).default;
-        const autoTable = (await import('jspdf-autotable')).default;
-        const doc = new jsPDF({ orientation: 'landscape' });
-        doc.setFontSize(14); doc.text(data.pdfData.title, 14, 15);
-        doc.setFontSize(8); doc.text(`Generated: ${data.pdfData.generatedAt}`, 14, 21);
-        autoTable(doc, { head: [data.pdfData.headers], body: data.pdfData.rows, startY: 26, styles: { fontSize: 7 }, headStyles: { fillColor: [13, 148, 136] } });
-        if (data.pdfData.summary) {
-          // jspdf-autotable adds lastAutoTable to the doc instance at runtime
-          const finalY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
-          doc.setFontSize(9); doc.setFont('helvetica', 'bold');
-          data.pdfData.summary.forEach((s: { label: string; value: string }, i: number) => { doc.text(`${s.label}: ${s.value}`, 14, finalY + (i * 5)); });
-        }
-        const dateSuffix = exportDateFrom && exportDateTo ? `${exportDateFrom}_to_${exportDateTo}` : new Date().toISOString().split('T')[0];
-        doc.save(`Invoices-${dateSuffix}.pdf`);
+        const { saveReportPdf } = await import('@/lib/report-export');
+        await saveReportPdf({
+          ...data.pdfData, summary: [...(data.pdfData.summary || []), { label: 'تاريخ التقرير', value: data.pdfData.generatedAt }],
+        }, 'فواتير-' + new Date().toISOString().slice(0, 10), new AbortController().signal);
       }
     } catch (error) { console.error('PDF error:', error); await showError(t('invoices.pdfExportFailed')); }
   };
@@ -857,6 +849,7 @@ export default function InvoicesPage() {
               <input type="date" aria-label="الفترة من" value={exportDateFrom} onChange={e => setExportDateFrom(e.target.value)} className={dateInputClass} />
               <span className="text-xs text-muted-foreground">–</span>
               <input type="date" aria-label="الفترة إلى" value={exportDateTo} onChange={e => setExportDateTo(e.target.value)} className={dateInputClass} />
+              <InvoiceCsvDownload key={exportQuery('csv-part')} query={exportQuery('csv-part')} />
               <ActionButton size="sm" variant="success" icon={<Download />} onClick={handleExportExcel}>Excel</ActionButton>
               <ActionButton size="sm" variant="danger" icon={<Download />} onClick={handleExportPDF}>PDF</ActionButton>
             </div>

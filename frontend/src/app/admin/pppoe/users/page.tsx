@@ -1138,6 +1138,7 @@ function SubscriberList({ access }: { access: ReturnType<typeof usePermissions> 
                   <option value="">الكل</option>
                   <option value="online">متصل</option>
                   <option value="offline">غير متصل</option>
+                  <option value="unknown">تعذر التحقق من الاتصال</option>
                 </select>
               </div>
               <div>
@@ -1210,9 +1211,9 @@ function SubscriberList({ access }: { access: ReturnType<typeof usePermissions> 
                         </span>
                       )}
                       <StatusPill tone={statusTone(user.status)}>{statusLabel(user.status)}</StatusPill>
-                      {user.isOnline
-                        ? <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-medium bg-success/20 text-success"><span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse flex-shrink-0" />Online</span>
-                        : <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-muted text-muted-foreground">Offline</span>
+                      {filterSession === 'unknown' ? <span className="text-xs text-warning">غير مؤكّد</span> : user.isOnline
+                        ? <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-medium bg-success/20 text-success"><span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse flex-shrink-0" />متصل</span>
+                        : <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-muted text-muted-foreground">غير متصل</span>
                       }
                     </div>
                   </div>
@@ -1403,9 +1404,9 @@ function SubscriberList({ access }: { access: ReturnType<typeof usePermissions> 
                       </td>
                       {/* Sesi */}
                       <td className="px-3 py-2">
-                        {user.isOnline
-                          ? <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" />Online</span>
-                          : <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-muted text-muted-foreground">Offline</span>
+                        {filterSession === 'unknown' ? <span className="text-xs text-warning">غير مؤكّد</span> : user.isOnline
+                          ? <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" />متصل</span>
+                          : <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-muted text-muted-foreground">غير متصل</span>
                         }
                       </td>
                       {/* RADIUS */}
