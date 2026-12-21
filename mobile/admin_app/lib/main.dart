@@ -18,10 +18,12 @@ import 'features/notifications/notifications_provider.dart';
 import 'features/pppoe/pppoe_provider.dart';
 import 'features/registrations/registration_provider.dart';
 import 'features/shell/main_shell.dart';
+import 'features/reports/report_files.dart';
 import 'features/splash/splash_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(ReportFiles.cleanup());
   await initializeDateFormatting('ar', null);
   final themeController = ThemeController();
   await themeController.restore();

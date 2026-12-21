@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
-import 'package:path_provider/path_provider.dart';
+import 'report_files.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/api/api_client.dart';
@@ -276,7 +276,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
 
     setState(() => _exporting = true);
     try {
-      final dir = await (await getTemporaryDirectory()).createTemp('report-');
+      final dir = await ReportFiles.create();
       final file = File('${dir.path}/$name');
       var complete = false;
       try {
@@ -296,6 +296,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
         if (!mounted || request != _request) return;
         await Share.shareXFiles([XFile(file.path)], subject: name);
         complete = true;
+        await ReportFiles.expireAfterShare(dir);
       } finally {
         if (!complete) await dir.delete(recursive: true);
       }
