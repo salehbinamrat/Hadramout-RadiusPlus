@@ -5,12 +5,31 @@ import { requireAnyPermission, requirePermission } from '@/server/middleware/api
 import { hasPermission, isSuperAdmin } from '@/server/auth/permissions';
 import crypto from 'crypto';
 import os from 'os';
+import { isIP } from 'node:net';
 import { createRouterFields, updateRouterFields, changedRouterFields, verifyRouterApi } from '@/server/services/router-settings';
 import { prisma } from '@/server/db/client';
 import { encryptSecretIfConfigured } from '@/server/crypto/secret-vault';
 import { cacheAside, invalidateKey, CACHE_KEYS, CACHE_TTL } from '@/server/cache/redis';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { canAccessRouter } from '@/server/auth/tenant-scope';
+
+async function applyNasChanges() {
+  try {
+    await reloadFreeRadius();
+    return null;
+  } catch {
+    console.error('[NAS] Saved router change but FreeRADIUS synchronization failed');
+    return 'حُفظ التغيير في قاعدة البيانات وتعذّر تطبيقه على FreeRADIUS. تحقق من أداة مزامنة NAS ثم أعد التشغيل من صفحة FreeRADIUS دون تكرار الإضافة.';
+  }
+}
+
+function invalidNas(address: string, secret: string) {
+  if (!isIP(address) || /^(127\.|0\.0\.0\.0$|::1?$)|%/.test(address))
+    return NextResponse.json({ error: 'أدخل عنوان IP الفعلي لمصدر حزم RADIUS من الراوتر. لا تستخدم عنوان الاسترجاع المحلي.' }, { status: 400 });
+  if (!/^[ -~]{1,128}$/.test(secret) || /["\\{}\x60]/.test(secret))
+    return NextResponse.json({ error: 'مفتاح RADIUS غير متوافق مع ملف العملاء. استخدم حتى 128 محرفًا إنجليزيًا دون علامات اقتباس أو أقواس معقوفة أو شرطة عكسية.' }, { status: 400 });
+  return null;
+}
 
 // Auto-detect server IP from network interfaces
 const getServerIp = (): string => {
@@ -192,20 +211,16 @@ export async function POST(request: NextRequest) {
     // Jika nasIpAddress tidak diisi, gunakan ipAddress sebagai default
     const nasname = nasIpAddress || parsed.data.nasname || ipAddress;
 
-    // Check if router with same nasname+port+secret already exists
+    const invalid = invalidNas(nasname, finalSecret);
+    if (invalid) return invalid;
     const existingRouter = await prisma.router.findFirst({
-      where: {
-        nasname,
-        ports: 1812,
-        secret: finalSecret,
-      },
+      where: { OR: [{ nasname }, { ipAddress: nasname }, { nasname: ipAddress }] }, select: { id: true },
     });
 
     if (existingRouter) {
       return NextResponse.json(
         { 
-          error: 'يوجد راوتر بنفس عنوان IP ومنفذ RADIUS وكلمة السر. استخدم منفذاً أو كلمة سر مختلفة.',
-          details: `Existing router: ${existingRouter.name}`
+          error: 'العنوان يتداخل مع عنوان مصدر راوتر آخر. راجع تعريفات NAS.',
         },
         { status: 409 }
       );
@@ -239,8 +254,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    // Restart FreeRADIUS to reload NAS table
-    await reloadFreeRadius();
+    const radiusWarning = await applyNasChanges();
 
     // Log activity
     try {
@@ -251,7 +265,7 @@ export async function POST(request: NextRequest) {
         action: 'ADD_ROUTER',
         description: `Added new router: ${name}`,
         module: 'network',
-        status: 'success',
+        status: radiusWarning ? 'warning' : 'success',
         request,
         metadata: {
           routerId: router.id,
@@ -267,10 +281,10 @@ export async function POST(request: NextRequest) {
     await invalidateKey(CACHE_KEYS.routers);
 
     return NextResponse.json({
-      success: true,
+      success: !radiusWarning, radiusWarning,
       router: sanitizeRouterResponse(router),
       apiVerified: testApi,
-      message: testApi ? 'تم تسجيل الراوتر والتحقق من الاتصال.' : 'تم تسجيل الجهاز.',
+      message: radiusWarning || (testApi ? 'تم تسجيل الراوتر والتحقق من الاتصال.' : 'تم تسجيل الجهاز.'),
     });
   } catch {
     console.error('Add router error');
@@ -316,6 +330,14 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ success: true, router: sanitizeRouterResponse(currentRouter), changed: false });
     }
     const settings = { ...currentRouter, ...data };
+    if (['nasname', 'secret', 'isActive', 'authMode'].some(key => key in data) && settings.isActive && settings.authMode === 'radius') {
+      const invalid = invalidNas(settings.nasname, data.secret || 'unchanged');
+      if (invalid) return invalid;
+    }
+    if (('nasname' in data || 'ipAddress' in data) && await prisma.router.findFirst({
+      where: { id: { not: id }, OR: [{ nasname: settings.nasname }, { ipAddress: settings.nasname }, { nasname: settings.ipAddress ?? '' }] },
+      select: { id: true },
+    })) return NextResponse.json({ error: 'العنوان يتداخل مع راوتر آخر. راجع عنوان مصدر NAS.' }, { status: 409 });
     const isMikrotik = settings.type === 'mikrotik';
     const connectionChanged = ['type', 'ipAddress', 'username', 'password', 'port', 'vpnClientId'].some(key => key in data);
     if (isMikrotik && connectionChanged) {
@@ -342,9 +364,8 @@ export async function PUT(request: NextRequest) {
       : null;
 
     // Display-only changes never require a RADIUS restart or router connection.
-    if (['nasname', 'secret', 'isActive', 'type', 'authMode'].some(key => key in data)) {
-      await reloadFreeRadius();
-    }
+    const radiusWarning = ['nasname', 'secret', 'isActive', 'type', 'authMode', 'vpnClientId'].some(key => key in data)
+      ? await applyNasChanges() : null;
 
     // Log activity
     try {
@@ -355,7 +376,7 @@ export async function PUT(request: NextRequest) {
         action: 'UPDATE_ROUTER',
         description: `Updated router: ${router.name}`,
         module: 'network',
-        status: 'success',
+        status: radiusWarning ? 'warning' : 'success',
         request,
         metadata: {
           routerId: router.id,
@@ -381,7 +402,7 @@ export async function PUT(request: NextRequest) {
     });
     await invalidateKey(CACHE_KEYS.routers);
     return NextResponse.json({
-      success: true,
+      success: !radiusWarning, radiusWarning,
       router: sanitizeRouterResponse((updatedRouter ?? router) as Record<string, any>),
       vpnClientChanged: vpnClientId !== undefined,
       authModeMigration: migrationSummary,
@@ -428,8 +449,7 @@ export async function DELETE(request: NextRequest) {
       where: { id },
     });
 
-    // Restart FreeRADIUS to reload NAS table
-    await reloadFreeRadius();
+    const radiusWarning = await applyNasChanges();
 
     // Log activity
     try {
@@ -440,7 +460,7 @@ export async function DELETE(request: NextRequest) {
         action: 'DELETE_ROUTER',
         description: `Deleted router: ${router.name}`,
         module: 'network',
-        status: 'success',
+        status: radiusWarning ? 'warning' : 'success',
         request,
         metadata: {
           routerId: router.id,
@@ -453,7 +473,7 @@ export async function DELETE(request: NextRequest) {
     }
 
     await invalidateKey(CACHE_KEYS.routers);
-    return NextResponse.json({ success: true, message: 'Router deleted successfully' });
+    return NextResponse.json({ success: !radiusWarning, radiusWarning, message: radiusWarning || 'Router deleted successfully' });
   } catch (error) {
     if ((error as { code?: string })?.code === 'P2003') {
       return NextResponse.json({ error: 'للراوتر أجهزة أو صحون ستارلينك أو سجلات مرتبطة. راجع الارتباطات قبل حذفه.' }, { status: 409 });

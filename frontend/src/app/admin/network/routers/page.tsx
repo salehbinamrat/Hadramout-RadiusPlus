@@ -56,6 +56,7 @@ interface ScriptConfig {
 }
 
 interface RouterSaveResponse {
+  radiusWarning?: string | null
   router?: { id: string }
 }
 
@@ -207,9 +208,9 @@ export default function RouterPage() {
       const body = routerPayload(formData, editingRouter)
       const mutation = editingRouter ? updateMutation : createMutation
 
-      await mutation.mutateAsync(body)
-
-      showSuccess(editingRouter ? t('network.routerUpdated') : t('network.routerCreated'))
+      const result = await mutation.mutateAsync(body)
+      if (result.radiusWarning) showError(result.radiusWarning)
+      else showSuccess(editingRouter ? t('network.routerUpdated') : t('network.routerCreated'))
       setShowModal(false)
       setEditingRouter(null)
       resetForm()
@@ -240,8 +241,9 @@ export default function RouterPage() {
     if (!confirmed) return
 
     try {
-      await apiAdmin(`/api/network/routers?id=${id}`, { method: 'DELETE' })
-      showSuccess(t('network.routerDeleted'))
+      const result = await apiAdmin<RouterSaveResponse>(`/api/network/routers?id=${id}`, { method: 'DELETE' })
+      if (result.radiusWarning) showError(result.radiusWarning)
+      else showSuccess(t('network.routerDeleted'))
       queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/network/routers') })
     } catch (error: unknown) {
       showError((error instanceof Error ? error.message : String(error)) || t('network.failedDeleteRouter'))
@@ -888,6 +890,7 @@ export default function RouterPage() {
                     onChange={(e) => setFormData({ ...formData, nasIpAddress: e.target.value })}
                     placeholder={editingRouter ? 'احتفظ بالعنوان المحفوظ' : 'عنوان الاتصال عند تركه فارغًا'}
                     className="mt-1.5 w-full rounded-[10px] border border-border bg-card px-4 py-3" />
+                <span className="block mt-1 text-xs text-muted-foreground">أدخل Src. Address في MikroTik كما يصل إلى الخادم بعد أي ترجمة للعناوين. لا تضع 127.0.0.1 أو عنوان خادم حضرموت.</span>
                 </label>
                 <label className="block text-sm font-medium">
                   {t('network.radiusSecret')}
