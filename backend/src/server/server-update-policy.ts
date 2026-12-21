@@ -9,7 +9,7 @@ export const FULL_SHA = /^[a-f0-9]{40}$/;
 export const SHA256 = /^[a-f0-9]{64}$/;
 export interface ServerApproval {
   repository: string; branch: 'main'; commit: string; tree: string; archiveSha256: string;
-  schemaPolicy: 'unchanged'; labAccepted: true;
+  schemaPolicy: 'unchanged' | 'airmax-24-to-25'; labAccepted: true;
 }
 export function parseServerApproval(value: unknown): ServerApproval | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -18,9 +18,9 @@ export function parseServerApproval(value: unknown): ServerApproval | null {
       typeof v.commit !== 'string' || !FULL_SHA.test(v.commit) ||
       typeof v.tree !== 'string' || !FULL_SHA.test(v.tree) ||
       typeof v.archiveSha256 !== 'string' || !SHA256.test(v.archiveSha256) ||
-      v.schemaPolicy !== 'unchanged' || v.labAccepted !== true) return null;
+      (v.schemaPolicy !== 'unchanged' && v.schemaPolicy !== 'airmax-24-to-25') || v.labAccepted !== true) return null;
   return { repository: SERVER_REPOSITORY, branch: 'main', commit: v.commit, tree: v.tree,
-    archiveSha256: v.archiveSha256, schemaPolicy: 'unchanged', labAccepted: true };
+    archiveSha256: v.archiveSha256, schemaPolicy: v.schemaPolicy, labAccepted: true };
 }
 const assetUrl = 'https://github.com/' + SERVER_REPOSITORY + '/releases/download/' + APPROVAL_TAG + '/' + MANIFEST_NAME;
 export function verifyApprovalAsset(metadata: unknown, bytes: Uint8Array): ServerApproval | null {
@@ -184,4 +184,37 @@ export function publicUpdateStatus(raw: unknown) {
     ...(v.phase === 'error' ? {error:errors[typeof v.errorCode === 'string' && Object.hasOwn(errors,v.errorCode) ? v.errorCode:v.step] || 'تعذر إكمال التحديث.'}:{}),
     ...(Number.isSafeInteger(v.startedAt)?{startedAt:v.startedAt}:{}),
     ...(v.phase!=="running"&&Number.isSafeInteger(v.finishedAt)?{finishedAt:v.finishedAt}:{}) };
+}
+
+// This code also runs in the independently provisioned, root-owned verifier.
+// Pin whole Prisma trees (including seeds and all prior migration files) and
+// both history validators. A signed maintenance offer never admits arbitrary DDL.
+export function antennaExpansion(git:(args:string[])=>string,base:string,target:string):boolean {
+  if(!FULL_SHA.test(base)||!FULL_SHA.test(target)||base===target)return false;
+  const paths=['backend/prisma','deploy/check-migration-history.mjs','deploy/migrations-v24.json'];
+  const before=['0e393b551a876fcb1684d1929e821df99b019fd4','8408755ef769a5dcad5b67c0b05bcd9139a51245','b79f2eb4a4478696af8178e32a27e59496b8ea60'];
+  const after=['35f3817b9220d37aba029cd19459c259809b0461','dc4cd09586d9b7cdb294daded9e864264abe8195','7b146fcda4f6241664bd60186da395f85655eada'];
+  const exact=(rev:string,ids:string[])=>git(['ls-tree',rev,'--',...paths]).trim()===paths.map((path,i)=>
+    (i?'100644 blob ':'040000 tree ')+ids[i]+'\t'+path).join('\n');
+  try{
+    return exact(base,before)&&exact(target,after)&&
+      git(['diff','--name-only','--no-renames','-z',base,target,'--','frontend/prisma','deploy/freeradius',
+        'backend/freeradius-config','frontend/vps-install/safe-update','backend/src/server/server-update-policy.ts'])==='';
+  }catch{return false;}
+}
+
+// A deliberate rollback is a higher, independently signed release on main.
+// Only the application code rolls back. The database and supervisor stay put.
+export function restoreSource(git:(args:string[])=>string,base:string,release:Pick<SignedRelease,'notes'|'commit'|'schemaPolicy'>) {
+  if(!release.notes.startsWith('RESTORE-CODE '))return null;
+  const match=/^RESTORE-CODE ([0-9a-f]{40})\n\S/.exec(release.notes);
+  if(!match||release.schemaPolicy!=='unchanged'||!FULL_SHA.test(base)||!FULL_SHA.test(release.commit)||match[1]===base)
+    throw Error('RESTORE_SOURCE');
+  const source=match[1];
+  git(['merge-base','--is-ancestor',source,base]);
+  const paths=['frontend/src','backend/src','packages/shared-types/src','backend/antenna-worker.ts'];
+  if(git(['diff','--name-only','--no-renames','-z',source,release.commit,'--',...paths])!=='' ||
+     git(['diff','--name-only','--no-renames','-z',source,base,'--',...paths])==='')
+    throw Error('RESTORE_CONTENT');
+  return source;
 }

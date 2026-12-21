@@ -216,6 +216,11 @@ export async function POST(request: NextRequest) {
         case 'freeradius_health':
           result = await runFreeradiusHealth()
           break
+        case 'radius_usage': {
+          const { sampleRadiusUsage } = await import('@/server/services/radius/usage-sampler')
+          result = await sampleRadiusUsage()
+          break
+        }
         case 'hotspot_sync':
           result = await runHotspotSync()
           break
@@ -327,6 +332,11 @@ export async function POST(request: NextRequest) {
           throw new Error('Missing scheduled job implementation')
       }
 
+      // The scheduler logs its response. Keep invoice and payment identifiers
+      // out of its console and the persisted history, including manual runs.
+      const { issues: _issues, ...summary } = jobType === 'financial_reconciliation' ? result : {}
+      const historyResult = jobType === 'financial_reconciliation' ? summary : result
+      if (hasCronSecret) result = historyResult
       const completedAt = nowWIB()
       const duration = completedAt.getTime() - startedAt.getTime()
       const isVoucherJob = jobType === 'hotspot_sync' || jobType === 'hotspot_voucher_sync'
@@ -347,7 +357,7 @@ export async function POST(request: NextRequest) {
           ...(failure ? { error: failure } : {}),
           completedAt,
           duration,
-          result: JSON.stringify(result ?? null).slice(0, 1000),
+          result: JSON.stringify(historyResult ?? null).slice(0, 1000),
         },
       })
 

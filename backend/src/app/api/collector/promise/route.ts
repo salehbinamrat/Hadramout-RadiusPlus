@@ -5,8 +5,7 @@ import { lockCollectorBill } from '@/server/finance/collector-selection';
 import { prisma } from '@/server/db/client';
 import { verifyCollector } from '@/server/auth/collector-auth';
 import { getCollectorScope, inScope } from '@/server/auth/collector-scope';
-import { managePppSecret, kickPppoeSession, shouldManagePppSecretForSuspend } from '@/server/services/mikrotik/ppp-secret.service';
-import { disconnectPPPoEUser } from '@/server/services/radius/coa-handler.service';
+import { recordAccessTransition, deliverAccessTransition } from '@/server/services/subscriber-access-transition';
 import { notifyAdmins, pushToCustomer } from '@/server/services/notifications/event-notices.service';
 
 export const dynamic = 'force-dynamic';
@@ -55,15 +54,11 @@ export async function POST(req: NextRequest) {
     }
 
     const scope = await getCollectorScope(collector.id);
-    const { user, promise, invoiceNumber, restore } = await prisma.$transaction(async tx => {
+    const { user, promise, invoiceNumber, transition } = await prisma.$transaction(async tx => {
       const { bill, kind } = await lockCollectorBill(tx, body, u => inScope(scope, u));
       const user = await tx.pppoeUser.findUniqueOrThrow({
         where: { id: userId },
-        select: {
-          id: true, username: true, password: true, ipAddress: true, status: true,
-          profile: { select: { groupName: true } },
-          router: { select: { id: true, authMode: true } },
-        },
+        select: { id: true, username: true, status: true, approvalStatus: true, updatedAt: true },
       });
       // Preserve the existing one-active-promise policy even on parallel submissions.
       if (await tx.paymentPromise.findFirst({
@@ -77,38 +72,21 @@ export async function POST(req: NextRequest) {
         },
       });
       // A top-up or package change does not restore an isolated subscription.
-      const restore = user.status === 'isolated' && (kind === 'RENEWAL' || kind === 'INSTALLATION');
+      const now = new Date();
+      const restore = user.status === 'isolated' && (user.approvalStatus === null || user.approvalStatus === 'approved') &&
+        (kind === 'RENEWAL' || kind === 'INSTALLATION') && !await tx.suspendRequest.findFirst({
+          where: { userId, status: 'APPROVED', startDate: { lte: now }, endDate: { gt: now } }, select: { id: true },
+        });
       if (restore) {
-        const nasIdentifier = user.router?.id || null;
-        const target = { username: user.username, nas_identifier: nasIdentifier };
-        await tx.pppoeUser.update({ where: { id: userId }, data: { status: 'active' } });
-        await tx.radcheck.deleteMany({ where: { ...target, attribute: { in: ['Auth-Type', 'NAS-IP-Address'] } } });
-        await tx.radreply.deleteMany({ where: { ...target, attribute: 'Reply-Message' } });
-
-        if (user.profile?.groupName) {
-          await tx.radcheck.deleteMany({ where: { ...target, attribute: 'Cleartext-Password' } });
-          await tx.radcheck.create({ data: { ...target, attribute: 'Cleartext-Password', op: ':=', value: user.password } });
-          await tx.radusergroup.deleteMany({ where: target });
-          await tx.radusergroup.create({ data: { ...target, groupname: user.profile.groupName, priority: 1 } });
-          if (user.ipAddress) {
-            await tx.radreply.deleteMany({ where: { ...target, attribute: 'Framed-IP-Address' } });
-            await tx.radreply.create({ data: { ...target, attribute: 'Framed-IP-Address', op: ':=', value: user.ipAddress } });
-          }
-        }
+        await tx.pppoeUser.update({
+          where: { id: userId, status: user.status, updatedAt: user.updatedAt }, data: { status: 'active' },
+        });
       }
-      return { user, promise, invoiceNumber: bill.invoiceNumber, restore };
-    });
+      const transition = restore ? await recordAccessTransition(tx, userId, 'active') : null;
+      return { user, promise, invoiceNumber: bill.invoiceNumber, transition };
+    }, { isolationLevel: 'ReadCommitted' });
 
-    // Device and notification transports run after the promise commits.
-    if (restore) {
-      if (user.router?.id && shouldManagePppSecretForSuspend(user.router.authMode) && user.profile?.groupName) {
-        managePppSecret(user.router.id, 'enable', {
-          username: user.username, password: user.password, profile: user.profile.groupName,
-        }).catch(() => console.warn('[CollectorPromise] PPP restore pending'));
-        kickPppoeSession(user.router.id, user.username).catch(() => console.warn('[CollectorPromise] PPP refresh pending'));
-      }
-      try { await disconnectPPPoEUser(user.username); } catch { /* non-fatal */ }
-    }
+    if (transition) await deliverAccessTransition(transition);
 
     const when = promiseDateObj.toLocaleDateString('ar-u-nu-latn', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Aden' });
     await Promise.allSettled([

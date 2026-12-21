@@ -40,5 +40,5 @@ test('Customer and Agent portal login/logout routes wire HttpOnly session cookie
   assert.match(custLogin, /buildPortalSetCookieHeader\('customer', token\)/);
   assert.match(custLogout, /extractPortalToken\('customer', request\.headers\)/);
   assert.match(custLogout, /buildPortalClearCookieHeader\('customer'\)/);
-  assert.match(agentLogout, /buildPortalClearCookieHeader\('agent'\)/);
+  assert.match(agentLogout, /buildPortalClearCookieHeader\('agent', true\)/);
 });

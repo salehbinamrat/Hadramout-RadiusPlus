@@ -1,0 +1,118 @@
+{
+  "date": "2026-12-21",
+  "method": "Isolated FreeRADIUS + SQL + REST, nice +12, 100 simulated PtP devices at concurrency 1",
+  "measured": 8400,
+  "warmup_per_series": 40,
+  "postauth_total": 8680,
+  "nonempty_pass": 0,
+  "raw": {
+    "off1": {
+      "n": 1200,
+      "p50_us": 8142.2925,
+      "p95_us": 15248.938,
+      "p99_us": 36298.317,
+      "max_us": 128693.97
+    },
+    "one1": {
+      "n": 1200,
+      "p50_us": 8727.413,
+      "p95_us": 18049.034,
+      "p99_us": 31390.282,
+      "max_us": 98860.067
+    },
+    "off2": {
+      "n": 1200,
+      "p50_us": 7927.940500000001,
+      "p95_us": 14119.181,
+      "p99_us": 26439.918,
+      "max_us": 91051.388
+    },
+    "one2": {
+      "n": 1200,
+      "p50_us": 8906.968499999999,
+      "p95_us": 18161.83,
+      "p99_us": 29668.635,
+      "max_us": 86377.728
+    },
+    "off3": {
+      "n": 1200,
+      "p50_us": 8026.2065,
+      "p95_us": 15117.086,
+      "p99_us": 32370.753,
+      "max_us": 106729.091
+    },
+    "one3": {
+      "n": 1200,
+      "p50_us": 8561.3025,
+      "p95_us": 16041.775,
+      "p99_us": 28701.1,
+      "max_us": 49451.257
+    },
+    "off4": {
+      "n": 1200,
+      "p50_us": 7729.536,
+      "p95_us": 13808.918,
+      "p99_us": 28201.421,
+      "max_us": 94985.803
+    }
+  },
+  "rows": [
+    {
+      "worker": {
+        "count": 100,
+        "elapsedMs": 50971,
+        "cpuMs": 11297,
+        "rssMiB": 204,
+        "sessions": 100,
+        "peak": 1,
+        "p95Ms": 423,
+        "alertCommitUpperP95Ms": 52,
+        "lost": 0,
+        "alerts": 100,
+        "allocatedBytes": 786432
+      },
+      "before": 15.248938,
+      "during": 18.049034,
+      "after": 14.119181000000001,
+      "change": 18.36
+    },
+    {
+      "worker": {
+        "count": 100,
+        "elapsedMs": 51587,
+        "cpuMs": 11637,
+        "rssMiB": 204,
+        "sessions": 100,
+        "peak": 1,
+        "p95Ms": 429,
+        "alertCommitUpperP95Ms": 60,
+        "lost": 0,
+        "alerts": 100,
+        "allocatedBytes": 770048
+      },
+      "before": 14.119181000000001,
+      "during": 18.161830000000002,
+      "after": 15.117085999999999,
+      "change": 28.63
+    },
+    {
+      "worker": {
+        "count": 100,
+        "elapsedMs": 51248,
+        "cpuMs": 11528,
+        "rssMiB": 207,
+        "sessions": 100,
+        "peak": 1,
+        "p95Ms": 419,
+        "alertCommitUpperP95Ms": 53,
+        "lost": 0,
+        "alerts": 100,
+        "allocatedBytes": 786432
+      },
+      "before": 15.117085999999999,
+      "during": 16.041775,
+      "after": 13.808918,
+      "change": 6.12
+    }
+  ]
+}

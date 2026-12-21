@@ -1,17 +1,19 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiAdmin } from '@/lib/api';
+import { attemptStatus, readUpdateAttempt, rememberUpdateAttempt, forgetUpdateAttempt, type UpdateAttempt } from '@/lib/server-update-panel-status';
 import { validUpdatePanelStatus, canConfirmUpdate, validUpdateOffer, installedUpdateCommit, type UpdatePanelStatus as Status } from '@/lib/server-update-panel-status';
 
-type Approval = { version?:string; expiresAt?:string; fromVersion?:string; notes?:string; platform?:string; archiveSize?:number; commit:string; archiveSha256:string };
+type Approval = { schemaPolicy?:'unchanged'|'airmax-24-to-25'; version?:string; expiresAt?:string; fromVersion?:string; notes?:string; platform?:string; archiveSize?:number; commit:string; archiveSha256:string };
 const checkLabels = {
   source: 'مصدر Git المعتمد',
   build: 'تطابق بناء الخادم مع الإيداع المثبّت',
   supervisor: 'ملفات مشرف التحديث والاستعادة',
   publisher: 'مفتاح التحقق العام للناشر',
   recovery: 'فحص الاستعادة بعد الإقلاع',
+  space: 'مساحة التحديث والنسخ الاحتياطي',
 };
-type Changelog = { tagPresent?:boolean|null; checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
+type Changelog = { storage?:{appMiB:number;backupMiB:number;retained:number;requiredMiB?:number|null;enough:boolean}|null; restored?:string|null; tagPresent?:boolean|null; checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
 const short=(value?:string)=>value&&value!=='unknown'?value.slice(0,7):'—';
 export function ServerUpdatePanel() {
   const [offer,setOffer]=useState<Changelog|null>(null);
@@ -21,6 +23,9 @@ export function ServerUpdatePanel() {
   const [error,setError]=useState('');
   const [statusError,setStatusError]=useState('');
   const [fresh,setFresh]=useState(false);
+  const submitted=useRef<UpdateAttempt|null>(null);
+  const [unmatched,setUnmatched]=useState<UpdateAttempt|null>(null);
+  const [previousResult,setPreviousResult]=useState<Status|null>(null);
   const generation=useRef(0);
   const lastVerifiedAt=useRef(0);
   const [checking,setChecking]=useState(false);
@@ -28,7 +33,7 @@ export function ServerUpdatePanel() {
   const [confirmed,setConfirmed]=useState<Approval|null>(null);
   const pollLock=useRef(false),actionLock=useRef(false),checkLock=useRef(false);
   const poll=useCallback(async()=>{
-    if(pollLock.current||actionLock.current||checkLock.current)return;
+    if(pollLock.current||actionLock.current||document.hidden)return;
     pollLock.current=true;
     const request=generation.current;
     try {
@@ -36,11 +41,29 @@ export function ServerUpdatePanel() {
       if(request!==generation.current)return;
       if(!validUpdatePanelStatus(res.status))throw new Error('Invalid update status');
       if(res.installedVersion)setVersion(res.installedVersion);
-      setHistory(Array.isArray(res.history)&&res.history.every(validUpdatePanelStatus)?res.history:null);
+      const rows=Array.isArray(res.history)&&res.history.length<=20&&res.history.every(row=>
+        validUpdatePanelStatus(row)&&(row.phase==='done'||row.phase==='error'))?res.history:null;
+      setHistory(rows);
+      const attempt=submitted.current;
+      if(attempt){
+        const match=attemptStatus(attempt,res.status,rows);
+        setUnmatched(match?null:attempt);
+        if(match){
+          setError('');
+          if(match.phase!=='running'){
+            forgetUpdateAttempt(attempt);
+            submitted.current=null;
+            if(match!==res.status)setPreviousResult(match);
+            setConfirmed(null);
+            setOffer(null);
+            ++generation.current;
+          }
+        }
+      }
       lastVerifiedAt.current=Date.now();
       setStatus(res.status);setFresh(true);setStatusError('');
-      if(res.status.phase==='running'){setConfirmed(null);setOffer(null);}
-      if(res.status.phase==='done')setOffer(prev=>prev&&prev.approval?.commit===res.status.newCommit?{...prev,localCommit:res.status.newCommit!,hasUpdate:false,approval:null,commits:[]}:prev);
+      // A past success for the same target cannot replace the installed Git revision.
+      if(res.status.phase==='running'){++generation.current;setConfirmed(null);setOffer(null);}
     }catch{
       if(request===generation.current){setFresh(false);setStatusError('تعذر قراءة الحالة الآن. قد يكون التحديث مستمرًا على الخادم.');}
     }
@@ -49,11 +72,16 @@ export function ServerUpdatePanel() {
   const check=useCallback(async()=>{
     if(checkLock.current||actionLock.current)return;
     checkLock.current=true;++generation.current;setFresh(false);setChecking(true);setConfirmed(null);setOffer(null);setError('');
-    try{const next=await apiAdmin<Changelog>('/api/admin/system/changelog',{cache:'no-store',signal:AbortSignal.timeout(55000)});if(!validUpdateOffer(next))throw new Error('Invalid update offer');setOffer(next);}
-    catch{setError('تعذر التحقق من الإصدار المعتمد.');}
+    const request=generation.current;
+    // Local status must remain available while the remote approval is slow.
+    void poll();
+    try{const next=await apiAdmin<Changelog>('/api/admin/system/changelog',{cache:'no-store',signal:AbortSignal.timeout(55000)});if(request!==generation.current)return;if(!validUpdateOffer(next))throw new Error('Invalid update offer');setOffer(next);}
+    catch{if(request===generation.current)setError('تعذر التحقق من الإصدار المعتمد.');}
     finally{checkLock.current=false;setChecking(false);void poll();}
   },[poll]);
   useEffect(()=>{
+    submitted.current=readUpdateAttempt();
+    setUnmatched(submitted.current);
     void check();
     const id=setInterval(()=>{
       if(Date.now()-lastVerifiedAt.current>10000)setFresh(false);
@@ -67,9 +95,13 @@ export function ServerUpdatePanel() {
     return()=>{clearInterval(id);document.removeEventListener('visibilitychange',invalidate);};
   },[check,poll]);
   const installed=installedUpdateCommit(offer?.localCommit,status);
-  const completionConflict=!!offer && status?.phase==='done' && offer.localCommit!==status.newCommit;
+  const completionConflict=status?.phase==='done' &&
+    (!!unmatched || (!!offer && offer.localCommit!==status.newCommit));
   const expired=!!offer?.approval?.expiresAt && Date.parse(offer.approval.expiresAt)<=Date.now();
   const allowed=!status?.recoveryRequired&&canConfirmUpdate({fresh,phase:status?.phase,checking,pending,ready:offer?.ready,hasUpdate:offer?.hasUpdate,target:offer?.approval?.commit,installed:offer?.localCommit,expiresAt:offer?.approval?.expiresAt});
+  const expanding=offer?.approval?.schemaPolicy==='airmax-24-to-25';
+  const restored=offer?.restored;
+  const special=!!restored||expanding;
   const start=async()=>{
     if(!confirmed||!allowed||actionLock.current||!offer?.approval||offer.approval.commit!==confirmed.commit||offer.approval.archiveSha256!==confirmed.archiveSha256)return;
     const age=Date.now()-lastVerifiedAt.current;
@@ -78,16 +110,21 @@ export function ServerUpdatePanel() {
     }
     actionLock.current=true;++generation.current;setFresh(false);setPending(true);setError('');
     try{
-      const operationId=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-      const res=await apiAdmin<{status:Status}>('/api/admin/system/changelog',{method:'POST',signal:AbortSignal.timeout(55000),headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'update',confirmed:true,operationId,targetCommit:confirmed.commit,archiveSha256:confirmed.archiveSha256})});
+      const prior=submitted.current;
+      const retry=prior?.targetCommit===confirmed.commit&&prior.archiveSha256===confirmed.archiveSha256;
+      const operationId=retry?prior.operationId:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      submitted.current={operationId,targetCommit:confirmed.commit,archiveSha256:confirmed.archiveSha256};
+      rememberUpdateAttempt(submitted.current);
+      setUnmatched(null);setPreviousResult(null);
+      const res=await apiAdmin<{status:Status}>('/api/admin/system/changelog',{method:'POST',signal:AbortSignal.timeout(55000),headers:{'Content-Type':'application/json'},body:JSON.stringify({action:restored?'restore-code':expanding?'expand-antennas':'update',...(special?{baseCommit:offer.localCommit,restoreSource:restored??null}:{}),confirmed:true,operationId,targetCommit:confirmed.commit,archiveSha256:confirmed.archiveSha256})});
       if(!validUpdatePanelStatus(res.status)||!['running','done'].includes(res.status.phase)||res.status.targetCommit!==confirmed.commit||res.status.operationId!==operationId)throw new Error('Invalid acceptance');
       setStatus(res.status);
       setOffer(null);
-    }catch{setOffer(null);setError('لم يؤكد الخادم قبول الطلب. تحقق من الحالة وأعد الفحص قبل المحاولة.');}
+    }catch{setUnmatched(submitted.current);setOffer(null);setError('لم يؤكد الخادم قبول الطلب. تحقق من الحالة وأعد الفحص قبل المحاولة.');}
     finally{setConfirmed(null);setPending(false);actionLock.current=false;void poll();}
   };
   const busy=pending||status?.phase==='running';
-  const button='rounded-xl border border-border px-3 py-2 text-sm font-semibold disabled:opacity-50';
+  const button='min-h-[44px] min-w-[44px] focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 rounded-xl border border-border px-3 py-2 text-sm font-semibold disabled:opacity-50';
   return <section dir="rtl" className="ao-card space-y-4 p-4" aria-label="تحديث حضرموت راديوس">
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-bold">تحديث حضرموت راديوس</h2>
       <button type="button" className={button} disabled={checking||busy} onClick={check}>{checking?'جارٍ التحقق…':'التحقق من التحديثات'}</button></div>
@@ -103,6 +140,16 @@ export function ServerUpdatePanel() {
             </strong>
           </li>)}
       </ul>
+      {offer.storage && <div className="rounded-xl border border-border p-3 text-sm">
+        <p>المساحة المتاحة للتطبيق {(offer.storage.appMiB/1024).toFixed(1)} GiB وللنسخ الاحتياطي {(offer.storage.backupMiB/1024).toFixed(1)} GiB. مجلدات الإصدارات السابقة {offer.storage.retained}.</p>
+        {offer.storage.requiredMiB ? <>
+          <p>المساحة المقدّرة لكل مسار {offer.storage.requiredMiB.toLocaleString('en-US')} MiB، وتشمل التطبيق والملفات وقاعدة البيانات وهامش الأمان. إذا كان المساران على قرص واحد فلا تجمع المساحتين.</p>
+          {!offer.storage.enough && <p className="text-destructive" role="alert">ينقص المسار الأقل مساحة {(offer.storage.requiredMiB-Math.min(offer.storage.appMiB,offer.storage.backupMiB)).toLocaleString('en-US')} MiB على الأقل. حرّر مساحة ثم أعد الفحص.</p>}
+        </> : <p>يتوفر فحص الحد الأولي فقط وهو 4 GiB. لم تُقدّر أحجام التطبيق والملفات وقاعدة البيانات.</p>}
+        <p>يعيد المشرف قياس المساحة قبل إيقاف الخدمات. تُفحص النسخة الاحتياطية أثناء الصيانة وقبل تبديل الإصدار.</p>
+        {(!offer.storage.enough || offer.storage.retained > 2) && <p role="alert">راجع أرشفة الإصدارات القديمة على قرص منفصل، واحتفظ بآخر نقطتي استرداد موثوقتين على الخادم.</p>}
+      </div>}
+      {offer.storage === null && <p role="alert">تعذّرت قراءة مساحة التحديث. تحقّق من تجهيز المشرف ومسار النسخ.</p>}
       {offer.checks.recovery===false&&offer.checks.publisher&&offer.checks.supervisor&&<p role="status" className="text-sm">
         لم يُثبت فحص الاستعادة بعد الإقلاع. بعد التجهيز الأول أعد الإقلاع في وقت مناسب، ثم شغّل فحص الجاهزية.
       </p>}
@@ -122,7 +169,12 @@ export function ServerUpdatePanel() {
       </dl>
       <p className="mt-2 text-muted-foreground">حدّد البصمة الكاملة لنسخها. على الناشر مطابقة الإيداع المستهدف مع نتيجة الاختبار قبل التوقيع.</p>
     </details>}
-    {completionConflict&&<p role="alert" className="text-sm text-muted-foreground">آخر تحديث مسجل يختلف عن النسخة المثبتة التي جرى التحقق منها. لا يُعد السجل السابق إثباتًا للنسخة الحالية.</p>}
+    {unmatched&&<div role="alert" className="rounded-xl border border-border p-3 text-sm">
+      <p>لم تطابق اللوحة طلبك مع سجل الخادم بعد. معرّف الطلب <bdi dir="ltr" className="break-all">{unmatched.operationId}</bdi></p>
+      <p>راجع الحالة والسجل قبل التأكيد. عند إعادة تأكيد الحزمة نفسها يُستخدم معرّف الطلب نفسه.</p>
+    </div>}
+    {previousResult&&<p role="status">نتيجة طلبك في السجل <bdi dir="ltr" className="break-all">{previousResult.operationId}</bdi> · {previousResult.phase==='done'?'نجح':previousResult.recovered?'استعيد الإصدار السابق':'لم يكتمل'}</p>}
+    {completionConflict&&!!offer&&offer.localCommit!==status?.newCommit&&<p role="alert" className="text-sm text-muted-foreground">آخر تحديث مسجل يختلف عن النسخة المثبتة التي جرى التحقق منها. لا يُعد السجل السابق إثباتًا للنسخة الحالية.</p>}
     {offer&&<p className="text-sm font-medium">{!offer.ready?'متطلبات التحديث غير مكتملة':expired?'انتهت صلاحية العرض، أعد التحقق من التحديثات':offer.hasUpdate?'يوجد إصدار معتمد للتحديث اليدوي':'لا يوجد تحديث معتمد متاح الآن'}</p>}{offer?.reason&&<p className="text-sm text-muted-foreground">{offer.reason}</p>}
     {offer?.tagPresent!==undefined&&<details className="rounded-xl border border-border p-3 text-sm">
       <summary className="cursor-pointer font-medium">
@@ -136,12 +188,22 @@ export function ServerUpdatePanel() {
       <h3 className="font-semibold">إصدار موقّع متوافق مع <bdi dir="ltr">{offer.approval.fromVersion}</bdi></h3>
       {offer.approval.expiresAt && <p>تنتهي صلاحية الاعتماد في <bdi>{new Date(offer.approval.expiresAt).toLocaleString('ar-YE-u-nu-latn',{timeZone:'Asia/Aden'})}</bdi> بتوقيت عدن</p>}
       <p className="whitespace-pre-line break-words">{offer.approval.notes}</p>
-      <p><bdi dir="ltr">{offer.approval.platform} · {((offer.approval.archiveSize||0)/1048576).toFixed(1)} MiB</bdi> · لا يتطلب تغيير مخطط البيانات</p>
+      <p><bdi dir="ltr">{offer.approval.platform} · {((offer.approval.archiveSize||0)/1048576).toFixed(1)} MiB</bdi> · {expanding?'صيانة موقّعة لإضافة جداول الأنتينات فقط':'لا يتطلب تغيير مخطط البيانات'}</p>
+    </div>}
+    {expanding&&<div className="rounded-xl border border-border p-3 space-y-2 text-sm">
+      <h3 className="font-bold">صيانة الأنتينات من الترحيل 24 إلى 25</h3>
+      <p>سيُراجع الخادم سجل الترحيلات وتطابق المخطط ويختبر استعادة النسخة الاحتياطية قبل إضافة خمسة جداول. تبقى مراقبة الأجهزة معطلة حتى تفعيلها المستقل.</p>
+      <p>عند فشل التبديل يستعيد المشرف التطبيق السابق ويحتفظ بالجداول وقيود المحاسبة. يتطلب انقطاع الترحيل قبل التحقق مراجعة مسؤول الخادم.</p>
+    </div>}
+    {restored&&<div className="rounded-xl border border-border p-3 space-y-2 text-sm">
+      <h3 className="font-bold">تراجع معتمد عن تغييرات التطبيق</h3>
+      <p>طابقت شيفرة الخادم والواجهة نسخة سابقة ضمن إصدار موقّع أحدث. سيبقى مخطط البيانات والمحاسبة الحالية محفوظين.</p>
+      <p>مصدر الشيفرة <bdi dir="ltr" className="break-all">{restored}</bdi></p>
     </div>}
     {offer?.approval&&<details><summary className="cursor-pointer text-sm font-semibold">بصمات الإصدار المعتمد</summary><dl className="mt-2 text-xs space-y-2"><dt>الالتزام الكامل</dt><dd dir="ltr" className="font-mono break-all select-all">{offer.approval.commit}</dd><dt>بصمة الحزمة SHA-256</dt><dd dir="ltr" className="font-mono break-all select-all">{offer.approval.archiveSha256}</dd></dl></details>}
     {offer?.hasUpdate&&<details open><summary className="cursor-pointer text-sm font-semibold">ملخص التغييرات</summary><ul className="mt-2 max-h-56 space-y-2 overflow-auto text-sm">{offer.commits.map(c=><li key={c.hash}><bdi dir="ltr" className="font-mono text-xs">{c.hash}</bdi> — {c.subject}</li>)}</ul></details>}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-    {statusError&&<p role="alert" className="text-sm text-destructive">{statusError} <button type="button" className="underline font-semibold" onClick={poll}>إعادة فحص الحالة</button></p>}
+    {statusError&&<p role="alert" className="text-sm text-destructive">{statusError} <button type="button" className="min-h-[44px] underline font-semibold focus-visible:ring-2 focus-visible:ring-primary" onClick={poll}>إعادة فحص الحالة</button></p>}
     {status&&status.phase!=='idle'&&<div role="status" aria-live="polite" className="rounded-xl border border-border p-3 text-sm space-y-1">
       <p className="font-bold">{status.phase==='done'?(completionConflict?'سجل تحديث سابق':'اكتمل التحديث وفحص الصحة'):status.phase==='error'?'لم يكتمل التحديث':'التحديث جارٍ على الخادم'}</p>
       <p>{status.stepLabel||status.step}</p>
@@ -160,8 +222,8 @@ export function ServerUpdatePanel() {
         {h.finishedAt&&<span> · {new Date(h.finishedAt*1000).toLocaleString('ar-YE-u-nu-latn',{timeZone:'Asia/Aden'})} بتوقيت عدن</span>}
         <div className="break-all font-mono text-xs">{h.operationId}</div>
       </li>)}</ol></details>}
-    {confirmed&&<div className="rounded-xl border border-border p-3 space-y-2 text-sm"><p>تأكيد الإصدار <bdi dir="ltr">{short(confirmed.commit)}</bdi> فقط. سيجري فحص الحزمة والنسخ والاستعادة قبل التبديل؛ قد تتوقف الخدمات مؤقتًا.</p><div className="flex gap-2"><button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={start}>نعم، حدّث الآن</button><button type="button" className={button} disabled={busy} onClick={()=>setConfirmed(null)}>إلغاء</button></div></div>}
-    {!confirmed&&<button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={()=>setConfirmed(offer?.approval||null)}>تحديث الآن</button>}
+    {confirmed&&<div className="rounded-xl border border-border p-3 space-y-2 text-sm"><p>تأكيد الإصدار <bdi dir="ltr">{short(confirmed.commit)}</bdi> فقط. سيجري فحص الحزمة والنسخ والاستعادة قبل التبديل؛ قد تتوقف الخدمات مؤقتًا.</p><div className="flex flex-wrap gap-2"><button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={start}>{restored?'تأكيد التراجع الموقّع':expanding?'تأكيد الصيانة والنسخ الاحتياطي':'نعم، حدّث الآن'}</button><button type="button" className={button} disabled={busy} onClick={()=>setConfirmed(null)}>إلغاء</button></div></div>}
+    {!confirmed&&<button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={()=>setConfirmed(offer?.approval||null)}>{restored?'التراجع إلى الشيفرة المعتمدة':expanding?'مراجعة صيانة الأنتينات':'تحديث الآن'}</button>}
     {offer&&!offer.ready&&<p className="text-xs text-muted-foreground">يلزم تجهيز مشرف التحديث ومفتاح الناشر مرة واحدة بعد التأهيل. <a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/SAFE-UPDATE-HOST-READINESS.md" target="_blank" rel="noreferrer">دليل فحص جاهزية الخادم</a>.</p>}
   </section>;
 }

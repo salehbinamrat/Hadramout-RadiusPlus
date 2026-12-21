@@ -16,6 +16,7 @@ import 'server-only'
  * pushes are also stored as customerAppNotice rows either way, which is how
  * the app still gets them on a server without Firebase.
  */
+import { withAgentDevice } from '@/server/auth/agent-devices';
 import * as admin from 'firebase-admin';
 import { prisma } from '@/server/db/client';
 import { readServiceAccount } from './firebase-config.service';
@@ -56,8 +57,8 @@ function getFcmApp(): admin.app.App | null {
   try {
     fcmApp = admin.initializeApp({ credential: admin.credential.cert(sa.account as admin.ServiceAccount) }, `${FCM_APP_NAME}-${Date.now()}`);
     return fcmApp;
-  } catch (error) {
-    console.error('[FCM] Failed to initialize firebase-admin:', error);
+  } catch {
+    console.error('[FCM] Failed to initialize firebase-admin');
     return null;
   }
 }
@@ -74,8 +75,8 @@ async function storeCustomerNotices(userIds: string[], payload: FcmPushPayload) 
         url: payload.url?.slice(0, 500) || null,
       })),
     });
-  } catch (error) {
-    console.error('[FCM] Storing customer app notices failed:', error);
+  } catch {
+    console.error('[FCM] Storing customer app notices failed');
   }
 }
 
@@ -149,9 +150,9 @@ async function sendToTokenRows(
           }
         }
       });
-    } catch (error) {
+    } catch {
       failed += chunk.length;
-      console.error('[FCM] sendEachForMulticast batch error:', error);
+      console.error('[FCM] sendEachForMulticast batch error');
     }
   }
 
@@ -282,27 +283,27 @@ export async function sendFcmToAllTechnicians(payload: FcmPushPayload): Promise<
 
 // ── Agent Flutter app ─────────────────────────────────────────────────────
 
-export async function registerAgentPushToken(agentId: string, token: string, platform = 'android') {
+export async function registerAgentPushToken(agentId: string, version: number, token: string, platform = 'android') {
   const cleanToken = token.trim();
   if (!cleanToken) throw new Error('Invalid FCM token');
 
-  return prisma.agentPushToken.upsert({
+  return withAgentDevice(agentId, version, tx => tx.agentPushToken.upsert({
     where: { token: cleanToken },
     update: { agentId, platform, lastUsedAt: new Date() },
     create: { agentId, token: cleanToken, platform },
-  });
+    select: { id: true },
+  }));
 }
 
-export async function removeAgentPushToken(agentId: string, token?: string | null) {
-  const where: { agentId: string; token?: string } = { agentId };
-  if (token?.trim()) where.token = token.trim();
-  const result = await prisma.agentPushToken.deleteMany({ where });
+export async function removeAgentPushToken(agentId: string, version: number, token: string) {
+  const result = await withAgentDevice(agentId, version, tx =>
+    tx.agentPushToken.deleteMany({ where: { agentId, token } }));
   return result.count;
 }
 
 /** Pushes to every phone the agent is signed in on. */
 export async function sendFcmToAgent(agentId: string, payload: FcmPushPayload): Promise<{ sent: number; failed: number }> {
   if (!getFcmApp()) return { sent: 0, failed: 0 };
-  const rows = await prisma.agentPushToken.findMany({ where: { agentId }, select: { id: true, token: true } });
+  const rows = await prisma.agentPushToken.findMany({ where: { agentId, agent: { isActive: true } }, select: { id: true, token: true } });
   return sendToTokenRows(rows, { url: '/agent/dashboard', ...payload }, 'agent');
 }

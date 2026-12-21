@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
     const limited = await rateLimit(request, RateLimitPresets.strict);
     if (limited) return NextResponse.json({ error: 'محاولات كثيرة. حاول بعد دقيقة.' }, { status: 429 });
     let principal: string;
-    if (request.headers.has('authorization')) {
+    if (request.headers.has('authorization') || request.headers.has('x-hadramout-agent')) {
       const auth = await requireAgentAuth(request);
       if (!auth.authorized) return auth.response;
       principal = 'agent:' + auth.agentId;

@@ -1,12 +1,7 @@
-/**
- * Restore a PPPoE/Hotspot user to 'active' — DB status, RADIUS tables,
- * MikroTik secret/hotspot user, then kick + CoA so the next login gets the
- * normal profile. Same steps as PUT /api/pppoe/users/status with
- * status='active', usable from cron jobs and maintenance scripts.
- */
 import { prisma } from '@/server/db/client';
-import { disconnectPPPoEUser } from '@/server/services/radius/coa-handler.service';
-import { managePppSecret, shouldManagePppSecretForSuspend, kickPppoeSession } from '@/server/services/mikrotik/ppp-secret.service';
+import { postpaidShouldIsolate } from '@/server/services/billing/invoice-schedule';
+import { hasServicePromise, serviceInvoiceTypes } from '@/server/services/radius/access-policy';
+import { recordAccessTransition, deliverAccessTransition } from '@/server/services/subscriber-access-transition';
 
 export interface RestoreResult {
   username: string;
@@ -14,102 +9,61 @@ export interface RestoreResult {
   message: string;
 }
 
-/**
- * @param expectedStatuses only restore when the current status is one of these
- *   (atomic guard so a concurrent change is never overwritten)
- */
+/** Staff repair and scheduled return share the exact-NAS transition. Closing
+ * a leave request and restoring its subscriber must succeed or fail together. */
 export async function restoreUserAccess(
   userId: string,
   expectedStatuses: string[] = ['isolated', 'stop'],
   logTag = 'RESTORE',
   scope: Record<string, unknown> = {},
+  endingRequestId?: string,
 ): Promise<RestoreResult> {
-  const user = await prisma.pppoeUser.findUnique({
-    where: { id: userId, ...scope },
-    select: {
-      id: true, username: true, status: true, updatedAt: true, password: true, ipAddress: true,
-      connectionType: true,
-      profile: { select: { groupName: true } },
-      router: { select: { id: true, authMode: true } },
-    },
-  });
-  if (!user) return { username: userId, restored: false, message: 'user not found' };
+  const changed = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM pppoe_users WHERE id = ${userId} FOR UPDATE`;
+    const user = await tx.pppoeUser.findUnique({
+      where: { id: userId, ...scope },
+      select: {
+        id: true, updatedAt: true, status: true, autoIsolationEnabled: true,
+        expiredAt: true, subscriptionType: true, postpaidIsolirMode: true,
+      },
+    });
+    if (!user) return null;
+    const now = new Date();
+    if (endingRequestId) {
+      const done = await tx.suspendRequest.updateMany({
+        where: { id: endingRequestId, userId, status: 'APPROVED', endDate: { lte: now } },
+        data: { status: 'COMPLETED' },
+      });
+      if (!done.count) return null;
+    }
+    if (!expectedStatuses.includes(user.status)) return null;
+    if (await tx.suspendRequest.findFirst({
+      where: { userId, status: 'APPROVED', startDate: { lte: now }, endDate: { gt: now } },
+      select: { id: true },
+    })) return null;
 
-  const oldStatus = user.status;
-  const nasIdentifier = user.router?.id || null;
-
-  const changed = await prisma.$transaction(async (tx) => {
+    if (endingRequestId && user.autoIsolationEnabled && !await hasServicePromise(tx, userId, now)) {
+      const company = await tx.company.findFirst({ select: { gracePeriodDays: true, isolationEnabled: true } });
+      if (company?.isolationEnabled !== false) {
+        const cutoff = new Date(+now - (company?.gracePeriodDays ?? 0) * 86400000);
+        const owing = await tx.invoice.count({
+          where: { userId, status: { in: ['PENDING', 'OVERDUE'] }, dueDate: { lt: cutoff },
+            paidAt: null, invoiceType: { in: [...serviceInvoiceTypes] } },
+        });
+        if (user.subscriptionType === 'POSTPAID' ? postpaidShouldIsolate(user, owing, cutoff)
+          : owing > 0 || (user.expiredAt && user.expiredAt < cutoff)) return null;
+      }
+    }
     const res = await tx.pppoeUser.updateMany({
-      where: { id: user.id, ...scope, status: { in: expectedStatuses }, updatedAt: user.updatedAt },
+      where: { id: user.id, ...scope, status: user.status, updatedAt: user.updatedAt },
       data: { status: 'active' },
     });
-    if (res.count === 0) return false;
+    if (!res.count) return null;
+    return recordAccessTransition(tx, userId, 'active');
+  }, { isolationLevel: 'ReadCommitted' });
 
-    for (const attribute of ['Auth-Type', 'NAS-IP-Address']) {
-      await tx.radcheck.deleteMany({
-        where: { username: user.username, attribute, ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}) },
-      });
-    }
-    await tx.radreply.deleteMany({
-      where: { username: user.username, attribute: 'Reply-Message', ...(nasIdentifier ? { nas_identifier: nasIdentifier } : {}) },
-    });
-    await tx.$executeRaw`
-      INSERT INTO radcheck (username, attribute, op, value, nas_identifier)
-      VALUES (${user.username}, 'Cleartext-Password', ':=', ${user.password}, ${nasIdentifier})
-      ON DUPLICATE KEY UPDATE value = ${user.password}
-    `;
-    await tx.$executeRaw`
-      DELETE FROM radusergroup WHERE username = ${user.username} AND (${nasIdentifier} IS NULL OR nas_identifier = ${nasIdentifier})
-    `;
-    if (user.profile) {
-      await tx.$executeRaw`
-        INSERT INTO radusergroup (username, groupname, priority, nas_identifier)
-        VALUES (${user.username}, ${user.profile.groupName}, 1, ${nasIdentifier})
-      `;
-    }
-    if (user.ipAddress) {
-      await tx.$executeRaw`
-        INSERT INTO radreply (username, attribute, op, value, nas_identifier)
-        VALUES (${user.username}, 'Framed-IP-Address', ':=', ${user.ipAddress}, ${nasIdentifier})
-        ON DUPLICATE KEY UPDATE value = ${user.ipAddress}
-      `;
-    }
-    return true;
-  });
-
-  if (!changed) {
-    return { username: user.username, restored: false, message: `status is '${oldStatus}', not in [${expectedStatuses.join(', ')}]` };
-  }
-
-  if (user.router?.id && shouldManagePppSecretForSuspend(user.router.authMode)) {
-    const connType = user.connectionType || 'PPPOE';
-    try {
-      if (connType === 'HOTSPOT') {
-        const { manageHotspotUser, kickHotspotSession } = await import('@/server/services/mikrotik/arp-hotspot.service');
-        await manageHotspotUser(user.router.id, 'update', {
-          username: user.username, password: user.password, disabled: false,
-          comment: `Salfanet-${user.id.slice(0, 8)}`,
-        });
-        await kickHotspotSession(user.router.id, user.username);
-      } else {
-        await managePppSecret(user.router.id, 'enable', {
-          username: user.username, password: user.password,
-          profile: user.profile?.groupName || undefined,
-          comment: `Salfanet-${user.id.slice(0, 8)}`,
-        });
-        await kickPppoeSession(user.router.id, user.username);
-      }
-    } catch (e: any) {
-      console.error(`[${logTag}] MikroTik restore failed for ${user.username}:`, e?.message || e);
-    }
-  }
-
-  try {
-    await disconnectPPPoEUser(user.username);
-  } catch (e: any) {
-    console.warn(`[${logTag}] CoA disconnect failed for ${user.username}:`, e?.message || e);
-  }
-
-  console.log(`[${logTag}] Restored ${user.username} (${oldStatus} → active)`);
-  return { username: user.username, restored: true, message: `${oldStatus} → active` };
+  if (!changed) return { username: userId, restored: false, message: 'المشترك غير مؤهل لاستعادة الخدمة.' };
+  await deliverAccessTransition(changed);
+  console.log(`[${logTag}] Restored subscriber access`);
+  return { username: changed.username, restored: true, message: 'active' };
 }

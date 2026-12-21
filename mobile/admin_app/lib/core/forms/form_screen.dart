@@ -273,7 +273,7 @@ class _FormScreenState extends State<FormScreen> {
         } else if (f.type == FieldType.decimal) {
           v = num.tryParse(t.replaceAll(',', '.'));
         } else {
-          v = f.type == FieldType.password ? _text[f.key]!.text : t;
+          v = f.type == FieldType.password || f.preserveWhitespace ? _text[f.key]!.text : t;
         }
       } else if (f.type == FieldType.location) {
         final lat = (v ?? '').toString().trim();
@@ -479,6 +479,8 @@ class _FormScreenState extends State<FormScreen> {
           controller: _text[f.key],
           readOnly: f.readOnly,
           obscureText: hidden,
+          autocorrect: !f.preserveWhitespace && !isPassword,
+          enableSuggestions: !f.preserveWhitespace && !isPassword,
           keyboardType: f.keyboard,
           minLines: f.type == FieldType.multiline ? 3 : 1,
           maxLines: f.type == FieldType.multiline ? 8 : 1,

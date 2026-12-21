@@ -1,5 +1,7 @@
 # Salfanet Radius — Documentation Index
 
+[الخطة المعتمدة ومتابعة التنفيذ](SYSTEM-DEVELOPMENT-PLAN-AR.md) · [سجل المرجعيات والمراجعات](SYSTEM-REFERENCES-AR.md) · 21 ديسمبر 2026
+
 > Terakhir diperiksa: 2026-10-25 terhadap kode v5.24.0. Perubahan terbaru ada di [CHANGELOG.md](../CHANGELOG.md), arsitektur saat ini di [ARCHITECTURE.md](ARCHITECTURE.md), cara menjalankan untuk pengembangan di [DEVELOPMENT.md](DEVELOPMENT.md).
 >
 > Dokumen bertanda **(arsip)** adalah catatan sejarah: rencana, audit, atau panduan yang ditulis untuk keadaan lama dan tidak diperbarui lagi. Untuk keadaan sekarang, andalkan kode, README utama, ARCHITECTURE, dan CHANGELOG.

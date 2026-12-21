@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { prisma } from '@/server/db/client';
-import { subscriptionAccess } from './access-policy';
+import { effectiveSubscriptionAccess } from './access-policy';
 import {
   logRadiusSyncSuccess, logRadiusSyncFailure, logRadiusRetry, logRadiusDead, logRadiusBackpressure,
 } from '@/server/services/monitoring.service';
@@ -143,7 +143,7 @@ export async function syncSingleUserToRadius(pppoeUserId: string, expected?: Sna
       throw new RadiusTargetChanged();
     }
     const { username, routerId: nas } = user;
-    const access = subscriptionAccess(user, new Date());
+    const access = await effectiveSubscriptionAccess(tx, user, new Date());
     const groupname = access === 'isolation' ? 'isolir' : user.profile?.groupName;
     if (access !== 'reject' && (!groupname || !user.password)) throw new RadiusTargetChanged();
 

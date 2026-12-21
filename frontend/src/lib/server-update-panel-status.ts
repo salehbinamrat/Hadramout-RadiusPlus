@@ -26,10 +26,22 @@ export function canConfirmUpdate(input: { fresh: boolean; phase?: UpdatePhase; c
 export function validUpdateOffer(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
+  if (v.storage !== undefined && (!v.checks || typeof v.checks !== 'object' || !Object.hasOwn(v.checks, 'space'))) return false;
   if (v.checks !== undefined) {
     if (!v.checks || typeof v.checks !== 'object' || Array.isArray(v.checks)) return false;
     const checks = v.checks as Record<string, unknown>;
     const fields = ['source', 'build', 'supervisor', 'publisher'];
+    if (Object.hasOwn(checks, 'space')) {
+      fields.push('space');
+      const storage = v.storage as Record<string,unknown> | null;
+      const required = storage?.requiredMiB ?? 4096;
+      if (typeof required !== 'number' || !Number.isSafeInteger(required) || required < 4096) return false;
+      if (storage === null) {
+        if (checks.space !== false) return false;
+      } else if (!storage ||
+          ![storage.appMiB,storage.backupMiB,storage.retained].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) ||
+          storage.enough !== checks.space || checks.space !== (Math.min(Number(storage.appMiB),Number(storage.backupMiB)) >= required)) return false;
+    }
     if (Object.hasOwn(checks, 'recovery')) fields.push('recovery');
     if (!fields.every(name => typeof checks[name] === 'boolean') || v.ready !== fields.every(name => checks[name])) return false;
   }
@@ -40,10 +52,14 @@ export function validUpdateOffer(value: unknown): boolean {
     if (typeof s !== 'string' || (s !== 'unknown' && !sha.test(s))) return false;
   }
   if (!v.commits.every(c => c && typeof c === 'object' && typeof c.hash === 'string' && typeof c.subject === 'string')) return false;
-  if (!v.hasUpdate) return v.approval === null;
+  if (!v.hasUpdate) return v.approval === null && v.restored==null;
   if (typeof v.localCommit !== 'string' || !sha.test(v.localCommit) || typeof v.mainCommit !== 'string' || !sha.test(v.mainCommit)) return false;
   if (!v.approval || typeof v.approval !== 'object') return false;
   const a = v.approval as Record<string, unknown>;
+  if(a.schemaPolicy!==undefined && !['unchanged','airmax-24-to-25'].includes(String(a.schemaPolicy)))return false;
+  if(v.restored!=null && (typeof v.restored!=='string'||!sha.test(v.restored)||v.restored===v.localCommit||
+      a.schemaPolicy!=='unchanged'||typeof a.notes!=='string'||!a.notes.startsWith('RESTORE-CODE '+v.restored+'\n')))return false;
+  if(typeof a.notes==='string' && a.notes.startsWith('RESTORE-CODE ') && !v.restored)return false;
   if (a.version !== undefined && (typeof a.expiresAt !== 'string' || !Number.isFinite(Date.parse(a.expiresAt)))) return false;
   return typeof a.commit === 'string' && sha.test(a.commit) && a.commit === v.remoteCommit &&
     a.commit !== v.localCommit && typeof a.archiveSha256 === 'string' && /^[a-f0-9]{64}$/.test(a.archiveSha256);
@@ -55,4 +71,37 @@ export function installedUpdateCommit(offerLocal?: string, status?: UpdatePanelS
   if (status?.phase === 'done' && validUpdatePanelStatus(status)) return status.newCommit;
   if (typeof status?.localCommit === 'string' && sha.test(status.localCommit)) return status.localCommit;
   return undefined;
+}
+
+// Keep only public identifiers for a submission whose reply may have been
+// lost. No credential, approval, signature or confirmation survives a reload.
+export type UpdateAttempt = {operationId:string; targetCommit:string; archiveSha256:string};
+const attemptKey = 'hadramout.update.pending.v1';
+
+export function readUpdateAttempt(): UpdateAttempt | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(attemptKey) ?? 'null');
+    if (typeof v?.operationId !== 'string' || !/^[a-f0-9]{32}$/.test(v.operationId) ||
+        typeof v.targetCommit !== 'string' || !sha.test(v.targetCommit) ||
+        typeof v.archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(v.archiveSha256)) return null;
+    return {operationId:v.operationId, targetCommit:v.targetCommit, archiveSha256:v.archiveSha256};
+  } catch { return null; }
+}
+
+export function rememberUpdateAttempt(attempt: UpdateAttempt) {
+  try { sessionStorage.setItem(attemptKey, JSON.stringify(attempt)); }
+  catch { /* The mounted panel still holds its in-memory copy. */ }
+}
+
+export function forgetUpdateAttempt(attempt: UpdateAttempt) {
+  // A second instance of the panel may already be following another job.
+  try {
+    if (readUpdateAttempt()?.operationId === attempt.operationId) sessionStorage.removeItem(attemptKey);
+  } catch { /* Storage can be disabled in a private browser. */ }
+}
+
+export function attemptStatus(attempt: UpdateAttempt, current: UpdatePanelStatus,
+  history: UpdatePanelStatus[] | null): UpdatePanelStatus | undefined {
+  return [current, ...(history ?? [])].find(row =>
+    row.operationId === attempt.operationId && row.targetCommit === attempt.targetCommit);
 }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { rejectNonLocal } from '@/server/middleware/internal-only';
 import { prisma } from "@/server/db/client";
-import { assignedNasAllowed } from '@/server/services/radius/access-policy';
+import { loginPolicy } from '@/server/services/radius/login-policy';
 import { activateVoucher } from '@/server/services/radius/voucher-activation';
 
 export async function POST(request: NextRequest) {
@@ -11,13 +11,14 @@ export async function POST(request: NextRequest) {
     const { username, reply, nasIp } = await request.json();
     if (reply !== 'Access-Accept') return new NextResponse(null, { status: 204 });
     if (typeof username !== 'string' || !username.trim()) return new NextResponse(null, { status: 400 });
-    const code=username.trim();
-    const voucher=await prisma.hotspotVoucher.findUnique({where:{code},select:{id:true,routerId:true}});
-    if(!voucher)return new NextResponse(null,{status:204});
-    if(typeof nasIp!=='string'||!await assignedNasAllowed(prisma,voucher.routerId,nasIp.trim()))
-      return NextResponse.json({'control:Auth-Type':'Reject'});
-    const now=new Date();
-    const result = await activateVoucher(prisma, code, now, now, voucher);
+    const code = username.trim();
+    // Re-read the live assignment and subscription after credential validation.
+    // A missing voucher alone does not prove an active subscriber still exists.
+    const login = await loginPolicy(prisma, code, typeof nasIp === 'string' ? nasIp.trim() : undefined);
+    if (login.kind === 'deny') return NextResponse.json({ 'control:Auth-Type': 'Reject' });
+    if (login.kind === 'subscriber') return new NextResponse(null, { status: 204 });
+    const now = new Date();
+    const result = await activateVoucher(prisma, code, now, now, login.voucher);
     if (result === 'expired' || result === 'changed') {
       return NextResponse.json({
         'control:Auth-Type': 'Reject',

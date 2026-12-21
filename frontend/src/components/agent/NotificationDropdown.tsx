@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Bell, Check, CheckCheck, Trash2, X, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
 import { formatWIB, nowWIB } from '@/lib/timezone';
 import { useToast } from '@/components/cyberpunk/CyberToast';
+import { useVisibleRead } from '@/hooks/useVisibleRead';
 import { apiAgent } from '@/lib/api';
 
 interface Notification {
@@ -11,169 +12,98 @@ interface Notification {
   type: string;
   title: string;
   message: string;
-  link: string | null;
   isRead: boolean;
-  createdAt: Date;
+  createdAt: string;
 }
 
-interface AgentNotificationDropdownProps {
-  agentId: string;
-  enableToasts?: boolean;
-}
+const getToastType = (type: string): 'success' | 'warning' | 'info' | 'error' => {
+  switch (type) {
+    case 'deposit_success': return 'success';
+    case 'deposit_request_submitted': return 'info';
+    case 'deposit_rejected': return 'warning';
+    case 'voucher_generated': return 'success';
+    case 'voucher_sold': return 'success';
+    case 'low_balance': return 'warning';
+    case 'voucher_deleted': return 'warning';
+    default: return 'info';
+  }
+};
 
-// Module-level dedup: prevents two mounted instances from polling simultaneously
-let _agentPollingInstance: string | null = null;
-
-export default function AgentNotificationDropdown({ agentId, enableToasts = true }: AgentNotificationDropdownProps) {
+export default function AgentNotificationDropdown() {
   const [isOpen, setIsOpen] = useState(false);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [_loading, _setLoading] = useState(false);
+  const [anchors, setAnchors] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const isFirstLoadRef = useRef(true);
-  const shownNotifIdsRef = useRef<Set<string>>(new Set());
-  const instanceIdRef = useRef(Math.random().toString(36).slice(2));
+  const seen = useRef<Set<string> | null>(null);
   const { addToast } = useToast();
+  const read = useCallback(async (signal: AbortSignal) => {
+    const after = anchors.at(-1);
+    const query = new URLSearchParams({ limit: '10' });
+    if (after) query.set('after', after);
+    const data = await apiAgent<{
+      success: boolean;
+      notifications: Notification[];
+      unreadCount: number;
+      nextCursor: string | null;
+    }>(`/api/agent/notifications?${query}`, { signal });
+    if (!data?.success || !Array.isArray(data.notifications) || !Number.isInteger(data.unreadCount)) throw new Error();
+    return data;
+  }, [anchors]);
+  const result = useVisibleRead(read, 15000);
+  const notifications = result?.data?.notifications ?? [];
+  const unreadCount = result?.data?.unreadCount ?? 0;
+  const next = result?.data?.nextCursor;
 
   useEffect(() => {
-    if (!agentId) return;
-    // Only the first mounted instance polls (prevents double polling from desktop+mobile headers)
-    const id = instanceIdRef.current;
-    if (_agentPollingInstance && _agentPollingInstance !== id) {
-      // Another instance is already polling - just load once for the dropdown UI
-      loadNotifications(true);
-      return;
+    if (!result?.data || anchors.length) return;
+    const last = seen.current;
+    const recent = nowWIB().getTime() - 15 * 60000;
+    const fresh = result.data.notifications.filter(n => !n.isRead && !last?.has(n.id) && Date.parse(n.createdAt) > recent);
+    for (const n of fresh.slice(0, 3)) {
+      addToast({ type: getToastType(n.type), title: n.title, description: n.message, duration: 7000 });
     }
-    _agentPollingInstance = id;
-    loadNotifications();
-    const interval = setInterval(loadNotifications, 15000);
-    return () => {
-      clearInterval(interval);
-      if (_agentPollingInstance === id) _agentPollingInstance = null;
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId]);
+    // Bound the deduplication history for tabs kept open for days.
+    seen.current = new Set([...(last ?? []), ...result.data.notifications.map(n => n.id)].slice(-100));
+  }, [result, anchors, addToast]);
 
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
+    if (!isOpen) return;
+    function close() {
+      setIsOpen(false);
+      if (anchors.length) setAnchors([]);
     }
-
+    const outside = (event: MouseEvent) => {
+      if (!dropdownRef.current?.contains(event.target as Node)) close();
+    };
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', keydown);
     return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', keydown);
     };
-  }, [isOpen]);
+  }, [isOpen, anchors]);
 
-  const getToastType = (type: string): 'success' | 'warning' | 'info' | 'error' => {
-    switch (type) {
-      case 'deposit_success': return 'success';
-      case 'deposit_request_submitted': return 'info';
-      case 'deposit_rejected': return 'warning';
-      case 'voucher_generated': return 'success';
-      case 'voucher_sold': return 'success';
-      case 'low_balance': return 'warning';
-      case 'voucher_deleted': return 'warning';
-      default: return 'info';
-    }
-  };
-
-  const loadNotifications = async (skipToasts = false) => {
-    if (!agentId) return;
-    const token = typeof window !== 'undefined' ? localStorage.getItem('agentToken') : null;
-    if (!token) return;
-
+  async function update(action: 'delete' | 'read' | 'all', id?: string) {
+    if (saving) return;
+    setSaving(true);
     try {
-      const data = await apiAgent<{
-        success: boolean;
-        notifications: Notification[];
-        unreadCount: number;
-      }>('/api/agent/notifications?limit=10');
-      if (data.success) {
-        if (skipToasts || !enableToasts) {
-          // Passive instance - just update dropdown data, no toasts
-          data.notifications.forEach((n: Notification) => shownNotifIdsRef.current.add(n.id));
-          isFirstLoadRef.current = false;
-        } else if (isFirstLoadRef.current) {
-          // On first load: show toasts for RECENT unread notifications (created in last 15 min)
-          const recentThreshold = new Date(nowWIB().getTime() - 15 * 60 * 1000);
-          const recentUnread = (data.notifications as Notification[]).filter(
-            (n) => !n.isRead && new Date(n.createdAt) > recentThreshold
-          );
-          for (const notif of recentUnread.slice(0, 3)) {
-            addToast({
-              type: getToastType(notif.type),
-              title: notif.title,
-              description: notif.message,
-              duration: 7000,
-            });
-          }
-          data.notifications.forEach((n: Notification) => shownNotifIdsRef.current.add(n.id));
-          isFirstLoadRef.current = false;
-        } else {
-          // On subsequent polls: show toast for unread notifs that haven't been shown yet
-          const newUnread = (data.notifications as Notification[]).filter(
-            (n) => !n.isRead && !shownNotifIdsRef.current.has(n.id)
-          );
-          for (const notif of newUnread.slice(0, 3)) {
-            addToast({
-              type: getToastType(notif.type),
-              title: notif.title,
-              description: notif.message,
-              duration: 7000,
-            });
-            shownNotifIdsRef.current.add(notif.id);
-          }
-          // Mark all fetched IDs as seen so they don't toast again
-          data.notifications.forEach((n: Notification) => shownNotifIdsRef.current.add(n.id));
-        }
-        setNotifications(data.notifications);
-        setUnreadCount(data.unreadCount);
+      if (action === 'delete' && id) {
+        await apiAgent(`/api/agent/notifications?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } else {
+        await apiAgent('/api/agent/notifications', {
+          method: 'PUT', body: JSON.stringify(action === 'all' ? { markAll: true } : { notificationIds: [id] }),
+        });
       }
-    } catch (error) {
-      console.error('Load notifications error:', error);
+      setAnchors(previous => action === 'delete' && notifications.length === 1 ? [] : [...previous]);
+    } catch {
+      addToast({ type: 'error', title: 'تعذّر تحديث الإشعارات. أعد المحاولة.' });
+    } finally {
+      setSaving(false);
     }
-  };
-
-  const markAsRead = async (notificationIds: string[]) => {
-    try {
-      await apiAgent('/api/agent/notifications', {
-        method: 'PUT',
-        body: JSON.stringify({ notificationIds }),
-      });
-      loadNotifications();
-    } catch (error) {
-      console.error('Mark as read error:', error);
-    }
-  };
-
-  const markAllAsRead = async () => {
-    try {
-      await apiAgent('/api/agent/notifications', {
-        method: 'PUT',
-        body: JSON.stringify({ markAll: true }),
-      });
-      loadNotifications();
-    } catch (error) {
-      console.error('Mark all as read error:', error);
-    }
-  };
-
-  const deleteNotification = async (id: string) => {
-    try {
-      await apiAgent(`/api/agent/notifications?id=${id}`, {
-        method: 'DELETE',
-      });
-      loadNotifications();
-    } catch (error) {
-      console.error('Delete notification error:', error);
-    }
-  };
+  }
 
   const getNotificationIcon = (type: string) => {
     const iconClass = 'w-5 h-5';
@@ -229,7 +159,12 @@ export default function AgentNotificationDropdown({ agentId, enableToasts = true
   return (
     <div className="relative" ref={dropdownRef}>
       <button
-        onClick={() => setIsOpen(!isOpen)}
+        aria-label="الإشعارات"
+        aria-expanded={isOpen}
+        onClick={() => {
+          if (isOpen && anchors.length) setAnchors([]);
+          setIsOpen(!isOpen);
+        }}
         className="relative p-2 rounded-xl hover:bg-primary/10 dark:hover:bg-cyber-purple/10 transition"
       >
         <Bell className="h-5 w-5 text-foreground dark:text-cyber-lavender" />
@@ -241,12 +176,12 @@ export default function AgentNotificationDropdown({ agentId, enableToasts = true
       </button>
 
       {isOpen && (
-        <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-80 md:w-96 bg-card border border-purple-200 dark:border-cyber-cyan/50 rounded-2xl  z-[9999] overflow-hidden">
+        <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:end-0 sm:top-full sm:mt-2 sm:w-80 md:w-96 bg-card border border-purple-200 dark:border-cyber-cyan/50 rounded-2xl  z-[9999] overflow-hidden">
           <div className="px-4 py-3 bg-cyan-50 dark:bg-brand-500 border-b border-purple-200 dark:border-cyber-cyan/30 flex items-center justify-between">
             <h3 className="text-base font-bold text-foreground">الإشعارات</h3>
             {notifications.length > 0 && (
               <button
-                onClick={markAllAsRead}
+                disabled={saving} onClick={() => update('all')}
                 className="text-xs text-cyber-green hover:text-cyber-cyan transition font-bold"
               >
                 تحديد الكل كمقروء
@@ -254,8 +189,13 @@ export default function AgentNotificationDropdown({ agentId, enableToasts = true
             )}
           </div>
 
-          <div className="max-h-[400px] overflow-y-auto">
-            {notifications.length === 0 ? (
+          <div className="max-h-[min(400px,60dvh)] overflow-y-auto" key={anchors.length}>
+            {!result ? <p role="status" className="p-4">تحميل الإشعارات…</p> : result.error ? (
+              <div role="alert" className="p-4">
+                <p>تعذّر تحديث الإشعارات.</p>
+                <button className="py-2 underline" onClick={() => setAnchors([])}>إعادة تحميل الأحدث</button>
+              </div>
+            ) : notifications.length === 0 ? (
               <div className="p-4 sm:p-8 text-center">
                 <Bell className="h-12 w-12 text-purple-300 dark:text-cyber-cyan/40 mx-auto mb-3" />
                 <p className="text-sm font-medium text-foreground">لا توجد إشعارات بعد</p>
@@ -280,7 +220,7 @@ export default function AgentNotificationDropdown({ agentId, enableToasts = true
                             {notification.title}
                           </h4>
                           <button
-                            onClick={() => deleteNotification(notification.id)}
+                            disabled={saving} onClick={() => update('delete', notification.id)}
                             className="p-1.5 hover:bg-cyber-red/30 rounded-lg transition flex-shrink-0 border border-cyber-red/30"
                            aria-label="حذف">
                             <Trash2 className="h-3.5 w-3.5 text-cyber-pink" />
@@ -295,7 +235,7 @@ export default function AgentNotificationDropdown({ agentId, enableToasts = true
                           </span>
                           {!notification.isRead && (
                             <button
-                              onClick={() => markAsRead([notification.id])}
+                              disabled={saving} onClick={() => update('read', notification.id)}
                               className="text-xs text-cyber-green hover:text-cyber-cyan transition font-bold px-2 py-1 rounded-lg bg-cyber-green/10 hover:bg-cyber-green/20 border border-cyber-green/30"
                             >
                               تحديد كمقروء
@@ -309,6 +249,14 @@ export default function AgentNotificationDropdown({ agentId, enableToasts = true
               </div>
             )}
           </div>
+          {(anchors.length > 0 || next) && (
+            <nav aria-label="صفحات الإشعارات" className="border-t flex justify-between gap-3 px-4 text-sm">
+              <button className="py-3 disabled:opacity-50" disabled={!anchors.length || saving}
+                onClick={() => setAnchors(anchors.slice(0, -1))}>الأحدث</button>
+              <button className="py-3 disabled:opacity-50" disabled={!next || saving}
+                onClick={() => next && setAnchors([...anchors, next])}>الأقدم</button>
+            </nav>
+          )}
         </div>
       )}
     </div>

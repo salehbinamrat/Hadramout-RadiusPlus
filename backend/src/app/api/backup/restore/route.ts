@@ -1,92 +1,42 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { restoreBackup } from '@/server/services/backup.service';
-import { requirePermission } from '@/server/middleware/api-auth';
-import { requireGlobalOperation } from '@/server/middleware/operation-access';
-import { workloadGuard } from '@/server/runtime/workload-guard';
-import { unlink, mkdir } from 'fs/promises';
-import { createWriteStream } from 'fs';
-import { Readable } from 'stream';
-import { pipeline } from 'stream/promises';
-import path from 'path';
-import os from 'os';
+import { NextRequest, NextResponse } from 'next/server'
+import { requirePermission } from '@/server/middleware/api-auth'
+import { requireGlobalOperation } from '@/server/middleware/operation-access'
+import { workloadGuard } from '@/server/runtime/workload-guard'
+import { withScratchFile } from '@/server/crypto/backup-stream'
+import { liveSchema, verifyCopy, withRestoreWorkspace } from '@/server/services/backup-mariadb'
+import { InvalidArchive, saveBackupUpload } from '@/server/services/backup-upload'
+import { logActivity } from '@/server/services/activity-log.service'
 
-// Allow up to 5 minutes for large restore operations
-export const maxDuration = 300;
+export const maxDuration = 300
 
+/** Rehearse .sql, .sql.gz and .sql.gz.enc uploads. Cutover is an offline operation. */
 export async function POST(request: NextRequest) {
-  let lease: ReturnType<typeof workloadGuard.acquire> | null = null;
+  const auth = await requireGlobalOperation(requirePermission('settings.edit'))
+  if (!auth.authorized) return auth.response
+  const actor = { userId: auth.userId, username: auth.session?.user?.name || auth.userId,
+    action: 'backup_restore_preview', module: 'system' as const, request }
+  const lease = workloadGuard.acquire('db_backup', auth.userId)
+  if (!lease.acquired) return NextResponse.json(
+    { success: false, error: lease.messageAr },
+    { status: 429, headers: { 'Retry-After': String(lease.retryAfterSeconds ?? 15) } },
+  )
   try {
-    const authCheck = await requireGlobalOperation(requirePermission('settings.edit'));
-    if (!authCheck.authorized) return authCheck.response;
-    const session = authCheck.session;
-    const operatorKey = String((session.user as any)?.id || (session.user as any)?.username || 'admin');
-
-    lease = workloadGuard.acquire('db_backup', operatorKey);
-    if (!lease.acquired) {
-      return NextResponse.json(
-        { success: false, error: lease.messageAr },
-        { status: 429, headers: { 'Retry-After': String(lease.retryAfterSeconds ?? 15) } },
-      );
-    }
-
-    console.log(`[Restore API] User ${(session.user as any).username} initiated database restore`);
-
-    const formData = await request.formData();
-    const file = formData.get('file') as File;
-
-    if (!file) {
-      return NextResponse.json({ success: false, error: 'لم يتم إرفاق ملف النسخة الاحتياطية.' }, { status: 400 });
-    }
-
-    const lowerName = file.name.toLowerCase();
-    const isEncrypted = lowerName.endsWith('.sql.gz.enc') || lowerName.endsWith('.enc');
-    const isGzip = !isEncrypted && (lowerName.endsWith('.sql.gz') || lowerName.endsWith('.gz'));
-    const isSql = lowerName.endsWith('.sql');
-
-    if (!isSql && !isGzip && !isEncrypted) {
-      return NextResponse.json(
-        { success: false, error: 'صيغة الملف غير مدعومة؛ يجب أن يكون الملف بامتداد .sql.gz.enc أو .sql.gz أو .sql' },
-        { status: 400 },
-      );
-    }
-
-    // Stream file to disk to avoid memory spike with large SQL files
-    const ext = isEncrypted
-      ? '.sql.gz.enc'
-      : isGzip
-        ? (lowerName.endsWith('.sql.gz') ? '.sql.gz' : '.gz')
-        : '.sql';
-    const tmpDir = path.join(os.tmpdir(), 'salfanet-restore');
-    await mkdir(tmpDir, { recursive: true });
-    const tempFilepath = path.join(tmpDir, `restore_temp_${Date.now()}${ext}`);
-
-    const webStream = file.stream();
-    const nodeReadable = Readable.fromWeb(webStream as Parameters<typeof Readable.fromWeb>[0]);
-    const writeStream = createWriteStream(tempFilepath);
-    await pipeline(nodeReadable, writeStream);
-
-    console.log('[Restore API] File uploaded, starting restore...');
-
-    try {
-      // restoreBackup transparently handles .sql.gz.enc, .sql.gz/.gz, and .sql
-      await restoreBackup(tempFilepath);
-    } finally {
-      await unlink(tempFilepath).catch(() => {});
-    }
-
-    console.log('[Restore API] Database restored successfully');
-
-    return NextResponse.json({
-      success: true,
-      message: 'تمت استعادة قاعدة البيانات بنجاح.',
-    });
-  } catch (error: any) {
-    console.error('[Restore API] Error:', error);
-    return NextResponse.json(
-      { success: false, error: error.message || 'تعذرت استعادة قاعدة البيانات.' },
-      { status: 500 },
-    );
+    const proof = await withRestoreWorkspace(dir => withScratchFile(dir, async file => {
+      const suffix = await saveBackupUpload(request, dir, file)
+      return verifyCopy(dir, file, suffix, await liveSchema())
+    }))
+    const message = 'نجح الاستيراد في قاعدة اختبار معزولة. لم تُستبدل بيانات الخادم.'
+    await logActivity({ ...actor, description: message, status: 'success', metadata: proof })
+    return NextResponse.json({ success: true, applied: false, verified: true, message, ...proof },
+      { headers: { 'Cache-Control': 'private, no-store' } })
+  } catch (error) {
+    const message = error instanceof InvalidArchive
+      ? 'أرفق ملف SQL أو GZ أو ENC واحدًا صالحًا.'
+      : 'فشل فحص الاستعادة المعزول. راجع سلامة النسخة وتوافق المخطط وإعداد MariaDB. لم تُستبدل البيانات.'
+    await logActivity({ ...actor, description: message, status: 'error' })
+    return NextResponse.json({ success: false, verified: false, applied: false, error: message },
+      { status: error instanceof InvalidArchive ? 400 : 422 })
   } finally {
-    if (lease && lease.acquired) lease.release?.();
+    lease.release?.()
   }
 }

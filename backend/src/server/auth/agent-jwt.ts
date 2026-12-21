@@ -1,12 +1,15 @@
 import { distributionAccess, parentSelection, tree } from './agent-distribution';
 import 'server-only'
-import { SignJWT, jwtVerify } from 'jose';
+import { randomUUID } from 'node:crypto';
+import { detachAgentDevices } from './agent-devices';
+import { SignJWT, jwtVerify, type JWTPayload } from 'jose';
 import { prisma } from '@/server/db/client';
 
 export type AgentJwtPayload = {
   agentId: string;
   phone: string;
   sessionVersion: number;
+  binding?: string;
 };
 
 function getSecret(): Uint8Array {
@@ -23,8 +26,10 @@ function getSecret(): Uint8Array {
  * in the database is incremented (logout, disable, password change),
  * the token becomes invalid.
  */
-export async function signAgentToken(agentId: string, phone: string, sessionVersion: number = 0): Promise<string> {
-  return new SignJWT({ agentId, phone, sessionVersion })
+export async function signAgentToken(agentId: string, phone: string, sessionVersion = 0, web = false): Promise<string> {
+  const jwt = new SignJWT({ agentId, phone, sessionVersion });
+  if (web) jwt.setAudience('agent-portal').setJti(randomUUID());
+  return jwt
     .setProtectedHeader({ alg: 'HS256' })
     .setExpirationTime('7d')
     .setIssuedAt()
@@ -37,50 +42,42 @@ export async function signAgentToken(agentId: string, phone: string, sessionVers
  * Fail-Closed: if the database lookup fails for any reason, access is denied
  * so revoked or deactivated agents can never bypass revocation checks.
  */
-export async function verifyAgentToken(token: string): Promise<AgentJwtPayload | null> {
+export async function verifyAgentToken(token: string, web = false): Promise<AgentJwtPayload | null> {
+  let payload: JWTPayload;
   try {
-    const { payload } = await jwtVerify(token, getSecret());
-    const { agentId, phone, sessionVersion } = payload as Record<string, unknown>;
-    if (typeof agentId !== 'string' || typeof phone !== 'string') return null;
-
-    const tokenSessionVersion = typeof sessionVersion === 'number' ? sessionVersion : 0;
-
-    try {
-      const agent = await prisma.agent.findUnique({
-        where: { id: agentId },
-        select: { sessionVersion: true, ...parentSelection, ...tree },
-      });
-
-      // Agent deleted or deactivated → token invalid
-      if (!agent || !agent.isActive || !distributionAccess(agent).active) return null;
-
-      // Session version mismatch → token revoked
-      if (agent.sessionVersion !== tokenSessionVersion) return null;
-    } catch (dbError) {
-      // Fail-Closed: never allow token acceptance when revocation state cannot be verified
-      console.error(
-        '[agent-jwt] Fail-closed: database verification failed for agent session:',
-        dbError instanceof Error ? dbError.message : 'unknown error',
-      );
-      return null;
-    }
-
-    return { agentId, phone, sessionVersion: tokenSessionVersion };
+    ({ payload } = await jwtVerify(token, getSecret(), {
+      algorithms: ['HS256'], requiredClaims: ['iat', 'exp'], maxTokenAge: '7d',
+      ...(web ? { audience: 'agent-portal' } : {}),
+    }));
   } catch {
     return null;
   }
+  // Preserve the signed native format, never interchange a cookie and a bearer.
+  if (web ? payload.aud !== 'agent-portal' || !payload.jti : payload.aud !== undefined) return null;
+  const { agentId, phone, sessionVersion } = payload as Record<string, unknown>;
+  if (typeof agentId !== 'string' || typeof phone !== 'string') return null;
+
+  if (typeof sessionVersion !== 'number' || !Number.isSafeInteger(sessionVersion) || sessionVersion < 0) return null;
+
+  // A failed database lookup must deny access without falsely confirming logout.
+  const agent = await prisma.agent.findUnique({
+    where: { id: agentId },
+    select: { phone: true, sessionVersion: true, ...parentSelection, ...tree },
+  });
+  if (!agent || !agent.isActive || !distributionAccess(agent).active || agent.id !== agentId ||
+      agent.phone !== phone || agent.sessionVersion !== sessionVersion) return null;
+
+  return { agentId, phone, sessionVersion, ...(web ? { binding: payload.jti } : {}) };
 }
 
-/**
- * Invalidate all existing JWT tokens for an agent.
- * Called on: logout, disable, force logout, password change.
- * Simply increments the sessionVersion in the database.
- */
-export async function revokeAgentSession(agentId: string): Promise<void> {
-  await prisma.agent.update({
-    where: { id: agentId },
-    data: {
-      sessionVersion: { increment: 1 },
-    },
+// Compare-and-swap: a delayed duplicate logout must never revoke a later login.
+export async function revokeAgentSession(agentId: string, sessionVersion: number) {
+  return prisma.$transaction(async tx => {
+    const result = await tx.agent.updateMany({
+      where: { id: agentId, sessionVersion }, data: { sessionVersion: { increment: 1 } },
+    });
+    if (result.count !== 1) return false;
+    await detachAgentDevices(tx, agentId);
+    return true;
   });
 }

@@ -1,11 +1,14 @@
 ﻿import { prisma } from '@/server/db/client'
 import { NextRequest, NextResponse } from 'next/server'
-import { nanoid } from 'nanoid'
+import { createHash } from 'node:crypto'
+import { canAccessPppoeRecord } from '@/server/auth/tenant-scope'
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope'
 import { requirePermission } from '@/server/middleware/api-auth'
 import { z, parseBody } from '@/lib/parse-body'
 
 const depositSchema = z.object({
-  amount: z.number().int().positive('يجب أن يكون المبلغ أكبر من 0'),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{22,80}$/, 'حدّث التطبيق قبل شحن الرصيد.'),
+  amount: z.number().int().positive('يجب أن يكون المبلغ أكبر من 0').max(2147483647),
   paymentMethod: z.string().max(50).optional(),
   note: z.string().max(500).optional(),
 })
@@ -24,83 +27,57 @@ export async function POST(
     const { id } = await params
     const { data, error } = await parseBody(request, depositSchema)
     if (error) return error
-    const { amount, paymentMethod, note } = data
-
-    const user = await prisma.pppoeUser.findUnique({
-      where: { id },
-      include: { profile: true }
-    })
-
-    if (!user) {
-      return NextResponse.json({ error: 'User غير موجود' }, { status: 404 })
-    }
-
-    // ─── ATOMIC: balance increment + financial transaction ────────────────────
-    // Both operations in a single $transaction to ensure consistency.
-    // If either fails, both roll back — balance and ledger stay in sync.
-    const result = await prisma.$transaction(async (tx) => {
-      let depositCategory = await tx.transactionCategory.findFirst({
-        where: { name: 'إيداع رصيد' }
+    const { requestId, amount, paymentMethod = 'MANUAL', note = '' } = data
+    const scope = await resolveSessionOperatorScope(authCheck.session)
+    const actor = authCheck.userId
+    const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+    // The ledger's primary key is the durable receipt, independent of activity log retention.
+    const key = digest(requestId)
+    const receiptId = 'deposit_' + key
+    const fingerprint = digest(JSON.stringify([id, actor, amount, paymentMethod, note]))
+    const result = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM pppoe_users WHERE id = ${id} FOR UPDATE`
+      const user = await tx.pppoeUser.findUnique({
+        where: { id }, select: { id:true, username:true, balance:true, routerId:true, areaId:true },
       })
-
-      if (!depositCategory) {
-        depositCategory = await tx.transactionCategory.create({
-          data: {
-            id: nanoid(),
-            name: 'إيداع رصيد',
-            type: 'INCOME',
-            description: 'شحن رصيد المشترك'
-          }
-        })
+      if (!user || user.id !== id || !canAccessPppoeRecord(scope,user)) {
+        return { error:'المشترك غير متاح ضمن نطاقك.', status:404 }
       }
-
-      // Increment balance
-      const updatedUser = await tx.pppoeUser.update({
-        where: { id },
-        data: {
-          balance: {
-            increment: amount
-          }
+      const prior = await tx.transaction.findUnique({where:{id:receiptId}})
+      if (prior) {
+        const saved = JSON.parse(prior.notes || '{}')
+        if (prior.createdBy !== actor || prior.pppoeUserId !== id || prior.amount !== amount ||
+            saved.fingerprint !== fingerprint || !Number.isInteger(saved.newBalance)) {
+          return {error:'بيانات الطلب تختلف عن الإيداع المسجّل. راجع الإيصال.',status:409}
         }
-      })
-
-      // Create transaction record with deterministic reference for idempotency
-      const reference = `DEPOSIT-${id}-${Date.now()}`
-      const financialTx = await tx.transaction.create({
-        data: {
-          id: nanoid(),
-          categoryId: depositCategory.id,
-          amount: amount,
-          type: 'INCOME',
-          description: note || `شحن رصيد إيداع للمشترك ${user.username}`,
-          reference,
-          notes: paymentMethod ? `Payment Method: ${paymentMethod}` : 'Payment Method: MANUAL',
-          createdAt: new Date(),
-          createdBy: 'admin', // TODO: Get from session
-        }
-      })
-
-      return { updatedUser, financialTx }
-    })
-
-    console.log(`[Deposit] User ${user.username} balance +${amount}. New balance: ${result.updatedUser.balance}`)
-
-    return NextResponse.json({
-      message: 'تم شحن الرصيد بنجاح',
-      data: {
-        username: user.username,
-        previousBalance: user.balance,
-        amount: amount,
-        newBalance: result.updatedUser.balance,
+        return {receiptId, replayed:true, username:user.username, previousBalance:saved.newBalance - amount,
+          amount, newBalance:saved.newBalance as number}
       }
-    })
-
-  } catch (error: any) {
-    console.error('[Deposit Error]', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
+      const newBalance = user.balance + amount
+      if (newBalance > 2147483647) return {error:'يتجاوز الإيداع الحد الأقصى للرصيد.',status:409}
+      const category = await tx.transactionCategory.upsert({
+        where:{name:'إيداع رصيد'}, update:{},
+        create:{id:'cat-income-subscriber-deposit',name:'إيداع رصيد',type:'INCOME',description:'شحن رصيد المشترك'},
+      })
+      if (category.type !== 'INCOME' || !category.isActive) return {error:'راجع فئة إيداع الرصيد.',status:409}
+      await tx.transaction.create({data:{
+        id:receiptId,categoryId:category.id,amount,type:'INCOME',createdBy:actor,
+        description:note || 'شحن رصيد إيداع للمشترك ' + user.username,
+        reference:'DEPOSIT-' + key, pppoeUserId:id,customerLinkedAt:new Date(),
+        notes:JSON.stringify({fingerprint,newBalance,paymentMethod}),
+      }})
+      await tx.pppoeUser.update({where:{id},data:{balance:{increment:amount}}})
+      await tx.activityLog.create({data:{
+        id:receiptId, userId:actor,username:authCheck.session.user?.username || actor,
+        userRole:authCheck.session.user?.role,action:'CUSTOMER_DEPOSIT',module:'pppoe',
+        description:'شحن رصيد المشترك',metadata:JSON.stringify({id,receiptId,amount,paymentMethod,routerId:user.routerId}),
+      }})
+      return {receiptId,replayed:false,username:user.username,previousBalance:user.balance,amount,newBalance}
+    },{isolationLevel:'ReadCommitted'})
+    if ('error' in result) return NextResponse.json({error:result.error},{status:result.status})
+    return NextResponse.json({message:'تم شحن الرصيد بنجاح',data:result})
+  } catch {
+    return NextResponse.json({error:'تعذّر تأكيد العملية. أعد المحاولة بالطلب نفسه.'},{status:500})
   }
 }
 
@@ -117,31 +94,12 @@ export async function GET(
     if (!authCheck.authorized) return authCheck.response
     const { id } = await params
 
-    const transactions = await prisma.transaction.findMany({
-      where: {
-        reference: {
-          startsWith: `DEPOSIT-${id}`
-        },
-        category: {
-          is: {
-            name: 'إيداع رصيد'
-          }
-        }
-      },
-      include: {
-        category: true
-      },
-      orderBy: {
-        createdAt: 'desc'
-      },
-      take: 50
-    })
-
+    const scope = await resolveSessionOperatorScope(authCheck.session)
     const user = await prisma.pppoeUser.findUnique({
       where: { id },
       select: {
         id: true,
-        username: true,
+        routerId:true, areaId:true, username: true,
         name: true,
         phone: true,
         balance: true,
@@ -156,13 +114,43 @@ export async function GET(
       }
     })
 
+    if (!user || user.id !== id || !canAccessPppoeRecord(scope,user)) {
+      return NextResponse.json({ error:'المشترك غير متاح ضمن نطاقك.' },{status:404})
+    }
+    // Old receipts had no customer FK and ended with a millisecond timestamp.
+    const prefix = 'DEPOSIT-' + id + '-'
+    const rows = await prisma.transaction.findMany({
+      where: { type: 'INCOME', OR: [
+        { pppoeUserId: id, amount: { gt: 0 }, reference: { startsWith: 'DEPOSIT-' } },
+        { pppoeUserId: null, amount: { gt: 0 }, category: { name: 'إيداع رصيد' }, reference: { startsWith: prefix } },
+        { pppoeUserId: id, amount: { lt: 0 }, reference: { startsWith: 'AUTO-RENEW-' } },
+      ] },
+      select: { id:true, amount:true, description:true, createdAt:true, reference:true, notes:true, pppoeUserId:true },
+      orderBy: [{ createdAt:'desc' }, { id:'desc' }], take:50,
+    })
+    // Present wallet movements, not the underlying income ledger type.
+    const transactions = rows.filter(row => row.pppoeUserId === id ||
+      (row.reference?.startsWith(prefix) && /^\d{13}$/.test(row.reference.slice(prefix.length))))
+      .map(({id, amount, description, createdAt, notes}) => {
+        const renewal = amount < 0
+        let paymentMethod = renewal ? 'wallet' : 'MANUAL'
+        if (!renewal && notes?.startsWith('Payment Method: ')) paymentMethod = notes.slice(16)
+        if (!renewal && id.startsWith('deposit_')) {
+          try {
+            const value = JSON.parse(notes || '{}').paymentMethod
+            if (typeof value === 'string') paymentMethod = value
+          } catch { /* A malformed legacy note must not hide other receipts. */ }
+        }
+        return { id, amount, description, createdAt, paymentMethod, status: 'SUCCESS',
+          type: renewal ? 'AUTO_RENEWAL' : 'DEPOSIT' }
+      })
     return NextResponse.json({
       user,
       transactions
     })
 
-  } catch (error: any) {
-    console.error('[Get Deposit History Error]', error)
+  } catch {
+    console.error('[Get Deposit History Error]')
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

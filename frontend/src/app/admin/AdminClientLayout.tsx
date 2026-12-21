@@ -246,6 +246,13 @@ const menuGroups: MenuGroup[] = [
         ],
       },
       {
+        titleKey: 'nav.antennas',
+        icon: <Wifi className="w-4 h-4" />,
+        href: '/admin/antennas',
+        requiredPermission: 'antennas.view',
+        hiddenFromNavigation: process.env.NEXT_PUBLIC_ANTENNAS_ENABLED !== 'lab',
+      },
+      {
         titleKey: 'nav.starlinkManagement',
         icon: <SatelliteDish className="w-4 h-4" />,
         href: '/admin/network/starlink',

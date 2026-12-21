@@ -2,7 +2,7 @@ import 'server-only';
 import { prisma } from '@/server/db/client';
 import { claimTask, deferPaymentNotice, getDueTasks, markTaskSuccess, markTaskFailed, markTaskForReview, recoverStaleDeviceClaims, recoverStalePaymentClaims } from './external-task.service';
 
-import { subscriberRouterEvidence } from './radius/access-policy';
+import { subscriberRouterEvidence, hasServicePromise } from './radius/access-policy';
 import { disconnectSessions, sessionFields } from './radius/verified-disconnect';
 
 type ClaimedTask = NonNullable<Awaited<ReturnType<typeof claimTask>>>;
@@ -72,7 +72,7 @@ export async function processExternalTasks(): Promise<{
  * Claim and process a single task.
  * A deferred notification waits for activation without consuming retries.
  */
-async function processSingleTask(id: string): Promise<'success' | 'failed' | 'no_task' | 'deferred'> {
+export async function processSingleTask(id: string): Promise<'success' | 'failed' | 'no_task' | 'deferred'> {
   const task = await claimTask(prisma, id);
   if (!task) return 'no_task';
 
@@ -174,6 +174,11 @@ async function executeDeviceSync(task: ClaimedTask): Promise<string> {
       (!arp && user.username !== (payload.username ?? payload.newUsername))) {
     throw new ReviewRequired('DEVICE_TARGET_CHANGED');
   }
+  const transition = payload.accessRevision !== undefined;
+  if (transition && (user.updatedAt.toISOString() !== payload.accessRevision || user.status !== payload.accessStatus ||
+      !['active', 'stop', 'isolated'].includes(user.status) || action !== 'update' || radius || arp)) {
+    throw new ReviewRequired('ACCESS_CHANGED');
+  }
   const host = (await subscriberRouterEvidence(prisma, [router])).get(router.id)?.liveHost;
   if (!host) throw new ReviewRequired('DEVICE_AMBIGUOUS');
   if (radius) {
@@ -199,7 +204,9 @@ async function executeDeviceSync(task: ClaimedTask): Promise<string> {
       fresh.router.updatedAt.getTime() === router.updatedAt.getTime() &&
       (await subscriberRouterEvidence(prisma, [router])).get(router.id)?.liveHost === host && await ownsClaim(task);
   };
-  const expired = user.autoIsolationEnabled && user.expiredAt && user.expiredAt <= new Date();
+  const now = new Date();
+  const expired = user.status === 'active' && user.autoIsolationEnabled && user.expiredAt && user.expiredAt <= now &&
+    !await hasServicePromise(prisma, user.id, now);
   if (arp) {
     if (!user.ipAddress || user.ipAddress !== (payload.ipAddress ?? payload.newIpAddress) ||
         user.status !== 'active' || expired) throw new ReviewRequired('ARP_TARGET_CHANGED');
@@ -217,14 +224,24 @@ async function executeDeviceSync(task: ClaimedTask): Promise<string> {
   const params = {
     username: user.username, password: user.password,
     profile: user.status === 'isolated' ? 'isolir' : user.profile?.mikrotikProfileName || user.profile?.groupName || user.profile?.name,
-    disabled: user.status === 'blocked' || user.status === 'stop' || (user.status === 'active' && !!expired),
+    disabled: user.status === 'blocked' || user.status === 'stop' || (hotspot && user.status === 'isolated') || !!expired,
     expected: { id: user.id, updatedAt: user.updatedAt, host, port: router.port }, current,
   };
   const result = hotspot
     ? await (await import('./mikrotik/arp-hotspot.service')).manageHotspotUser(router.id, action,
-        { ...params, ipAddress: user.ipAddress || '' })
+        { ...params, ...(transition && { existingOnly: true }), ipAddress: user.ipAddress || '' })
     : await (await import('./mikrotik/ppp-secret.service')).managePppSecret(router.id, action, params);
   if (!result.success) throw Error('LOCAL_SYNC_UNCONFIRMED');
+  if (transition) {
+    if (!await current()) throw new ReviewRequired('ACCESS_CHANGED');
+    if (hotspot) {
+      const { kickHotspotSession } = await import('./mikrotik/arp-hotspot.service');
+      if (await current()) await kickHotspotSession(router.id, user.username);
+    } else {
+      const { kickPppoeSession } = await import('./mikrotik/ppp-secret.service');
+      await kickPppoeSession(router.id, user.username, { host, port: router.port, current });
+    }
+  }
   return 'LOCAL_SYNC_CONFIRMED';
 }
 
@@ -237,7 +254,7 @@ async function executeCoaDisconnect(task: ClaimedTask): Promise<string> {
   const current = async () => {
     const [owner, login, router, voucher] = await Promise.all([
       prisma.pppoeUser.findUnique({ where: { id: task.entityId }, select: {
-        id: true, username: true, routerId: true, areaId: true, updatedAt: true, approvalStatus: true,
+        id: true, username: true, routerId: true, areaId: true, updatedAt: true, approvalStatus: true, status: true,
       } }),
       prisma.pppoeUser.findUnique({ where: { username }, select: { id: true } }),
       prisma.router.findUnique({ where: { id: routerId }, select: { id: true, isActive: true, authMode: true, updatedAt: true } }),
@@ -248,6 +265,7 @@ async function executeCoaDisconnect(task: ClaimedTask): Promise<string> {
     if (expected === null) return !owner && !login;
     return owner?.id === task.entityId && owner.username === expected.username && owner.routerId === expected.routerId &&
       owner.areaId === expected.areaId && owner.updatedAt.toISOString() === expected.updatedAt &&
+      (task.payload.accessStatus === undefined || owner.status === task.payload.accessStatus) &&
       (owner.approvalStatus === null || owner.approvalStatus === 'approved');
   };
   if (!await current()) throw new ReviewRequired('SESSION_OWNER_CHANGED');

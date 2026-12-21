@@ -75,3 +75,27 @@ test('a nineteenth migration without the pinned rehearsal is never routine', () 
   assert.equal(routineUpgrade(git,base,target),false);
   assert.throws(()=>switchPlan(git,base,target),/separate maintenance/);
 });
+
+test('a modified RADIUS site cannot select a routine or an older maintenance rehearsal', () => {
+  const supervisor = 'd02a6e151296b0f60131f7db7a51be4d70ae8590';
+  const revision = 'e005b0a8f365d3b8843a94fd6dd974e611f400f3';
+  const sites = ['available', 'enabled'].map(dir => 'backend/freeradius-config/sites-' + dir + '/default');
+  for (const { parent = supervisor, tip = revision, pinned = sites, later = [] } of [
+    { parent:base }, { tip:base }, { pinned:sites.slice(1) },
+    { pinned:[...sites, 'backend/prisma/schema.prisma'] },
+    { later:[sites[0]] }, { later:['deploy/nginx/extra.conf'] },
+    { later:['frontend/vps-install/safe-update/worker.sh'] },
+  ]) {
+    const git = args => {
+      if (args[0] === 'merge-base') return args[1] === supervisor ? parent : tip;
+      const from = args[4];
+      if (from !== base) {
+        assert.ok(args.includes('deploy/nginx'));
+        assert.ok(protectedPaths.every(p => args.includes(p)));
+      }
+      return (from === base ? sites : from === supervisor ? pinned : later).map(p => p + '\0').join('');
+    };
+    assert.equal(routineUpgrade(git, base, target), false);
+    assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
+  }
+});

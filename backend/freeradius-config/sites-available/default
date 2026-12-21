@@ -70,11 +70,23 @@ server default {
         if (&control:Auth-Type == Reject) {
             reject
         }
+        # Debian's MySQL post-auth query interpolates both password fields.
+        # Authentication and the REST activation decision have finished. Do
+        # not let either credential reach SQL or subsequent log modules.
+        update request {
+            &User-Password !* ANY
+            &CHAP-Password !* ANY
+        }
         -sql
         -sqlippool
         -cuisql
 
         Post-Auth-Type REJECT {
+            # Rejections can enter here directly without the success path.
+            update request {
+                &User-Password !* ANY
+                &CHAP-Password !* ANY
+            }
             sql
             attr_filter.access_reject
         }

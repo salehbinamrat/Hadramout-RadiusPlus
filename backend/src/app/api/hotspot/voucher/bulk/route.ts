@@ -1,3 +1,5 @@
+import { boundedImportBody } from '@/server/services/radius/import-request';
+import { voucherImportRateLimit } from '@/server/middleware/rate-limit';
 import { ImportFormatError, importVoucherCsv } from '@/server/services/radius/voucher-import';
 import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -87,7 +89,9 @@ export async function POST(request: NextRequest) {
     const authCheck = await requirePermission('vouchers.generate');
     if (!authCheck.authorized) return authCheck.response;
 
-    const formData = await request.formData();
+    if (await voucherImportRateLimit(authCheck.userId))
+      return NextResponse.json({ error: 'طلبات كثيرة. انتظر دقيقة ثم أعد المحاولة.' }, { status: 429 });
+    const formData = await (await boundedImportBody(request)).formData();
     const file = formData.get('file') as File;
     const profileId = formData.get('profileId') as string;
     const batchCode = formData.get('batchCode') as string;

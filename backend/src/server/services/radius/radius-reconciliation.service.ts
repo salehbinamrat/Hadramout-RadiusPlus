@@ -1,7 +1,7 @@
 import { reconcileDelayedAccountingPackets } from './accounting-recovery';
 export { reconcileDelayedAccountingPackets };
 import 'server-only';
-import { subscriptionAccess } from './access-policy';
+import { effectiveSubscriptionAccess, subscriptionAccess } from './access-policy';
 import { prisma } from '@/server/db/client';
 
 /**
@@ -162,11 +162,15 @@ export async function runReconciliation(batchSize = 500): Promise<Reconciliation
       select: {
         id: true, username: true, password: true, ipAddress: true, routerId: true, status: true,
         expiredAt: true, autoIsolationEnabled: true, profile: { select: { groupName: true } },
+        paymentPromises: { where: { status: 'active', promiseDate: { gt: now } }, select: { id: true }, take: 1 },
       },
     });
     totalSalfaNetUsers += batch.length;
     for (const user of batch) {
-      const access = subscriptionAccess(user, now);
+      // Avoid a promise lookup for every expired subscriber in a large reconciliation.
+      const access = user.paymentPromises?.length
+        ? await effectiveSubscriptionAccess(prisma, user, now)
+        : subscriptionAccess(user, now);
       // Inactive users must have no password. Any remaining entry will appear
       // in the stale list below, never as a proposed password restoration.
       if (access === 'reject') continue;

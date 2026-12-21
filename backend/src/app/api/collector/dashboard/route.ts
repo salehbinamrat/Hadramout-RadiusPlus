@@ -1,3 +1,4 @@
+import { parseAdenMonthRange, startOfAdenDayUtc } from '@/server/finance/aden-period';
 import { NextRequest, NextResponse } from 'next/server';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/server/db/client';
@@ -22,16 +23,12 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const now = new Date();
-    const asked = searchParams.get('period') || '';
-    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(asked);
-    const year = match ? Number(match[1]) : now.getFullYear();
-    const monthIndex = match ? Number(match[2]) - 1 : now.getMonth();
-    const period = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
-    const periodStart = new Date(year, monthIndex, 1, 0, 0, 0);
-    const periodEnd = new Date(year, monthIndex + 1, 0, 23, 59, 59, 999);
-
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const range = parseAdenMonthRange(searchParams.get('period'), now);
+    if (!range.valid) return NextResponse.json({ error: range.error }, { status: 400 });
+    const period = range.monthKey;
+    const month = { gte: range.startUtc, lt: range.endExclusiveUtc };
+    const todayStart = startOfAdenDayUtc(now);
+    const todayEnd = new Date(todayStart.getTime() + 86400000);
 
     const scope = await getCollectorScope(collector.id);
     const narrow = { areaId: searchParams.get('areaId'), routerId: searchParams.get('routerId') };
@@ -48,11 +45,11 @@ export async function GET(req: NextRequest) {
     const paidSelect = { amount: true, paymentMethod: true } as const;
 
     const [periodPaid, todayPaid, billing, isolirCount] = await Promise.all([
-      prisma.invoice.findMany({ where: { ...collected, paidAt: { gte: periodStart, lte: periodEnd } }, select: paidSelect }),
-      prisma.invoice.findMany({ where: { ...collected, paidAt: { gte: todayStart, lte: todayEnd } }, select: paidSelect }),
+      prisma.invoice.findMany({ where: { ...collected, paidAt: month }, select: paidSelect }),
+      prisma.invoice.findMany({ where: { ...collected, paidAt: { gte: todayStart, lt: todayEnd } }, select: paidSelect }),
       customers
         ? prisma.invoice.findMany({
-            where: { user: customers, dueDate: { gte: periodStart, lte: periodEnd }, status: { not: 'CANCELLED' } },
+            where: { user: customers, dueDate: month, status: { not: 'CANCELLED' } },
             select: { amount: true, status: true },
           })
         : Promise.resolve([] as { amount: number; status: string }[]),

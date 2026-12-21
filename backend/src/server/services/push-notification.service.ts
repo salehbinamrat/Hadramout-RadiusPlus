@@ -1,5 +1,7 @@
 import 'server-only'
 import * as webpush from 'web-push';
+import { agentPushEndpoint } from '@/server/auth/agent-push-policy';
+import { withAgentDevice } from '@/server/auth/agent-devices';
 import { prisma } from '@/server/db/client';
 import { sendFcmToUser, sendFcmToUsers } from './fcm-push.service';
 
@@ -250,8 +252,8 @@ async function sendToStoredSubscriptions(
   // and a throw here discarded the app push too on installs with no VAPID.
   try {
     ensureVapidConfiguration();
-  } catch (error) {
-    console.warn(`[WebPush] ${error instanceof Error ? error.message : error}; ${subscriptions.length} browser subscription(s) skipped`);
+  } catch {
+    console.warn('[WebPush] Configuration unavailable, subscriptions skipped', subscriptions.length);
     return { sent: 0, failed: subscriptions.length, total: subscriptions.length };
   }
 
@@ -262,9 +264,15 @@ async function sendToStoredSubscriptions(
   let failed = 0;
 
   for (const subscription of subscriptions) {
+    if (role === 'agent' && !agentPushEndpoint(subscription.endpoint)) {
+      failed++;
+      expiredIds.push(subscription.id);
+      continue;
+    }
     try {
       await webpush.sendNotification(toWebPushSubscription(subscription), serializedPayload, {
         TTL: 60,
+        timeout: 8000,
         urgency: 'high',
       });
       sent += 1;
@@ -275,7 +283,7 @@ async function sendToStoredSubscriptions(
       if (isExpiredSubscriptionError(error)) {
         expiredIds.push(subscription.id);
       } else {
-        console.error('[WebPush] Failed to send notification:', error);
+        console.error('[WebPush] Delivery failed');
       }
     }
   }
@@ -388,7 +396,7 @@ export async function removeAdminPushSubscription(adminId: string, endpoint?: st
   return result.count;
 }
 
-export async function upsertAgentPushSubscription(agentId: string, subscription: WebPushSubscriptionInput, userAgent?: string | null) {
+export async function upsertAgentPushSubscription(agentId: string, version: number, subscription: WebPushSubscriptionInput, userAgent?: string | null) {
   const endpoint = subscription.endpoint?.trim();
   const p256dh = subscription.keys?.p256dh?.trim();
   const auth = subscription.keys?.auth?.trim();
@@ -397,7 +405,8 @@ export async function upsertAgentPushSubscription(agentId: string, subscription:
     throw new Error('Invalid push subscription payload');
   }
 
-  return prisma.agentPushSubscription.upsert({
+  return withAgentDevice(agentId, version, tx => tx.agentPushSubscription.upsert({
+    select: { id: true },
     where: { endpoint },
     update: {
       agentId,
@@ -418,13 +427,12 @@ export async function upsertAgentPushSubscription(agentId: string, subscription:
       isActive: true,
       lastUsedAt: new Date(),
     },
-  });
+  }));
 }
 
-export async function removeAgentPushSubscription(agentId: string, endpoint?: string | null) {
-  const where: { agentId: string; endpoint?: string } = { agentId };
-  if (endpoint?.trim()) where.endpoint = endpoint.trim();
-  const result = await prisma.agentPushSubscription.deleteMany({ where });
+export async function removeAgentPushSubscription(agentId: string, version: number, endpoint: string) {
+  const result = await withAgentDevice(agentId, version, tx =>
+    tx.agentPushSubscription.deleteMany({ where: { agentId, endpoint } }));
   return result.count;
 }
 
@@ -665,7 +673,7 @@ async function getBroadcastTargets(targetType: PushBroadcastInput['targetType'],
 
 async function getAgentSubscriptions() {
   const agents = await prisma.agentPushSubscription.findMany({
-    where: { isActive: true },
+    where: { isActive: true, agent: { isActive: true } },
     select: { id: true, endpoint: true, p256dh: true, auth: true, expirationTime: true },
   });
   return agents;
@@ -874,7 +882,7 @@ export async function sendWebPushToAgent(
   payload: PushNotificationPayload,
 ): Promise<PushSendResult> {
   const subscriptions = await prisma.agentPushSubscription.findMany({
-    where: { agentId, isActive: true },
+    where: { agentId, isActive: true, agent: { isActive: true } },
     select: { id: true, endpoint: true, p256dh: true, auth: true, expirationTime: true },
   });
   return sendToStoredSubscriptions(subscriptions, payload, 'agent');

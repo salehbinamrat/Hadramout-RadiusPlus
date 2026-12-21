@@ -65,7 +65,8 @@ test('old receipt is posted once in list, summary, filtered view, chart and work
   expect(list).toMatchObject({ total: 1, stats: { totalIncome: 10000, incomeCount: 1 },
     transactions: [{ id: receipt(3).id }] });
   const hidden = await (await GET(new NextRequest(url + '&search=طلب'))).json();
-  expect(hidden).toMatchObject({ total: 0, stats: { totalIncome: 10000 } });
+  expect(hidden).toMatchObject({ total: 0, stats: { totalIncome: 10000 }, resultStats: { totalIncome: 0 } });
+  expect(await db.transaction.findMany({ where: { categoryId }, orderBy: { id: 'asc' } })).toEqual(before);
   const series = await readRevenueSeries(db, scope, null, date, new Date(+date + 86400000), 'day');
   expect(series.get('2026-04-01')?.income).toBe(10000);
   const response = await download(new NextRequest(url));

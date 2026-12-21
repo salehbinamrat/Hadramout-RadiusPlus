@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import {getAppVersion} from '@/server/app-version';
 import { execFileSync } from 'node:child_process';
 import { readApprovedUpdate, readServerUpdateStatus, readUpdateHistory, REQUEST_COMMAND } from '@/server/server-update';
+import { cacheUpdateEstimate, measureUpdateMiB, updateStorage } from '@/server/update-storage';
 import { matchesApproval, FULL_SHA, SHA256 } from '@/server/server-update-policy';
 
 export const dynamic='force-dynamic';
@@ -20,11 +21,27 @@ async function authorize(onActor?:(id:string)=>void) {
   onActor?.(auth.userId);
   return null;
 }
+const estimate = cacheUpdateEstimate(() => measureUpdateMiB(async () => {
+  const [row] = await prisma.$queryRaw<Array<{ kib: string }>>`
+    SELECT CAST(CEIL(SUM(data_length+index_length)/1024) AS CHAR) AS kib
+    FROM information_schema.tables WHERE table_schema=DATABASE()`;
+  if (!row?.kib || !/^\d+$/.test(row.kib)) throw Error('Unknown database size');
+  return Number(row.kib);
+}));
+
+async function panelOffer(fresh = false) {
+  const offer = await readApprovedUpdate(fresh);
+  if (!offer.checks?.supervisor || !offer.storage?.enough) return offer;
+  const storage = updateStorage(undefined, undefined, await estimate(fresh));
+  const checks = { ...offer.checks, space: storage?.enough === true };
+  return { ...offer, storage, checks, ready: offer.ready && checks.space };
+}
+
 export async function GET(req:NextRequest) {
   try {
     const denied=await authorize();if(denied)return denied;
     if(req.nextUrl.searchParams.get('action')==='status')return json({success:true,status:readServerUpdateStatus(),history:readUpdateHistory(),installedVersion:getAppVersion()});
-    return json({success:true,...await readApprovedUpdate()});
+    return json({success:true,...await panelOffer()});
   } catch {return json({error:'تعذر التحقق من التحديث.'},503);}
 }
 export async function POST(req:NextRequest) {
@@ -33,16 +50,21 @@ export async function POST(req:NextRequest) {
     if(req.headers.get('sec-fetch-site')!=='same-origin')return json({error:'الطلب من مصدر خارجي مرفوض.'},403);
     if(!req.headers.get('content-type')?.split(';')[0].trim().toLowerCase().match(/^application\/json$/))return json({error:'نوع الطلب غير صالح.'},415);
     const body=await req.json().catch(()=>null);
-    if(!body||body.action!=='update'||typeof body.targetCommit!=='string'||!FULL_SHA.test(body.targetCommit)||
+    if(!body||!['update','expand-antennas','restore-code'].includes(body.action)||typeof body.targetCommit!=='string'||!FULL_SHA.test(body.targetCommit)||
        typeof body.archiveSha256!=='string'||!SHA256.test(body.archiveSha256))return json({error:'حدد الإصدار الكامل المعتمد وبصمة الحزمة.'},400);
     if(typeof body.operationId!=='string'||!/^[0-9a-f]{32}$/.test(body.operationId)||body.confirmed!==true)
       return json({error:'تأكيد الطلب ومعرّف العملية مطلوبان.'},400);
     const previous=readServerUpdateStatus();
     if('recoveryRequired' in previous && previous.recoveryRequired)return json({error:'يلزم إكمال الاستعادة أولًا.'},409);
     if(previous.phase==='running')return json({error:'يوجد تحديث قيد التنفيذ.'},409);
-    const update=await readApprovedUpdate(true);
+    const update=await panelOffer(true);
+    if(update.checks?.space===false)return json({error:'راجع المساحة المتاحة للتحديث والنسخ الاحتياطي.'},503);
     if(!update.ready)return json({error:'مشرف التحديث غير مجهز. راجع دليل الترقية الأولى.'},503);
     if(!update.hasUpdate||!matchesApproval(update.approval,body.targetCommit,body.archiveSha256))return json({error:'تغير الإصدار المعتمد أو تعذر التحقق منه. أعد الفحص.'},409);
+    const restored='restored' in update?update.restored:null;
+    const action=restored?'restore-code':update.approval?.schemaPolicy==='airmax-24-to-25'?'expand-antennas':'update';
+    if(body.action!==action || (action!=='update' && (body.baseCommit!==update.localCommit ||
+        (body.restoreSource??null)!==restored))) return json({error:'تغيّر نوع العملية أو مصدرها. راجع العرض من جديد.'},409);
     try {
       // Recheck the live account after network I/O. Only a pseudonymous, fixed-length actor enters the journal.
       let actor='';

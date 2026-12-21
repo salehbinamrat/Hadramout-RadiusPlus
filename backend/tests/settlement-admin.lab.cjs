@@ -35,9 +35,8 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
     '@/server/services/notifications/dispatcher.service':{NotificationService:{notifyPaymentReceived:ok}},
     '@/server/services/notifications/push-templates.service':{}, '@/server/services/billing/invoice.service':{},
     '@/server/services/billing/regulatory-report.service':{remindRegulatoryDeadline:ok},
-    '@/server/services/billing/transaction-customer.service':{linkTransactionCustomersSafe:ok},
-    '@/server/services/billing/invoice-income.service':{},
-    '@/server/services/app-flag.service':{hasFlag:async()=>true},
+    '@/server/services/billing/transaction-customer.service':{linkTransactionCustomers:ok},
+    '@/server/services/billing/collector-ledger-backfill.service':{backfillCollectorLedger:async()=>0},
     '@/server/services/installer.service':{parseInstallerFilter:()=>null,installerInvoiceWhere:()=>({})},
     '@/server/services/billing/invoice-filter.service':{buildInvoiceListWhere:()=>({userId:{startsWith:prefix}})},
     '@/lib/api-response':{ok:data=>Response.json(data),badRequest:error=>Response.json({error},{status:400}),
@@ -53,7 +52,9 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
   const route=name=>loadModule('src/app/api/'+name+'/route.ts');
   const invoices=route('invoices'), bulk=route('pppoe/users/[id]/mark-paid');
   const put=(id, fields={})=>invoices.PUT({json:async()=>({id,status:'PAID',expectedAmount:3000,...fields})});
-  const payAll=id=>bulk.POST({}, {params:Promise.resolve({id})});
+  const payAll=id=>bulk.POST(new Request('http://localhost/api/pppoe/users/'+id+'/mark-paid', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:'{}',
+  }), {params:Promise.resolve({id})});
   const account=(id,balance=150,status='isolated',createdAt=new Date(+now-50*day))=>db.pppoeUser.create({data:{
     id, username:id, name:id, phone:'', password:crypto.randomUUID(), status, balance,
     profileId:plan, expiredAt:end, autoRenewal:true, createdAt, subscriptionType:'PREPAID', snapshotMonthlyPrice:3000,
@@ -71,6 +72,34 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
   const initial=['PENDING',150,'isolated',0,0,0,0];
   try {
     await db.pppoeProfile.create({data:{id:plan,name:plan,price:3000,groupName:plan,downloadSpeed:2,uploadSpeed:1,validityUnit:'DAYS',validityValue:7}});
+    await t.test('D16 equal timestamps cross from unassigned invoices to both installers', async () => {
+      const {invoiceRemainder}=require('../src/server/services/billing/list-window.ts');
+      const ids=['A0','A1','A2','A3'].map(key=>prefix+'cursor'+key);
+      const first=prefix+'tech1', second=prefix+'tech2';
+      await db.installer.createMany({data:[first,second].map(id=>({id,name:id}))});
+      for(const id of ids) {
+        await account(id);
+        await bill(id,id);
+      }
+      await db.invoice.updateMany({where:{id:{in:ids}},data:{createdAt:now}});
+      await db.pppoeUser.update({where:{id:ids[0]},data:{installerId:first}});
+      await db.pppoeUser.update({where:{id:ids[1]},data:{installerId:second}});
+      const seen=[];
+      let remaining={};
+      for (let n=0;n<=ids.length;n++){
+        const row=await db.invoice.findFirst({
+          where:{AND:[{id:{in:ids}},remaining]},
+          orderBy:[{user:{installer:{name:'asc'}}},{createdAt:'desc'},{id:'desc'}],
+          select:{id:true,createdAt:true,user:{select:{installer:{select:{name:true}}}}},
+        });
+        if (!row) break;
+        seen.push(row.id);
+        remaining=invoiceRemainder(row,row.user.installer?.name??null);
+      }
+      assert.deepEqual(seen,[ids[3],ids[2],ids[0],ids[1]]);
+      await db.invoice.deleteMany({where:{id:{in:ids}}});
+      await db.pppoeUser.deleteMany({where:{id:{in:ids}}});
+    });
     await t.test('all writes fail together, lost reply and 8 retries produce one posting; pending status visible',async()=>{
       const id=prefix+'A'; await account(id); await bill(id,id);
       const get=async()=> (await (await invoices.GET(new Request('http://localhost/api/invoices'))).json()).invoices.find(i=>i.id===id);
@@ -189,7 +218,11 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
     await db.payment.deleteMany({where:{invoiceId:{in:ids}}});
     await db.invoice.deleteMany({where:{userId:users}});
     await db.pppoeUser.deleteMany({where:{id:users}});
+    await db.installer.deleteMany({where:{id:{in:[prefix+'tech1',prefix+'tech2']}}});
     await db.pppoeProfile.deleteMany({where:{id:plan}});
     await db.$disconnect();
+    // Imported billing services can also open the shared pool in this worker.
+    const shared = require.cache[require.resolve('../src/server/db/client')]?.exports?.prisma;
+    if (shared && shared !== db) await shared.$disconnect();
   }
 });

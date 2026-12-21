@@ -9,6 +9,7 @@ import { LoginLogo } from '@/components/auth/LoginLogo';
 import { LogIn, Phone, Loader2, Shield, Ticket, MessageCircle, Lock, ChevronLeft, ArrowRight } from 'lucide-react';
 import { showError } from '@/lib/sweetalert';
 import { useTranslation } from '@/hooks/useTranslation';
+import { clearAgentSession } from '@/lib/api/agent-session';
 import { apiAgent, ApiError } from '@/lib/api';
 import { normalizeCompanyWhatsApp } from '@/lib/customer-support-whatsapp';
 
@@ -47,13 +48,21 @@ export default function AgentLoginPage() {
       .finally(() => setBrandLoaded(true));
   }, []);
 
+  const completeLogin = (data: { success: boolean; agent?: { id: string } }) => {
+    if (!data.success || !data.agent?.id) throw new Error('Invalid login response');
+    setChallengeId('');
+    setOtp('');
+    clearAgentSession(true);
+    router.replace('/agent/dashboard');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
 
     try {
-      const data = await apiAgent<{ agent: { id: string; name: string; phone: string }; token?: string; requireOTP?: boolean; challengeId?: string; phone?: string; expiresIn?: number; error?: string }>(
+      const data = await apiAgent<{ agent: { id: string; name: string; phone: string }; success: boolean; requireOTP?: boolean; challengeId?: string; phone?: string; expiresIn?: number; error?: string }>(
         '/api/agent/login',
         {
           method: 'POST',
@@ -71,12 +80,7 @@ export default function AgentLoginPage() {
         return;
       }
 
-      // Direct login (OTP disabled)
-      if (data.token) {
-        localStorage.setItem('agentData', JSON.stringify(data.agent));
-        localStorage.setItem('agentToken', data.token);
-        router.push('/agent/dashboard');
-      }
+      completeLogin(data);
     } catch (error) {
       if (error instanceof ApiError) {
         setError(error.message || t('agent.portal.errors.loginFailed'));
@@ -96,7 +100,7 @@ export default function AgentLoginPage() {
     setLoading(true);
 
     try {
-      const data = await apiAgent<{ agent: { id: string; name: string; phone: string; email?: string }; token: string; error?: string }>(
+      const data = await apiAgent<{ agent: { id: string; name: string; phone: string; email?: string }; success: boolean; error?: string }>(
         '/api/agent/verify-otp',
         {
           method: 'POST',
@@ -104,9 +108,7 @@ export default function AgentLoginPage() {
         },
       );
 
-      localStorage.setItem('agentData', JSON.stringify(data.agent));
-      localStorage.setItem('agentToken', data.token);
-      router.push('/agent/dashboard');
+      completeLogin(data);
     } catch (error) {
       if (error instanceof ApiError) {
         setError(error.message || 'رمز التحقق غير صحيح');

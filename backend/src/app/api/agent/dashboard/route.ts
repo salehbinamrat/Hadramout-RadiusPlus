@@ -3,7 +3,7 @@ import { agentOperations, agentStatement } from '@/server/services/agent-operati
 import { agentInventory } from '@/server/auth/agent-inventory';
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
-import { nowWIB } from '@/lib/timezone';
+import { agentStock } from '@/server/services/agent-stock';
 import { prisma } from '@/server/db/client';
 import { aggregateVoucherRevenueFromDbWithGaps, incompleteSnapshot } from '@/server/finance/historical-pricing';
 import { voucherSaleWhere } from '@/server/finance/dashboard-financials';
@@ -31,6 +31,16 @@ export async function GET(request: NextRequest) {
     const { agentId } = auth;
 
     const { searchParams } = new URL(request.url);
+    if (searchParams.get('view') === 'identity') {
+      const agent = await prisma.agent.findFirst({
+        where: { id: agentId, sessionVersion: auth.sessionVersion, isActive: true },
+        select: { id: true, name: true, phone: true, balance: true },
+      });
+      if (!agent) return NextResponse.json({ error: 'انتهت الجلسة' }, { status: 401 });
+      return NextResponse.json({ agent, binding: auth.binding }, {
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
+    }
     // Pagination & filter params (V23 C05: bounded limits)
     const page = Math.min(100000, Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1));
     const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '20', 10) || 20));
@@ -38,9 +48,9 @@ export async function GET(request: NextRequest) {
     const search = searchParams.get('search') || '';
     const profileId = searchParams.get('profileId') || '';
 
-    const agent = await prisma.agent.update({
-      where: { id: agentId },
-      data: { lastLogin: nowWIB() }, include: tree,
+    const listOnly = searchParams.get('view') === 'vouchers';
+    const agent = await prisma.agent.findUnique({
+      where: { id: agentId }, include: tree,
     });
 
     if (!agent) {
@@ -93,71 +103,75 @@ export async function GET(request: NextRequest) {
       take: limit,
     });
     
-    // V23 B09/B10/B11 + C01/C03: Database-side grouped aggregation using immutable
-    // historical price snapshots (missing amounts are reported separately) instead of loading all vouchers into RAM.
     const now = new Date();
-    const month = parseAdenMonthRange(null, now);
-    if (!month.valid) throw new Error(month.error);
-    const end = dashboardPeriodEnd(month, now);
-    // Use the same Aden cut-off and SOLD-without-login rule as the admin dashboard.
-    // Neither the voucher list filters nor its page limit apply to these totals.
-    const todayWhere = { ...scope, ...voucherSaleWhere(startOfAdenDayUtc(now), end) };
-    const [statusGroups, sales] = await Promise.all([
-      prisma.hotspotVoucher.groupBy({
-        by: ['status'],
-        where: scope,
-        _count: { _all: true },
-      }),
-      prisma.$transaction(async tx => {
-        const today = await aggregateVoucherRevenueFromDbWithGaps(tx, todayWhere);
-        const currentMonth = await aggregateVoucherRevenueFromDbWithGaps(tx, {
-          ...scope, ...voucherSaleWhere(month.startUtc, end),
-        });
-        const allTime = await aggregateVoucherRevenueFromDbWithGaps(tx, {
-          ...scope, ...voucherSaleWhere(new Date(0), end),
-        });
-        const incompleteToday = today.summary.unestablishedCount > 0
-          ? await tx.hotspotVoucher.findMany({
-              where: { AND: [todayWhere, incompleteSnapshot], ...(access.profileIds && {profileId:{in:access.profileIds}}) },
-              select: { id: true, code: true, snapshotSellingPrice: true, snapshotResellerFee: true, snapshotCostPrice: true },
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              take: 10,
-            })
-          : [];
-        return { today, currentMonth, allTime, incompleteToday };
-      }, { isolationLevel: 'RepeatableRead' }),
-    ]);
+    const stats = listOnly ? undefined : await (async () => {
+      // V23 B09/B10/B11 + C01/C03: Database-side grouped aggregation using immutable
+      // historical price snapshots (missing amounts are reported separately) instead of loading all vouchers into RAM.
+      const month = parseAdenMonthRange(null, now);
+      if (!month.valid) throw new Error(month.error);
+      const end = dashboardPeriodEnd(month, now);
+      // Use the same Aden cut-off and SOLD-without-login rule as the admin dashboard.
+      // Neither the voucher list filters nor its page limit apply to these totals.
+      const todayWhere = { ...scope, ...voucherSaleWhere(startOfAdenDayUtc(now), end) };
+      const [stock, statusGroups, sales] = await Promise.all([
+        agent.routerId ? agentStock(prisma, {allowed:true, where:{routerId:agent.routerId}}, new Map([[agentId, access]]), now) : null,
+        prisma.hotspotVoucher.groupBy({
+          by: ['status'],
+          where: scope,
+          _count: { _all: true },
+        }),
+        prisma.$transaction(async tx => {
+          const today = await aggregateVoucherRevenueFromDbWithGaps(tx, todayWhere);
+          const currentMonth = await aggregateVoucherRevenueFromDbWithGaps(tx, {
+            ...scope, ...voucherSaleWhere(month.startUtc, end),
+          });
+          const allTime = await aggregateVoucherRevenueFromDbWithGaps(tx, {
+            ...scope, ...voucherSaleWhere(new Date(0), end),
+          });
+          const incompleteToday = today.summary.unestablishedCount > 0
+            ? await tx.hotspotVoucher.findMany({
+                where: { AND: [todayWhere, incompleteSnapshot], ...(access.profileIds && {profileId:{in:access.profileIds}}) },
+                select: { id: true, code: true, snapshotSellingPrice: true, snapshotResellerFee: true, snapshotCostPrice: true },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                take: 10,
+              })
+            : [];
+          return { today, currentMonth, allTime, incompleteToday };
+        }, { isolationLevel: 'RepeatableRead' }),
+      ]);
 
-    let generatedCount = 0;
-    let waitingCount = 0;
-    let soldCount = 0;
-    let usedCount = 0;
-    for (const row of statusGroups) {
-      const cnt = Number(row._count?._all ?? 0);
-      generatedCount += cnt;
-      if (row.status === 'WAITING') waitingCount += cnt;
-      if (row.status === 'SOLD' || row.status === 'ACTIVE' || row.status === 'EXPIRED') soldCount += cnt;
-      if (row.status === 'ACTIVE' || row.status === 'EXPIRED') usedCount += cnt;
-    }
+      let generatedCount = 0;
+      const inventory = stock?.get(agentId);
+      let soldCount = 0;
+      let usedCount = 0;
+      for (const row of statusGroups) {
+        const cnt = Number(row._count?._all ?? 0);
+        generatedCount += cnt;
+        if (row.status === 'SOLD' || row.status === 'ACTIVE' || row.status === 'EXPIRED') soldCount += cnt;
+        if (row.status === 'ACTIVE' || row.status === 'EXPIRED') usedCount += cnt;
+      }
 
-    const stats = {
-      currentMonth: periodStats(sales.currentMonth),
-      allTime: periodStats(sales.allTime),
-      today: {
-        ...periodStats(sales.today),
-        incompleteVouchers: sales.incompleteToday.map(v => ({
-          id: v.id,
-          code: v.code,
-          sellingPrice: v.snapshotSellingPrice,
-          resellerFee: v.snapshotResellerFee,
-          missingCost: v.snapshotCostPrice === null,
-        })),
-      },
-      generated: generatedCount,
-      waiting: waitingCount,
-      sold: soldCount,
-      used: usedCount,
-    };
+      return {
+        currentMonth: periodStats(sales.currentMonth),
+        allTime: periodStats(sales.allTime),
+        today: {
+          ...periodStats(sales.today),
+          incompleteVouchers: sales.incompleteToday.map(v => ({
+            id: v.id,
+            code: v.code,
+            sellingPrice: v.snapshotSellingPrice,
+            resellerFee: v.snapshotResellerFee,
+            missingCost: v.snapshotCostPrice === null,
+          })),
+        },
+        generated: generatedCount,
+        waiting: inventory?.available ?? 0,
+        pausedStock: inventory?.paused ?? 0,
+        cancelledStock: inventory?.cancelled ?? 0,
+        sold: soldCount,
+        used: usedCount,
+      };
+    })();
 
     const profiles = await prisma.hotspotProfile.findMany({
       where: {
@@ -168,7 +182,7 @@ export async function GET(request: NextRequest) {
       orderBy: { name: 'asc' },
     });
 
-    const deposits = await prisma.agentDeposit.findMany({
+    const deposits = listOnly ? [] : await prisma.agentDeposit.findMany({
       where: { agentId },
       orderBy: { createdAt: 'desc' },
       take: 10,
@@ -180,8 +194,8 @@ export async function GET(request: NextRequest) {
       where:{username:{in:allVouchers.map(v=>v.code)},nasipaddress:{in:ips},acctstoptime:null},
       _max:{acctstarttime:true}}) : [];
     const online = new Map(sessions.map(s=>[s.username,s._max.acctstarttime?.getTime() ?? 0]));
-    const qris = await qrisOwnOption();
-    const paymentGateways = await prisma.paymentGateway.findMany({
+    const qris = listOnly ? null : await qrisOwnOption();
+    const paymentGateways = listOnly ? [] : await prisma.paymentGateway.findMany({
       where: { isActive: true },
       select: {
         provider: true,
@@ -216,7 +230,7 @@ export async function GET(request: NextRequest) {
         balance: agent.balance,
         minBalance: agent.minBalance,
         lastLogin: agent.lastLogin,
-        voucherStock: stats.waiting,
+        voucherStock: stats?.waiting,
       },
       stats,
       recentOperations: searchParams.get('recent') === '1' && agent.routerId

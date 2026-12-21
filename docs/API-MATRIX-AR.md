@@ -28,6 +28,7 @@
 | [قائمة المشتركين](../backend/src/app/api/pppoe/users/route.ts) و[الاستطلاع](../backend/src/app/api/pppoe/users/online-status/route.ts) و[التصدير](../backend/src/app/api/pppoe/users/export/route.ts) | بعد التحقق من صلاحية المشتركين، يُطبّق تقاطع الراوتر والمنطقة. يلزم تطابق المشترك والراوتر لاحتساب جلسة في النطاق المقيّد أو عند اختيار راوتر بعينه. يقع مرشّح الاتصال قبل الترقيم والتصدير. يحتفظ المدير العام برؤية الإجمالي عند عدم حصر جهاز بعينه. |
 | [نشاط المشترك](../backend/src/app/api/pppoe/users/%5Bid%5D/activity/route.ts) مع `type=auth` | بعد إثبات صلاحية الحساب والمشترك تعيد القراءة المقيّدة `200` مع `data: []` و`unavailableReason: AUTH_NAS_UNVERIFIABLE`. لا يعني ذلك غياب محاولات الدخول. يبقى رفض النطاق 403 والمشترك غير المرئي 404. |
 | [سجل FreeRADIUS العام](../backend/src/app/api/freeradius/auth-log/route.ts) | تشترط الصفوف والبحث والإحصاءات معًا `settings.view` ودور المدير العام النشط من قاعدة البيانات. يُرفض المشغّل المقيّد برمز 403. لا يظهر حقل كلمة المرور. |
+| [تفويض RADIUS](../backend/src/app/api/radius/authorize/route.ts) و[تثبيت القبول](../backend/src/app/api/radius/post-auth/route.ts) | طلبان داخليان محليان. يتحقق كل منهما من عنوان مصدر الحزمة وفرادة الراوتر ونشاطه وملكية الحساب وحالته. يُرفض تعارض الكرت والمشترك. ردّ HTTP 200 قد يحمل `control:Auth-Type=Reject`. الحكم النهائي هو ردّ FreeRADIUS. [التحقق](antennas/RADIUS-SQL-AR.md#live-policy) |
 | [حالة الاتصالات](../backend/src/app/api/radius/connection-status/route.ts) | حالة `unverified` عند غياب دليل على المصادقة الخاصة بالجهاز، أو عدم إجراء الفحص. لا تُسند آخر محاولات جميع المواقع لكل راوتر. |
 
 أكملت [مراجعة فروع الويب](PHASE-04-INDIRECT-AR.md) مطابقة العناوين والأفعال المتبقية. يُختبر كل دور وحقل استجابة على حدة.
@@ -66,6 +67,7 @@
 
 | المسار | الفعل ومصدر الاستدعاء المباشر |
 |---|---|
+| [`/api/antennas`](../backend/src/app/api/antennas/route.ts) | `GET` ويب، مراقبة ضمن النطاق<br>`POST` ويب، أمر مقيد بالصلاحية ومفتاح المختبر |
 | [`/api/addon-types`](../backend/src/app/api/addon-types/route.ts) | `GET` ويب، إ<br>`POST` — |
 | [`/api/addon-types/[id]`](../backend/src/app/api/addon-types/%5Bid%5D/route.ts) | `DELETE` ويب<br>`PUT` ويب |
 
@@ -180,11 +182,11 @@
 | [`/api/agent/deposit/webhook`](../backend/src/app/api/agent/deposit/webhook/route.ts) | `POST` — |
 | [`/api/agent/generate-voucher`](../backend/src/app/api/agent/generate-voucher/route.ts) | `GET` ويب، و<br>`POST` ويب، و |
 | [`/api/agent/login`](../backend/src/app/api/agent/login/route.ts) | `POST` ويب، و |
-| [`/api/agent/logout`](../backend/src/app/api/agent/logout/route.ts) | `POST` و |
+| [`/api/agent/logout`](../backend/src/app/api/agent/logout/route.ts) | `POST` ويب، و |
 | [`/api/agent/notifications`](../backend/src/app/api/agent/notifications/route.ts) | `DELETE` ويب<br>`GET` ويب، و<br>`PUT` ويب، و |
 | [`/api/agent/push-token`](../backend/src/app/api/agent/push-token/route.ts) | `DELETE` و<br>`POST` و |
 | [`/api/agent/record-sales`](../backend/src/app/api/agent/record-sales/route.ts) | `POST` — |
-| [`/api/agent/sessions`](../backend/src/app/api/agent/sessions/route.ts) | `GET` ويب، و |
+| [`/api/agent/sessions`](../backend/src/app/api/agent/sessions/route.ts) | `GET` نسخ الوكيل السابقة<br>`POST` ويب، و |
 | [`/api/agent/tickets`](../backend/src/app/api/agent/tickets/route.ts) | `GET` ويب، و<br>`POST` ويب، و |
 | [`/api/agent/tickets/[id]`](../backend/src/app/api/agent/tickets/%5Bid%5D/route.ts) | `GET` و<br>`POST` ويب، و |
 | [`/api/agent/tickets/upload`](../backend/src/app/api/agent/tickets/upload/route.ts) | `POST` — |
@@ -403,13 +405,14 @@
 | [`/api/hotspot/rekap-voucher/export`](../backend/src/app/api/hotspot/rekap-voucher/export/route.ts) | `GET` — |
 | [`/api/hotspot/voucher`](../backend/src/app/api/hotspot/voucher/route.ts) | `DELETE` ويب، إ<br>`GET` ويب، إ<br>`PATCH` ويب، إ<br>`POST` — |
 | [`/api/hotspot/voucher/[id]`](../backend/src/app/api/hotspot/voucher/%5Bid%5D/route.ts) | `DELETE` ويب<br>`POST` — |
-| [`/api/hotspot/voucher/bulk`](../backend/src/app/api/hotspot/voucher/bulk/route.ts) | `GET` —<br>`POST` ويب |
+| [`/api/hotspot/voucher/bulk`](../backend/src/app/api/hotspot/voucher/bulk/route.ts) | `GET` ويب، إ<br>`POST` توافق CSV |
 | [`/api/hotspot/voucher/bulk-delete`](../backend/src/app/api/hotspot/voucher/bulk-delete/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/cleanup-mikrotik`](../backend/src/app/api/hotspot/voucher/cleanup-mikrotik/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/delete-expired`](../backend/src/app/api/hotspot/voucher/delete-expired/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/delete-expired/scoped`](../backend/src/app/api/hotspot/voucher/delete-expired/scoped/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/delete-multiple`](../backend/src/app/api/hotspot/voucher/delete-multiple/route.ts) | `POST` ويب، إ |
 | [`/api/hotspot/voucher/export`](../backend/src/app/api/hotspot/voucher/export/route.ts) | `GET` — |
+| [`/api/hotspot/voucher/import`](../backend/src/app/api/hotspot/voucher/import/route.ts) | `GET` ويب، إ<br>`POST` ويب، إ |
 | [`/api/hotspot/voucher/issue/part`](../backend/src/app/api/hotspot/voucher/issue/part/route.ts) | `POST` ويب، إ |
 | [`/api/hotspot/voucher/print-html`](../backend/src/app/api/hotspot/voucher/print-html/route.ts) | `POST` إ |
 | [`/api/hotspot/voucher/print-jobs`](../backend/src/app/api/hotspot/voucher/print-jobs/route.ts) | `GET` —<br>`POST` — |

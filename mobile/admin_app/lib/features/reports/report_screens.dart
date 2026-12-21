@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
-import 'package:path_provider/path_provider.dart';
+import 'report_files.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/api/api_client.dart';
@@ -276,7 +276,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
 
     setState(() => _exporting = true);
     try {
-      final dir = await (await getTemporaryDirectory()).createTemp('report-');
+      final dir = await ReportFiles.create();
       final file = File('${dir.path}/$name');
       var complete = false;
       try {
@@ -296,6 +296,7 @@ class _LaporanScreenState extends State<LaporanScreen> {
         if (!mounted || request != _request) return;
         await Share.shareXFiles([XFile(file.path)], subject: name);
         complete = true;
+        await ReportFiles.expireAfterShare(dir);
       } finally {
         if (!complete) await dir.delete(recursive: true);
       }
@@ -745,6 +746,7 @@ class AgentReportScreen extends StatefulWidget {
 }
 
 class _AgentReportScreenState extends State<AgentReportScreen> {
+  int _lastRequest = 0;
   String _period = 'today';
   String _agent = 'all';
   List<Json> _rows = [];
@@ -754,7 +756,7 @@ class _AgentReportScreenState extends State<AgentReportScreen> {
   String? _error;
 
   Map<String, String> get _query {
-    final now = DateTime.now();
+    final now = DateTime.now().toUtc().add(const Duration(hours: 3));
     return {
       'agentId': _agent,
       ...switch (_period) {
@@ -773,21 +775,23 @@ class _AgentReportScreenState extends State<AgentReportScreen> {
   }
 
   Future<void> _load() async {
+    final request = ++_lastRequest;
     setState(() {
       _loading = _rows.isEmpty;
       _error = null;
     });
     try {
       final res = await _api.get('/api/hotspot/agent-report', query: _query);
+      if (!mounted || request != _lastRequest) return;
       if (res is Map<String, dynamic>) {
         _res = res;
         _rows = _list(res['report']);
         _agents = [('all', 'جميع الوكلاء'), for (final a in _list(res['agents'])) ('${a['id']}', str(a, 'name') ?? '-')];
       }
     } on ApiException catch (e) {
-      _error = e.message;
+      if (request == _lastRequest) _error = e.message;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _lastRequest) setState(() => _loading = false);
     }
   }
 
@@ -813,9 +817,10 @@ class _AgentReportScreenState extends State<AgentReportScreen> {
       figures: [
         ('حصة الإدارة', formatCurrency(numOf(s, 'totalAdminEarnings')), Tone.success),
         ('عمولة الوكيل', formatCurrency(numOf(s, 'totalCommission')), null),
-        ('المباع', '${numOf(s, 'totalSold')} من ${numOf(s, 'totalGenerated')}', null),
+        ('المباع خلال الفترة', '${numOf(s, 'totalSold')}', null),
+        ('المنشأ خلال الفترة', '${numOf(s, 'totalGenerated')}', null),
         ('مخزون الوكلاء', '${numOf(s, 'totalStock')} · ${formatCurrency(numOf(s, 'totalStockValue'))}', null),
-        if (numOf(s, 'totalUnpaidAmount') > 0) ('مبيعات غير مدفوعة', formatCurrency(numOf(s, 'totalUnpaidAmount')), Tone.warning),
+        if (numOf(s, 'totalUnpaidAmount') > 0) ('عمولات غير مسددة', formatCurrency(numOf(s, 'totalUnpaidAmount')), Tone.warning),
       ],
     );
   }
@@ -852,19 +857,21 @@ class _AgentReportScreenState extends State<AgentReportScreen> {
             title: 'الكروت المنشأة في هذه الفترة',
             rows: [
               InfoRow('الكروت المنشأة', '${numOf(a, 'totalGenerated')}'),
-              InfoRow('المباع', '${numOf(a, 'sold')}'),
-              InfoRow('غير مستخدم', '${numOf(a, 'waiting')}'),
             ],
           ),
           DetailSection(
-            title: 'المبلغ',
+            title: 'المبيعات وحصص العمولات بتوقيت عدن',
             rows: [
               InfoRow('حصة الإدارة', formatCurrency(numOf(a, 'adminEarnings'))),
               for (final item in const [('missingSalePrices', 'أسعار بيع ناقصة'), ('missingCosts', 'تكاليف ناقصة'), ('missingFees', 'عمولات ناقصة'), ('missingStockCosts', 'تكاليف مخزون ناقصة')])
                 if (numOf(a, item.$1) > 0) InfoRow(item.$2, '${numOf(a, item.$1)}', valueColor: context.tone(Tone.warning)),
-              InfoRow('عمولة الوكيل', formatCurrency(numOf(a, 'totalCommission'))),
+              InfoRow('عمولة المبيعات قبل التقسيم', formatCurrency(numOf(a, 'grossCommission'))),
+              InfoRow('حصة مستحقة', formatCurrency(numOf(a, 'totalCommission'))),
+              InfoRow('حصة مسددة', formatCurrency(numOf(a, 'paidAmount'))),
+              InfoRow('حصة محجوزة', formatCurrency(numOf(a, 'reservedAmount'))),
+              InfoRow('حصة ملغاة', formatCurrency(numOf(a, 'cancelledAmount'))),
               InfoRow('عمليات البيع', '${numOf(a, 'salesCount')} · ${formatCurrency(numOf(a, 'totalSalesAmount'))}'),
-              InfoRow('غير مدفوع', numOf(a, 'unpaidCount') == 0 ? null : '${numOf(a, 'unpaidCount')} · ${formatCurrency(numOf(a, 'unpaidAmount'))}', valueColor: context.tone(Tone.warning)),
+              InfoRow('حصة غير مسددة', numOf(a, 'unpaidCount') == 0 ? null : '${numOf(a, 'unpaidCount')} · ${formatCurrency(numOf(a, 'unpaidAmount'))}', valueColor: context.tone(Tone.warning)),
               InfoRow('رصيد الوكيل', formatCurrency(numOf(a, 'balance'))),
             ],
           ),
@@ -877,7 +884,7 @@ class _AgentReportScreenState extends State<AgentReportScreen> {
               title: 'حسب الباقة',
               rows: [
                 for (final p in breakdown)
-                  InfoRow(str(p, 'profileName') ?? '-', 'بيع ${numOf(p, 'sold')} من ${numOf(p, 'generated')} · ${formatCurrency(numOf(p, 'revenue'))}'),
+                  InfoRow(str(p, 'profileName') ?? '-', 'بيع ${numOf(p, 'sold')} · إصدار ${numOf(p, 'generated')} · ${formatCurrency(numOf(p, 'revenue'))}'),
               ],
             ),
         ],

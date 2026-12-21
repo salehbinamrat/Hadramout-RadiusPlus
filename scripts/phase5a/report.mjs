@@ -48,6 +48,10 @@ export function verifyReport(raw, expectedSHA, expectedDebian, expectedBoot) {
     Number.isInteger(raw.files.distinctGroups) && raw.files.distinctGroups >= 3 && duration(raw.files.restoreMs),
     'دليل استعادة الملفات غير مكتمل.');
 
+  check(passed(raw.rollback, ['prePm2', 'healthVerified', 'journalClosed', 'singleHistoryEntry',
+    'balancePreserved', 'configurationPreserved']) && raw.rollback.restoredCommit === expectedSHA,
+    'تعذّر إثبات استعادة النسخة بعد انقطاع التبديل.');
+
   // Never spread raw, nested guest records or arbitrary values into the
   // upload. Only validated scalars and the fixed set of identifiers leave.
   return {
@@ -55,6 +59,8 @@ export function verifyReport(raw, expectedSHA, expectedDebian, expectedBoot) {
     interfaces: ['lo'], uptimeMs: raw.uptimeMs, pm2: [...apps],
     nginx: true, mariadb: true, freeradius: true, health: true, outage503: true,
     recoveryMs: raw.recoveryMs, login: { ok: true, loopbackOnly:true, rebooted:true, nginx:true, loginRecorded:true, scopedDashboard:true, signedOut:true, fixtureDisabled:true },
+    rollback: { ok: true, restoredCommit:expectedSHA, prePm2:true, healthVerified:true,
+      journalClosed:true, singleHistoryEntry:true, balancePreserved:true, configurationPreserved:true },
     database: { ok: true, restoreMs: raw.database.restoreMs, allRowsMatch:true, schemaMatches:true, radiusTriggersVerified:true, laterWritePreserved:true },
     files: { ok: true, restoreMs: raw.files.restoreMs, synthetic:true, ownershipTest:"mixed-uid-gid", distinctOwners:raw.files.distinctOwners, distinctGroups:raw.files.distinctGroups },
   };
@@ -67,6 +73,8 @@ function summary(report) {
     'طابقت نسخة الضيف الإيداع `' + report.commit + '`. تغيّر معرّف الإقلاع ونجح الدخول المحلي مع اقتصار الشبكة على `lo`.',
     '',
     'نجحت فحوص عمليات PM2 الأربع وNginx وMariaDB وFreeRADIUS. أعادت نقطة الصحة HTTP 503 أثناء الانقطاع ثم تعافت الخدمة.',
+    '',
+    'أعاد المشرف النسخة المختبرة قبل PM2 بعد تبديل تجريبي منقطع. اجتازت الخدمة فحص الصحة وبقيت الإعدادات والرصيد وسُجلت نتيجة استعادة واحدة. لم يُختبر نشر إصدار موقّع.',
     '',
     '| القياس | الزمن بالملّي ثانية |',
     '|---|---:|',

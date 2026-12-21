@@ -2,6 +2,10 @@
 
 20 ديسمبر 2026 · [النسخة المفحوصة 970f453](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/970f4535297cb9b0158792abeb4bdf4e58328e89) · [خطة التطوير](DEVELOPMENT-ROADMAP-AR.md)
 
+### جلسات الموزع · 21 ديسمبر 2026
+
+بعد [تحديث قراءة الجلسات](SYSTEM-DEVELOPMENT-EVIDENCE-AR.md#agent-sessions) تستخدم الصفحة طلب POST واحدًا للبحث والتصفح والإجماليات. سجّل الجرد الآلي الحالي 161 صفحة و1,284 موضع نقر و751 تغييرًا و48 إرسالًا ضمن ملفات الصفحات. تبقى جداول المجاميع التاريخية أدناه مرتبطة بقياسها السابق.
+
 ### تحديث المرحلة 01 · [الطلب 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22)
 
 أظهر فحص `33880839` وجود 160 ملف صفحة في الواجهة. أُعيد إنتاج أخطاء الروابط الثلاثة في [سجل المشكلات](../ISSUES-REGISTER.md). بدأ الإصلاح بالخلل المالي ذي الأثر القابل للتكرار. يحفظ [نموذج شحن المشترك](../frontend/src/app/customer/topup-request/page.tsx) معرّف المحاولة عند انقطاع الرد، ويعرض القرار السابق عند التكرار ويمنع الإرسال بعد تبديل الحساب. انظر [نتائج الهاتف والحاسوب](../TEST-RESULTS.md).
@@ -199,10 +203,11 @@
 | [`/admin/payment/bank-accounts`](../frontend/src/app/admin/payment/bank-accounts/page.tsx) | الحسابات المصرفية | 3 | 3 | 1 | 3 | 0 |
 | [`/admin/topup-requests`](../frontend/src/app/admin/topup-requests/page.tsx) | طلبات شحن الرصيد | 9 | 0 | 0 | 3 | 0 |
 
-### الشبكة والجلسات وFreeRADIUS · 19
+### الشبكة والجلسات وFreeRADIUS · 20
 
 | المسار وملف الصفحة | خيار القائمة | نقر | تغيير | إرسال | مباشر | غير مباشر |
 |---|---|---:|---:|---:|---:|---:|
+| [`/admin/antennas`](../frontend/src/app/admin/antennas/page.tsx) | إدارة الأنتينات · المختبر | 8 | 0 | 1 | 2 | 0 |
 | [`/admin/freeradius/auth-log`](../frontend/src/app/admin/freeradius/auth-log/page.tsx) | سجل المصادقة | 2 | 2 | 0 | 1 | 0 |
 | [`/admin/freeradius/backup`](../frontend/src/app/admin/freeradius/backup/page.tsx) | نسخ واستعادة FreeRADIUS | 6 | 1 | 0 | 5 | 0 |
 | [`/admin/freeradius/config`](../frontend/src/app/admin/freeradius/config/page.tsx) | التهيئة | 4 | 1 | 0 | 4 | 0 |
@@ -311,7 +316,7 @@
 |---|---|---:|---:|---:|---:|---:|
 | [`/agent`](../frontend/src/app/agent/page.tsx) | — | 2 | 2 | 2 | 3 | 0 |
 | [`/agent/dashboard`](../frontend/src/app/agent/dashboard/page.tsx) | لوحة التحكم | 15 | 13 | 0 | 9 | 0 |
-| [`/agent/sessions`](../frontend/src/app/agent/sessions/page.tsx) | الجلسات النشطة | 1 | 1 | 0 | 1 | 0 |
+| [`/agent/sessions`](../frontend/src/app/agent/sessions/page.tsx) | الجلسات النشطة | 5 | 1 | 0 | 1 | 0 |
 | [`/agent/tickets`](../frontend/src/app/agent/tickets/page.tsx) | المساعدة | 9 | 6 | 0 | 4 | 0 |
 | [`/agent/vouchers`](../frontend/src/app/agent/vouchers/page.tsx) | مخزون الكروت | 7 | 7 | 0 | 2 | 0 |
 
@@ -485,7 +490,7 @@
 | `/customer/wifi` | `GET/POST /api/customer/wifi` | — |
 | `/agent` | `GET /api/public/company`<br>`POST /api/agent/login`<br>`POST /api/agent/verify-otp` | — |
 | `/agent/dashboard` | `GET/POST /api/agent/generate-voucher`<br>`GET /api/company/info`<br>`GET /api/agent/dashboard`<br>`POST /api/hotspot/voucher/send-whatsapp`<br>`GET /api/agent/deposit/payment-methods`<br>`POST /api/agent/deposit/create`<br>`POST /api/upload/payment-proof`<br>`POST /api/agent/deposit/manual-request` | — |
-| `/agent/sessions` | `GET /api/agent/sessions` | — |
+| `/agent/sessions` | `POST /api/agent/sessions` | — |
 | `/agent/tickets` | `GET/POST /api/agent/tickets`<br>`GET /api/tickets/categories`<br>`POST /api/agent/tickets/:arg` | — |
 | `/agent/vouchers` | `GET /api/agent/dashboard`<br>`POST /api/agent/vouchers/print-html` | — |
 | `/collector/billing` | `GET /api/collector/users`<br>`GET /api/invoices/:arg/pdf`<br>`POST /api/collector/send-invoice`<br>`POST /api/collector/mark-paid`<br>`POST /api/collector/invoice-draft`<br>`POST /api/collector/promise` | — |

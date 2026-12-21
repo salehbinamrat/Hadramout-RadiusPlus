@@ -27,39 +27,61 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  int _request = 0;
+  String? _after;
+  bool _more = false;
+  String? _moreError;
+
+  Future<void> _load({bool append = false}) async {
+    if (!mounted || (append && (_more || _loading || _after == null))) return;
+    final request = ++_request;
+    final api = ApiClient.instance;
+    final session = api.uploads.generation;
+    bool current() => mounted && _request == request && session == api.uploads.generation;
     setState(() {
-      _loading = _items.isEmpty;
-      _error = null;
+      _loading = !append && _items.isEmpty;
+      _more = append;
+      _error = _moreError = null;
     });
     try {
-      final res = await ApiClient.instance.get('/api/agent/notifications');
-      if (!mounted) return;
-      final list = (res is Map ? res['notifications'] : null) as List?;
+      final res = await api.get('/api/agent/notifications', query: {'limit': 50, if (append) 'after': _after});
+      if (!current()) return;
+      if (res is! Map || res['notifications'] is! List || res['unreadCount'] is! int) {
+        throw ApiException('تعذّر التحقق من الإشعارات.');
+      }
+      final rows = (res['notifications'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e));
+      final unique = {for (final row in [...(append ? _items : <Map<String,dynamic>>[]), ...rows]) row['id']: row};
       setState(() {
-        _items = list?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ?? [];
-        _unread = res is Map ? (numOf(Map<String, dynamic>.from(res), 'unreadCount')).toInt() : 0;
+        _items = unique.values.toList();
+        _unread = res['unreadCount'] as int;
+        _after = res['nextCursor'] as String?;
       });
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (current()) setState(() {
+        if (append) {
+          _moreError = e.message;
+        } else {
+          _error = e.message;
+        }
+      });
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (current()) setState(() { _loading = false; _more = false; });
     }
   }
 
-  Future<void> _markAll() async {
-    final ok = await runAction(context, () => ApiClient.instance.put('/api/agent/notifications', data: {'markAll': true}));
-    if (ok) _load();
-  }
-
-  Future<void> _markOne(Map<String, dynamic> n) async {
-    if (n['isRead'] == true) return;
-    try {
-      await ApiClient.instance.put('/api/agent/notifications', data: {'notificationIds': [str(n, 'id')]});
-      _load();
-    } on ApiException {
-      // Reading is best-effort; the list stays as it is.
-    }
+  Future<void> _mark(List<Map<String, dynamic>> rows) async {
+    final ids = rows.where((e) => e['isRead'] != true).map((e) => e['id']).whereType<String>().toList();
+    if (ids.isEmpty) return;
+    final session = ApiClient.instance.uploads.generation;
+    final request = ++_request;
+    final ok = await runAction(context, () => ApiClient.instance.put('/api/agent/notifications', data: {'notificationIds': ids}));
+    if (!mounted || !ok || request != _request || session != ApiClient.instance.uploads.generation) return;
+    setState(() {
+      for (final item in rows) {
+        if (ids.contains(item['id'])) item['isRead'] = true;
+      }
+      _unread = _unread >= ids.length ? _unread - ids.length : 0;
+    });
   }
 
   IconData _icon(String type) {
@@ -80,7 +102,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('الإشعارات'),
-        actions: [if (_unread > 0) TextButton(onPressed: _markAll, child: const Text('تحديد كمقروء'))],
+        actions: [if (_unread > 0 && _items.any((n) => n['isRead'] != true))
+          TextButton(onPressed: _more ? null : () => _mark(_items.where((n) => n['isRead'] != true).take(50).toList()), child: const Text('قراءة حتى 50 من المعروض'))],
       ),
       body: DataStateView(
         loading: _loading,
@@ -90,9 +113,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         emptyMessage: 'لا توجد إشعارات',
         onRetry: _load,
         child: RefreshableList(
-          itemCount: _items.length,
+          itemCount: _items.length + (_after == null ? 0 : 1),
           onRefresh: _load,
           itemBuilder: (context, i) {
+            if (i == _items.length) {
+              return TextButton(onPressed: _more ? null : () => _load(append: true),
+                child: Text(_more ? 'جارٍ التحميل…' : _moreError == null ? 'تحميل الأقدم' : '$_moreError · إعادة المحاولة'));
+            }
             final n = _items[i];
             final unread = n['isRead'] != true;
             return EntityTile(
@@ -101,7 +128,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               title: str(n, 'title') ?? '-',
               subtitle: str(n, 'message'),
               meta: formatDateTimeOrNull(dateOf(n, 'createdAt')?.toLocal()),
-              onTap: () => _markOne(n),
+              onTap: _more ? null : () => _mark([n]),
             );
           },
         ),

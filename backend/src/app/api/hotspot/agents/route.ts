@@ -2,6 +2,7 @@ import { hashAgentPassword, loginSettings } from '@/server/auth/agent-login';
 import { yemenMobile, yemenPhoneVariants } from '@/lib/yemen-phone';
 import { allowedProfiles, validateProfiles, distributionFields, InvalidAssignment, validateAssignment } from '@/server/auth/agent-distribution';
 import { agentRepository } from '@/server/db/repositories/agent.repository';
+import { detachAgentDevices } from '@/server/auth/agent-devices';
 import { NextRequest, NextResponse } from 'next/server';
 import { WhatsAppService } from '@/server/services/notifications/whatsapp.service';
 import { parseAdenMonthRange, ADEN_TIMEZONE } from '@/server/finance/aden-period';
@@ -333,6 +334,7 @@ export async function PUT(request: NextRequest) {
           data:{sessionVersion:{increment:1}},
         });
       }
+      if (revoke) await detachAgentDevices(tx, existing.id, isActive === false);
       await tx.activityLog.create({data:{
         userId:operatorScope.userId, username:operatorScope.username, module:'agent',
         action:'AGENT_POLICY', description:'تعديل حساب توزيع',

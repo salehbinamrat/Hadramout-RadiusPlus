@@ -5,10 +5,36 @@ on:
     paths:
       - 'backend/**'
       - 'mobile/agent_app/**'
+      - 'frontend/src/app/agent/**'
+      - 'frontend/src/components/agent/NotificationDropdown.tsx'
+      - 'frontend/src/hooks/useVisibleRead.ts'
+      - 'frontend/src/lib/api/agent-session.ts'
+      - 'frontend/src/lib/api/client.ts'
+      - 'frontend/scripts/agent-session-browser.mjs'
       - '.github/workflows/agent-vouchers.yml'
 permissions:
   contents: read
 jobs:
+  agent-session-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - run: pnpm --filter @salfanet/frontend... --filter @salfanet/shared-types... install --frozen-lockfile
+      - name: Exercise distributor login, tab isolation and logout on loopback
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          npm install --prefix "$tmp" --no-audit --no-fund --no-save --package-lock=false esbuild@0.25.12 playwright@1.58.2
+          "$tmp/node_modules/.bin/playwright" install --with-deps chromium
+          cp frontend/scripts/agent-session-browser.mjs "$tmp/test.mjs"
+          node "$tmp/test.mjs" "$PWD"
   agent:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -16,6 +42,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - database: phase_voucher_import
+            lab: import-stock
+          - database: phase_login_scope
+            lab: radius-login
+          - database: phase_antenna_retention
+            lab: antenna-retention
+          - database: phase_agent_sessions
+            lab: agent-sessions
           - database: phase2_login
             lab: agent-login
           - database: phase2_agent
@@ -32,6 +66,22 @@ jobs:
             lab: voucher-issue
           - database: phase3_job
             lab: voucher-minute
+          - database: phase4_reconcile
+            lab: audit-finance
+          - database: phase4_stock
+            lab: agent-stock
+          - database: phase4_radius
+            lab: subscriber-holds
+          - database: phase4_radius
+            lab: subscriber-billing-load
+          - database: phase4_audit
+            lab: sector-delivery
+          - database: phase1_admin
+            lab: settlement-admin
+          - database: phase2_collect
+            lab: collector-selection
+          - database: phase5b_b02
+            lab: payment-receipts
     services:
       mariadb:
         image: mariadb:11.4

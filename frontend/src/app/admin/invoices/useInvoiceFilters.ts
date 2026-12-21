@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 
-type FilterChange = Partial<Record<'status' | 'search' | 'month' | 'installerId' | 'limit' | 'page', string>>;
+type FilterChange = Partial<Record<'due' | 'status' | 'search' | 'month' | 'installerId' | 'limit' | 'page', string>>;
 
 // Next's native history integration updates useSearchParams without fetching an
 // RSC payload for each keystroke. Keep explicit changes in the Back stack.
@@ -25,6 +25,8 @@ export function useInvoiceFilters() {
   const params = useSearchParams();
   const query = params.toString();
   const debouncedSearch = params.get('search') ?? '';
+  const dueFilter = params.get('due');
+  const due = dueFilter === 'next7' || dueFilter === 'past' ? dueFilter : '';
   const status = params.get('status')?.toUpperCase();
   // Older links carry a number alone. Search all tabs in that case, while
   // keeping the original unpaid default for a plain visit to /admin/invoices.
@@ -62,10 +64,10 @@ export function useInvoiceFilters() {
     changeFilters({ search: searchQuery, status: invoiceStatus, ...change });
   };
   return {
-    query, invoiceStatus, activeTab, routerId, invoiceMonth, currentPage, pageSize, filterInstaller,
+    query, due, invoiceStatus, activeTab, routerId, invoiceMonth, currentPage, pageSize, filterInstaller,
     searchQuery, debouncedSearch,
     setSearchQuery: (value: string) => setDraft({ query, value }),
-    setActiveTab: (tab: string) => update({ status: tab === 'paid' ? 'PAID' : tab === 'unpaid' ? 'PENDING' : 'all' }),
+    setActiveTab: (tab: string) => update({ due: '', status: tab === 'paid' ? 'PAID' : tab === 'unpaid' ? 'PENDING' : 'all' }),
     setInvoiceMonth: (value: string) => update({ month: value }),
     setFilterInstaller: (value: string) => update({ installerId: value }),
     setCurrentPage: (value: number) => update({ page: value === 1 ? '' : String(value) }),

@@ -49,6 +49,17 @@ trigger_sql="SELECT TRIGGER_NAME,EVENT_MANIPULATION,EVENT_OBJECT_TABLE,ACTION_TI
 "${main[@]}" --execute="$trigger_sql" >"$out/triggers.source"
 "${restore[@]}" --execute="$trigger_sql" >"$out/triggers.restored"
 cmp -s "$out/triggers.source" "$out/triggers.restored" || exit 1
+# Rehearse the exact five additive tables only on the isolated restored copy.
+if [ -e "$out/airmax.sql" ]; then
+  [ -f "$out/airmax.sql" ] && [ ! -L "$out/airmax.sql" ] && [ "$(stat -c %u "$out/airmax.sql")" = 0 ] || exit 1
+  (cd "$out"; printf '%s  airmax.sql\n' 16bda22a367aeb3830f4959836d9489ba04cdd74ea78a055215ce90363931c7f | sha256sum -c - >/dev/null)
+  "${restore[@]}" "$db" <"$out/airmax.sql"
+  expanded=$("${restore[@]}" --execute="SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$db' AND table_type='BASE TABLE'")
+  [ "$expanded" -eq "$((count+5))" ]
+  "${restore[@]}" --execute="$trigger_sql" >"$out/triggers.expanded"
+  cmp -s "$out/triggers.source" "$out/triggers.expanded"
+  printf '%s\n' "$expanded" >"$out/database-expanded-tables"
+fi
 mariadb-check --no-defaults --protocol=socket --socket="$scratch/mysql.sock" -uroot --check "$db" >/dev/null
 (cd "$out" && sha256sum database.sql > database.sha256 && sha256sum -c database.sha256 >/dev/null)
 printf '%s\n' "$restored" >"$out/database-restored-tables"

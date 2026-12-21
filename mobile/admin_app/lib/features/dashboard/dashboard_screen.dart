@@ -173,6 +173,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.fromLTRB(Gap.page, Gap.xs, Gap.page, listBottomPadding(context)),
         children: [
+          for (final panel in dash.panelErrors)
+            ListTile(
+              title: Text('تعذر تحميل $panel'),
+              trailing: const Icon(Icons.refresh),
+              onTap: _refresh,
+            ),
           Row(
             children: [
               Expanded(
@@ -258,9 +264,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   icon: Icons.receipt_long_rounded,
                   tone: Tone.warning,
                   label: 'فواتير غير مدفوعة',
-                  hint: upcoming.isEmpty
-                      ? 'لا توجد فواتير مستحقة هذا الأسبوع'
-                      : '${upcoming.length >= 20 ? '20+' : upcoming.length} مستحقة خلال 7 أيام أو متأخرة',
+                  hint: s.dueTotal == null
+                      ? 'تفاصيل الاستحقاق غير متاحة'
+                      : '${s.dueTotal} خلال 7 أيام لـ ${s.dueSubscribers} مشترك · ${s.pastTotal} متأخرة',
                   count: s.unpaidInvoicesCount,
                   onTap: _openInvoices,
                 ),
@@ -419,7 +425,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
           if (can('customers.view') && dash.newCustomers.isNotEmpty) ...[
             const SizedBox(height: Gap.xl),
-            SectionHeader('مشتركون جدد · ${dash.newCustomers.length}'),
+            SectionHeader('مشتركون جدد · ${dash.newCustomerTotal ?? dash.newCustomers.length}'),
             _RowsCard(
               children: [
                 for (final c in dash.newCustomers.take(5))

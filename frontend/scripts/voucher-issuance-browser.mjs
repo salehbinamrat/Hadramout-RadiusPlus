@@ -12,7 +12,7 @@ const fixtures={
   '@/lib/api/hooks':`
     export function useApiQuery(p) {
       const data=p==='/api/hotspot/profiles' ? {profiles:[{id:'m07',name:'باقة تجريبية',sellingPrice:200}]} :
-        p==='/api/voucher-templates'?[] : p==='/api/hotspot/voucher' && location.search==='?access' ?
+        p==='/api/network/routers'?{routers:[{id:'nas',name:'الشبكة'}]} : p==='/api/voucher-templates'?[] : p==='/api/hotspot/voucher' && location.search==='?access' ?
           {total:1,totalPages:1,vouchers:[{id:'card1',code:'LAB',profile:{name:'باقة'},createdAt:'2026-01-01T00:00:00',
             status:'ACTIVE',pauseRevision:0,...JSON.parse(sessionStorage.getItem('access')||'{}')}]} : {};
       return {isLoading:false, data, refetch:async()=>{}};
@@ -22,6 +22,21 @@ const fixtures={
   '@/lib/api':`
     export const buildUrl=p=>p;
     export const apiAdmin=async(p,o)=>{
+      if(p==='/api/hotspot/voucher/import'){
+        const b=o.body;
+        const text=b.get('text')??await b.get('file').text();
+        if(text!=='00019\\n00020'||b.get('profileId')!=='m07'||b.get('routerId')!=='nas') throw Error('wrong source');
+        const receipt={batchCode:'IMPORT-browser',count:2};
+        if(b.get('action')==='preview'){
+          return {...receipt,saved:false,profile:'باقة تجريبية',router:'الشبكة',total:2,
+            passwords:0,usernameOnly:0,repeated:0,ignored:0,occupied:0,skippedLines:[],
+            sample:[{line:1,suffix:'019',length:5}],snapshot:'server-review'};
+        }
+        if(b.get('action')!=='commit'||b.get('batchCode')!==receipt.batchCode||b.get('snapshot')!=='server-review')
+          throw Error('unconfirmed import');
+        window.imported=(window.imported||0)+1;
+        return {...receipt,saved:true};
+      }
       if(p==='/api/hotspot/voucher/access'){
         const b=JSON.parse(o.body);
         const state=JSON.parse(sessionStorage.getItem('access')||'{}');
@@ -86,6 +101,29 @@ try{
     await page.goto(base + '?view');
     await page.getByText(/إصدار الكروت يتطلب/).waitFor();
     assert.equal(await page.getByRole('button',{name:'إضافة مجموعة'}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'استيراد الكروت'}).count(),0);
+    await page.goto(base);
+    await page.getByRole('button',{name:'استيراد الكروت'}).click();
+    const importer=page.getByRole('dialog');
+    await importer.getByRole('combobox').first().selectOption('m07');
+    if (width===393) {
+      await importer.getByRole('button',{name:'لصق الكروت'}).click();
+      await importer.locator('textarea').fill('00019\n00020');
+    } else {
+      await importer.locator('input[type=file]').setInputFiles({name:'cards.csv',mimeType:'text/csv',buffer:Buffer.from('00019\n00020')});
+    }
+    await importer.getByRole('button',{name:'معاينة الكروت'}).click();
+    await importer.getByText('مراجعة الدفعة').waitFor();
+    assert.equal(await importer.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    assert.equal(await page.evaluate(()=>window.imported),undefined);
+    assert.ok(!(await importer.innerText()).includes('00019'));
+    await importer.getByRole('button',{name:'تعديل'}).click();
+    await importer.getByRole('button',{name:'معاينة الكروت'}).click();
+    await importer.getByRole('button',{name:'استيراد 2 كرت'}).click();
+    await page.waitForFunction(()=>window.imported===1);
+    await importer.waitFor({state:'hidden'});
+    assert.equal(await page.evaluate(()=>Object.values(localStorage).some(value=>value.includes('00019'))),false);
+    console.log('PASS: '+width+'px import review, edit and confirm.');
     await page.goto(base);
     await page.getByRole('button',{name:'إضافة مجموعة'}).click();
     const dialog=page.getByRole('dialog');

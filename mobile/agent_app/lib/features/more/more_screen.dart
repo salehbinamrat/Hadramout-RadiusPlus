@@ -94,10 +94,17 @@ class MoreScreen extends StatelessWidget {
             icon: Icons.logout_rounded,
             tone: Tone.danger,
             title: 'خروج',
-            subtitle: 'إنهاء الجلسة على هذا الجهاز',
+            subtitle: 'إنهاء جلسات الحساب على جميع الأجهزة',
             onTap: () async {
-              final ok = await confirmAction(context, title: 'خروج?', message: 'يجب تسجيل الدخول مجددًا باستخدام رمز OTP.', confirmLabel: 'خروج', destructive: true);
-              if (ok && context.mounted) context.read<AuthProvider>().logout();
+              final ok = await confirmAction(context, title: 'تسجيل الخروج؟', message: 'سيُنهي الخادم جلسات الحساب وإشعاراته على جميع الأجهزة. ستحتاج إلى كلمة المرور عند الدخول مجددًا.', confirmLabel: 'خروج', destructive: true);
+              if (!ok || !context.mounted) return;
+              final messenger = ScaffoldMessenger.of(context);
+              final confirmed = await context.read<AuthProvider>().logout();
+              if (!confirmed && messenger.mounted) {
+                messenger.showSnackBar(const SnackBar(
+                  content: Text('لم يؤكد الخادم إنهاء جميع الجلسات. تحقق من الاتصال قبل تسليم الجهاز.'),
+                ));
+              }
             },
           ),
           const SizedBox(height: Gap.lg),

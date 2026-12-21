@@ -164,7 +164,10 @@ test('RuntimeIntegration: all stability modules are wired into production routes
     assert.ok(content.includes(needle), `${relPath} must reference ${needle}`);
   };
 
-  checkContains('backend/src/server/services/backup.service.ts', 'encryptBackupBuffer');
+  checkContains('backend/src/server/services/backup.service.ts', 'await dumpDatabase(dir, out, encrypted)');
+  checkContains('backend/src/server/services/backup-mariadb.ts', 'await writeBackup(dir, child.stdout, out, encrypted)');
+  checkContains('backend/src/server/crypto/backup-stream.ts', "createCipheriv('aes-256-gcm'");
+  checkContains('backend/src/server/services/backup.service.ts', 'verifyCopy(dir, archive, latest.filename, expected)');
   checkContains('backend/src/app/api/backup/create/route.ts', 'workloadGuard');
   checkContains('backend/src/app/api/hotspot/voucher/print-html/route.ts', 'workloadGuard');
   checkContains('backend/src/app/api/hotspot/rekap-voucher/export/route.ts', 'workloadGuard');

@@ -1,5 +1,6 @@
 import 'server-only';
 import { prisma } from '@/server/db/client';
+import { serviceInvoiceTypes } from '@/server/services/radius/access-policy';
 import { WhatsAppService } from '@/server/services/notifications/whatsapp.service';
 import { EmailService } from '@/server/services/notifications/email.service';
 import { sendPushToUser } from '@/server/services/notifications/push-templates.service';
@@ -19,7 +20,7 @@ export async function sendIsolationNotice(userId: string): Promise<{ whatsapp: C
   try {
     const [user, company] = await Promise.all([
       prisma.pppoeUser.findUnique({
-        where: { id: userId },
+        where: { id: userId, status: 'isolated' },
         select: {
           id: true, username: true, name: true, phone: true, email: true, address: true,
           customerId: true, expiredAt: true,
@@ -45,7 +46,7 @@ export async function sendIsolationNotice(userId: string): Promise<{ whatsapp: C
     }).catch((e) => console.error(`[ISOLATION_NOTICE] Push failed for ${user.username}:`, e?.message || e));
 
     const unpaid = await prisma.invoice.findMany({
-      where: { userId: user.id, status: { in: ['PENDING', 'OVERDUE'] } },
+      where: { userId: user.id, status: { in: ['PENDING', 'OVERDUE'] }, paidAt: null, invoiceType: { in: [...serviceInvoiceTypes] } },
       orderBy: { dueDate: 'desc' },
       select: { paymentLink: true, amount: true },
     });

@@ -25,6 +25,11 @@ class AppStorage {
   Future<void> saveIssue(String scope, String value) => _storage.write(key: 'pending_issue_$scope', value: value);
   Future<void> clearIssue(String scope) => _storage.delete(key: 'pending_issue_$scope');
 
+  Future<String?> readPrintReceipts(String scope) => _storage.read(key: 'print_receipts_$scope');
+  Future<void> writePrintReceipts(String scope, String? value) => value == null
+      ? _storage.delete(key: 'print_receipts_$scope')
+      : _storage.write(key: 'print_receipts_$scope', value: value);
+
   static const _tokenKey = 'agent_token';
   Future<void> saveToken(String token) => _storage.write(key: _tokenKey, value: token);
   Future<String?> readToken() => _storage.read(key: _tokenKey);

@@ -18,10 +18,9 @@ import 'server-only';
 import { prisma } from '@/server/db/client';
 import { isReconciledReversal } from '@/server/finance/invoice-reversal';
 import { nowWIB } from '@/lib/timezone';
-import { recordInvoiceIncome, invoiceReference } from '@/server/services/billing/invoice-income.service';
+import { backfillCollectorLedger } from '@/server/services/billing/collector-ledger-backfill.service';
 import { remindRegulatoryDeadline } from '@/server/services/billing/regulatory-report.service';
-import { linkTransactionCustomersSafe } from '@/server/services/billing/transaction-customer.service';
-import { hasFlag, setFlag } from '@/server/services/app-flag.service';
+import { linkTransactionCustomers } from '@/server/services/billing/transaction-customer.service';
 
 export interface ReconciliationIssue {
   type: 'paid_without_payment' | 'amount_mismatch' | 'orphan_payment' | 'duplicate_payment' | 'negative_balance' | 'ledger_backfilled';
@@ -47,125 +46,98 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   const startedAt = nowWIB();
   const issues: ReconciliationIssue[] = [];
 
-  await remindRegulatoryDeadline().catch((e) => console.error('[Financial Reconciliation] Regulatory reminder failed:', e));
+  await remindRegulatoryDeadline().catch(() => console.error('[Financial Reconciliation] Regulatory reminder failed'));
 
-  // ── Check 1: PAID invoices without payment records ──────────────────────
-  const paidInvoicesWithoutPayment = await prisma.invoice.findMany({
-    where: {
-      status: 'PAID',
-      payments: { none: { status: 'completed' } },
-    },
-    select: { id: true, invoiceNumber: true, amount: true, userId: true },
-    take: 100,
-  });
-
-  for (const inv of paidInvoicesWithoutPayment) {
-    issues.push({
-      type: 'paid_without_payment',
-      entityId: inv.id,
-      entityLabel: inv.invoiceNumber,
-      details: `Invoice ${inv.invoiceNumber} is PAID but has no completed payment record (amount: ${inv.amount})`,
-      severity: 'critical',
-    });
-  }
-
-  // ── Check 2: Payment amount mismatches ──────────────────────────────────
-  const paidInvoices = await prisma.invoice.findMany({
-    where: { status: 'PAID' },
-    include: { payments: { where: { status: 'completed' }, select: { id: true, amount: true } } },
-    take: 5000,
-  });
-
-  for (const inv of paidInvoices) {
-    const totalPaid = inv.payments.reduce((sum, p) => sum + p.amount, 0);
-    if (totalPaid !== inv.amount) {
-      issues.push({
-        type: 'amount_mismatch',
-        entityId: inv.id,
-        entityLabel: inv.invoiceNumber,
-        details: `Invoice ${inv.invoiceNumber}: invoice amount=${inv.amount}, total payments=${totalPaid}, diff=${inv.amount - totalPaid}`,
-        severity: 'critical',
-      });
+  // Use one consistent view. A concurrent settlement must not look like a
+  // missing payment in one query and an orphan in the next. Fail the run if
+  // the snapshot cannot finish, rather than returning a partial success.
+  const totals = await prisma.$transaction(async tx => {
+    const totalInvoices = await tx.invoice.count()
+    const totalPayments = await tx.payment.count({where:{status:'completed'}})
+    let paidInvoices = 0
+    const size = 500
+    // Keyset pagination keeps each query bounded without large offsets.
+    async function pages<T extends {id:string}>(
+      fetchPage:(after?:string)=>Promise<T[]>, visit:(rows:T[])=>Promise<void>
+    ) {
+      let after: string | undefined
+      for (;;) {
+        const rows = await fetchPage(after)
+        if (!rows.length) break
+        await visit(rows)
+        if (rows.length < size) break
+        after = rows[rows.length-1].id
+      }
     }
-  }
-
-  // ── Check 3: Orphaned payments (payment for non-PAID invoice) ───────────
-  const orphanPayments = await prisma.payment.findMany({
-    where: {
-      // Pending attempts are not receipts. A reversal is exempt only after
-      // both ledger entries and the independent review have been verified.
-      status: { in: ['completed', 'reversed'] },
-      invoice: { status: { not: 'PAID' } },
-    },
-    include: { invoice: { select: { invoiceNumber: true, status: true, amount: true, invoiceType: true } } },
-    orderBy: { status: 'asc' },
-    take: 100,
-  });
-
-  const refs = orphanPayments.filter(p => p.status === 'reversed').flatMap(p =>
-    ['INV-' + p.invoice.invoiceNumber, 'REV-' + p.invoice.invoiceNumber]);
-  const reversalEntries = refs.length ? await prisma.transaction.findMany({
-    where: { reference: { in: refs } },
-    select: { id: true, reference: true, categoryId: true, amount: true, type: true, notes: true, createdBy: true },
-  }) : [];
-  for (const p of orphanPayments) {
-    if (isReconciledReversal(p, reversalEntries)) continue;
-    issues.push({
-      type: 'orphan_payment',
-      entityId: p.id,
-      entityLabel: p.invoice?.invoiceNumber || 'unknown',
-      details: `Payment ${p.id} for invoice ${p.invoice?.invoiceNumber} but invoice status is ${p.invoice?.status}`,
-      severity: 'warning',
-    });
-  }
-
-  // ── Check 4: Duplicate payments for same invoice ────────────────────────
-  // NOTE: payment.invoiceId has a @unique constraint in the Prisma schema, so
-  // duplicates cannot occur at the DB level. This check is a defensive safety
-  // net in case the constraint is ever dropped. We avoid the `having` clause
-  // because Prisma 6's typing for groupBy `having` with `_count._all` does not
-  // type-check (see paymentScalarWhereWithAggregatesInput). Filter in JS instead.
-  const paymentCounts = await prisma.payment.groupBy({
-    by: ['invoiceId'],
-    where: { status: 'completed' },
-    _count: { _all: true },
-    orderBy: { _count: { invoiceId: 'desc' } },
-    take: 200,
-  });
-  const duplicatePayments = paymentCounts.filter((d) => d._count._all > 1);
-
-  for (const dup of duplicatePayments) {
-    issues.push({
-      type: 'duplicate_payment',
-      entityId: dup.invoiceId,
-      entityLabel: dup.invoiceId,
-      details: `Invoice ${dup.invoiceId} has ${dup._count._all} payment records (should be 1)`,
-      severity: 'critical',
-    });
-  }
-
-  // ── Check 5: Users with negative balance ────────────────────────────────
-  const negativeBalanceUsers = await prisma.pppoeUser.findMany({
-    where: { balance: { lt: 0 } },
-    select: { id: true, username: true, balance: true },
-    take: 100,
-  });
-
-  for (const u of negativeBalanceUsers) {
-    issues.push({
-      type: 'negative_balance',
-      entityId: u.id,
-      entityLabel: u.username,
-      details: `User ${u.username} has negative balance: ${u.balance}`,
-      severity: 'warning',
-    });
-  }
+    await pages(after => tx.invoice.findMany({
+      where:{status:'PAID', ...(after && {id:{gt:after}})},
+      orderBy:{id:'asc'},take:size,
+      select:{id:true,invoiceNumber:true,amount:true,
+        payments:{where:{status:'completed'},select:{amount:true}}},
+    }), async rows => {
+      paidInvoices += rows.length
+      for (const inv of rows) {
+        const base = {entityId:inv.id,entityLabel:inv.invoiceNumber,severity:'critical' as const}
+        if (!inv.payments.length) {
+          issues.push({...base,type:'paid_without_payment',details:'فاتورة مدفوعة دون إيصال مكتمل'})
+          continue
+        }
+        const paid = inv.payments.reduce((sum,p)=>sum+p.amount,0)
+        if (paid !== inv.amount) issues.push({...base,type:'amount_mismatch',
+          details:`Invoice ${inv.invoiceNumber}: invoice amount=${inv.amount}, total payments=${paid}, diff=${inv.amount-paid}`})
+      }
+    })
+    await pages(after => tx.payment.findMany({
+      where:{status:{in:['completed','reversed']},invoice:{status:{not:'PAID'}},...(after && {id:{gt:after}})},
+      select:{id:true,invoiceId:true,status:true,amount:true,
+        invoice:{select:{invoiceNumber:true,status:true,amount:true,invoiceType:true}}},
+      orderBy:{id:'asc'},take:size,
+    }), async rows => {
+      const refs = rows.filter(p=>p.status==='reversed').flatMap(p=>
+        ['INV-'+p.invoice.invoiceNumber,'REV-'+p.invoice.invoiceNumber])
+      const entries = refs.length ? await tx.transaction.findMany({
+        where:{reference:{in:refs}},
+        select:{id:true,reference:true,categoryId:true,amount:true,type:true,notes:true,createdBy:true},
+      }) : []
+      for (const p of rows) {
+        if (isReconciledReversal(p,entries)) continue
+        issues.push({type:'orphan_payment', entityId:p.id, entityLabel:p.invoice.invoiceNumber,
+          details:`Payment ${p.id} for invoice ${p.invoice.invoiceNumber} but invoice status is ${p.invoice.status}`,
+          severity:'warning'})
+      }
+    })
+    // invoiceId is unique in supported schemas. Check also for legacy drift.
+    const duplicates = await tx.$queryRaw<Array<{invoiceId:string; qty:bigint}>>`
+      SELECT invoiceId, COUNT(*) AS qty FROM payments WHERE status='completed'
+      GROUP BY invoiceId HAVING COUNT(*) > 1`
+    for (const d of duplicates) issues.push({type:'duplicate_payment',entityId:d.invoiceId,entityLabel:d.invoiceId,
+      details:`Invoice ${d.invoiceId} has ${d.qty} payment records (should be 1)`,severity:'critical'})
+    await pages(after => tx.pppoeUser.findMany({
+      where:{balance:{lt:0},...(after && {id:{gt:after}})},
+      select:{id:true,username:true,balance:true},orderBy:{id:'asc'},take:size,
+    }), async rows => {
+      for (const u of rows) issues.push({type:'negative_balance',entityId:u.id,entityLabel:u.username,
+        details:`Negative balance: ${u.balance}`,severity:'warning'})
+    })
+    return {totalInvoices,paidInvoices,totalPayments}
+  },{isolationLevel:'RepeatableRead',timeout:120000})
 
   // ── Check 6: collector payments without a Riwayat Transaksi row ────────
-  const ledgerBackfilled = await backfillCollectorLedger(issues);
+  const ledgerBackfilled = await backfillCollectorLedger(({ invoiceNumber, amount }) => {
+    issues.push({
+      type: 'ledger_backfilled',
+      entityId: invoiceNumber,
+      entityLabel: invoiceNumber,
+      details: `الفاتورة ${invoiceNumber} (${amount} ر.ي) مدفوعة عبر المحصّل ولم تكن مسجلة في سجل المعاملات — تمت إضافتها`,
+      severity: 'warning',
+    });
+  }).catch(() => {
+    // No invoice, SQL parameters or customer names in the cron error log.
+    throw new Error('COLLECTOR_LEDGER_INCOMPLETE');
+  });
 
   // Link new Riwayat Transaksi rows to their customer (installer grouping)
-  await linkTransactionCustomersSafe();
+  await linkTransactionCustomers();
 
   const completedAt = nowWIB();
   const durationMs = completedAt.getTime() - startedAt.getTime();
@@ -173,9 +145,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   const result: ReconciliationResult = {
     success: true,
     runAt: startedAt,
-    totalInvoices: paidInvoices.length,
-    paidInvoices: paidInvoices.length,
-    totalPayments: orphanPayments.length,
+    ...totals,
     issues,
     issueCount: issues.length,
     ledgerBackfilled,
@@ -188,98 +158,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
     const critical = issues.filter((i) => i.severity === 'critical').length;
     const warnings = issues.filter((i) => i.severity === 'warning').length;
     console.log(`[Financial Reconciliation] ${critical} critical, ${warnings} warnings`);
-    for (const issue of issues.slice(0, 10)) {
-      console.log(`  [${issue.severity.toUpperCase()}] ${issue.type}: ${issue.details}`);
-    }
-    if (issues.length > 10) {
-      console.log(`  ... and ${issues.length - 10} more issues`);
-    }
   }
 
   return result;
-}
-
-/**
- * Collector mark-paid did not write the ledger before; add the missing rows,
- * dated when the collector took the money. Only invoices settled by a
- * collector (paidById set) — balance auto-renewals have their own row under a
- * different reference and must not be counted twice.
- *
- * This is a one-time catch-up. Since then mark-paid writes the row itself, so
- * running it every day would only put back a row an admin deleted on purpose.
- * It goes through every collector-paid invoice in pages (oldest first, so no
- * gap is skipped), and records a marker once it has seen them all.
- */
-const LEDGER_BACKFILL_FLAG = 'collector_ledger_backfill_done';
-const LEDGER_BACKFILL_PAGE = 1000;
-
-async function backfillCollectorLedger(issues: ReconciliationIssue[]): Promise<number> {
-  if (await hasFlag(LEDGER_BACKFILL_FLAG)) return 0;
-
-  let ledgerBackfilled = 0;
-  for (let skip = 0; ; skip += LEDGER_BACKFILL_PAGE) {
-    const collectorPaid = await prisma.invoice.findMany({
-      where: {
-        status: 'PAID',
-        paidById: { not: null },
-        paymentMethod: { not: 'discount' },
-      },
-      select: {
-        invoiceNumber: true,
-        amount: true,
-        paidAt: true,
-        paidById: true,
-        paymentMethod: true,
-        customerName: true,
-        customerUsername: true,
-        user: { select: { name: true, profile: { select: { name: true } } } },
-      },
-      orderBy: [{ paidAt: 'asc' }, { id: 'asc' }],
-      skip,
-      take: LEDGER_BACKFILL_PAGE,
-    });
-    if (collectorPaid.length === 0) break;
-
-    const refs = collectorPaid.flatMap((i) => [invoiceReference(i.invoiceNumber), i.invoiceNumber]);
-    const existing = await prisma.transaction.findMany({
-      where: { reference: { in: refs } },
-      select: { reference: true },
-    });
-    const have = new Set(existing.map((t) => t.reference));
-    const collectorIds = [...new Set(collectorPaid.map((i) => i.paidById!))];
-    const collectors = await prisma.adminUser.findMany({ where: { id: { in: collectorIds } }, select: { id: true, name: true } });
-    const nameOf = new Map(collectors.map((c) => [c.id, c.name]));
-
-    for (const inv of collectorPaid) {
-      if (have.has(invoiceReference(inv.invoiceNumber)) || have.has(inv.invoiceNumber)) continue;
-      try {
-        const method = !inv.paymentMethod || inv.paymentMethod === 'cash' ? 'نقدًا' : inv.paymentMethod;
-        const added = await recordInvoiceIncome(prisma, {
-          invoiceNumber: inv.invoiceNumber,
-          amount: inv.amount,
-          customerName: inv.user?.name || inv.customerName || inv.customerUsername || 'مشترك',
-          profileName: inv.user?.profile?.name,
-          notes: `تم السداد (${method}) عبر المحصّل ${nameOf.get(inv.paidById!) || inv.paidById} (أُعيد تسجيله بواسطة المطابقة المالية)`,
-          date: inv.paidAt ?? undefined,
-          createdBy: inv.paidById,
-        });
-        if (added) {
-          ledgerBackfilled++;
-          issues.push({
-            type: 'ledger_backfilled',
-            entityId: inv.invoiceNumber,
-            entityLabel: inv.invoiceNumber,
-            details: `الفاتورة ${inv.invoiceNumber} (${inv.amount} ر.ي) مدفوعة عبر المحصّل ولم تكن مسجلة في سجل المعاملات — تمت إضافتها`,
-            severity: 'warning',
-          });
-        }
-      } catch (e) {
-        console.error(`[Financial Reconciliation] Ledger backfill failed for ${inv.invoiceNumber}:`, e);
-      }
-    }
-    if (collectorPaid.length < LEDGER_BACKFILL_PAGE) break;
-  }
-
-  await setFlag(LEDGER_BACKFILL_FLAG, new Date().toISOString());
-  return ledgerBackfilled;
 }

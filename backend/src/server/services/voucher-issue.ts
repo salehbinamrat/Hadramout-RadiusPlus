@@ -16,6 +16,39 @@ export async function claimCodes(tx: Prisma.TransactionClient, codes: string[]) 
 // Compare the ASCII codes as MariaDB's case-insensitive unique index does.
 // Query the names, not just whether a conflict exists. A collision discards only
 // its own candidate. Grouped history avoids loading a row per past connection.
+export async function excludeOccupiedCodes(
+  tx: Prisma.TransactionClient, choices: Map<string, string>, pending: string[], groupPrefix: string,
+) {
+  for (let i = 0; i < pending.length; i += 2000) {
+    const codes = pending.slice(i, i + 2000);
+    const byDigest = new Map(codes.map(code => [codeDigest(code), code]));
+    const reserved = await tx.voucherCodeHistory.findMany({ where: { digest: { in: [...byDigest.keys()] } } });
+    for (const row of reserved) choices.delete(byDigest.get(row.digest)!.toLowerCase());
+    const where = { username: { in: codes } };
+    const groups = { groupname: { in: codes.map(code => groupPrefix + code) } };
+    const conflicts = await Promise.all([
+      tx.radcheck.groupBy({ by: ['username'], where }),
+      tx.radreply.groupBy({ by: ['username'], where }),
+      tx.radusergroup.groupBy({ by: ['username'], where }),
+      tx.pppoeUser.findMany({ where, select: { username: true } }),
+      tx.radacct.groupBy({ by: ['username'], where }),
+      tx.radacctUsageArchive.findMany({ where, select: { username: true } }),
+    ]);
+    for (const rows of conflicts) for (const row of rows) choices.delete(row.username.toLowerCase().trimEnd());
+    for (const row of await tx.hotspotVoucher.findMany({ where: { code: { in: codes } }, select: { code: true } })) {
+      choices.delete(row.code.toLowerCase().trimEnd());
+    }
+    const existingGroups = await Promise.all([
+      tx.radusergroup.groupBy({ by: ['groupname'], where: groups }),
+      tx.radgroupreply.groupBy({ by: ['groupname'], where: groups }),
+      tx.radgroupcheck.groupBy({ by: ['groupname'], where: groups }),
+    ]);
+    for (const rows of existingGroups) for (const row of rows) {
+      choices.delete(row.groupname.slice(groupPrefix.length).toLowerCase().trimEnd());
+    }
+  }
+}
+
 export async function reserveFreeCodes(
   tx: Prisma.TransactionClient, choices: Map<string, string>, count: number,
   groupPrefix: string, draw: () => string,
@@ -37,34 +70,7 @@ export async function reserveFreeCodes(
       choices.set(key, code);
       pending.push(code);
     }
-    for (let i = 0; i < pending.length; i += 2000) {
-      const codes = pending.slice(i, i + 2000);
-      const byDigest = new Map(codes.map(code => [codeDigest(code), code]));
-      const reserved = await tx.voucherCodeHistory.findMany({ where: { digest: { in: [...byDigest.keys()] } } });
-      for (const row of reserved) choices.delete(byDigest.get(row.digest)!.toLowerCase());
-      const where = { username: { in: codes } };
-      const groups = { groupname: { in: codes.map(code => groupPrefix + code) } };
-      const conflicts = await Promise.all([
-        tx.radcheck.groupBy({ by: ['username'], where }),
-        tx.radreply.groupBy({ by: ['username'], where }),
-        tx.radusergroup.groupBy({ by: ['username'], where }),
-        tx.pppoeUser.findMany({ where, select: { username: true } }),
-        tx.radacct.groupBy({ by: ['username'], where }),
-        tx.radacctUsageArchive.findMany({ where, select: { username: true } }),
-      ]);
-      for (const rows of conflicts) for (const row of rows) choices.delete(row.username.toLowerCase().trimEnd());
-      for (const row of await tx.hotspotVoucher.findMany({ where: { code: { in: codes } }, select: { code: true } })) {
-        choices.delete(row.code.toLowerCase().trimEnd());
-      }
-      const existingGroups = await Promise.all([
-        tx.radusergroup.groupBy({ by: ['groupname'], where: groups }),
-        tx.radgroupreply.groupBy({ by: ['groupname'], where: groups }),
-        tx.radgroupcheck.groupBy({ by: ['groupname'], where: groups }),
-      ]);
-      for (const rows of existingGroups) for (const row of rows) {
-        choices.delete(row.groupname.slice(groupPrefix.length).toLowerCase().trimEnd());
-      }
-    }
+    await excludeOccupiedCodes(tx, choices, pending, groupPrefix);
     if (choices.size === count) return claimCodes(tx, [...choices.values()]);
     pending = [];
   }

@@ -154,6 +154,60 @@ export interface GenerateVouchersInput {
   totalQuantity?: number;
 }
 
+export function voucherProfileSnapshot(profile: import('@prisma/client').hotspotProfile) {
+  const prices = snapshotVoucherPrices(profile);
+  return JSON.stringify({
+    ...prices, name: profile.name, group: profile.groupProfile, speed: profile.speed,
+    validity: [profile.validityValue, profile.validityUnit], sharedUsers: profile.sharedUsers,
+    usage: [profile.usageQuota?.toString(), profile.usageDuration, profile.usageDurationUnit],
+  });
+}
+
+// Imports and generated stock share the exact same RADIUS credential and policy writes.
+export async function insertVoucherStock(
+  tx: Prisma.TransactionClient,
+  profile: Pick<import('@prisma/client').hotspotProfile, 'name' | 'groupProfile' | 'speed' | 'validityUnit' | 'validityValue'>,
+  voucherData: Prisma.hotspotVoucherCreateManyInput[],
+) {
+  const profileName = profile.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const result = await tx.hotspotVoucher.createMany({ data: voucherData });
+  if (result.count !== voucherData.length) throw new Error('Incomplete voucher issuance');
+  const mikrotikProfile = profile.groupProfile || 'HADRAMOUT';
+
+  let sessionTimeout = 0;
+  switch (profile.validityUnit) {
+    case 'MINUTES': sessionTimeout = profile.validityValue * 60; break;
+    case 'HOURS':   sessionTimeout = profile.validityValue * 3600; break;
+    case 'DAYS':    sessionTimeout = profile.validityValue * 86400; break;
+    case 'MONTHS':  sessionTimeout = profile.validityValue * 30 * 86400; break;
+  }
+
+  const radcheckRows: { username: string; attribute: string; op: string; value: string }[] = [];
+  const radusergroupRows: { username: string; groupname: string; priority: number }[] = [];
+  const radgroupreplyRows: { groupname: string; attribute: string; op: string; value: string }[] = [];
+
+  for (const v of voucherData) {
+    const uniqueGroup = `hotspot-${profileName}-${v.code}`;
+    if (v.voucherType === 'username_only') {
+      radcheckRows.push({ username: v.code, attribute: 'Auth-Type', op: ':=', value: 'Accept' });
+    } else {
+      const pwd = v.password || v.code;
+      radcheckRows.push({ username: v.code, attribute: 'Cleartext-Password', op: ':=', value: pwd });
+    }
+    radusergroupRows.push({ username: v.code, groupname: uniqueGroup, priority: 1 });
+    radgroupreplyRows.push(
+      { groupname: uniqueGroup, attribute: 'Mikrotik-Group',      op: ':=', value: mikrotikProfile },
+      ...hotspotRateReply(uniqueGroup, profile.speed),
+      { groupname: uniqueGroup, attribute: 'Session-Timeout',     op: ':=', value: sessionTimeout.toString() },
+    );
+  }
+
+  await tx.radcheck.createMany({ data: radcheckRows });
+  await tx.radusergroup.createMany({ data: radusergroupRows });
+  await tx.radgroupreply.createMany({ data: radgroupreplyRows });
+  return result;
+}
+
 export async function generateVouchers(data: GenerateVouchersInput, session: Session | null) {
   const {
     quantity,
@@ -243,6 +297,11 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     if (prior?.number === part && prior.count === quantity) {
       return { count: prior.count, issued: batch.issued, replayed: true, profileName: '' };
     }
+    // Keep acknowledgements for already committed legacy parts idempotent.
+    // Only transferStock can validate and debit an agent against a reviewed allocation.
+    if (agentId) {
+      throw voucherInputError('أصدر مخزونًا دون وكيل ودون تجهيز ملف الطباعة، ثم خصّص الكروت عبر تعديل الوكيل ومراجعة صافي الخصم.');
+    }
     if (offset !== batch.issued || parts.length !== part - 1) {
       throw voucherInputError('أكمل الجزء السابق من الدفعة أولاً.');
     }
@@ -252,15 +311,8 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     if (routerId && !(await tx.router.findUnique({ where: { id: routerId }, select: { id: true } }))) {
       throw voucherInputError('الراوتر غير موجود.', 'NOT_FOUND');
     }
-    if (agentId && !(await tx.agent.findUnique({ where: { id: agentId }, select: { id: true } }))) {
-      throw voucherInputError('الوكيل غير موجود.', 'NOT_FOUND');
-    }
     const prices = snapshotVoucherPrices(profile);
-    const profileSnapshot = JSON.stringify({
-      ...prices, name: profile.name, group: profile.groupProfile, speed: profile.speed,
-      validity: [profile.validityValue, profile.validityUnit], sharedUsers: profile.sharedUsers,
-      usage: [profile.usageQuota?.toString(), profile.usageDuration, profile.usageDurationUnit],
-    });
+    const profileSnapshot = voucherProfileSnapshot(profile);
     if (batch.issued && batch.profileSnapshot !== profileSnapshot) {
       throw voucherInputError('تغيّرت الباقة أو أسعارها. حُفظت الأجزاء السابقة. راجع الباقة قبل متابعة الإصدار.');
     }
@@ -271,44 +323,10 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       () => generateVoucherCode(codeLength, normalizedPrefix, codeType));
     const voucherData: Prisma.hotspotVoucherCreateManyInput[] = Array.from(choices.values(), code => ({
       id: crypto.randomUUID(), code, password: voucherType === 'different' ? generatePassword(codeLength, codeType, code) : null,
-      profileId, routerId: routerId || null, agentId: agentId || null, voucherType, codeType, batchCode,
+      profileId, routerId: routerId || null, agentId: null, voucherType, codeType, batchCode,
       status: 'WAITING', ...prices,
     }));
-    const result = await tx.hotspotVoucher.createMany({ data: voucherData });
-    if (result.count !== quantity) throw new Error('Incomplete voucher issuance');
-    const mikrotikProfile = profile.groupProfile || 'HADRAMOUT';
-
-    let sessionTimeout = 0;
-    switch (profile.validityUnit) {
-      case 'MINUTES': sessionTimeout = profile.validityValue * 60; break;
-      case 'HOURS':   sessionTimeout = profile.validityValue * 3600; break;
-      case 'DAYS':    sessionTimeout = profile.validityValue * 86400; break;
-      case 'MONTHS':  sessionTimeout = profile.validityValue * 30 * 86400; break;
-    }
-
-    const radcheckRows: { username: string; attribute: string; op: string; value: string }[] = [];
-    const radusergroupRows: { username: string; groupname: string; priority: number }[] = [];
-    const radgroupreplyRows: { groupname: string; attribute: string; op: string; value: string }[] = [];
-
-    for (const v of voucherData) {
-      const uniqueGroup = `hotspot-${profileName}-${v.code}`;
-      if (v.voucherType === 'username_only') {
-        radcheckRows.push({ username: v.code, attribute: 'Auth-Type', op: ':=', value: 'Accept' });
-      } else {
-        const pwd = v.password || v.code;
-        radcheckRows.push({ username: v.code, attribute: 'Cleartext-Password', op: ':=', value: pwd });
-      }
-      radusergroupRows.push({ username: v.code, groupname: uniqueGroup, priority: 1 });
-      radgroupreplyRows.push(
-        { groupname: uniqueGroup, attribute: 'Mikrotik-Group',      op: ':=', value: mikrotikProfile },
-        ...hotspotRateReply(uniqueGroup, profile.speed),
-        { groupname: uniqueGroup, attribute: 'Session-Timeout',     op: ':=', value: sessionTimeout.toString() },
-      );
-    }
-
-    await tx.radcheck.createMany({ data: radcheckRows });
-    await tx.radusergroup.createMany({ data: radusergroupRows });
-    await tx.radgroupreply.createMany({ data: radgroupreplyRows });
+    const result = await insertVoucherStock(tx, profile, voucherData);
     const issued = batch.issued + result.count;
     await tx.voucherIssueBatch.update({
       where: { batchCode },
@@ -343,19 +361,6 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     });
   } catch (logError) {
     console.error('Activity log error:', logError);
-  }
-
-  // Notify agent if vouchers were assigned to one
-  if (agentId && result.count > 0) {
-    try {
-      await createAgentNotificationAndPush(agentId, {
-        type: 'voucher_generated',
-        title: 'تمت إضافة كروت من الإدارة',
-        message: `أضافت الإدارة ${result.count} كرت من باقة ${result.profileName} إلى حسابك (دفعة: ${batchCode}).`,
-      });
-    } catch (notifError) {
-      console.error('Failed to notify agent about voucher generation:', notifError);
-    }
   }
 
   return response;

@@ -1,0 +1,344 @@
+.antennas {
+  --line: color-mix(in srgb, currentColor 15%, transparent);
+  --tint: color-mix(in srgb, currentColor 4%, transparent);
+  --main: #087b71;
+  width: 100%;
+  max-width: 1480px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  line-height: 1.65;
+  font-size: 14px;
+  word-break: break-word;
+}
+.antennas * {
+  box-sizing: border-box;
+}
+.antennas header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 21px 25px;
+  color: white;
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 25% 100%, #167878 0, transparent 42%), linear-gradient(105deg, #113743, #162641);
+}
+.antennas h1,
+.antennas h2,
+.antennas h3,
+.antennas p {
+  margin: 0;
+}
+.antennas h1 {
+  font-size: 26px;
+  font-weight: 800;
+}
+.antennas h2 {
+  font-weight: 800;
+  font-size: 21px;
+}
+.antennas h3 {
+  font-weight: 750;
+  font-size: 17px;
+}
+.antennas p,
+.antennas small {
+  opacity: 0.82;
+}
+.antennas small {
+  display: block;
+  font-size: 13px;
+}
+.antennas nav,
+.ant-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.antennas button,
+.antennas input:not([type='checkbox']),
+.antennas select,
+.antennas textarea {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: var(--tint);
+  color: inherit;
+  font: inherit;
+  max-width: 100%;
+  min-height: 44px;
+}
+/* Range and date inputs have an intrinsic minimum wider than some zoomed
+   viewports. Fit the label and its control without clipping the chart. */
+.antennas .ant-row > label {
+  min-width: 0;
+  max-width: 100%;
+}
+.antennas input[type='range'] {
+  display: block;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+.antennas :is(button, summary, input, select, textarea):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+.antennas button,
+.antennas summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.antennas summary {
+  padding: 10px;
+}
+.antennas option {
+  color: #122737;
+  background: #fff;
+}
+.antennas button:hover,
+.antennas button[aria-pressed='true'],
+.antennas button.ant-primary {
+  background: var(--main);
+  color: #fff;
+}
+.antennas button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.antennas [role='alert'],
+.antennas [role='status'] {
+  padding: 12px;
+  border-radius: 10px;
+  background: #d8931921;
+  border-inline-start: 4px solid #d89319;
+}
+.antennas [role='status'] {
+  background: #10938219;
+  border-color: #109382;
+}
+.ant-grid,
+.ant-split,
+.ant-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+}
+.ant-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  margin: 8px 0;
+}
+.ant-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ant-fields label:has(input[type='checkbox']) {
+  flex-direction: row;
+  align-items: center;
+}
+.ant-grid > div,
+.ant-box {
+  border: 1px solid var(--line);
+  padding: 16px;
+  border-radius: 15px;
+  min-width: 0;
+}
+.ant-grid > div {
+  background: var(--tint);
+  display: grid;
+  align-content: space-between;
+  gap: 6px;
+}
+.ant-grid bdi {
+  font-size: 20px;
+  font-weight: 750;
+  line-height: 1.35;
+}
+.ant-grid > div:nth-child(1) {
+  box-shadow: inset 0 3px #109382;
+}
+.ant-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 15px;
+}
+.ant-split {
+  grid-template-columns: repeat(auto-fit, minmax(min(350px, 100%), 1fr));
+}
+.ant-scroll {
+  overflow: auto;
+  max-height: 70vh;
+}
+.antennas table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: right;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.antennas th,
+.antennas td {
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+.antennas th {
+  background: var(--tint);
+}
+.antennas td button,
+.antennas .ant-bar button {
+  color: inherit;
+  background: transparent;
+  border: none;
+  min-height: 44px;
+  text-decoration: underline;
+  text-decoration-color: #109382;
+  text-underline-offset: 5px;
+}
+.antennas .ant-bar {
+  display: grid;
+  grid-template-columns: minmax(70px, 1fr) 2fr auto;
+  align-items: center;
+  gap: 10px;
+}
+.antennas meter,
+.ant-chart svg {
+  width: 100%;
+  height: 22px;
+}
+.ant-chart svg {
+  height: 220px;
+  touch-action: pan-y;
+}
+.ant-align {
+  text-align: center;
+}
+.ant-align:fullscreen {
+  background: #0d2435;
+  color: white;
+  overflow: auto;
+}
+.ant-align strong {
+  font-size: clamp(32px, 9vw, 100px);
+  font-weight: 800;
+}
+.ant-map {
+  height: 310px;
+  position: relative;
+  overflow: auto;
+  background:
+    repeating-linear-gradient(90deg, var(--tint), var(--tint) 1px, transparent 1px, transparent 32px),
+    repeating-linear-gradient(0deg, var(--tint), var(--tint) 1px, transparent 1px, transparent 32px);
+}
+.antennas .ant-map button {
+  position: absolute;
+  transform: translate(-35%, 30%);
+  font-size: 12px;
+  background: var(--main);
+  color: #fff;
+}
+@media (max-width: 650px) {
+  .antennas {
+    gap: 12px;
+  }
+  .antennas nav {
+    flex-wrap: nowrap;
+    overflow: auto;
+    white-space: nowrap;
+    padding-bottom: 5px;
+  }
+  .ant-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .ant-grid > div,
+  .ant-box {
+    padding: 11px;
+  }
+  .ant-grid bdi {
+    font-size: 17px;
+  }
+  .antennas header {
+    padding: 16px;
+  }
+  .antennas h1 {
+    font-size: 22px;
+  }
+}
+@media (max-width: 319px) {
+  .ant-grid,
+  .antennas .ant-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .antennas nav button {
+    flex: none;
+    white-space: normal;
+  }
+}
+@media print {
+  .antennas nav,
+  .antennas button,
+  .antennas input,
+  .antennas select {
+    display: none;
+  }
+  .ant-scroll {
+    overflow: visible;
+    max-height: none;
+  }
+  .antennas table {
+    font-size: 10px;
+    white-space: normal;
+  }
+  .antennas td,
+  .antennas th {
+    padding: 3px;
+  }
+  .antennas td button {
+    display: inline;
+  }
+  .antennas header {
+    color: black;
+    background: none;
+  }
+}
+.ant-timeline {
+  display: flex;
+  align-items: flex-end;
+  height: 130px;
+  border-bottom: 1px solid var(--line);
+}
+.ant-timeline > div {
+  height: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column-reverse;
+}
+.ant-timeline > div:hover {
+  background: var(--line);
+}
+.ant-timeline i {
+  display: block;
+  background: #129788;
+}
+.ant-timeline i + i {
+  background: #e1932f;
+}
+.ant-check {
+  background: var(--tint);
+  border-radius: 12px;
+  padding: 0 5px 5px;
+}
+.ant-check progress {
+  width: 100%;
+  display: block;
+  height: 12px;
+  margin-block: 6px;
+  accent-color: var(--main);
+}

@@ -16,6 +16,6 @@ export async function createAdminNotification(args: Prisma.notificationCreateArg
     body: row.message,
     tag: row.type,
     data: { type: row.type, notificationId: row.id, link: row.link ?? '' },
-  }).catch((error) => console.error('[AdminNotification] FCM push failed:', error));
+  }).catch(() => console.error('[AdminNotification] FCM push failed'));
   return row;
 }

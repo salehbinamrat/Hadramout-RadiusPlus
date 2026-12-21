@@ -13,7 +13,7 @@ actor=${4:-$(printf 'terminal:%s' "${SUDO_UID:-0}" | sha256sum | cut -d' ' -f1)}
 [[ "$operation" =~ ^[a-f0-9]{32}$ && "$actor" =~ ^[a-f0-9]{64}$ ]] || exit 2
 exec 9>"$STATE/private/request.lock"
 flock -n 9 || exit 1
-[ ! -e "$STATE/private/swap.journal" ] && [ ! -e "$STATE/private/v24.journal" ] || exit 1
+[ ! -e "$STATE/private/expansion.pending" ] && [ ! -e "$STATE/private/swap.journal" ] && [ ! -e "$STATE/private/v24.journal" ] || exit 1
 case "$(systemctl show -p ActiveState --value hadramout-update.service)" in
   inactive|failed) ;; *) exit 1;; esac
 # Reject a request still waiting for service start.

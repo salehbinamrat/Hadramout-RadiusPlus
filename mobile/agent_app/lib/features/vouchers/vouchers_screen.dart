@@ -123,6 +123,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
 
   Future<Map<String, dynamic>> _fetch(int page) async {
     final res = await ApiClient.instance.get('/api/agent/dashboard', query: {
+      'view': 'vouchers',
       'page': page,
       'limit': _limit,
       if (_status != 'ALL') 'status': _status,

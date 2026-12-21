@@ -51,6 +51,11 @@ if [[ $stage == install ]]; then
   [[ $(read_guest installed) == "$GITHUB_SHA" ]]
 else
   read_guest offline.json >result.json
+  if [[ ! -s result.json ]]; then
+    checkpoint=$(tr -d '\r' <"$stage.console" | grep -E '^(CHECK [a-z0-9_-]{1,55}|FAIL [a-z0-9_-]{1,40} [0-9]{1,5})$' | tail -1 || true)
+    echo "::error::Missing offline report. Last verified lab marker ${checkpoint:-unknown}"
+    exit 1
+  fi
   node "$repo/scripts/phase5a/report.mjs" result.json "$GITHUB_SHA" "$major" "$(cat first)" > "$RUNNER_TEMP/phase5a-report.json"
   cat "$RUNNER_TEMP/phase5a-report.json"
 fi

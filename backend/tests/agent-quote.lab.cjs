@@ -15,7 +15,7 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
   const db = globalThis.prisma = new PrismaClient();
   const key = 'q'+crypto.randomUUID().slice(0,8);
   const profileId = key+'p', agentId = key+'a', routerId = key+'r';
-  let fail = false, notices = 0;
+  let fail = false, notices = 0, adminNotices = 0, rejectPush = false;
   const client = db.$extends({query:{activityLog:{async create({query, args}) {
     const row = await query(args);
     if (fail) throw Error('Injected receipt failure');
@@ -27,8 +27,9 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
     '@/server/middleware/agent-auth':{requireAgentAuth:()=>({authorized:true, agentId})},
     '@/server/services/agent-notification.service':{createAgentNotificationAndPush:async(_,msg)=>{
       if (msg.type === 'voucher_generated') notices++;
+      if (rejectPush) throw Error('test-provider-private-details');
     }},
-    '@/server/services/notifications/admin-notification.service':{createAdminNotification:async()=>{}},
+    '@/server/services/notifications/admin-notification.service':{createAdminNotification:async()=>{adminNotices++;}},
   };
   const source = readFileSync('src/app/api/agent/generate-voucher/route.ts','utf8');
   const js = ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
@@ -391,6 +392,124 @@ test('M15 | one reviewed agent quote, charge and batch', async t => {
         await db.transaction.deleteMany({where:{reference:{in:refs}}});
         await db.transactionCategory.deleteMany({where:{name:{in:categoryNames}}});
         await db.activityLog.deleteMany({where:{userId:{in:[agentId,key]}}});
+      }
+    });
+    await t.test('T02 and T04 | 10 percent credit, print recovery, cash and activation share a single receipt', async()=>{
+      const {profileTerms}=require('@/server/finance/distribution-terms');
+      const {registerCashSale}=require('@/server/finance/agent-cash-sale');
+      const {activateVoucher}=require('@/server/services/radius/voucher-activation');
+      const {directVoucherPrint}=require('@/server/services/voucher-print-direct');
+      const {finishAgentPrint}=require('@/server/services/agent-print-attempt');
+      const principal=key+'root', distributor=key+'dist', template=key+'arabic';
+      const categoryNames=[key+'cash',key+'expense'];
+      const account=async()=>{
+        const a=await db.agent.findUniqueOrThrow({where:{id:agentId}});
+        return [a.balance,a.creditUsed,a.creditReserved];
+      };
+      const quoteForCredit=async()=>{
+        const res=await api.GET(new Request('http://localhost/api/agent/generate-voucher?payment=CREDIT&quantity=1&profileId='+profileId));
+        assert.equal(res.status,200);
+        return (await res.json()).quote;
+      };
+      const refs=[];
+      try {
+        for(const [id,parentAgentId,parentShareBps] of [[principal,null,0],[distributor,principal,5000]]) {
+          await db.agent.create({data:{id,name:id,phone:id,routerId,parentAgentId,parentShareBps,canPrint:true,canSell:true}});
+        }
+        await db.transactionCategory.createMany({data:[
+          {id:'cat-income-hotspot',type:'INCOME',name:categoryNames[0]},
+          {id:'cat-expense-komisi',type:'EXPENSE',name:categoryNames[1]},
+        ],skipDuplicates:true});
+        await db.voucherTemplate.create({data:{id:template,name:template,
+          htmlTemplate:'<div class="hr-voucher-card" dir="rtl">حضرموت {{price}} ر.ي {{username}} <div style="width:22mm;height:22mm">{{qr}}</div></div>'}});
+        await setProfile({...profileTerms(1000,'10'),voucherTemplateId:template});
+        await setAgent({parentAgentId:distributor,parentShareBps:3000,canSell:true,canPrint:true,
+          creditUsed:0,creditLimit:900,balance:0,accrualPoint:'ACTIVATION'});
+        const q=await quoteForCredit();
+        assert.deepEqual([q.sellingPrice,q.commissionBps,q.resellerFee,q.totalCost,q.credit.after],[1000,1000,100,900,900]);
+        assert.deepEqual(q.allocation,{own:70,parent:15,principal:15});
+        const submit=quote=>send(quote,{quantity:1,voucherType:'different'});
+        assert.equal((await submit({...q,commissionBps:1100})).status,409);
+        const countBefore = [notices, adminNotices];
+        rejectPush = true;
+        const replies=await Promise.all([submit(q),submit(q)]);
+        rejectPush = false;
+        assert.deepEqual([notices,adminNotices],[countBefore[0]+1,countBefore[1]+1]);
+        assert.deepEqual(replies.map(r=>r.status),[200,200]);
+        const pair=await Promise.all(replies.map(r=>r.json()));
+        assert.equal(pair.filter(r=>r.replayed).length,1);
+        const {batchCode,vouchers:[card]}=pair[0];
+        assert.equal(pair[1].vouchers[0].id,card.id);
+        const cash='cash-'+card.id;
+        refs.push(cash,'COMMISSION-'+card.code,'VOUCHER-'+card.code);
+        const ledger=()=>db.transaction.findMany({where:{reference:{in:refs}},select:{amount:true,type:true}});
+        const details=()=>db.hotspotVoucher.findUniqueOrThrow({where:{id:card.id}});
+        const shares=()=>db.agentSale.findMany({where:{voucherCode:card.code}});
+        const log=await db.activityLog.findUniqueOrThrow({where:{id:'agent_issue_'+q.id}});
+        const meta=JSON.parse(log.metadata);
+        assert.deepEqual([log.userId,meta.creator.role,meta.distributor.id,meta.principal.id,meta.issuanceTemplate.id],
+          [agentId,'POS',distributor,principal,template]);
+        assert.ok(!log.metadata.includes(card.code)&&!log.metadata.includes(card.password));
+        assert.deepEqual(await account(),[0,0,900]);
+        assert.equal((await quoteForCredit()).eligible,false);
+        assert.equal((await shares()).filter(r=>r.paymentStatus==='RESERVED').length,3);
+        assert.equal(await db.radcheck.count({where:{username:card.code}}),1);
+        const ticket={codes:[card.code],voucherIds:[card.id],output:'thermal-raster'};
+        const print=async paper=>{
+          const response=await directVoucherPrint({...ticket,paper},{agentId});
+          assert.equal(response.status,200);
+          assert.match(response.headers.get('cache-control'),/no-store/);
+          const result=await response.json();
+          assert.ok(result.parts[0].includes('حضرموت 1000 ر.ي'));
+          assert.ok(result.parts[0].includes('data:image/png;base64,'));
+          if(process.env.V24_SCAN_QR==='yes') await require('./fixtures/thermal-scan.cjs')(result,paper,card);
+          assert.equal((await directVoucherPrint({...ticket,output:'confirm-print',times:result.times},{agentId})).status,200);
+          return result.attemptId;
+        };
+        const first=await print('58');
+        assert.equal(await finishAgentPrint(distributor,first,'CONFIRMED'),false);
+        assert.equal(await finishAgentPrint(agentId,first,'FAILED'),true);
+        assert.equal((await details()).agentPrintCount,0);
+        const recovered=await (await batches('?batchCode='+batchCode)).json();
+        assert.equal(recovered.vouchers[0].id,card.id);
+        assert.deepEqual([recovered.totalCost,recovered.totalCommission],[900,70]);
+        // Repricing the profile and changing the hierarchy split cannot change this receipt.
+        await setProfile(profileTerms(1200,'5'));
+        await setAgent({parentShareBps:2000});
+        const second=await print('80');
+        assert.notEqual(second,first);
+        for(let i=0;i<2;i++)assert.equal(await finishAgentPrint(agentId,second,'CONFIRMED'),true);
+        assert.equal((await details()).agentPrintCount,1);
+        assert.equal(await db.hotspotVoucher.count({where:{batchCode}}),1);
+        assert.deepEqual(await account(),[0,0,900]);
+        assert.deepEqual(await ledger(),[]);
+        const sell=()=>registerCashSale(db,agentId,card.id,1000);
+        const cashReceipts=await Promise.all([sell(),sell()]);
+        assert.equal(cashReceipts.filter(r=>!r.replayed).length,1);
+        assert.deepEqual(await account(),[0,0,900]);
+        assert.deepEqual(await ledger(),[{type:'INCOME',amount:1000}]);
+        const use=()=>activateVoucher(db,card.code,new Date());
+        assert.deepEqual((await Promise.all([use(),use()])).sort(),['activated','active']);
+        assert.equal((await sell()).replayed,true);
+        assert.deepEqual(await account(),[0,900,0]);
+        assert.equal((await ledger()).length,2);
+        assert.equal((await ledger()).find(r=>r.type==='EXPENSE').amount,100);
+        const booked=await shares();
+        assert.equal(booked.length,3);
+        assert.ok(booked.every(s=>s.paymentStatus==='UNPAID'));
+        assert.deepEqual(Object.fromEntries(booked.map(s=>[s.agentId,s.amount])),{[agentId]:70,[distributor]:15,[principal]:15});
+        assert.equal((await directVoucherPrint({...ticket,paper:'58'},{agentId})).status,409);
+        assert.equal((await submit(q)).status,409);
+        assert.equal(await db.hotspotVoucher.count({where:{batchCode}}),1);
+      } finally {
+        await setAgent({parentAgentId:null});
+        await setProfile({voucherTemplateId:null});
+        await db.voucherTemplate.deleteMany({where:{id:template}});
+        await db.transaction.deleteMany({where:{reference:{in:refs}}});
+        await db.transactionCategory.deleteMany({where:{name:{in:categoryNames}}});
+        await db.activityLog.deleteMany({where:{userId:{in:[principal,distributor,agentId]}}});
+        await db.agentSale.deleteMany({where:{agentId:{in:[principal,distributor]}}});
+        for (const id of [distributor,principal]) await db.agent.deleteMany({where:{id}});
       }
     });
   } finally {

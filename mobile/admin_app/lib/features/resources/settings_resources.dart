@@ -662,17 +662,16 @@ CrudConfig databaseBackupsConfig() {
       CommonActions.confirmPost('إرسال إلى تيليجرام', Icons.send_rounded, (_) => '/api/telegram/send-backup', body: (b) => {'backupId': b['id']}, long: true),
     ],
     toolbar: [
-      CrudAction('استعادة من ملف', Icons.settings_backup_restore_rounded, (ctx, _) async {
+      CrudAction('اختبار استعادة نسخة', Icons.settings_backup_restore_rounded, (ctx, _) async {
         final ok = await confirmAction(
           ctx,
-          title: 'استعادة قاعدة البيانات؟',
-          message: 'سيتم استبدال جميع البيانات الحالية بمحتوى النسخة الاحتياطية. لا يمكن التراجع عن هذا الإجراء.',
+          title: 'اختبار الاستعادة المعزول؟',
+          message: 'تُختبر النسخة في قاعدة مؤقتة. تبقى بيانات الخادم كما هي. تتطلب الاستعادة الفعلية نافذة صيانة.',
           confirmLabel: 'اختر نسخة SQL أو GZ أو ENC',
-          destructive: true,
         );
         if (!ok || !ctx.mounted) return false;
-        final res = await pickAndUpload(ctx, '/api/backup/restore', backupFormat: BackupFormat.database);
-        if (res != null && ctx.mounted) showToast(ctx, _msg(res) ?? 'تمت استعادة قاعدة البيانات.');
+        final res = await pickAndUpload(ctx, '/api/backup/restore', backupFormat: BackupFormat.database, field: 'preview');
+        if (res != null && ctx.mounted) showToast(ctx, _msg(res) ?? 'راجع نتيجة اختبار الاستعادة في سجل العمليات.');
         return res != null;
       }, kind: ActionKind.danger, anyPermission: const ['settings.edit']),
       CrudAction('Backup via Telegram', Icons.telegram, (ctx, _) async {

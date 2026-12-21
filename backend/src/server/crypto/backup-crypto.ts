@@ -21,11 +21,11 @@ import { gzipSync, gunzipSync } from 'node:zlib';
  * mismatch immediately throws an Arabic error before touching MariaDB.
  */
 
-const MAGIC = Buffer.from('HRBK1', 'ascii');
-const IV_LEN = 12;
-const TAG_LEN = 16;
+export const MAGIC = Buffer.from('HRBK1', 'ascii');
+export const IV_LEN = 12;
+export const TAG_LEN = 16;
 const SHA_LEN = 32;
-const HEADER_LEN = MAGIC.length + IV_LEN + TAG_LEN + SHA_LEN;
+export const HEADER_LEN = MAGIC.length + IV_LEN + TAG_LEN + SHA_LEN;
 const KEY_SALT = 'hadramout-radius-backup-v1';
 
 export function isDedicatedBackupKeyConfigured(): boolean {

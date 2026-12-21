@@ -1,24 +1,9 @@
 import sharp from 'sharp';
 import { parseCardDesign, decodeDesignImage, MAX_DESIGN_BYTES } from './voucher-design-file';
+import { readBoundedJson } from './read-bounded-json';
 
-export async function readBoundedDesign(request: Request): Promise<unknown> {
-  const reader = request.body?.getReader();
-  if (!reader) throw new Error('empty');
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const {done,value} = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_DESIGN_BYTES) {
-        await reader.cancel();
-        throw new RangeError('size');
-      }
-      chunks.push(value);
-    }
-    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
-  } finally { reader.releaseLock(); }
+export function readBoundedDesign(request: Request) {
+  return readBoundedJson(request, MAX_DESIGN_BYTES);
 }
 
 export async function validateVoucherDesign(raw:unknown) {

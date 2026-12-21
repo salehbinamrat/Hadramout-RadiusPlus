@@ -1,8 +1,9 @@
+import { invoiceRemainder, listWindow } from '@/server/services/billing/list-window';
 import { settleInvoice, SettlementConflict } from '@/server/finance/settle-invoice';
 import { collectorInvoiceInfo, pendingCollectorTransfers } from '@/server/services/payment/collector-payment.service';
 import { getCollectorScope, inScope } from '@/server/auth/collector-scope';
 import { NextRequest, NextResponse } from 'next/server';
-import { installerInvoiceWhere, parseInstallerFilter, summarizeInvoicesByInstaller } from '@/server/services/installer.service';
+import { installerTotals } from '@/server/services/billing/installer-totals';
 import { buildInvoiceListWhere } from '@/server/services/billing/invoice-filter.service';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -52,22 +53,45 @@ export async function GET(request: NextRequest) {
     if (!pppoeScope.allowed) return NextResponse.json({ error: 'ليس لديك صلاحية عرض فواتير هذه الشبكة.' }, { status: 403 });
     const scopeConstraint = Object.keys(pppoeScope.where).length > 0 ? { user: pppoeScope.where as any } : {};
 
-    const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '50');
+    const window = listWindow(searchParams);
+    if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
+    const { page, limit, skip, at, after } = window;
     // groupBy=installer: sort by the customer's installer and return a
     // per-installer summary computed with the same filters as the list.
     const groupByInstaller = searchParams.get('groupBy') === 'installer';
 
     // Same filters as the export (status, month, search, customer, installer) + strict OperatorScope
-    const baseWhere = buildInvoiceListWhere(searchParams);
-    const where = Object.keys(scopeConstraint).length > 0 ? { AND: [baseWhere, scopeConstraint] } : baseWhere;
-    const installerWhere = installerInvoiceWhere(parseInstallerFilter(searchParams.get('installerId')));
+    const baseWhere = buildInvoiceListWhere(searchParams, at);
+    const cutoff = { createdAt: { lte: at } };
+    const where = { AND: [baseWhere, scopeConstraint, cutoff] };
+    let remainder: ReturnType<typeof invoiceRemainder> | undefined;
+    if (window.continuing) {
+      // New issues are outside this traversal. Never quietly shift an unpaid
+      // result set when a pre-existing invoice was paid between two requests.
+      const changed = await prisma.invoice.findFirst({
+        where: { AND: [scopeConstraint, cutoff, { updatedAt: { gt: at } }] }, select: { id: true },
+      });
+      const conflict = () => NextResponse.json({ error: 'تغيّرت الفواتير. أعد تحميل القائمة.' }, { status: 409 });
+      if (changed) return conflict();
+      if (after) {
+        const anchor = await prisma.invoice.findFirst({
+          where: { AND: [where, { id: after }] },
+          select: { id: true, createdAt: true, user: { select: { installer: { select: { name: true } } } } },
+        });
+        if (!anchor) return conflict();
+        remainder = invoiceRemainder(anchor, groupByInstaller ? anchor.user?.installer?.name ?? null : undefined);
+      }
+    }
+    const tabFilters = new URLSearchParams(searchParams);
+    tabFilters.delete('status');
+    const installerSummary = groupByInstaller ? await installerTotals(pppoeScope, baseWhere, where, at) : undefined;
 
-    const skip = (page - 1) * limit;
-
-    const [invoices, total] = await Promise.all([
+    // Reuse the status totals when the list and tabs have identical date semantics.
+    const selected = searchParams.get('status');
+    const sameTab = !selected || selected === 'all';
+    const [invoices, distinctTotal, groups] = await Promise.all([
       prisma.invoice.findMany({
-        where,
+        where: remainder ? { AND: [where, remainder] } : where,
         omit: { collectorProof: true },
         include: {
           user: {
@@ -92,32 +116,36 @@ export async function GET(request: NextRequest) {
             },
           },
         },
-        orderBy: groupByInstaller
-          ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'asc' }]
-          : [{ createdAt: 'desc' }, { id: 'asc' }],
-        skip,
+        orderBy: installerSummary && installerSummary.length > 1
+          ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'desc' }]
+          : [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: remainder ? 0 : skip,
         take: limit,
       }),
-      prisma.invoice.count({ where }),
+      sameTab ? null : prisma.invoice.count({ where }),
+      prisma.invoice.groupBy({
+        by: ['status'],
+        where: { AND: [scopeConstraint, cutoff, buildInvoiceListWhere(tabFilters, at)] },
+        _sum: { amount: true }, _count: { _all: true },
+      }),
     ]);
-    const installerSummary = groupByInstaller ? await summarizeInvoicesByInstaller(where) : undefined;
-
+    const total = distinctTotal ?? groups.reduce((sum, group) => sum + group._count._all, 0);
     const totalPages = Math.ceil(total / limit) || 1;
 
-    // Calculate stats — run all 7 queries in parallel
-    // Tab counters follow the installer filter (not status/month: they are
-    // the tabs themselves), so the numbers match what the list can show.
-    const sw = (extra: Record<string, unknown> = {}) => ({ AND: [installerWhere, scopeConstraint, extra] });
-    const [totalAll, unpaid, paid, pending, overdue, totalUnpaidAgg, totalPaidAgg] = await Promise.all([
-      prisma.invoice.count({ where: sw() }),
-      prisma.invoice.count({ where: sw({ status: { in: ['PENDING', 'OVERDUE'] } }) }),
-      prisma.invoice.count({ where: sw({ status: 'PAID' }) }),
-      prisma.invoice.count({ where: sw({ status: 'PENDING' }) }),
-      prisma.invoice.count({ where: sw({ status: 'OVERDUE' }) }),
-      prisma.invoice.aggregate({ where: sw({ status: { in: ['PENDING', 'OVERDUE'] } }), _sum: { amount: true } }),
-      prisma.invoice.aggregate({ where: sw({ status: 'PAID' }), _sum: { amount: true } }),
-    ]);
-    const stats = { total: totalAll, unpaid, paid, pending, overdue, totalUnpaidAmount: totalUnpaidAgg, totalPaidAmount: totalPaidAgg };
+    const stats = { total: 0, unpaid: 0, paid: 0, pending: 0, overdue: 0, totalUnpaidAmount: 0, totalPaidAmount: 0 };
+    for (const group of groups) {
+      const count = group._count._all;
+      stats.total += count;
+      if (group.status === 'PAID') {
+        stats.paid += count;
+        stats.totalPaidAmount += group._sum.amount ?? 0;
+      } else if (group.status === 'PENDING' || group.status === 'OVERDUE') {
+        stats.unpaid += count;
+        stats.totalUnpaidAmount += group._sum.amount ?? 0;
+        if (group.status === 'OVERDUE') stats.overdue += count;
+        else stats.pending += count;
+      }
+    }
 
     // Batch payment review and activation states for the visible page only.
     const paidIds = invoices.filter(i => i.status === 'PAID').map(i => i.id);
@@ -137,14 +165,12 @@ export async function GET(request: NextRequest) {
       total,
       canReviewCashTopup: operatorScope.isGlobal,
       totalPages,
+      snapshot: at.toISOString(),
+      nextCursor: page < totalPages ? invoices.at(-1)?.id ?? null : null,
       page,
       limit,
       ...(installerSummary ? { installerSummary } : {}),
-      stats: {
-        ...stats,
-        totalUnpaidAmount: stats.totalUnpaidAmount._sum.amount || 0,
-        totalPaidAmount: stats.totalPaidAmount._sum.amount || 0,
-      },
+      stats,
     });
   } catch {
     console.error('Get invoices error:');

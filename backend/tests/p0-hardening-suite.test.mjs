@@ -391,3 +391,18 @@ test('P0 archive: corrupt counters cannot silently restore spent balance', () =>
   }
   assert.equal(radiusQuota.evaluateVoucherAuthorization({...base,archivedBytes:30n,archivedDurationSeconds:0}).remainingBytes,70n);
 });
+
+test('P0 FreeRADIUS discards PAP and CHAP material before both SQL history writes', () => {
+  const read = file => fs.readFileSync(path.join(REPO_ROOT, 'backend', file), 'utf8');
+  const site = read('freeradius-config/sites-enabled/default');
+  assert.equal(site, read('freeradius-config/sites-available/default'));
+  const post = site.split(/\n    post-auth \{/)[1].replace(/#.*/g, '');
+  const [accepted, rejected] = post.split('Post-Auth-Type REJECT {');
+  for (const section of [accepted, rejected]) {
+    const [before, ...rest] = section.split(/^\s*-?sql\s*$/m);
+    assert.equal(rest.length, 1);
+    assert.match(before, /update request \{\s*&User-Password !\* ANY\s*&CHAP-Password !\* ANY\s*\}/);
+  }
+  assert.ok(accepted.indexOf('update request') > accepted.indexOf('Auth-Type == Reject'));
+  assert.doesNotMatch(read('src/app/api/radius/authorize/route.ts'), /radpostauth\s*\.\s*create/);
+});

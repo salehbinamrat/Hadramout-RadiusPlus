@@ -1,241 +1,64 @@
 import 'server-only'
-import { exec } from 'child_process';
-import { promisify } from 'util';
-import { prisma } from '@/server/db/client';
-import * as fs from 'fs/promises';
-import * as path from 'path';
-import { createReadStream, createWriteStream } from 'fs';
-import { createGunzip } from 'zlib';
-import { pipeline } from 'stream/promises';
-import { formatWIB, nowWIB } from '@/lib/timezone';
-import { encryptBackupBuffer, decryptBackupBuffer, isEncryptedBackupHeader } from '@/server/crypto/backup-crypto';
+import { prisma } from '@/server/db/client'
+import { workloadGuard } from '@/server/runtime/workload-guard'
+import { logActivity } from '@/server/services/activity-log.service'
+import * as fs from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { formatWIB, nowWIB } from '@/lib/timezone'
+import { openArchive } from '../crypto/backup-stream'
+import { dumpDatabase, liveSchema, parseDbUrl, verifyCopy, withRestoreWorkspace } from './backup-mariadb'
 
-const execAsync = promisify(exec);
-
-function parseDbUrl(url: string) {
-  // Format: mysql://user:pass@host:port/dbname
-  // Password can be empty: mysql://user:@host:port/dbname
-  const match = url.match(/mysql:\/\/([^:]+):([^@]*)@([^:]+):(\d+)\/([^?]+)/);
-  if (!match) {
-    throw new Error('Invalid DATABASE_URL format');
-  }
-  
-  return {
-    user: match[1],
-    password: match[2] || '', // Allow empty password
-    host: match[3],
-    port: match[4],
-    database: match[5],
-  };
-}
-
-// Create backups directory if not exists
+// Never put successful backups in a world-writable temporary directory.
 async function ensureBackupDir() {
-  // Use a stable path outside the Next.js standalone dir (which changes on deploy)
-  const candidates = [
-    '/var/backups/salfanet',
-    '/tmp/salfanet-backups',
-  ];
-  for (const dir of candidates) {
+  for (const dir of ['/var/backups/salfanet', join(homedir(), '.local', 'share', 'hadramout', 'backups')]) {
     try {
-      await fs.mkdir(dir, { recursive: true });
-      await fs.access(dir);
-      return dir;
-    } catch {
-      // try next candidate
-    }
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+      const stat = await fs.lstat(dir)
+      if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o022) ||
+          await fs.realpath(dir) !== dir) continue
+      await fs.access(dir, fs.constants.W_OK)
+      return dir
+    } catch { /* try the application account's private directory */ }
   }
-  // Last resort: next to the app
-  const fallback = path.join(process.cwd(), 'backups');
-  await fs.mkdir(fallback, { recursive: true });
-  return fallback;
+  throw Error('تعذّر فتح مجلد نسخ احتياطي آمن.')
 }
 
-/**
- * Create database backup using mysqldump
- */
 export async function createBackup(type: 'auto' | 'manual' = 'manual') {
-  const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl) {
-    throw new Error('DATABASE_URL not configured');
-  }
-
-  const { user, password, host, port, database } = parseDbUrl(dbUrl);
-  
-  // Generate filename with timestamp and company name
-  const timestamp = formatWIB(nowWIB(), 'yyyy-MM-dd_HH-mm-ss');
-  let companySlug = 'backup';
+  const dir = await ensureBackupDir()
+  const id = crypto.randomUUID()
+  const timestamp = formatWIB(nowWIB(), 'yyyy-MM-dd_HH-mm-ss')
+  const company = await prisma.company.findFirst({ select: { name: true } })
+  const slug = company?.name?.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'backup'
+  const encrypted = process.env.BACKUP_ENCRYPTION_ENABLED !== 'false'
+  const filename = `${slug}_${timestamp}_${id}.sql${encrypted ? '.gz.enc' : ''}`
+  const filepath = join(dir, filename)
+  const staging = join(dir, '.' + id + '.partial')
+  let published = false
   try {
-    const company = await prisma.company.findFirst({ select: { name: true } });
-    if (company?.name) {
-      // Sanitize: lowercase, replace spaces/special chars with underscore, max 30 chars
-      companySlug = company.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .substring(0, 30) || 'backup';
-    }
-  } catch { /* use default slug */ }
-  const filename = `${companySlug}_${timestamp}.sql`;
-  
-  const backupDir = await ensureBackupDir();
-  const filepath = path.join(backupDir, filename);
-
-  try {
-    // Run mysqldump command
-    // Use env option to pass MYSQL_PWD safely (avoids shell escaping issues with special chars)
-    const command = `mysqldump -u ${user} -h ${host} -P ${port} --single-transaction --routines --triggers ${database} > "${filepath}"`;
-    
-    console.log('[Backup] Creating backup:', filename);
-    await execAsync(command, {
-      env: { ...process.env, MYSQL_PWD: password },
-      maxBuffer: 10 * 1024 * 1024, // 10MB buffer for stderr output
-    });
-    
-    let finalFilename = filename;
-    let finalFilepath = filepath;
-    const encryptionEnabled = process.env.BACKUP_ENCRYPTION_ENABLED !== 'false';
-    const hasEncryptionKey = Boolean(
-      process.env.BACKUP_ENCRYPTION_KEY || process.env.SECRET_VAULT_KEY || process.env.NEXTAUTH_SECRET,
-    );
-
-    if (encryptionEnabled && hasEncryptionKey) {
-      const plainSql = await fs.readFile(filepath);
-      const { encrypted } = encryptBackupBuffer(plainSql);
-      finalFilename = `${filename}.gz.enc`;
-      finalFilepath = path.join(/*turbopackIgnore: true*/ backupDir, finalFilename);
-      await fs.writeFile(finalFilepath, encrypted, { mode: 0o600 });
-      // Verify decryption header & integrity before removing plaintext dump
-      decryptBackupBuffer(encrypted);
-      await fs.unlink(filepath).catch(() => {});
-    }
-
-    const stats = await fs.stat(/*turbopackIgnore: true*/ finalFilepath);
-    const filesize = stats.size;
-    
-    console.log('[Backup] Backup created successfully:', finalFilename, `(${filesize} bytes)`);
-    
-    const history = await prisma.backupHistory.create({
-      data: {
-        id: crypto.randomUUID(),
-        filename: finalFilename,
-        filepath: finalFilepath,
-        filesize,
-        type,
-        status: 'success',
-        method: 'local',
-        createdAt: nowWIB(),
-      },
-    });
-    
-    return {
-      success: true,
-      backup: history,
-      filepath: finalFilepath,
-    };
-  } catch (error: any) {
-    console.error('[Backup] Error:', error);
-    
-    // Try to save error to database
+    const out = await fs.open(staging, 'wx+', 0o600)
     try {
-      await prisma.backupHistory.create({
-        data: {
-          id: crypto.randomUUID(),
-          filename,
-          filepath: null,
-          filesize: 0,
-          type,
-          status: 'failed',
-          method: 'local',
-          error: error.message,
-          createdAt: nowWIB(),
-        },
-      });
-    } catch (dbError) {
-      console.error('[Backup] Failed to log error to database:', dbError);
+      await dumpDatabase(dir, out, encrypted)
+      await out.sync()
+    } finally {
+      await out.close()
     }
-    
-    throw new Error('Backup failed: ' + error.message);
-  }
-}
-
-/**
- * Restore database from SQL file (.sql or .sql.gz / .gz)
- */
-export async function restoreBackup(filepath: string) {
-  const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl) {
-    throw new Error('DATABASE_URL not configured');
-  }
-
-  const { user, password, host, port, database } = parseDbUrl(dbUrl);
-
-  // Support encrypted (.enc / HRBK1 header), gzip (.gz), and plain (.sql) backups
-  const isEncrypted = filepath.endsWith('.enc');
-  const isGzip = !isEncrypted && filepath.endsWith('.gz');
-  let sqlFilepath = filepath;
-  let tempDecompressed: string | null = null;
-
-  if (isEncrypted) {
-    tempDecompressed = filepath.replace(/\.enc$/, '') + `_dec_${Date.now()}.sql`;
-    try {
-      console.log('[Restore] Verifying & decrypting AES-256-GCM backup...');
-      const rawBuf = await fs.readFile(filepath);
-      if (!isEncryptedBackupHeader(rawBuf)) {
-        throw new Error('ملف النسخة الاحتياطية المشفرة غير صالح أو تالف.');
-      }
-      const { plainSql } = decryptBackupBuffer(rawBuf);
-      await fs.writeFile(tempDecompressed, plainSql, { mode: 0o600 });
-      sqlFilepath = tempDecompressed;
-    } catch (err: any) {
-      if (tempDecompressed) await fs.unlink(tempDecompressed).catch(() => {});
-      throw new Error('فشل فك تشفير النسخة الاحتياطية: ' + err.message);
-    }
-  } else if (isGzip) {
-    tempDecompressed = filepath.replace(/\.gz$/, '') + `_decomp_${Date.now()}.sql`;
-    try {
-      console.log('[Restore] Decompressing gzip backup...');
-      await pipeline(
-        createReadStream(filepath),
-        createGunzip(),
-        createWriteStream(tempDecompressed)
-      );
-      sqlFilepath = tempDecompressed;
-      console.log('[Restore] Decompressed to:', sqlFilepath);
-    } catch (err: any) {
-      if (tempDecompressed) await fs.unlink(tempDecompressed).catch(() => {});
-      throw new Error('Failed to decompress backup file: ' + err.message);
-    }
-  }
-
-  try {
-    // Verify file exists
-    await fs.access(sqlFilepath);
-
-    console.log('[Restore] Restoring from:', sqlFilepath);
-
-    // Run mysql import command - use env option for safe password passing
-    const command = `mysql -u ${user} -h ${host} -P ${port} ${database} < "${sqlFilepath}"`;
-
-    await execAsync(command, {
-      env: { ...process.env, MYSQL_PWD: password },
-      maxBuffer: 10 * 1024 * 1024,
-    });
-
-    console.log('[Restore] Database restored successfully');
-
-    return {
-      success: true,
-      message: 'Database restored successfully',
-    };
-  } catch (error: any) {
-    console.error('[Restore] Error:', error);
-    throw new Error('Restore failed: ' + error.message);
+    await fs.rename(staging, filepath)
+    published = true
+    const { size } = await fs.stat(filepath)
+    const backup = await prisma.backupHistory.create({
+      data: { id, filename, filepath, filesize: size, type, status: 'success', method: 'local', createdAt: nowWIB() },
+    })
+    return { success: true, backup, filepath }
+  } catch {
+    if (published) await fs.unlink(filepath).catch(() => {})
+    const message = 'تعذّر إنشاء النسخة. راجع المساحة ومفتاح التشفير وصلاحيات تصدير MariaDB.'
+    await prisma.backupHistory.create({
+      data: { id, filename, filepath: null, filesize: 0, type, status: 'failed', method: 'local', error: message, createdAt: nowWIB() },
+    }).catch(() => {})
+    throw Error(message)
   } finally {
-    // Clean up decompressed temp file
-    if (tempDecompressed) {
-      await fs.unlink(tempDecompressed).catch(() => {});
-    }
+    await fs.unlink(staging).catch(() => {})
   }
 }
 
@@ -415,100 +238,38 @@ export async function cleanupOldBackups(keepLast: number = 7) {
   }
 }
 
-/**
- * Automated Non-Destructive Backup Restore Drill (Read-Only Verification)
- * Verifies decryption (AES-256-GCM), decompression (gzip), SHA-256 integrity,
- * and SQL dump structure of the latest successful backup without mutating MariaDB.
- */
-export async function runBackupRestoreDrill(): Promise<{
-  success: boolean;
-  filename: string | null;
-  encrypted: boolean;
-  verifiedBytes: number;
-  sha256: string | null;
-  messageAr: string;
-}> {
-  const { gunzipSync } = await import('node:zlib');
-  const { createHash } = await import('node:crypto');
-  const { logActivity } = await import('@/server/services/activity-log.service');
-
+/** Report success only after a real import in a separate socket-only MariaDB. */
+export async function runBackupRestoreDrill() {
   const latest = await prisma.backupHistory.findFirst({
-    where: { status: 'success' },
-    orderBy: { createdAt: 'desc' },
-  });
-
-  if (!latest || !latest.filepath) {
-    const messageAr = 'لا توجد نسخة احتياطية ناجحة متاحة لإجراء فحص الاستعادة الدوري.';
-    await logActivity({
-      username: 'system',
-      action: 'backup_restore_drill',
-      module: 'system',
-      description: messageAr,
-      status: 'error',
-    }).catch(() => {});
-    return { success: false, filename: null, encrypted: false, verifiedBytes: 0, sha256: null, messageAr };
-  }
-
+    where: { status: 'success' }, orderBy: { createdAt: 'desc' },
+  })
+  const filename = latest?.filename ?? null
+  const slot = workloadGuard.acquire('db_backup', 'scheduled-drill')
   try {
-    const rawBuf = await fs.readFile(latest.filepath);
-    let plainSql: Buffer;
-    let encrypted = false;
-    let sha256: string;
-
-    if (latest.filepath.endsWith('.enc') || isEncryptedBackupHeader(rawBuf)) {
-      encrypted = true;
-      const decrypted = decryptBackupBuffer(rawBuf);
-      plainSql = decrypted.plainSql;
-      sha256 = decrypted.plaintextSha256;
-    } else if (latest.filepath.endsWith('.gz')) {
-      plainSql = gunzipSync(rawBuf);
-      sha256 = createHash('sha256').update(plainSql).digest('hex');
-    } else {
-      plainSql = rawBuf;
-      sha256 = createHash('sha256').update(plainSql).digest('hex');
+    if (!slot.acquired || !latest?.filepath) throw Error('Unavailable')
+    const archive = await openArchive(latest.filepath)
+    try {
+      const expected = await liveSchema()
+      const proof = await withRestoreWorkspace(dir => verifyCopy(dir, archive, latest.filename, expected))
+      const messageAr = 'نجح استيراد النسخة في مثيل MariaDB معزول وتطابق المخطط.'
+      await logActivity({
+        username: 'system', action: 'backup_restore_drill', module: 'system', description: messageAr,
+        status: 'success', metadata: { filename, ...proof },
+      })
+      return { success: true, filename, ...proof, messageAr }
+    } finally {
+      await archive.close()
     }
-
-    const headSample = plainSql.subarray(0, 8192).toString('utf8');
-    const looksLikeSql = /CREATE TABLE|INSERT INTO|MySQL dump|MariaDB dump|DROP TABLE/i.test(headSample);
-    if (plainSql.length < 64 || !looksLikeSql) {
-      throw new Error('محتوى النسخة الاحتياطية لا يطابق بنية تفريغ SQL صالحة.');
-    }
-
-    const messageAr = `نجح فحص استعادة النسخة الاحتياطية (${latest.filename}) — حجم SQL المُتحقق: ${Math.round(plainSql.length / 1024)} KB.`;
+  } catch {
+    const messageAr = !slot.acquired ? (slot.messageAr ?? 'المهمة مشغولة.') :
+      !latest?.filepath ? 'لا توجد نسخة احتياطية ناجحة متاحة للفحص.' :
+      'فشل الاستيراد المعزول أو التحقق من النسخة. راجع مخطط القاعدة والمفتاح والمساحة وأدوات MariaDB.'
     await logActivity({
-      username: 'system',
-      action: 'backup_restore_drill',
-      module: 'system',
-      description: messageAr,
-      status: 'success',
-      metadata: { filename: latest.filename, encrypted, verifiedBytes: plainSql.length, sha256 },
-    }).catch(() => {});
-
-    return {
-      success: true,
-      filename: latest.filename,
-      encrypted,
-      verifiedBytes: plainSql.length,
-      sha256,
-      messageAr,
-    };
-  } catch (error: any) {
-    const messageAr = `فشل فحص استعادة النسخة الاحتياطية (${latest.filename}): ${error?.message || 'خطأ غير معروف'}`;
-    await logActivity({
-      username: 'system',
-      action: 'backup_restore_drill',
-      module: 'system',
-      description: messageAr,
-      status: 'error',
-      metadata: { filename: latest.filename },
-    }).catch(() => {});
-    return {
-      success: false,
-      filename: latest.filename,
-      encrypted: latest.filename.endsWith('.enc'),
-      verifiedBytes: 0,
-      sha256: null,
-      messageAr,
-    };
+      username: 'system', action: 'backup_restore_drill', module: 'system', description: messageAr,
+      status: 'error', metadata: { filename },
+    })
+    return { success: false, filename, encrypted: !!filename?.endsWith('.enc'), verifiedBytes: 0, sha256: null, messageAr }
+  } finally {
+    if (slot.acquired) slot.release?.()
   }
 }

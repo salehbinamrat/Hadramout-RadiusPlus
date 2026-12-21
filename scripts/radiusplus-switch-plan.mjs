@@ -1,6 +1,6 @@
 // Select a test in the disposable Debian fixture. This is never an update
-// authorization. The panel, publisher and privileged worker still require
-// a routine upgrade with unchanged protected paths.
+// authorization. Only the signed release policy can authorize a controlled expansion.
+// Normal updates still require unchanged protected paths.
 import { protectedPaths, routineUpgrade } from '../backend/src/server/update-readiness.ts';
 
 // The manual top-up retry schema commit pins file contents, modes and the reviewed schema.
@@ -74,9 +74,61 @@ const loginInputs = [
   ...expected.slice(-3),
 ];
 
+const wirelessRevision = 'c60217cb4ab1e3c437b05f38158b51ee8b970810';
+const wirelessInputs = [
+  'backend/prisma/migrations/20261220013000_airmax_monitoring/migration.sql',
+  'backend/prisma/schema.prisma',
+  'backend/prisma/seeds/permissions.ts',
+  'deploy/check-migration-history.mjs',
+  'deploy/migrations-v24.json',
+];
+
+// Qualify the separately installed supervisor in the disposable lab only.
+// Pin every changed privileged path and re-run the earlier migration chain.
+const maintenanceSupervisor='d02a6e151296b0f60131f7db7a51be4d70ae8590';
+const supervisorInputs=[
+  'backend/src/server/server-update-policy.ts',
+  ...['db-backup-verify.sh','request.sh','verify-approval.mjs','verify-deployment.sh',
+      'verify-recovery.sh','worker.sh'].map(file=>'frontend/vps-install/safe-update/'+file),
+];
+
+// This pair is a lab-only qualification of the default FreeRADIUS site.
+// Do not treat a site change as a routine application switch.
+const radiusRevision = 'e005b0a8f365d3b8843a94fd6dd974e611f400f3';
+const radiusInputs = [
+  'backend/freeradius-config/sites-available/default',
+  'backend/freeradius-config/sites-enabled/default',
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
+  const protectedAndGateway=[...protectedPaths,...gatewayInputs];
+  if (changed.split('\0').some(path => path.startsWith('backend/freeradius-config/'))) {
+    const diff = (a,b) => git(['diff','--name-only','--no-renames','-z',a,b,'--',...protectedAndGateway]);
+    if (git(['merge-base',maintenanceSupervisor,radiusRevision]).trim() === maintenanceSupervisor &&
+        git(['merge-base',radiusRevision,target]).trim() === radiusRevision &&
+        diff(maintenanceSupervisor,radiusRevision) === radiusInputs.join('\0')+'\0' &&
+        diff(radiusRevision,target) === '' &&
+        switchPlan(git,baseline,maintenanceSupervisor) === 'maintenance-9-to-25-uploads') {
+      return 'maintenance-9-to-25-uploads-radius';
+    }
+    throw new Error('Requires separate maintenance qualification');
+  }
+  if (changed.includes('backend/src/server/server-update-policy.ts\0') &&
+      git(['merge-base',wirelessRevision,maintenanceSupervisor]).trim()===wirelessRevision &&
+      git(['merge-base',maintenanceSupervisor,target]).trim()===maintenanceSupervisor &&
+      git(['diff','--name-only','--no-renames','-z',wirelessRevision,maintenanceSupervisor,'--',...protectedAndGateway])===supervisorInputs.join('\0')+'\0' &&
+      git(['diff','--name-only','--no-renames','-z',maintenanceSupervisor,target,'--',...protectedAndGateway])==='' &&
+      switchPlan(git,baseline,wirelessRevision)==='maintenance-9-to-25-uploads') return 'maintenance-9-to-25-uploads';
+  if (changed === [...expected.slice(0,-3), distributionInputs[0], cashInputs[0], creditInputs[0], profileInputs[0], settlementInputs[0], loginInputs[0], ...wirelessInputs, ...uploadChanges].join('\0') + '\0' &&
+      git(['merge-base',loginRevision,wirelessRevision]).trim() === loginRevision &&
+      git(['merge-base',wirelessRevision,target]).trim() === wirelessRevision &&
+      git(['diff','--name-only','--no-renames','-z',loginRevision,wirelessRevision,'--',...protectedPaths,...gatewayInputs]) === wirelessInputs.join('\0') + '\0' &&
+      git(['diff','--name-only','--no-renames','-z',wirelessRevision,target,'--',...protectedPaths,...gatewayInputs]) === '' &&
+      switchPlan(git,baseline,loginRevision) === 'maintenance-9-to-24-uploads') {
+    return 'maintenance-9-to-25-uploads';
+  }
   if (changed === [...expected.slice(0,-3), distributionInputs[0], cashInputs[0], creditInputs[0], profileInputs[0], settlementInputs[0], ...loginInputs, ...uploadChanges].join('\0') + '\0' &&
       git(['merge-base', settlementRevision, loginRevision]).trim() === settlementRevision &&
       git(['merge-base', loginRevision, target]).trim() === loginRevision &&

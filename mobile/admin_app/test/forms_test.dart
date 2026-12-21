@@ -34,6 +34,14 @@ void main() {
     return sent;
   }
 
+  testWidgets('pasted voucher columns retain leading zeros, tabs and password spaces', (tester) async {
+    const text = '00119\tone\n00220\t second ';
+    final sent = await submit(tester, const [
+      FieldSpec('text', 'الكروت', type: FieldType.multiline, required: true, preserveWhitespace: true),
+    ], initial: const {'text': text});
+    expect(sent?['text'], text);
+  });
+
   // A field that already holds a number must accept being emptied and
   // retyped; the web form used to snap an emptied field back to its default.
   const maxField = [FieldSpec('qrisUniqueMax', 'Maksimum', type: FieldType.integer)];

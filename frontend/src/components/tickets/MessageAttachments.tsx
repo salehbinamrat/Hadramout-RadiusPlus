@@ -1,5 +1,6 @@
 'use client';
 
+import { agentGeneration, agentPortalHeaders } from '@/lib/api/agent-session';
 import { useEffect, useState } from 'react';
 import { FileText } from 'lucide-react';
 import { uploadReference } from '@/lib/upload-reference';
@@ -21,7 +22,8 @@ function TicketFile({ url, viewer, index }: { url: string; viewer: Viewer; index
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    const key = viewer === 'CUSTOMER' ? 'customer_token' : viewer === 'AGENT' ? 'agentToken' : null;
+    const generation = agentGeneration();
+    const key = viewer === 'CUSTOMER' ? 'customer_token' : null;
     const token = key ? localStorage.getItem(key) : null;
     let blobUrl: string | undefined;
     function reset() {
@@ -29,7 +31,8 @@ function TicketFile({ url, viewer, index }: { url: string; viewer: Viewer; index
       if (blobUrl) URL.revokeObjectURL(blobUrl);
     }
     function checkSession() {
-      if (key && token !== localStorage.getItem(key)) {
+      if ((viewer === 'AGENT' && generation !== agentGeneration()) ||
+          (key && token !== localStorage.getItem(key))) {
         reset();
         setSrc(null);
         setFailed(true);
@@ -42,7 +45,7 @@ function TicketFile({ url, viewer, index }: { url: string; viewer: Viewer; index
       const response = await fetch(`/api/uploads/tickets/${encodeURIComponent(filename)}`, {
         method: 'GET', redirect: 'error', cache: 'no-store', signal: controller.signal, referrerPolicy: 'no-referrer',
         credentials: key ? 'omit' : 'same-origin',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: viewer === 'AGENT' ? agentPortalHeaders() : token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!response.ok) throw new Error();
       const file = await response.blob();

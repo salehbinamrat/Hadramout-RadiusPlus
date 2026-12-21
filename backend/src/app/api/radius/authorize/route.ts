@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { assignedNasAllowed,subscriptionAccess } from '@/server/services/radius/access-policy';
+import { loginPolicy } from '@/server/services/radius/login-policy';
 import { rejectNonLocal } from '@/server/middleware/internal-only';
 import { prisma } from "@/server/db/client";
 import { nowWIB } from "@/lib/timezone";
@@ -28,7 +28,9 @@ export async function POST(request: NextRequest) {
   const blocked = rejectNonLocal(request);
   if (blocked) return blocked;
 
-  let username: string | undefined;
+  // FreeRADIUS records the final result once in post-auth, including
+  // rejections. This hook must not record a second row or use the password
+  // column to store a reason before the final authentication decision.
   try {
     const rawBody = await request.text();
     let body: any;
@@ -38,7 +40,7 @@ export async function POST(request: NextRequest) {
       const cleaned = rawBody.replace(/\\"/g, '"');
       body = JSON.parse(cleaned);
     }
-    username = typeof body?.username === 'string' ? body.username.trim() : undefined;
+    const username = typeof body?.username === 'string' ? body.username.trim() : undefined;
     const requestNasIp = typeof body?.nasIp === 'string' ? body.nasIp.trim() : undefined;
 
     // Fail-Closed: reject missing/empty username instead of falling back to SQL
@@ -49,60 +51,28 @@ export async function POST(request: NextRequest) {
       }, { status: 200 });
     }
 
-    const deny=()=>NextResponse.json({
-      "control:Auth-Type":"Reject","reply:Reply-Message":"تعذر إثبات صلاحية الحساب على هذا الراوتر",
+    const login = await loginPolicy(prisma, username, requestNasIp);
+    if (login.kind === 'deny') return NextResponse.json({
+      'control:Auth-Type': 'Reject', 'reply:Reply-Message': login.message,
     });
-    const [voucher,pppoeUser]=await Promise.all([prisma.hotspotVoucher.findUnique({
+    if (login.kind === 'subscriber') return new NextResponse(null, { status: 204 });
+
+    // Load only the fields used for the decision, and only for the same card
+    // on the same network. A replacement or reassignment requires a new login.
+    const voucher = await prisma.hotspotVoucher.findUnique({
       where: { code: username },
-      include: {
-        profile: true,
-        router: { select: { id: true, nasname: true, ipAddress: true } },
+      select: {
+        id: true, code: true, password: true, voucherType: true, status: true, routerId: true,
+        pausedAt: true, firstLoginAt: true, expiresAt: true, updatedAt: true,
+        profile: { select: {
+          usageDuration: true, usageDurationUnit: true, usageQuota: true, validityValue: true,
+          validityUnit: true, sharedUsers: true, speed: true, updatedAt: true,
+        } },
+        router: { select: { nasname: true, ipAddress: true } },
       },
-    }),prisma.pppoeUser.findUnique({
-      where:{username},select:{id:true,routerId:true,status:true,expiredAt:true,autoIsolationEnabled:true},
-    })]);
-    if(voucher?.pausedAt) return deny();
-    if(voucher && pppoeUser)return deny();
-    if(!await assignedNasAllowed(prisma,voucher?.routerId??pppoeUser?.routerId??null,requestNasIp))return deny();
-    if (!voucher) {
-      if (pppoeUser) {
-        const now=nowWIB();
-        if (pppoeUser.status === 'blocked' || pppoeUser.status === 'BLOCKED') {
-          const message = 'تم حظر الحساب - يرجى التواصل مع الإدارة';
-          await logRejection(username, message);
-          return NextResponse.json({
-            "control:Auth-Type": "Reject",
-            "reply:Reply-Message": message,
-          }, { status: 200 });
-        }
-
-        if (pppoeUser.status === 'stop' || pppoeUser.status === 'suspended' || pppoeUser.status === 'SUSPENDED') {
-          const message = 'تم إيقاف الاشتراك - يرجى التواصل مع الإدارة';
-          await logRejection(username, message);
-          return NextResponse.json({
-            "control:Auth-Type": "Reject",
-            "reply:Reply-Message": message,
-          }, { status: 200 });
-        }
-
-        const access=subscriptionAccess(pppoeUser,now);
-        if(access==='reject')return deny();
-        if(access==='isolation'){
-          // SQL remains responsible for the restricted payment profile. Never
-          // fall back to an ordinary group while isolation is still being applied.
-          const groups=await prisma.radusergroup.findMany({where:{username},select:{groupname:true,nas_identifier:true},take:2});
-          if(groups.length!==1||groups[0].groupname!=='isolir'||
-             (groups[0].nas_identifier!==null && groups[0].nas_identifier!==pppoeUser.routerId))return deny();
-        }
-        return new NextResponse(null,{status:204});
-      }
-
-      await logRejection(username, 'المستخدم غير مسجل في النظام');
-      return NextResponse.json({
-        "control:Auth-Type": "Reject",
-        "reply:Reply-Message": "المستخدم غير مسجل في النظام",
-      }, { status: 200 });
-    }
+    });
+    if (!voucher || voucher.pausedAt || voucher.id !== login.voucher.id || voucher.routerId !== login.voucher.routerId)
+      return NextResponse.json({ 'control:Auth-Type': 'Reject' });
 
     if (voucher.voucherType === 'different' && !voucher.password) {
       return NextResponse.json({ "control:Auth-Type": "Reject", "reply:Reply-Message": "بيانات الكرت غير مكتملة" }, { status: 200 });
@@ -180,8 +150,6 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      await logRejection(username, replyMessage);
-
       return NextResponse.json({
         "control:Auth-Type": "Reject",
         "reply:Reply-Message": replyMessage,
@@ -224,23 +192,5 @@ export async function POST(request: NextRequest) {
       "control:Auth-Type": "Reject",
       "reply:Reply-Message": "تعذر التحقق من صلاحية الحساب مؤقتاً - يرجى المحاولة لاحقاً",
     }, { status: 200 });
-  }
-}
-
-/**
- * Log authentication rejection to radpostauth table
- */
-async function logRejection(username: string, replyMessage: string) {
-  try {
-    await prisma.radpostauth.create({
-      data: {
-        username,
-        pass: replyMessage,
-        reply: 'Access-Reject',
-        authdate: nowWIB(),
-      },
-    });
-  } catch (error) {
-    console.error('[AUTHORIZE] تعذر تسجيل الرفض');
   }
 }

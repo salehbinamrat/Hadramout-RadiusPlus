@@ -14,6 +14,7 @@ import { parseBody, parseQuery } from '@/lib/parse-body';
 import { agentQuoteQuerySchema, generateVoucherSchema } from '@/features/agents/schemas';
 import { requireAgentAuth } from '@/server/middleware/agent-auth';
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service';
+import { notifyAfterCommit } from '@/server/services/notifications/after-commit';
 import { createAdminNotification } from '@/server/services/notifications/admin-notification.service';
 
 // Code type definitions (same as admin)
@@ -187,37 +188,33 @@ export async function POST(request: NextRequest) {
     const { agent, profile, vouchers, quote, replayed } = await retryVoucherIssue(issue);
     const totalCost = quote.totalCost;
     if (!replayed) {
-      try {
-        await createAgentNotificationAndPush(agentId, {
+      const notices: Array<() => Promise<unknown>> = [
+        () => createAgentNotificationAndPush(agentId, {
           type: 'voucher_generated',
           title: 'تم إنشاء الكروت بنجاح',
           message: delayed(quote.accrualPoint) ? `حُجز ${totalCost} ر.ي حتى ${quote.accrualPoint==='SALE'?'البيع':'التفعيل'}.`
             : quote.credit ? `إصدار آجل بمبلغ ${totalCost} ر.ي. المديونية ${quote.credit.used+totalCost} ر.ي.` : `تم إنشاء ${quantity} كرت لباقة ${profile.name}. التكلفة: ${totalCost.toLocaleString('en-US')}. الرصيد المتبقي: ${quote.remaining.toLocaleString('en-US')}`,
-        });
-
-        // Create notification for admin about agent voucher generation
-        await createAdminNotification({
+        }),
+        () => createAdminNotification({
           data: {
-            id: Math.random().toString(36).substring(2, 15),
+            id: crypto.randomUUID(),
             type: 'agent_voucher_generated',
             title: 'إصدار كروت الوكيل',
             message: `${agent.name} أصدر ${quantity} كرت من باقة ${profile.name} بمبلغ ${totalCost.toLocaleString('en-US')}`,
             link: '/admin/hotspot/agent',
             createdAt: nowWIB(),
           },
-        });
-
-        // Check if balance is low (below minimum + 20%)
-        const lowBalanceThreshold = agent.minBalance * 1.2;
-        if (!quote.credit && quote.remaining < lowBalanceThreshold) {
-          await createAgentNotificationAndPush(agentId, {
-            type: 'low_balance',
-            title: 'انخفاض الرصيد',
-            message: `رصيدك الحالي: ${quote.remaining.toLocaleString('en-US')} ر.ي. يرجى شحن الرصيد للاستمرار في توليد الكروت.`,
-          });
-        }
-
-      } catch { console.warn('تعذر إرسال إشعار بعد إصدار الكروت'); }
+        }),
+      ];
+      if (!quote.credit && quote.remaining < agent.minBalance * 1.2) {
+        notices.push(() => createAgentNotificationAndPush(agentId, {
+          type: 'low_balance',
+          title: 'انخفاض الرصيد',
+          message: `رصيدك الحالي: ${quote.remaining.toLocaleString('en-US')} ر.ي. يرجى شحن الرصيد للاستمرار في توليد الكروت.`,
+        }));
+      }
+      const outcome = await notifyAfterCommit(notices);
+      if (outcome !== 'settled') console.warn('[AgentIssue] Notification delivery', outcome);
     }
     return NextResponse.json({
       success: true, replayed, quote,

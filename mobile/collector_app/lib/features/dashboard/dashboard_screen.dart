@@ -36,7 +36,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   late String _period = _thisMonth();
 
   static String _thisMonth() {
-    final d = DateTime.now();
+    final d = DateTime.now().toUtc().add(const Duration(hours: 3));
     return '${d.year}-${d.month.toString().padLeft(2, '0')}';
   }
 
@@ -70,17 +70,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (mounted) context.read<NotificationsProvider>().load(quiet: true);
   }
 
+  int _request = 0;
+  String? _loadedPeriod;
   Future<void> _load() async {
+    if (!mounted) return;
+    final request = ++_request;
+    final api = ApiClient.instance;
+    final account = context.read<AuthProvider>().user;
+    final generation = api.uploads.generation;
+    final server = api.baseUrl;
+    final period = _period;
+    bool current() => mounted && request == _request && period == _period &&
+        identical(account, context.read<AuthProvider>().user) && generation == api.uploads.generation && server == api.baseUrl;
     setState(() {
       _loading = true;
+      if (_loadedPeriod != period) _summary = null;
       _error = null;
     });
     try {
       final res = await ApiClient.instance.get('/api/collector/dashboard', query: {'period': _period});
+      if (!current()) return;
+      _loadedPeriod = period;
       setState(() => _summary = res is Map ? Map<String, dynamic>.from(res['summary'] as Map? ?? res) : null);
       try {
         final h = await ApiClient.instance.get('/api/collector/history', query: {'months': 6});
-        if (mounted && h is Map) {
+        if (current() && h is Map) {
           final byMonth = <String, double>{};
           for (final m in (h['monthly'] as List?) ?? const []) {
             if (m is Map) byMonth['${m['month']}'] = m['total_amount'] is num ? (m['total_amount'] as num).toDouble() : 0.0;
@@ -89,9 +103,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         }
       } on ApiException catch (_) {}
     } on ApiException catch (e) {
-      setState(() => _error = e.message);
+      if (current()) setState(() => _error = e.message);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
   }
 
@@ -279,7 +293,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 if (_trend.values.any((v) => v > 0)) ...[
                   Builder(
                     builder: (context) {
-                      final now = DateTime.now();
+                      final now = DateTime.now().toUtc().add(const Duration(hours: 3));
                       final keys = [
                         for (var i = 5; i >= 0; i--)
                           () {

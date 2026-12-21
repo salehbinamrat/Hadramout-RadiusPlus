@@ -10,17 +10,24 @@
  *   userId      one customer
  *   installerId '' | all | none | <id>
  */
+import { startOfAdenDayUtc } from '@/server/finance/aden-period';
 import type { Prisma, invoices_status } from '@prisma/client';
 import { startOfDayWIBtoUTC, endOfDayWIBtoUTC } from '@/lib/timezone';
 import { installerInvoiceWhere, parseInstallerFilter } from '@/server/services/installer.service';
 
 const INVOICE_STATUSES: invoices_status[] = ['PENDING', 'PAID', 'OVERDUE', 'CANCELLED'];
 
-export function buildInvoiceListWhere(sp: URLSearchParams): Prisma.invoiceWhereInput {
+export function buildInvoiceListWhere(sp: URLSearchParams, asOf = new Date()): Prisma.invoiceWhereInput {
   const where: Prisma.invoiceWhereInput = {};
   const and: Prisma.invoiceWhereInput[] = [];
   const status = sp.get('status');
 
+  const due = sp.get('due');
+  if (due) {
+    const today = startOfAdenDayUtc(asOf);
+    and.push({ status: { in: ['PENDING', 'OVERDUE'] }, dueDate: due === 'past'
+      ? { lt: today } : { gte: today, lt: new Date(+today + 7 * 86400000) } });
+  }
   const month = sp.get('month');
   if (month && /^\d{4}-\d{2}$/.test(month)) {
     const [y, m] = month.split('-').map(Number);
@@ -29,7 +36,13 @@ export function buildInvoiceListWhere(sp: URLSearchParams): Prisma.invoiceWhereI
       lte: endOfDayWIBtoUTC(new Date(Date.UTC(y, m, 0))),
     };
     if (status === 'PAID') where.paidAt = range;
-    else where.dueDate = range;
+    else if (!status || status === 'all') {
+      // The all tab is the union of the paid and unpaid date conventions.
+      and.push({ OR: [
+        { status: 'PAID', paidAt: range },
+        { status: { not: 'PAID' }, dueDate: range },
+      ] });
+    } else where.dueDate = range;
   }
 
   const startDate = sp.get('startDate');

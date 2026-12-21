@@ -1,6 +1,6 @@
 import { validSubscriberDocuments } from './upload-claim';
 import type { Prisma } from '@prisma/client';
-import { subscriberFields, subscriberReceipt, filterBySession, subscriberWhere, unpaid, type SubscriberFilters } from './subscriber-register';
+import { subscriberFields, subscriberReceipt, sessionPage, subscriberWhere, unpaid, type SubscriberFilters } from './subscriber-register';
 import { parseAdenMonthRange } from '@/server/finance/aden-period';
 import { buildPppoeScopeWhere, canAccessPppoeRecord, buildOperatorScope, type OperatorScope } from '@/server/auth/tenant-scope';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
@@ -176,14 +176,15 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
   if (!period.valid) throw new Error(period.error);
   const thisMonth = { gte: period.startUtc, lte: now };
 
-  const sessionMatches = params.session ? await filterBySession(await prisma.pppoeUser.findMany({
+  const sessionMatches = params.session ? await sessionPage((after, take) => prisma.pppoeUser.findMany({
+    take, ...(after ? { cursor: { id: after }, skip: 1 } : {}),
     where: whereClause,
     select: { id: true, username: true, status: true, router: { select: onlineRouterSelect } },
     orderBy: [...orderBy],
-  }), params.session, params.allowFleet) : null;
+  }), params.session, params.allowFleet, skip, limit) : null;
   const [users, total, statusGroups, registrationsThisMonth, renewalsThisMonth] = await Promise.all([
     prisma.pppoeUser.findMany({
-      where: sessionMatches ? { ...whereClause, id: { in: sessionMatches.slice(skip, skip + limit).map(row => row.id) } } : whereClause,
+      where: sessionMatches ? { AND: [whereClause, { id: { in: sessionMatches.ids } }] } : whereClause,
       select: {
         ...subscriberFields,
         ...(params.includeDebt ? { _count: { select: { invoices: { where: unpaid } } } } : {}),
@@ -199,7 +200,7 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
       skip: sessionMatches ? 0 : skip,
       take: limit,
     }),
-    sessionMatches ? sessionMatches.length : prisma.pppoeUser.count({ where: whereClause }),
+    sessionMatches ? sessionMatches.total : prisma.pppoeUser.count({ where: whereClause }),
     // الإجماليات مستقلة عن البحث والصفحة، وملتزمة بنطاق الموظف.
     prisma.pppoeUser.groupBy({
       by: ['status'],
@@ -217,7 +218,7 @@ export async function listPppoeUsers(params: ListPppoeUsersParams) {
   const invoiceCounts: Record<string, number> = {};
   const mappedUsers = users.map(({ _count, ...user }) => {
     if (_count?.invoices) invoiceCounts[user.id] = _count.invoices;
-    return { ...user, isOnline: onlineSet ? onlineSet.has(user.username) : params.session === 'online' };
+    return { ...user, sessionUnknown: params.session === 'unknown', isOnline: onlineSet ? onlineSet.has(user.username) : params.session === 'online' };
   });
 
   const countOf = (st: string) => statusGroups.find(g => g.status === st)?._count._all ?? 0;

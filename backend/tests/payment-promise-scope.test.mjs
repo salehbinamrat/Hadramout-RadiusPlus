@@ -38,7 +38,8 @@ function adapter(snapshot) {
   return {
     $queryRaw: async parts => { locked.push(parts[0]); },
     router: { findMany: async () => ambiguous ? [west, { ...west, id: 'second' }] : [snapshot.user.router] },
-    invoice: { findFirst: async ({ where }) => where.id === 'wrong' ? null : { id: where.id, invoiceType: 'MONTHLY' } },
+    invoice: { findFirst: async ({ where }) => where.id === 'wrong' ? null : { id: where.id, invoiceType: where.id === 'credit' ? 'TOPUP' : 'MONTHLY' } },
+    suspendRequest: { findFirst: async () => snapshot.onLeave ? { id: 'leave' } : null },
     pppoeUser: {
       findFirst: async ({ where, select: fields }) => {
         const user = snapshot.user;
@@ -153,6 +154,26 @@ test('invoice ownership and active promise are checked under locks, receipts exc
   assert.deepEqual(transports, [['verified','west','isolated'], ['notice','u','isolated']]);
   assert.ok(state.radius.length > 0 && state.radius.every(row => row.username === 'alice' && row.nas_identifier === 'west'));
   await read('DELETE', 404);
+});
+
+test('a wallet promise never changes service on creation or cancellation', async () => {
+  for (const status of ['active', 'isolated']) {
+    state.user.status = status;
+    await read('POST', 201, { ...input, invoiceId: 'credit' });
+    assert.equal(state.user.status, status);
+    await read('DELETE', 200);
+    assert.equal(state.user.status, status);
+    assert.equal(state.promise.status, 'broken');
+    assert.deepEqual([state.radius, transports], [[], []]);
+  }
+});
+
+test('a service promise cannot override an approved suspension', async () => {
+  state.user.status = 'isolated';
+  state.onLeave = true;
+  await read('POST', 201);
+  assert.equal(state.user.status, 'isolated');
+  assert.deepEqual([state.radius, transports], [[], []]);
 });
 
 test('failed RADIUS updates roll back creation and cancellation without external effects', async () => {

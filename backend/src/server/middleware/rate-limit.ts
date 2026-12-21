@@ -44,7 +44,7 @@ interface RateLimitStore {
 const memStore: RateLimitStore = {};
 
 // Cleanup old entries every 5 minutes
-setInterval(() => {
+const cleanup = setInterval(() => {
   const now = Date.now();
   Object.keys(memStore).forEach(key => {
     if (memStore[key].resetAt < now) {
@@ -52,10 +52,20 @@ setInterval(() => {
     }
   });
 }, 5 * 60 * 1000);
+// A housekeeping timer must not keep a finished CLI worker alive.
+cleanup?.unref?.();
 
 // ─── Redis client (lazy init, graceful fallback) ─────────────────────────────
 let _redis: import('ioredis').Redis | null = null;
 let _redisAttempted = false;
+
+// Release the lazy client's reconnect timer when a worker shuts down.
+// This leaves the counters and their expiry intact in both stores.
+export function disconnectRateLimitStore() {
+  _redis?.disconnect();
+  _redis = null;
+  _redisAttempted = false;
+}
 
 function getRedis(): import('ioredis').Redis | null {
   if (_redisAttempted) return _redis;
@@ -176,7 +186,7 @@ export async function rateLimit(
 
 // Call only after authentication. The operation is selected by the route,
 // never from a query parameter, a forwarded address or request body.
-export type AgentOperation = 'issue' | 'quote' | 'sell' | 'stock' | 'print';
+export type AgentOperation = 'issue' | 'quote' | 'sell' | 'stock' | 'print' | 'sessions' | 'notifications';
 
 export function agentRateLimit(agentId: string, operation: AgentOperation) {
   const policy = operation === 'issue' ? RateLimitPresets.strict
@@ -334,4 +344,14 @@ export async function getRateLimitStats(): Promise<{ clientId: string; count: nu
       count: data.count,
       resetAt: data.resetAt,
     }));
+}
+
+// Web polling and explicit operator actions must not consume each other's quota.
+export function antennaRateLimit(userId: string, write: boolean) {
+  return countRequests('antennas:' + (write ? 'write:' : 'read:') + userId,
+    { max: write ? 20 : 100, windowMs: 60000 });
+}
+
+export function voucherImportRateLimit(userId: string) {
+  return countRequests('voucher-import:' + userId, { windowMs: 60000, max: 24 });
 }

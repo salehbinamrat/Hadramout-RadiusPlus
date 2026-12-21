@@ -1,4 +1,5 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { listWindow } from '@/server/services/billing/list-window';
+import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { formatCurrencyExport, formatDateExport } from "@/lib/utils/export";
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -8,7 +9,7 @@ import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scop
 import { buildPppoeScopeWhere } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
 import { buildTransactionFilters } from '@/server/services/billing/transaction-filter.service';
-import { linkTransactionCustomersSafe } from '@/server/services/billing/transaction-customer.service';
+import { ledgerSummary } from '@/server/finance/ledger-summary';
 import { installerLabel, NOT_CUSTOMER_LABEL } from '@/server/services/installer.service';
 
 /** Installer column: the customer's installer, or why there is none. */
@@ -21,6 +22,8 @@ export async function GET(request: NextRequest) {
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { searchParams } = new URL(request.url);
+    const window = listWindow(searchParams);
+    if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
     const format = searchParams.get("format") || "excel"; // excel or pdf
     const startDate = searchParams.get("startDate");
     const endDate = searchParams.get("endDate");
@@ -31,7 +34,6 @@ export async function GET(request: NextRequest) {
     const scope = await resolveSessionOperatorScope(authCheck.session);
     const customers = buildPppoeScopeWhere(scope, searchParams.get('routerId'));
     if (!customers.allowed) return NextResponse.json({ error: 'لا توجد صلاحية للتصدير' }, { status: 403 });
-    if (scope.isGlobal) await linkTransactionCustomersSafe();
     const { list: where } = buildTransactionFilters(searchParams);
 
     const transactions = await prisma.transaction.findMany({
@@ -54,73 +56,9 @@ export async function GET(request: NextRequest) {
       transactions.sort((a, b) => rank(a).localeCompare(rank(b), 'ar-YE') || a.date.getTime() - b.date.getTime());
     }
 
-    const totalIncome = transactions
-      .filter((t) => t.type === "INCOME")
-      .reduce((sum, t) => sum + Number(t.amount), 0);
-
-    const totalExpense = transactions
-      .filter((t) => t.type === "EXPENSE")
-      .reduce((sum, t) => sum + Number(t.amount), 0);
-
-    const balance = totalIncome - totalExpense;
-
-    // Income breakdown by category
-    const pppoeIncome = transactions
-      .filter(
-        (t) => t.type === "INCOME" && t.categoryId === "cat-income-pppoe",
-      )
-      .reduce((sum, t) => sum + Number(t.amount), 0);
-    const pppoeCount = transactions.filter(
-      (t) => t.type === "INCOME" && t.categoryId === "cat-income-pppoe",
-    ).length;
-
-    const hotspotIncome = transactions
-      .filter(
-        (t) => t.type === "INCOME" && t.categoryId === "cat-income-hotspot",
-      )
-      .reduce((sum, t) => sum + Number(t.amount), 0);
-    const hotspotCount = transactions.filter(
-      (t) => t.type === "INCOME" && t.categoryId === "cat-income-hotspot",
-    ).length;
-
-    const installIncome = transactions
-      .filter(
-        (t) => t.type === "INCOME" && t.categoryId === "cat-income-instalasi",
-      )
-      .reduce((sum, t) => sum + Number(t.amount), 0);
-    const installCount = transactions.filter(
-      (t) => t.type === "INCOME" && t.categoryId === "cat-income-instalasi",
-    ).length;
-
-    if (format === "excel") {
-      return await exportToExcel(transactions, {
-        startDate,
-        endDate,
-        totalIncome,
-        totalExpense,
-        balance,
-        pppoeIncome,
-        pppoeCount,
-        hotspotIncome,
-        hotspotCount,
-        installIncome,
-        installCount,
-      });
-    } else {
-      return exportToPDF(transactions, {
-        startDate,
-        endDate,
-        totalIncome,
-        totalExpense,
-        balance,
-        pppoeIncome,
-        pppoeCount,
-        hotspotIncome,
-        hotspotCount,
-        installIncome,
-        installCount,
-      });
-    }
+    const labels = new Map(transactions.map(row => [row.categoryId, row.category.name]));
+    const stats = { startDate, endDate, ...ledgerSummary(transactions, labels) };
+    return format === 'excel' ? await exportToExcel(transactions, stats) : exportToPDF(transactions, stats);
   } catch (error) {
     console.error("Export error:", error);
     return NextResponse.json(

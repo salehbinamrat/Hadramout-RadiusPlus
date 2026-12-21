@@ -9,8 +9,8 @@ export async function GET() {
 
     const jobs = await getAllCronStatuses();
     return NextResponse.json({ success: true, jobs });
-  } catch (error: any) {
-    console.error('Cron status error:', error);
+  } catch {
+    console.error('Failed to read cron status');
     return NextResponse.json(
       { success: false, error: 'تعذّر جلب حالة المهام.' },
       { status: 500 }

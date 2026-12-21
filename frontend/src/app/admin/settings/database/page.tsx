@@ -58,6 +58,7 @@ export default function DatabaseSettingsPage() {
   const [restoring, setRestoring] = useState(false);
   const [backupHistory, setBackupHistory] = useState<BackupHistory[]>([]);
   const [dbHealth, setDbHealth] = useState<DatabaseHealth | null>(null);
+  const [verification, setVerification] = useState<{sha256: string; schema: string; counts: { subscribers: number; invoices: number; payments: number }} | null>(null);
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -114,35 +115,20 @@ export default function DatabaseSettingsPage() {
       return;
     }
 
-    const confirmed = await showConfirm(
-      t('settings.restoreDoubleConfirm')
-    );
-    if (!confirmed) return;
-
-    const doubleConfirm = await showConfirm(
-      'التأكيد الأخير: هل تريد متابعة استعادة قاعدة البيانات؟',
-      'التأكيد النهائي'
-    );
-    if (!doubleConfirm) return;
-
+    if (!await showConfirm('هل تريد اختبار ملف النسخة في قاعدة مؤقتة معزولة؟ ستبقى بيانات الخادم كما هي.')) return;
+    setVerification(null);
     setRestoring(true);
     try {
       const formData = new FormData();
-      formData.append('file', restoreFile);
-
-      const data = await apiAdmin<{ success: boolean; error?: string }>('/api/backup/restore', {
+      formData.append('preview', restoreFile);
+      const data = await apiAdmin<NonNullable<typeof verification> & {verified: boolean; applied: boolean}>('/api/backup/restore', {
         method: 'POST',
         body: formData,
       });
-
-      if (data.success) {
-        await showSuccess(t('settings.restorePageReload'));
-        setTimeout(() => window.location.reload(), 2000);
-      } else {
-        await showError(data.error || t('settings.restoreFailed'));
-      }
+      if (!data.verified || data.applied !== false) throw new Error('تعذّر إثبات نتيجة التحقق.');
+      setVerification(data);
     } catch (error: unknown) {
-      await showError(t('settings.failedRestore') + ': ' + (error instanceof Error ? error.message : String(error)));
+      await showError(error instanceof Error ? error.message : 'تعذّر فحص النسخة.');
     } finally {
       setRestoring(false);
     }
@@ -256,7 +242,7 @@ export default function DatabaseSettingsPage() {
           إدارة قاعدة البيانات
         </h1>
         <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-          النسخ الاحتياطي واستعادة قاعدة البيانات ومراقبة حالتها
+          النسخ الاحتياطي واختبار الاستعادة ومراقبة حالة القاعدة
         </p>
       </div>
 
@@ -369,17 +355,17 @@ export default function DatabaseSettingsPage() {
             <div className="ao-card p-6">
               <h3 className="text-lg font-semibold text-foreground mb-4 flex items-center gap-2">
                 <Upload className="w-5 h-5" />
-                استعادة قاعدة البيانات
+                اختبار الاستعادة المعزول
               </h3>
               <p className="text-sm text-muted-foreground mb-4">
-                ارفع ملف النسخة الاحتياطية لاستعادة قاعدة البيانات. الصيغ المدعومة: <span className="font-semibold text-foreground">.sql</span> أو <span className="font-semibold text-foreground">.sql.gz</span> (بما فيها النسخ التلقائية عبر Telegram).
+                اختر نسخة SQL أو GZ أو ENC لاستيرادها في قاعدة مؤقتة وفحصها. تبقى قاعدة التشغيل دون تغيير. يتطلب التحويل الفعلي نافذة صيانة ومراجعة المدفوعات اللاحقة.
               </p>
               <input
                 type="file"
-                accept=".sql,.gz,.sql.gz"
-                onChange={(e) => setRestoreFile(e.target.files?.[0] || null)}
+                accept=".sql,.gz,.sql.gz,.enc"
+                onChange={(e) => { setVerification(null); setRestoreFile(e.target.files?.[0] || null) }}
                 className="block w-full text-sm mb-3 file:me-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-primary/10 file:text-primary hover:file:bg-primary/20 dark:file:bg-gray-700 dark:file:text-violet-200"
-                disabled={!canEdit}
+                disabled={!canEdit || restoring}
               />
               {restoreFile && (
                 <p className="text-xs text-muted-foreground mb-3">
@@ -389,20 +375,29 @@ export default function DatabaseSettingsPage() {
               <button
                 onClick={handleRestore}
                 disabled={!restoreFile || restoring || !canEdit}
-                className="w-full px-4 py-3 bg-destructive hover:bg-destructive/90 text-destructive-foreground disabled:opacity-50 text-white rounded-lg transition flex items-center justify-center gap-2 font-medium"
+                className="w-full px-4 py-3 bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50 rounded-lg transition flex items-center justify-center gap-2 font-medium"
               >
                 {restoring ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    جارٍ الاستعادة…
+                    جارٍ التحقق والاستيراد المعزول…
                   </>
                 ) : (
                   <>
                     <Upload className="w-4 h-4" />
-                    استعادة قاعدة البيانات
+                    اختبار الاستعادة المعزول
                   </>
                 )}
               </button>
+              {verification && (
+                <div role="status" className="mt-3 space-y-2 rounded-md bg-muted p-3 text-sm">
+                  <p>نجح الاستيراد المعزول وتطابق المخطط. لم تُستبدل بيانات التشغيل.</p>
+                  <p>المشتركون {verification.counts.subscribers} · الفواتير {verification.counts.invoices} · الدفعات {verification.counts.payments}</p>
+                  <p>احتفظ بالبصمتين للمراجعة قبل الاستعادة خلال الصيانة.</p>
+                  <code dir="ltr" className="block break-all">SQL SHA-256 {verification.sha256}</code>
+                  <code dir="ltr" className="block break-all">Schema SHA-256 {verification.schema}</code>
+                </div>
+              )}
             </div>
           </div>
 

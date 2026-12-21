@@ -1,4 +1,5 @@
 import 'server-only'
+import { agentRequestToken } from '@/server/auth/agent-portal';
 import type { AgentOperation } from '@/server/middleware/rate-limit';
 import { NextResponse } from 'next/server';
 import { verifyAgentToken } from '@/server/auth/agent-jwt';
@@ -7,6 +8,8 @@ type AgentAuthorizedResult = {
   authorized: true;
   agentId: string;
   phone: string;
+  sessionVersion: number;
+  binding?: string;
   response?: never;
 };
 
@@ -20,28 +23,31 @@ type AgentUnauthorizedResult = {
 export type AgentAuthResult = AgentAuthorizedResult | AgentUnauthorizedResult;
 
 /**
- * Verify the agent Bearer JWT from the Authorization header.
+ * Verify one explicit agent channel and its live account.
  * Usage:
  *   const auth = await requireAgentAuth(request);
  *   if (!auth.authorized) return auth.response;
  *   const { agentId } = auth;
  */
 export async function requireAgentAuth(request: Request, operation?: AgentOperation): Promise<AgentAuthResult> {
-  const authorization = request.headers.get('authorization') ?? '';
-  const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : null;
-
-  if (!token) {
+  const source = agentRequestToken(request);
+  let payload;
+  try {
+    payload = source && await verifyAgentToken(source.token, source.web);
+  } catch {
     return {
       authorized: false,
-      response: NextResponse.json({ error: 'Authorization header required' }, { status: 401 }),
+      response: NextResponse.json({ error: 'تعذر التحقق من الجلسة. أعد المحاولة.' }, {
+        status: 503, headers: { 'Cache-Control': 'private, no-store' },
+      }),
     };
   }
-
-  const payload = await verifyAgentToken(token);
-  if (!payload) {
+  if (!payload || (source?.binding && source.binding !== payload.binding)) {
     return {
       authorized: false,
-      response: NextResponse.json({ error: 'Invalid or expired token' }, { status: 401 }),
+      response: NextResponse.json({ error: 'انتهت الجلسة. سجّل الدخول مجددًا.' }, {
+        status: 401, headers: { 'Cache-Control': 'private, no-store' },
+      }),
     };
   }
 
@@ -56,5 +62,5 @@ export async function requireAgentAuth(request: Request, operation?: AgentOperat
       };
     }
   }
-  return { authorized: true, agentId: payload.agentId, phone: payload.phone };
+  return { authorized: true, ...payload };
 }

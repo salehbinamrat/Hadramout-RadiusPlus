@@ -34,7 +34,7 @@ const forms = [
     ['upload/banner', 'settings.edit'],
     ['admin/invoices/import', 'invoices.edit'],
     ['pppoe/users/bulk', 'customers.edit'],
-    ['hotspot/voucher/bulk', 'vouchers.generate', ['profileId', 'batchCode', 'routerId']],
+    ['hotspot/voucher/import', 'vouchers.generate', ['profileId', 'batchCode', 'routerId', 'action', 'snapshot', 'voucherType']],
     ['admin/system/freeradius-backup/upload', 'settings.edit'],
     ['backup/restore', 'settings.edit'],
   ].map(([path, permission, fields]) => ({
@@ -79,6 +79,15 @@ for (const {path, guard, disabled, file = 'file', fields = []} of forms) {
       assert.match(source, /disabled:\s*true/);
       assert.match(post, /DISABLED_RESPONSE,\s*\{\s*status:\s*410/);
       assert.doesNotMatch(post, /\.formData\(/);
+      return;
+    }
+    if (path === 'backup/restore') {
+      const parse = post.indexOf('saveBackupUpload(request,');
+      assert.ok(parse >= 0 && post.slice(0, parse).includes(guard));
+      assert.doesNotMatch(post, /\.formData\(/);
+      assert.match(server('services/backup-upload'), /field !== 'preview'/);
+      for (const call of found.filter(item => item.path === path)) assert.match(call.body, /field: 'preview'/);
+      assert.match(post, /applied: false/);
       return;
     }
     const parse = post.indexOf('.formData(');
@@ -134,6 +143,7 @@ test('multipart session, role, and router scope checks', () => {
   assert.match(tech, /!admin\?\.isActive\s*\|\|\s*admin\.role !== 'TECHNICIAN'/);
   assert.match(tech, /tech\?\.isActive/);
   assert.match(route('hotspot/voucher/bulk'), /!canAccessRouter\(operatorScope, routerId\)/);
+  assert.match(route('hotspot/voucher/import'), /!canAccessRouter\(operatorScope, routerId\)/);
   const radius = route('admin/system/freeradius-backup/upload');
   assert.match(radius, /role !== 'SUPER_ADMIN'/);
   assert.match(radius, /endsWith\('\.tar\.gz'\)/);

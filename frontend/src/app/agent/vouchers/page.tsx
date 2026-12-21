@@ -4,7 +4,6 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { isExpiredWIB, formatWIB } from '@/lib/timezone';
 import { apiAgent } from '@/lib/api';
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
 import { Search, Filter, MessageCircle, Printer } from 'lucide-react';
 import { printVouchersThermal, type PrintableVoucher } from '@/lib/voucher-print';
 import { normalizeVoucherWhatsAppRecipient } from '@/lib/customer-support-whatsapp';
@@ -46,7 +45,6 @@ function voucherStatusLabel(status: string): string {
 }
 
 export default function AgentVouchersPage() {
-  const router = useRouter();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [agent, setAgent] = useState<AgentData | null>(null);
@@ -68,17 +66,9 @@ export default function AgentVouchersPage() {
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
 
   useEffect(() => {
-    const agentDataStr = localStorage.getItem('agentData');
-    if (!agentDataStr) {
-      router.push('/agent');
-      return;
-    }
-
-    const agentData = JSON.parse(agentDataStr);
-    setAgent(agentData);
     loadVouchers();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router]);
+  }, []);
 
   // API returns TRUE UTC ISO strings (with Z suffix). formatWIB converts
   // TRUE UTC to company timezone for display.
@@ -93,9 +83,8 @@ export default function AgentVouchersPage() {
 
   const loadVouchers = async (page = 1, status = '', profileId = '', search = '', limit = 20) => {
     try {
-      const token = localStorage.getItem('agentToken');
-      if (!token) { router.push('/agent'); return; }
       const params = new URLSearchParams({
+        view: 'vouchers',
         page: page.toString(),
         limit: limit.toString(),
       });
@@ -104,11 +93,13 @@ export default function AgentVouchersPage() {
       if (search) params.append('search', search);
 
       const data = await apiAgent<{
+        agent: AgentData;
         vouchers: Voucher[];
         profiles: Profile[];
         pagination: typeof pagination;
       }>(`/api/agent/dashboard?${params.toString()}`);
 
+      setAgent(data.agent);
       setVouchers(data.vouchers || []);
       setProfiles(data.profiles || []);
       setPagination(data.pagination || { page: 1, limit: 20, total: 0, totalPages: 0 });

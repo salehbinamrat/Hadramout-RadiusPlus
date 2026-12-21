@@ -30,6 +30,7 @@ import { useInvoiceFilters } from './useInvoiceFilters';
 import { CashTopupCorrection } from './CashTopupCorrection';
 import { InvoiceLoadFailure } from '@/components/invoices/InvoiceLoadFailure';
 import Link from 'next/link';
+import { InvoiceCsvDownload } from './InvoiceCsvDownload';
 import { invoiceApi, pppoeApi, apiAdmin, buildUrl } from '@/lib/api';
 import { useApiQuery, useApiMutation, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
 import type { InvoiceListResponse, InvoiceResponse, InvoiceGenerateResponse, InvoiceSendReminderResponse } from '@/types/api';
@@ -46,7 +47,7 @@ export default function InvoicesPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const {
-    query, invoiceStatus, activeTab, routerId, invoiceMonth, currentPage, pageSize, filterInstaller,
+    query, due, invoiceStatus, activeTab, routerId, invoiceMonth, currentPage, pageSize, filterInstaller,
     searchQuery, debouncedSearch, setSearchQuery, setActiveTab, setInvoiceMonth, setFilterInstaller,
     setCurrentPage, setPageSize,
   } = useInvoiceFilters();
@@ -84,7 +85,13 @@ export default function InvoicesPage() {
   const [genResult, setGenResult] = useState<InvoiceGenerateResponse | null>(null);
 
   // ─── React Query: Invoice list (auto-refetches on tab/month/page/search change) ──────────
+  const [windowState, setWindowState] = useState<{ target: number; filters: string; snapshot: string; after?: string } | null>(null);
+  const filters = JSON.stringify([due, invoiceStatus, routerId, invoiceMonth, pageSize, debouncedSearch, filterInstaller, groupByInstaller]);
+  const traversal = currentPage > 1 && windowState?.target === currentPage && windowState.filters === filters ? windowState : null;
   const invoiceParams = {
+    due,
+    snapshot: traversal?.snapshot,
+    after: traversal?.after,
     status: invoiceStatus,
     routerId: routerId || undefined,
     month: invoiceMonth,
@@ -95,7 +102,7 @@ export default function InvoicesPage() {
     groupBy: groupByInstaller ? 'installer' : '',
   };
   const invoicesQueryKey = buildQueryKey('/api/invoices', invoiceParams);
-  const { data: invoicesData, isLoading: loading, isError, refetch } = useApiQuery<InvoiceListResponse & { installerSummary?: InstallerGroup[]; canReviewCashTopup?: boolean }>('/api/invoices', {
+  const { data: invoicesData, isLoading: loading, isError, refetch } = useApiQuery<InvoiceListResponse & { snapshot?: string; nextCursor?: string | null; installerSummary?: InstallerGroup[]; canReviewCashTopup?: boolean }>('/api/invoices', {
     params: invoiceParams,
   });
   const listFailed = !loading && (isError || !Array.isArray(invoicesData?.invoices) || !invoicesData?.stats);
@@ -273,8 +280,9 @@ export default function InvoicesPage() {
 
   // Export functions — same filters as the list (tab, month, search,
   // installer), plus the optional date range from the export dialog.
-  const exportQuery = (format: 'excel' | 'pdf') => {
+  const exportQuery = (format: 'excel' | 'pdf' | 'csv-part') => {
     const q = new URLSearchParams({ format, status: invoiceStatus });
+    if (due) q.set('due', due);
     if (routerId) q.set('routerId', routerId);
     if (invoiceMonth) q.set('month', invoiceMonth);
     if (debouncedSearch) q.set('search', debouncedSearch);
@@ -289,10 +297,11 @@ export default function InvoicesPage() {
     try {
       const url = `/api/invoices/export?${exportQuery('excel')}`;
       const res = await fetch(buildUrl(url), { credentials: 'include' });
+      if (!res.ok) throw new Error((await res.json()).error);
       const blob = await res.blob();
       const a = document.createElement('a'); a.href = window.URL.createObjectURL(blob);
       const dateSuffix = exportDateFrom && exportDateTo ? `${exportDateFrom}_to_${exportDateTo}` : new Date().toISOString().split('T')[0];
-      a.download = `Invoices-${dateSuffix}.xlsx`;
+      a.download = `فواتير-${dateSuffix}.xlsx`;
       document.body.appendChild(a); a.click(); document.body.removeChild(a); window.URL.revokeObjectURL(a.href);
     } catch (error) { console.error('Export error:', error); await showError(t('invoices.exportFailed')); }
   };
@@ -302,20 +311,10 @@ export default function InvoicesPage() {
       const url = `/api/invoices/export?${exportQuery('pdf')}`;
       const data = await apiAdmin<PdfExportResponse>(url);
       if (data.pdfData) {
-        const jsPDF = (await import('jspdf')).default;
-        const autoTable = (await import('jspdf-autotable')).default;
-        const doc = new jsPDF({ orientation: 'landscape' });
-        doc.setFontSize(14); doc.text(data.pdfData.title, 14, 15);
-        doc.setFontSize(8); doc.text(`Generated: ${data.pdfData.generatedAt}`, 14, 21);
-        autoTable(doc, { head: [data.pdfData.headers], body: data.pdfData.rows, startY: 26, styles: { fontSize: 7 }, headStyles: { fillColor: [13, 148, 136] } });
-        if (data.pdfData.summary) {
-          // jspdf-autotable adds lastAutoTable to the doc instance at runtime
-          const finalY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
-          doc.setFontSize(9); doc.setFont('helvetica', 'bold');
-          data.pdfData.summary.forEach((s: { label: string; value: string }, i: number) => { doc.text(`${s.label}: ${s.value}`, 14, finalY + (i * 5)); });
-        }
-        const dateSuffix = exportDateFrom && exportDateTo ? `${exportDateFrom}_to_${exportDateTo}` : new Date().toISOString().split('T')[0];
-        doc.save(`Invoices-${dateSuffix}.pdf`);
+        const { saveReportPdf } = await import('@/lib/report-export');
+        await saveReportPdf({
+          ...data.pdfData, summary: [...(data.pdfData.summary || []), { label: 'تاريخ التقرير', value: data.pdfData.generatedAt }],
+        }, 'فواتير-' + new Date().toISOString().slice(0, 10), new AbortController().signal);
       }
     } catch (error) { console.error('PDF error:', error); await showError(t('invoices.pdfExportFailed')); }
   };
@@ -743,7 +742,7 @@ export default function InvoicesPage() {
     );
   };
 
-  if (listFailed) return <InvoiceLoadFailure onRetry={()=>void refetch()} />;
+  if (listFailed) return <InvoiceLoadFailure onRetry={() => { if (traversal) { setWindowState(null); setCurrentPage(1); } else void refetch(); }} />;
   if (loading && invoices.length === 0) {
     return (
       <div dir="rtl" className="space-y-6" aria-busy="true"><p role="status" className="sr-only">جارٍ تحميل الفواتير…</p>
@@ -824,6 +823,10 @@ export default function InvoicesPage() {
             </div>
           </div>
 
+          {due && <div className="flex flex-wrap items-center gap-3 px-4 pt-2 text-sm" role="status">
+            {due === 'next7' ? 'استحقاقات اليوم والأيام الستة التالية' : 'متأخرات قبل اليوم'}
+            <button className="ao-focus min-h-11 px-2 underline" onClick={() => setActiveTab('unpaid')}>مسح نافذة الاستحقاق</button>
+          </div>}
           {(routerId || invoiceStatus === 'CANCELLED' || invoiceStatus === 'OVERDUE') && (
             <p role="status" className="px-4 pt-3 text-xs text-muted-foreground sm:px-5">
               {[routerId && routerId !== 'all' && 'ضمن الشبكة المحددة', invoiceStatus === 'CANCELLED' && 'الفواتير الملغاة فقط',
@@ -846,6 +849,7 @@ export default function InvoicesPage() {
               <input type="date" aria-label="الفترة من" value={exportDateFrom} onChange={e => setExportDateFrom(e.target.value)} className={dateInputClass} />
               <span className="text-xs text-muted-foreground">–</span>
               <input type="date" aria-label="الفترة إلى" value={exportDateTo} onChange={e => setExportDateTo(e.target.value)} className={dateInputClass} />
+              <InvoiceCsvDownload key={exportQuery('csv-part')} query={exportQuery('csv-part')} />
               <ActionButton size="sm" variant="success" icon={<Download />} onClick={handleExportExcel}>Excel</ActionButton>
               <ActionButton size="sm" variant="danger" icon={<Download />} onClick={handleExportPDF}>PDF</ActionButton>
             </div>
@@ -1080,7 +1084,13 @@ export default function InvoicesPage() {
               totalPages={totalPages}
               total={totalCount}
               limit={pageSize}
-              onPageChange={setCurrentPage}
+              onPageChange={(target) => {
+                setWindowState(invoicesData?.snapshot && target !== 1 ? {
+                  target, filters, snapshot: invoicesData.snapshot,
+                  after: target === currentPage + 1 ? invoicesData.nextCursor ?? undefined : undefined,
+                } : null);
+                setCurrentPage(target);
+              }}
               disabled={loading}
               pageSizeOptions={[25, 50, 100]}
               onLimitChange={setPageSize}

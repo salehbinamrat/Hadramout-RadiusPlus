@@ -1,10 +1,10 @@
 #!/bin/bash
 # Root-owned policy and hashes, application files checked as an unprivileged user.
 verify_history() {
-  local release=$1
+  local release=$1 mode=${2:-complete}
   mariadb --no-defaults --protocol=socket --socket=/run/mysqld/mysqld.sock -uroot -BN "$DB" \
     -e "SELECT migration_name,checksum,IF(finished_at IS NULL,0,1),DATE_FORMAT(started_at,'%Y%m%d%H%i%s.%f') FROM _prisma_migrations WHERE rolled_back_at IS NULL ORDER BY started_at" |
-    as_app node "$LIB/check-migration-history.mjs" complete "$release" || return 1
+    as_app node "$LIB/check-migration-history.mjs" "$mode" "$release" || return 1
   [ "$(mariadb --no-defaults --protocol=socket --socket=/run/mysqld/mysqld.sock -uroot -BN "$DB" \
     -e "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME='hadramout_radacct_counters'")" = 1 ]
 }

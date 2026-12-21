@@ -44,6 +44,7 @@ async function pppoeIncomeCategoryId(db: Db): Promise<string> {
 }
 
 export interface InvoiceIncome {
+  userId?: string | null;
   invoiceNumber: string;
   amount: number;
   customerName: string;
@@ -70,6 +71,7 @@ export async function recordInvoiceIncome(db: Db, income: InvoiceIncome): Promis
       description: `الدفع ${income.profileName || 'PPPoE'} - ${income.customerName}`,
       date: income.date ?? new Date(),
       reference: invoiceReference(income.invoiceNumber),
+      ...(income.userId && { pppoeUserId: income.userId, customerLinkedAt: new Date() }),
       notes: income.notes,
       createdBy: income.createdBy ?? null,
     },

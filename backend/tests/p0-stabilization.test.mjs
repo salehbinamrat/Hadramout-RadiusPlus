@@ -341,10 +341,19 @@ test('authenticated operation limits isolate accounts and quote, issue and print
   assert.equal(await api.agentRateLimit('a','issue'),false);
   const auth = load('backend/src/server/middleware/agent-auth.ts', {
     'next/server': { NextResponse: reply },
-    '@/server/auth/agent-jwt': {verifyAgentToken: async()=>({agentId:'verified'})},
+    '@/server/auth/agent-portal': load('backend/src/server/auth/agent-portal.ts', {
+      './portal-cookie': load('backend/src/server/auth/portal-cookie.ts'),
+    }),
+    '@/server/auth/agent-jwt': {verifyAgentToken: async token=>{
+      if (token==='unavailable') throw new Error('fixture');
+      return {agentId:'verified'};
+    }},
     '@/server/middleware/rate-limit': {agentRateLimit: async(id,op)=>id==='verified' && op==='issue'},
   });
   const request = {headers:new Headers({authorization:'Bearer fixture'})};
+  const unavailable = await auth.requireAgentAuth({headers:new Headers({authorization:'Bearer unavailable'})});
+  assert.equal(unavailable.authorized,false);
+  assert.equal(unavailable.response.status,503);
   const denied = await auth.requireAgentAuth(request,'issue');
   assert.equal(denied.authorized,false);
   assert.equal(denied.response.status,429);

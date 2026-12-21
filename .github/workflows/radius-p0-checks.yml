@@ -15,6 +15,8 @@ on:
       - 'backend/src/lib/mikrotik-voucher-guard.ts'
       - 'backend/src/app/api/radius/**'
       - 'backend/src/server/services/radius/**'
+      - 'backend/src/server/antennas/retention.ts'
+      - 'backend/antenna-worker.ts'
       - 'backend/src/server/services/mikrotik/**'
       - 'backend/src/server/auth/**'
       - 'backend/src/server/update-source.ts'
@@ -42,5 +44,7 @@ jobs:
           node-version: '24'
       - name: Run P0 RADIUS, Guard & Security Unit Tests
         run: node --test backend/tests/p0-hardening-suite.test.mjs backend/tests/p0-behavioral-radius-and-vouchers.test.mjs
+      - name: Check RADIUS login policy and antenna retention
+        run: node --test backend/tests/v242-nas.test.mjs backend/tests/radius-login-policy.test.mjs backend/tests/antenna-retention.test.mjs
       - name: Run Update Source Policy Tests
         run: node --test backend/tests/hadramout-update-source.test.mjs backend/tests/radius2-independence.test.mjs backend/tests/radius2-isolation-privacy.test.mjs

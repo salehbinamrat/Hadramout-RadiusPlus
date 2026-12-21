@@ -10,7 +10,7 @@ import { readFile, readdir } from 'node:fs/promises';
 const frontend = path.resolve(process.argv[2] ?? '.', 'frontend');
 const bundle = await build({
   stdin: {
-    contents: "import React from 'react';import {createRoot} from 'react-dom/client';import Page from './src/app/agent/dashboard/page';createRoot(document.getElementById('root')).render(<Page/>);",
+    contents: "import {bindAgentSession} from './src/lib/api/agent-session';bindAgentSession('10000000-0000-4000-8000-000000000001');import React from 'react';import {createRoot} from 'react-dom/client';import Page from './src/app/agent/dashboard/page';createRoot(document.getElementById('root')).render(<Page/>);",
     resolveDir:frontend, loader:'tsx',
   },
   bundle:true, write:false, jsx:'automatic', platform:'browser', format:'iife',
@@ -45,6 +45,10 @@ try {
         contentType:'text/html; charset=utf-8',
         body:'<!doctype html><html lang="ar" dir="rtl"><meta name="viewport" content="width=device-width,initial-scale=1"><body><div id="root"></div></body></html>',
       });
+      if(url.pathname.startsWith('/api/agent/')) {
+        assert.equal(req.headers()['x-hadramout-agent'],'10000000-0000-4000-8000-000000000001');
+        assert.equal(req.headers().authorization,undefined);
+      }
       if(url.pathname==='/api/company/info')return route.fulfill({json:{data:{}}});
       if(url.pathname==='/api/agent/dashboard')return route.fulfill({json:{agent,profiles,stats}});
       if(url.pathname!=='/api/agent/generate-voucher')return route.abort();
@@ -63,9 +67,6 @@ try {
       return route.fulfill({json:{quote:lastQuote}});
     });
     await page.goto('http://localhost/');
-    await page.evaluate(a=>{
-      localStorage.setItem('agentData',JSON.stringify(a));localStorage.setItem('agentToken','fixture');
-    },agent);
     await page.addStyleTag({content:style});
     await page.addScriptTag({content:bundle.outputFiles[0].text});
     const amount=page.getByRole('spinbutton').first();

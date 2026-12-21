@@ -18,6 +18,8 @@ function fixture(debian = '12') {
     commit, debian, firstBoot, secondBoot, interfaces: ['lo'], uptimeMs: 24801, pm2: [...names],
     nginx: true, mariadb: true, freeradius: true, health: true, outage503: true, recoveryMs: 1640,
     login: { ok: true, loopbackOnly:true, rebooted:true, nginx:true, loginRecorded:true, scopedDashboard:true, signedOut:true, fixtureDisabled:true },
+    rollback: { ok: true, restoredCommit:commit, prePm2:true, healthVerified:true,
+      journalClosed:true, singleHistoryEntry:true, balancePreserved:true, configurationPreserved:true },
     database: { ok: true, restoreMs: 217.25, allRowsMatch:true, schemaMatches:true, radiusTriggersVerified:true, laterWritePreserved:true },
     files: { ok: true, restoreMs: 1.591, synthetic:true, ownershipTest:"mixed-uid-gid", distinctOwners:2, distinctGroups:3 },
   };
@@ -58,7 +60,7 @@ test('every top-level field, check and restore measurement is mandatory', () => 
   for (const field of ['nginx', 'mariadb', 'freeradius', 'health', 'outage503']) {
     for (const value of [false, 1, 'true']) assert.throws(() => verify({ ...fixture(), [field]: value }), field);
   }
-  for (const field of ['login', 'database', 'files']) {
+  for (const field of ['login', 'database', 'files', 'rollback']) {
     for (const invalid of [null, [], {}, { ok: false, restoreMs: 12 }, { ok: 'true', restoreMs: 12 }]) {
       assert.throws(() => verify({ ...fixture(), [field]: invalid }), field);
     }
@@ -75,6 +77,14 @@ test('a positive section flag cannot conceal a contradictory fixture result', ()
     assert.throws(() => verify(raw));
     raw[part][flag] = true;
     assert.deepEqual(verify(raw), fixture());
+  }
+});
+
+test('require the restored Git identity and each recovery checkpoint', () => {
+  for (const field of Object.keys(fixture().rollback)) {
+    const raw = fixture();
+    raw.rollback[field] = field === 'restoredCommit' ? 'e'.repeat(40) : false;
+    assert.throws(() => verify(raw), field);
   }
 });
 
@@ -117,7 +127,7 @@ function run(t, contents, { args = [commit, '12', firstBoot], summary = true } =
 test('CLI emits only the allowlisted JSON and appends an Arabic job summary', t => {
   const raw = fixture();
   raw.notes = privateText;
-  for (const part of ['login', 'database', 'files']) {
+  for (const part of ['login', 'database', 'files', 'rollback']) {
     raw[part].private = { text: privateText };
     raw[part].details = [privateText];
   }

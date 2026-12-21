@@ -3790,3 +3790,98 @@ model starlinkReading {
   @@index([terminalId, bindingKey, checkedAt])
   @@map("starlink_readings")
 }
+
+// Optional airMAX telemetry, independent of subscriber and NAS lifecycles.
+model antennaNode {
+  id String @id @default(cuid())
+  routerId String
+  areaId String
+  address String  @db.VarChar(15)
+  fingerprint String  @db.VarChar(52)
+  name String  @db.VarChar(100)
+  config Json
+  vault String  @db.LongText
+  identity Json?
+  latest Json?
+  counters Json?
+  state String @default("PENDING") @db.VarChar(20)
+  mac String?  @db.VarChar(17)
+  revision Int @default(1)
+  nextCheck DateTime @default(now())
+  lease String?  @db.VarChar(36)
+  leaseUntil DateTime?
+  request String?  @db.VarChar(16)
+  requestedBy String?
+  fastUntil DateTime?
+  maintenanceFrom DateTime?
+  maintenanceTo DateTime?
+  lastSeen DateTime?
+  lastBackup DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  samples antennaSample[]
+  hours antennaHour[]
+  events antennaEvent[]
+  snapshots antennaSnapshot[]
+  @@unique([routerId, address])
+  @@unique([routerId, mac])
+  @@unique([routerId, fingerprint])
+  @@index([routerId, areaId, state])
+  @@index([nextCheck, leaseUntil])
+  @@map("antenna_nodes")
+}
+
+model antennaSample {
+  id BigInt @id @default(autoincrement())
+  nodeId String
+  at DateTime
+  metrics Json
+  node antennaNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+  @@unique([nodeId, at])
+  @@index([at])
+  @@map("antenna_samples")
+}
+
+model antennaHour {
+  id BigInt @id @default(autoincrement())
+  nodeId String
+  at DateTime
+  summary Json
+  node antennaNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+  @@unique([nodeId, at])
+  @@index([at])
+  @@map("antenna_hours")
+}
+
+model antennaEvent {
+  id String @id @default(cuid())
+  nodeId String
+  at DateTime @default(now())
+  kind String  @db.VarChar(16)
+  code String  @db.VarChar(48)
+  activeKey String? @unique @db.VarChar(191)
+  actor String?
+  assigned String?
+  ackBy String?
+  resolved DateTime?
+  context Json?
+  notified DateTime?
+  node antennaNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+  @@index([nodeId, kind, at])
+  @@index([kind, resolved, at])
+  @@index([at])
+  @@map("antenna_events")
+}
+
+model antennaSnapshot {
+  id String @id @default(cuid())
+  nodeId String
+  at DateTime @default(now())
+  vault String  @db.LongText
+  digest String  @db.VarChar(64)
+  identity Json
+  actor String
+  node antennaNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+  @@index([nodeId, at])
+  @@map("antenna_snapshots")
+}

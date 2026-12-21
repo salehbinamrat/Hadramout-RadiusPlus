@@ -5,7 +5,6 @@ import { apiAgent, ApiError } from '@/lib/api';
 import { priceGapNotice, type HistoricalGaps } from '@/lib/agent-report-prices';
 
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
 import {
   TrendingUp,
   Calendar,
@@ -121,14 +120,12 @@ interface AdminBankAccount {
 }
 
 export default function AgentDashboardPage() {
-  const router = useRouter();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [agent, setAgent] = useState<AgentData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [_deposits, setDeposits] = useState<Deposit[]>([]);
   const [generating, setGenerating] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState<string>('');
@@ -203,12 +200,6 @@ export default function AgentDashboardPage() {
   const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
   const [uploadingProof, setUploadingProof] = useState(false);
 
-  // WhatsApp functionality
-  const [selectedVouchers, setSelectedVouchers] = useState<string[]>([]);
-  const [_showWhatsAppDialog, setShowWhatsAppDialog] = useState(false);
-  const [whatsappPhone, setWhatsappPhone] = useState('');
-  const [_sendingWhatsApp, setSendingWhatsApp] = useState(false);
-
   // Filter & Pagination
   const [filterStatus, setFilterStatus] = useState('');
   const [filterProfile, setFilterProfile] = useState('');
@@ -217,18 +208,10 @@ export default function AgentDashboardPage() {
   const [_pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, totalPages: 0 });
 
   useEffect(() => {
-    const agentDataStr = localStorage.getItem('agentData');
-    if (!agentDataStr) {
-      router.push('/agent');
-      return;
-    }
-
-    const agentData = JSON.parse(agentDataStr);
-    setAgent(agentData);
     loadDashboard();
     loadAdminBankAccounts();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router]);
+  }, []);
 
   // Auto-load payment methods when modal is open and both gateway + amount are valid
   useEffect(() => {
@@ -261,8 +244,6 @@ export default function AgentDashboardPage() {
   const loadDashboard = async (page = 1, status = '', profileId = '', search = '') => {
     try {
       setLoadError(null);
-      const token = localStorage.getItem('agentToken');
-      if (!token) { router.push('/agent'); return; }
       const params = new URLSearchParams({
         page: page.toString(),
         limit: '20',
@@ -284,7 +265,6 @@ export default function AgentDashboardPage() {
       setAgent(data.agent);
       setStats(data.stats ?? null);
       setProfiles(data.profiles || []);
-      setVouchers(data.vouchers || []);
       setDeposits(data.deposits || []);
       setPaymentGateways(data.paymentGateways || []);
       setPagination(data.pagination || { page: 1, limit: 20, total: 0, totalPages: 0 });
@@ -316,77 +296,6 @@ export default function AgentDashboardPage() {
     setSearchCode('');
     setCurrentPage(1);
     loadDashboard(1, '', '', '');
-  };
-
-  const _handleLogout = () => {
-    localStorage.removeItem('agentData');
-    localStorage.removeItem('agentToken');
-    router.push('/agent');
-  };
-
-  const _handleSelectVoucher = (voucherId: string) => {
-    setSelectedVouchers(prev =>
-      prev.includes(voucherId)
-        ? prev.filter(id => id !== voucherId)
-        : [...prev, voucherId]
-    );
-  };
-
-  const _handleSelectAll = () => {
-    const waitingVouchers = vouchers.filter(v => v.status === 'WAITING').map(v => v.id);
-    setSelectedVouchers(waitingVouchers.length === selectedVouchers.length ? [] : waitingVouchers);
-  };
-
-  const _handleSendWhatsApp = async () => {
-    if (selectedVouchers.length === 0) {
-      await showError('اختر الكروت أولًا');
-      return;
-    }
-    setShowWhatsAppDialog(true);
-  };
-
-  const _handleWhatsAppSubmit = async () => {
-    if (!whatsappPhone) {
-      await showError('أدخل رقم واتساب');
-      return;
-    }
-
-    setSendingWhatsApp(true);
-    try {
-      const vouchersToSend = vouchers.filter(v => selectedVouchers.includes(v.id));
-
-      const vouchersData = vouchersToSend.map(v => {
-        const profile = profiles.find(p => p.name === v.profileName);
-        return {
-          code: v.code,
-          profileName: v.profileName,
-          price: profile?.sellingPrice || 0,
-          validity: profile ? `${profile.validityValue} ${profile.validityUnit.toLowerCase()}` : '-'
-        };
-      });
-
-      const data = await apiAgent<{ success: boolean; error?: string }>('/api/hotspot/voucher/send-whatsapp', {
-        method: 'POST',
-        body: JSON.stringify({
-          phone: whatsappPhone,
-          vouchers: vouchersData
-        })
-      });
-
-      if (data.success) {
-        await showSuccess(t('agent.portal.whatsappSentSuccess', { phone: whatsappPhone }));
-        setShowWhatsAppDialog(false);
-        setWhatsappPhone('');
-        setSelectedVouchers([]);
-      } else {
-        await showError(t('common.error') + ': ' + data.error);
-      }
-    } catch (error) {
-      console.error('Send WhatsApp error:', error);
-      await showError(t('agent.portal.whatsappSentError'));
-    } finally {
-      setSendingWhatsApp(false);
-    }
   };
 
   const handleGenerate = async () => {

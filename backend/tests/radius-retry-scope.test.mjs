@@ -53,6 +53,7 @@ export const prisma = {
     : current ? [{ id: current.id }] : [],
   $executeRaw: async () => { changes.push('raw'); },
   adminUser: { findUnique: async () => operator },
+  paymentPromise: { findFirst: async () => null },
   router: { findMany: async () => [current.router] },
   hotspotVoucher: { findUnique: async () => null, findMany: async () => [{ code: 'voucher-private' }] },
   pppoeUser: {

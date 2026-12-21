@@ -1,3 +1,4 @@
+import { subscriberRouterEvidence, onlineRouterSelect } from '@/server/services/radius/access-policy';
 import { postedLedgerWhere } from '@/server/finance/posted-ledger';
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/server/db/client";
@@ -208,9 +209,10 @@ export async function GET(request: NextRequest) {
     // ==================== SESSION MONITORING ====================
     if (type === 'all' || type === 'sessions') {
       const routers = routerIdScope.allowed ? await prisma.router.findMany({
-        where: { ...routerIdScope.where, authMode: 'radius' }, select: { nasname: true, ipAddress: true },
+        where: { ...routerIdScope.where, authMode: 'radius' }, select: onlineRouterSelect,
       }) : [];
-      const ips = [...new Set(routers.flatMap(r => [r.nasname, r.ipAddress]).filter(Boolean))];
+      const evidence = await subscriberRouterEvidence(prisma, routers);
+      const ips = [...new Set([...evidence.values()].flatMap(r => r.addresses))];
       const allowedNas = useGlobalLedger ? Prisma.sql`1=1` : ips.length
         ? Prisma.sql`nasipaddress IN (${Prisma.join(ips)})` : Prisma.sql`0=1`;
       // A branch restriction must apply to the history query as well as
@@ -254,7 +256,15 @@ export async function GET(request: NextRequest) {
           upload: Math.round(Number(row?.up ?? 0)/1048576), download: Math.round(Number(row?.down ?? 0)/1048576) };
       });
 
+      // The legacy series groups lifetime counters by session start. Daily
+      // usage only contains actually observed deltas, never those totals.
+      const days = bandwidthData.map((_,i) =>
+        new Date(lastDay + (i - 6)*day + ADEN_OFFSET_MS).toISOString().slice(0,10));
+      const dailyUsage = operatorScope.allowedAreaId ? null :
+        await import('@/server/services/radius/usage-sampler')
+          .then(m => m.usageSeries(routers.map(r => r.id), days)).catch(() => null);
       result.sessions = {
+        dailyUsage, bandwidthBasis: 'session-start', bandwidthLabel: 'إجمالي عدادات الجلسات حسب يوم بدئها',
         hourly: sessionsData,
         bandwidth: bandwidthData,
       };
