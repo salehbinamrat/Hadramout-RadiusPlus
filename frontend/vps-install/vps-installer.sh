@@ -296,6 +296,8 @@ run_installation() {
         exit 1
     }
     
+    bash "$SCRIPT_DIR/install-tunnel-helper.sh" "${APP_USER:-salfanet}" || exit 1
+
     # Step 7: PM2 & Build
     print_info "Running Step 7: PM2 Installation & Application Build..."
     source "$SCRIPT_DIR/install-pm2.sh"

@@ -755,7 +755,6 @@ install_nginx() {
         install -D -m 0644 "$uploads" "$snippet" || return 1
     fi
 
-    bash "$SCRIPT_DIR/install-tunnel-helper.sh" "${APP_USER:-salfanet}" || return 1
     tune_nginx_global
     create_nginx_config
     enable_nginx_site
