@@ -41,12 +41,18 @@ bash scripts/first-panel-update.sh authorize "$BASE" "$KEYS" "$OUT"
 ```bash
 sudo git clone --branch main --single-branch --no-tags https://github.com/salehbinamrat/Hadramout-RadiusPlus.git /root/radiusplus-review
 sudo git -C /root/radiusplus-review rev-parse HEAD
+sudo bash /root/radiusplus-review/scripts/first-panel-update.sh diagnose
+```
+
+في أول فحص يُتوقع خروج غير صفري مع `SUPERVISOR=HOLD` و`PUBLISHER=HOLD` إذا لم يُثبَّتا بعد. عند `REMOTE_MAIN=HOLD` عالج الاتصال أولًا. راجع `DISK_SPACE` والمساحة المطلوبة `REQUIRED_KB` وأي متطلب آخر لم يجتز الفحص قبل التجهيز. يمكن إجراء هذا الفحص قبل إنشاء المفتاح. `ABSENT` يعني غياب الوسم و`UNKNOWN` تعني فشل الوصول. وجود الوسم وحده لا يثبت التوقيع.
+
+```bash
 BASE=b1bcfcf23168a390ccb68dda8ad1a0102798dabc
 read -r -p 'Publisher SHA256  ' PIN
 sudo bash /root/radiusplus-review/scripts/first-panel-update.sh enroll "$BASE" /root/radiusplus-install-permit "$PIN"
 ```
 
-يفحص الأمر Git بحساب الخدمة، ويتحقق من إذن البصمة القديمة في نسخة مرحلية ومن تطابق المشرف مع التطبيق المثبّت. يثبت أداة NAS من نسخة المراجعة الحالية. لا يشغّل التحديث. عند نجاحه اختر موعد صيانة لإعادة إقلاع الجهاز. لا تعِد الإقلاع أثناء الخدمة. بعد الإقلاع افحص النتيجة.
+يفحص الأمر Git بحساب الخدمة، ويتحقق من إذن البصمة القديمة في نسخة مرحلية ومن تطابق المشرف مع التطبيق المثبّت. يثبت أداتي NAS وإدارة النفق من نسخة المراجعة الحالية. لا يشغّل التحديث. عند نجاحه اختر موعد صيانة لإعادة إقلاع الجهاز. لا تعِد الإقلاع أثناء الخدمة. بعد الإقلاع افحص النتيجة.
 
 ```bash
 sudo bash /root/radiusplus-review/frontend/vps-install/install-radiusplus-debian.sh --check-updates
