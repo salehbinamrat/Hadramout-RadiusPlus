@@ -38,9 +38,12 @@ interface Voucher extends AccessCard {
   router?: { id: string; name: string; shortname: string } | null;
   agent?: { id: string; name: string; phone: string } | null;
 }
-interface Profile { isActive?: boolean; voucherTemplate?: { name: string } | null; id: string; name: string; sellingPrice: number }
+interface Profile { agentAccess?: boolean; isActive?: boolean; voucherTemplate?: { name: string } | null; id: string; name: string; sellingPrice: number }
 interface RouterItem { id: string; name: string; shortname: string; nasname: string }
-interface Agent { id: string; name: string; phone: string }
+interface Agent {
+  id: string; name: string; phone: string; isActive: boolean; routerId: string | null;
+  allowedProfileIds: string[] | null; router?: { name: string } | null
+}
 
 // ─── API response types ──────────────────────────────────────────────────────
 interface ProfilesResponse { profiles: Profile[] }
@@ -349,15 +352,42 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
     }
   };
 
+  const [reviewing, setReviewing] = useState(false)
+  const eligibleAgents = agents.filter(a => a.isActive && a.routerId &&
+    routers.some(router => router.id === a.routerId) && (!formData.routerId || formData.routerId === a.routerId) &&
+    (!formData.profileId || ((!a.allowedProfileIds || a.allowedProfileIds.includes(formData.profileId)) &&
+      profiles.find(p => p.id === formData.profileId)?.agentAccess !== false)))
+
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!operatorId || issuing.current) return;
+    if (!operatorId || issuing.current || reviewing) return;
     const { quantity, codeLength, ...options } = formData;
     const totalQuantity = Number(quantity);
     if (totalQuantity > capacity) { await showError('العدد أكبر من سعة النمط. زد طول الرمز أو اختر بادئة أقصر.'); return }
     if (!Number.isInteger(totalQuantity) || totalQuantity < 1 || totalQuantity > 25000) return;
     const batchCode = 'BATCH-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
-    await runGeneration({ operatorId, batchCode, totalQuantity, pdfTemplateId, stockOnly, confirmed: 0, options: { ...options, codeLength: Number(codeLength) } });
+    const draft: VoucherIssueDraft = { operatorId, batchCode, totalQuantity, pdfTemplateId, stockOnly, confirmed: 0,
+      options: { ...options, codeLength: Number(codeLength) } }
+    if (options.agentId) {
+      if (!canManage || !eligibleAgents.some(a => a.id === options.agentId) || totalQuantity > 500)
+        return showError('اختر موزعًا في الشبكة وحدّد حتى 500 كرت.')
+      setReviewing(true)
+      try {
+        const quote = await apiAdmin<{ name: string; snapshot: string; gross: number; commission: number; net: number; charge: number | null }>(
+          '/api/hotspot/voucher/issue/part', { method: 'POST', body: JSON.stringify({
+            ...draft.options, quantity:totalQuantity, totalQuantity, part:1, batchCode, previewAssignment:true,
+          }) })
+        if (!await showConfirm('إصدار ' + totalQuantity + ' كرت للموزع ' + quote.name + '؟ الإجمالي ' +
+          formatCurrency(quote.gross) + '، عمولة الباقة ' + formatCurrency(quote.commission) +
+          '، الصافي ' + formatCurrency(quote.net) + '. ' + (quote.charge === null
+            ? 'لا يُخصم من الرصيد عند التخصيص.' : 'سيُخصم الآن من رصيد الموزع ' + formatCurrency(quote.charge) + '.'),
+          'مراجعة التخصيص', 'إصدار وتخصيص')) return
+        draft.options.assignmentSnapshot = quote.snapshot
+      } catch (error) {
+        return showError(error instanceof Error ? error.message : 'تعذّرت مراجعة التخصيص.')
+      } finally { setReviewing(false) }
+    }
+    await runGeneration(draft)
   };
 
 
@@ -830,7 +860,7 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-primary/5 rounded-lg border border-primary/20">
                   <div>
                     <Label className="text-sm font-medium text-foreground">{t('hotspot.profile')} *</Label>
-                    <Select value={formData.profileId} onValueChange={(v) => setFormData({ ...formData, profileId: v })} required>
+                    <Select value={formData.profileId} onValueChange={(v) => setFormData({ ...formData, profileId: v, agentId: '' })} required>
                       <SelectTrigger className="h-10 text-sm mt-1.5">
                         <SelectValue placeholder={t('common.select')} />
                       </SelectTrigger>
@@ -852,7 +882,7 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
                       type="number"
                       inputMode="numeric"
                       min="1"
-                      max="25000"
+                      max={formData.agentId ? 500 : 25000}
                       {...LTR_ENGLISH_INPUT_PROPS}
                       value={formData.quantity}
                       onChange={(e) => setFormData({ ...formData, quantity: sanitizeIntegerInput(e.target.value) })}
@@ -860,7 +890,7 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
                       placeholder="1 - 25000"
                       required
                     />
-                    <p className="text-xs text-muted-foreground mt-1">{t('hotspot.maxPerBatch')}</p>
+                    <p className="text-xs text-muted-foreground mt-1">{formData.agentId ? 'حتى 500 كرت عند التخصيص المباشر' : t('hotspot.maxPerBatch')}</p>
                   </div>
                 </div>
 
@@ -959,7 +989,7 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div>
                       <Label className="text-xs text-muted-foreground">{t('nav.router')}</Label>
-                      <Select value={formData.routerId} onValueChange={(v) => setFormData({ ...formData, routerId: v === 'all' ? '' : v })}>
+                      <Select value={formData.routerId} onValueChange={(v) => setFormData({ ...formData, routerId: v === 'all' ? '' : v, agentId: '' })}>
                         <SelectTrigger className="h-9 text-sm mt-1">
                           <SelectValue placeholder={t('common.all')} />
                         </SelectTrigger>
@@ -971,12 +1001,24 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
                         </SelectContent>
                       </Select>
                     </div>
+                    {canManage && <label className="block text-xs font-medium text-muted-foreground">
+                      الموزع (اختياري)
+                      <select className="mt-1 block h-9 w-full rounded-md border border-border bg-card px-2 text-sm text-foreground"
+                        value={formData.agentId} onChange={event => {
+                          const agent = eligibleAgents.find(a => a.id === event.target.value)
+                          setFormData({ ...formData, agentId:agent?.id ?? '', routerId:agent?.routerId ?? formData.routerId })
+                        }}>
+                        <option value="">دون موزع</option>
+                        {eligibleAgents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.router?.name}</option>)}
+                      </select>
+                      <span className="mt-1 block">{eligibleAgents.length ? 'اختيار الموزع يحدّد شبكته تلقائيًا.' : 'لا يوجد موزع متاح لهذه الشبكة والباقة.'}</span>
+                    </label>}
                     <label className="flex items-center gap-2 text-sm">
                       <input type="checkbox" checked={stockOnly} onChange={e => setStockOnly(e.target.checked)} />
-                      إصدار مخزون للتخصيص دون تجهيز PDF
+                      إصدار الكروت دون تجهيز PDF
                     </label>
                   </div>
-                  {stockOnly ? <p className="text-xs text-muted-foreground">بعد الإصدار حدّد الكروت واختر تعديل الوكيل لمراجعة صافي التخصيص قبل الطباعة.</p> :
+                  {stockOnly ? <p className="text-xs text-muted-foreground">{formData.agentId ? 'تُحفظ الدفعة للموزع بعد مراجعة الصافي.' : 'يمكن تخصيص المخزون لاحقًا من خيار تعديل الكروت.'}</p> :
                   <label className="block space-y-1 text-sm">قالب الصورة لملف PDF
                     <select aria-label="قالب الصورة لملف PDF" className="block w-full border rounded bg-background p-2"
                       value={pdfTemplateId} onChange={e => setPdfTemplateId(e.target.value)}>
@@ -1005,10 +1047,10 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
                   <Button 
                     type="submit" 
                     size="sm" 
-                    disabled={pdf?.busy || generating || !operatorId || Number(formData.quantity)>capacity}
+                    disabled={reviewing || pdf?.busy || generating || !operatorId || Number(formData.quantity)>capacity}
                     className="h-9 text-sm px-6"
                   >
-                    {generating ? (
+                    {reviewing ? 'جارٍ التحقق…' : formData.agentId && !generating ? 'مراجعة التخصيص' : generating ? (
                       <>
                         <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                         {t('common.loading')}

@@ -1230,7 +1230,7 @@ div[style*="z-index: 9999"].fixed.inset-0 {
 }
 
 /* --- 66. TEXT IN MODALS: ensure dark text on light backgrounds --- */
-:root:not(.dark) .fixed.inset-0 .text-white:not([class*="bg-gradient-to"]):not([class*="bg-cyan-"]):not([class*="bg-red-"]):not([class*="bg-green-"]):not([class*="bg-blue-"]):not([class*="bg-purple-"]):not([class*="bg-gray-"]):not([class*="bg-pink-"]):not([class*="bg-amber-"]):not([class*="bg-orange-"]) {
+:root:not(.dark) .fixed.inset-0 .text-white:not(.ao-gradient-primary, .ao-gradient-ocean):not([class*="bg-gradient-to"]):not([class*="bg-cyan-"]):not([class*="bg-red-"]):not([class*="bg-green-"]):not([class*="bg-blue-"]):not([class*="bg-purple-"]):not([class*="bg-gray-"]):not([class*="bg-pink-"]):not([class*="bg-amber-"]):not([class*="bg-orange-"]) {
  color: var(--foreground) !important;
 }
 
@@ -2585,6 +2585,33 @@ svg.lucide {
 .ao-gradient-primary .text-white {
  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.16);
 }
+
+/* Tailwind 4 emits an opaque background before its color-mix override.
+   Chrome 109 (Windows 8.1) keeps the opaque color under matching text.
+   Use literal RGB tints for legacy browsers, including portalled dialogs. */
+@supports not (color: color-mix(in lab, red, red)) {
+  :root :is(.bg-primary\/5, .bg-primary\/10, .bg-primary\/12, .bg-primary\/15,
+            .bg-primary\/20, .bg-primary\/25, .bg-primary\/30, [class~="bg-primary/[0.07]"],
+            .hover\:bg-primary\/5:hover, .hover\:bg-primary\/10:hover, .hover\:bg-primary\/20:hover) {
+    background-color: rgba(148, 21, 56, .09);
+  }
+  :root :is(.bg-warning\/5, .bg-warning\/10, .bg-warning\/15, .bg-warning\/20) { background-color: rgba(245, 158, 11, .14); }
+  :root :is(.bg-success\/5, .bg-success\/10, .bg-success\/15, .bg-success\/20) { background-color: rgba(5, 150, 105, .12); }
+  :root :is(.bg-destructive\/5, .bg-destructive\/10, .bg-destructive\/15, .bg-destructive\/20) { background-color: rgba(220, 38, 38, .1); }
+  :root :is(.bg-info\/5, .bg-info\/10, .bg-info\/15, .bg-info\/20) { background-color: rgba(2, 132, 199, .12); }
+  :root :is(.ao-nav-active, .ao-gradient-primary) :is(.bg-white\/20, .bg-white\/25) { background-color: rgba(255,255,255,.18); }
+  :root:not(.dark) .ao-tone-icon { background-color: #f1f5f9; color: #334155; }
+  :root:not(.dark) .ao-tone-text { color: #334155; }
+  :root.dark .ao-tone-icon { background-color: #334155; color: #f1f5f9; }
+}
+:root:not(.dark) :is(.ao-nav-active, .ao-nav-active .text-white, .ao-gradient-primary.text-white,
+                      .ao-gradient-ocean.text-white, .bg-primary.text-primary-foreground) {
+  color: #fff !important;
+}
+:root:not(.dark) .text-warning:is(.bg-warning\/5, .bg-warning\/10, .bg-warning\/15, .bg-warning\/20) { color: #854000; }
+:root:not(.dark) .text-success:is(.bg-success\/5, .bg-success\/10, .bg-success\/15, .bg-success\/20) { color: #05613e; }
+:root:not(.dark) .text-destructive:is(.bg-destructive\/5, .bg-destructive\/10, .bg-destructive\/15, .bg-destructive\/20) { color: #a31829; }
+:root:not(.dark) .text-info:is(.bg-info\/5, .bg-info\/10, .bg-info\/15, .bg-info\/20) { color: #075985; }
 
 /* Print readability guard: ensure crisp dark ink on white paper even from dark mode */
 @media print {

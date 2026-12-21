@@ -1,3 +1,6 @@
+import { requirePermission } from '@/server/middleware/api-auth';
+import { prisma } from '@/server/db/client';
+import { quoteAssignment } from './voucher-transfer';
 import type { Session } from 'next-auth';
 import { NextResponse } from 'next/server';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
@@ -37,6 +40,18 @@ export async function issueVoucherRequest(request: Request, session: Session, re
       }
       body.routerId = targetRouterId;
     }
+    if (body.agentId || body.previewAssignment) {
+      const manage = await requirePermission('hotspot.manage');
+      if (!manage.authorized) return manage.response;
+      if (manage.session.user.id !== session.user.id || !body.agentId || !body.routerId ||
+          !body.batchCode || body.batchCode.length > 191 || body.part !== 1 || body.quantity !== body.totalQuantity ||
+          !Number.isInteger(body.quantity) || body.quantity > 500 || body.quantity < 1)
+        return badRequest('حدّد شبكة الموزع والباقة وكمية لا تتجاوز 500 كرت.');
+      if (body.previewAssignment === true)
+        return ok(await quoteAssignment(prisma, body, session.user.id));
+      if (body.previewAssignment || typeof body.assignmentSnapshot !== 'string' || !/^[0-9a-f]{64}$/.test(body.assignmentSnapshot))
+        return badRequest('راجع قيمة التخصيص قبل التأكيد.');
+    }
     const tenantKey = body.routerId || session.user.id;
     const lease = workloadGuard.acquire('voucher_bulk', tenantKey);
     if (!lease.acquired) {
@@ -65,6 +80,7 @@ export async function issueVoucherRequest(request: Request, session: Session, re
   } catch (error: unknown) {
     const err = error as { code?: string; message?: string };
     if (err.code === 'VALIDATION') return badRequest(err.message!);
+    if (err.code === 'CONFLICT') return conflict(err.message!);
     if (err.code === 'NOT_FOUND') return notFound(err.message);
     console.error('Generate vouchers error:', error);
     return serverError();
