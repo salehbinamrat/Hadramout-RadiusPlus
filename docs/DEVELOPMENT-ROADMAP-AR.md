@@ -1,5 +1,7 @@
 # خطة تطوير حضرموت راديوس بلس
 
+[الخطة المعتمدة للفحص والإصلاح](SYSTEM-DEVELOPMENT-PLAN-AR.md) · [سجل المرجعيات والمراجعات](SYSTEM-REFERENCES-AR.md) · 21 ديسمبر 2026
+
 19 ديسمبر 2026 · خط الأساس [24.0.3 / 6e02017](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/6e020175745d6e065f0ccd51840e87af4c937513)
 
 [فحص الوظائف وجدول 20 ديسمبر 2026](FUNCTIONAL-AUDIT-AR.md) · [صفحات الويب وخياراتها](OPTIONS-MATRIX-AR.md) · [مسارات البيانات وأفعالها](API-MATRIX-AR.md)
