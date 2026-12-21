@@ -207,6 +207,31 @@ function AgentSidebar({
   );
 }
 
+function DesktopClock() {
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    let tick: ReturnType<typeof setInterval>;
+    const show = () => {
+      clearInterval(tick);
+      if (document.hidden) return;
+      setNow(new Date());
+      tick = setInterval(() => setNow(new Date()), 1000);
+    };
+    show();
+    document.addEventListener('visibilitychange', show);
+    return () => {
+      clearInterval(tick);
+      document.removeEventListener('visibilitychange', show);
+    };
+  }, []);
+  return now && <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card/50 border border-border text-muted-foreground">
+    <Clock className="w-3.5 h-3.5 text-muted-foreground" />
+    <span className="text-xs tabular-nums">
+      {formatInTimeZone(now, getCurrentTimezone(), 'EEEE, d MMMM yyyy  HH:mm:ss', { locale: arabicLocale })}
+    </span>
+  </div>;
+}
+
 function AgentLayoutInner({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -214,16 +239,8 @@ function AgentLayoutInner({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [agent, setAgent] = useState<AgentData | null>(null);
   const [company, setCompany] = useState<{ name: string; logo: string | null }>({ name: '', logo: null });
-  const [_mounted, setMounted] = useState(false);
-  const [now, setNow] = useState<Date | null>(null);
+  const [desktop, setDesktop] = useState(false);
   const { t } = useTranslation();
-
-  // Live clock
-  useEffect(() => {
-    setNow(new Date());
-    const tick = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(tick);
-  }, []);
 
   const isLoginPage = pathname === '/agent';
   const [retry, setRetry] = useState(0);
@@ -269,19 +286,14 @@ function AgentLayoutInner({ children }: { children: React.ReactNode }) {
   }, [isLoginPage, leavePortal]);
 
   useEffect(() => {
-    setMounted(true);
-    
-    const handleResize = () => {
-      if (window.innerWidth >= 1024) {
-        setSidebarOpen(true);
-      } else {
-        setSidebarOpen(false);
-      }
+    const media = window.matchMedia('(min-width: 64rem)');
+    const resize = () => {
+      setDesktop(media.matches);
+      setSidebarOpen(false);
     };
-
-    handleResize();
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    resize();
+    media.addEventListener('change', resize);
+    return () => media.removeEventListener('change', resize);
   }, []);
 
   useEffect(() => {
@@ -340,20 +352,8 @@ function AgentLayoutInner({ children }: { children: React.ReactNode }) {
   return (
     <div data-role="agent" className="min-h-dvh overflow-x-hidden">
 
-      {/* Desktop Sidebar - Hidden on mobile */}
-      <div className="hidden lg:block">
-        <AgentSidebar 
-          agent={agent}
-          company={company}
-          sidebarOpen={true}
-          setSidebarOpen={() => {}}
-          onLogout={handleLogout}
-        />
-      </div>
-
-      {/* Mobile Sidebar */}
-      <div className="lg:hidden" aria-hidden={!sidebarOpen}>
-        <AgentSidebar 
+      <div inert={!desktop && !sidebarOpen}>
+        <AgentSidebar
           agent={agent}
           company={company}
           sidebarOpen={sidebarOpen}
@@ -362,57 +362,28 @@ function AgentLayoutInner({ children }: { children: React.ReactNode }) {
         />
       </div>
 
-      {/* Main Content Area */}
       <div className="lg:ml-64 min-h-dvh flex flex-col">
-        {/* Desktop Header */}
-        <header className="salfanet-portal-header hidden lg:block sticky top-0 z-20 bg-background/80 border-b border-border shadow-theme-sm">
-          <div className="px-6 py-3 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-bold text-foreground">{t('agent.portal.welcome')}</h2>
-              <p className="text-xs text-muted-foreground">{agent?.name || 'الموزع'}</p>
-            </div>
-            <div className="flex items-center gap-3">
-              {/* Live datetime */}
-              {now && (
-                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card/50 border border-border text-muted-foreground">
-                  <Clock className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
-                  <span className="text-xs tabular-nums">
-                    {formatInTimeZone(now, getCurrentTimezone(), 'EEEE, d MMMM yyyy  HH:mm:ss', { locale: arabicLocale })}
-                  </span>
-                </div>
-              )}
-              {/* Theme Toggle */}
-              <ThemeSwitcher />
-              {agent && <AgentNotificationDropdown agentId={agent.id} />}
-            </div>
-          </div>
-        </header>
-
-        {/* Mobile Header */}
-        <header className="salfanet-portal-header lg:hidden sticky top-0 z-20 bg-background/95 border-b border-border shadow-theme-sm safe-area-inset-top">
-          <div className="px-4 py-3 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setSidebarOpen(true)}
-                className="p-2.5 hover:bg-card rounded-xl transition"
-                aria-label="فتح القائمة"
-              >
+        <header className="salfanet-portal-header sticky top-0 z-20 bg-background/95 border-b border-border shadow-theme-sm safe-area-inset-top">
+          <div className="px-4 lg:px-6 py-3 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-3">
+              <button onClick={() => setSidebarOpen(true)} aria-label="فتح القائمة" aria-expanded={sidebarOpen}
+                className="lg:hidden p-2.5 hover:bg-card rounded-xl transition">
                 <Menu className="w-5 h-5 text-foreground" />
               </button>
-              <div>
-                <h1 className="text-base font-bold text-foreground">{t('agent.portal.title')}</h1>
-                <p className="text-[11px] text-muted-foreground">{agent?.name}</p>
+              <div className="min-w-0">
+                <h1 className="truncate text-base lg:text-sm font-bold text-foreground">
+                  {desktop ? t('agent.portal.welcome') : t('agent.portal.title')}
+                </h1>
+                <p className="truncate text-xs text-muted-foreground">{agent.name}</p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              {/* Theme Toggle */}
+            <div className="flex items-center gap-2 lg:gap-3">
+              {desktop && <DesktopClock />}
               <ThemeSwitcher />
-              {agent && <AgentNotificationDropdown agentId={agent.id} enableToasts={false} />}
-              <button
-                onClick={handleLogout}
-                className="p-2 bg-card/50 hover:bg-card rounded-xl transition border border-border flex items-center justify-center"
-                aria-label="تسجيل الخروج من جميع الأجهزة"
-              >
+              <AgentNotificationDropdown key={agent.id} />
+              <button onClick={handleLogout}
+                className="lg:hidden p-2 bg-card/50 hover:bg-card rounded-xl transition border border-border flex items-center justify-center"
+                aria-label="تسجيل الخروج من جميع الأجهزة">
                 <LogOut className="w-4 h-4 text-foreground" />
               </button>
             </div>

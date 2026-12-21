@@ -13,13 +13,14 @@ const entry = `
   import {createRoot} from 'react-dom/client';
   import {apiAgent} from './src/lib/api/client';
   import Layout from './src/app/agent/AgentLayoutClient';
+  import Sessions from './src/app/agent/sessions/page';
   import Login from './src/app/agent/page';
   function App() {
     const [route, set] = useState(location.pathname);
     window.route = route;
     window.navigate = set;
     return <Layout>{route === '/agent' ? <Login/> :
-      <button id="private" onClick={() => apiAgent('/api/agent/notifications').catch(() => {})}>خاص</button>}</Layout>;
+      <><Sessions/><button id="private" onClick={() => apiAgent('/api/agent/notifications').catch(() => {})}>خاص</button></>}</Layout>;
   }
   createRoot(document.getElementById('root')).render(<App/>);
 `;
@@ -30,6 +31,8 @@ const {outputFiles} = await build({
   define:{'process.env':'{}','process.env.NODE_ENV':'"production"', 'process.env.NEXT_PUBLIC_API_URL':'"https://other.invalid"'},
   plugins:[{name:'fixture',setup(b) {
     b.onResolve({filter:/^@\/lib\/api$/},()=>({path:path.join(frontend,'src/lib/api/client.ts')}));
+    b.onResolve({filter:/^@\/components\/agent\/NotificationDropdown$/},()=>({path:path.join(frontend,'src/components/agent/NotificationDropdown.tsx')}));
+    b.onResolve({filter:/^@\/hooks\/useVisibleRead$/},()=>({path:path.join(frontend,'src/hooks/useVisibleRead.ts')}));
     b.onResolve({filter:/^(next\/|@tanstack\/|@\/components\/|@\/hooks\/|@\/lib\/(timezone|sweetalert|sanitize-html)$|date-fns)/},
       ()=>({path:'ui',namespace:'stub'}));
     b.onLoad({filter:/.*/,namespace:'stub'},()=>({contents:`
@@ -38,8 +41,8 @@ const {outputFiles} = await build({
       const router={replace:route=>window.navigate(route)}, client={clear:()=>{}};
       export const usePathname=()=>window.route, useRouter=()=>router, useQueryClient=()=>client;
       export const HadramoutBrand=empty, LoginLogo=empty, ThemeSwitcher=empty, CyberToastProvider=passthrough;
-      export const useTranslation=()=>({t:k=>k}), useToast=()=>({}), registerGlobalToast=empty, registerGlobalConfirm=empty;
-      export const ar={}, formatWIB=empty, formatInTimeZone=empty, getCurrentTimezone=empty, showError=empty, sanitizeHtml=()=> '';
+      export const useTranslation=()=>({t:k=>k}), useToast=()=>({addToast:empty}), registerGlobalToast=empty, registerGlobalConfirm=empty;
+      export const ar={}, formatWIB=empty, nowWIB=()=>new Date(), formatInTimeZone=empty, getCurrentTimezone=empty, showError=empty, sanitizeHtml=()=> '';
     `}));
   }}],
 });
@@ -48,7 +51,9 @@ const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH 
 try {
   const context = await browser.newContext({viewport:{width:393,height:860}});
   context.setDefaultTimeout(6000);
-  const errors = [], calls = [];
+  const errors = [], calls = [], pages = [];
+  let marked=false, notices=0, finishOld;
+  const delayed = new Promise(resolve=>{finishOld=resolve;});
   let otp = false, online = false, active = false, attempt = 0;
   const agent = { id:'fixture', name:'موزع المختبر', balance:120, phone:'967711111111' };
   const binding = '10000000-0000-4000-8000-000000000001';
@@ -83,6 +88,34 @@ try {
     }
     if (active && !headers.cookie?.includes('hadramout_agent_session=fixture')) errors.push('missing cookie');
     if (op==='dashboard' && active && url.search==='?view=identity') return reply({json:{agent,binding}});
+    if (op==='sessions' && active) {
+      if (request.method !== 'POST' || url.search) errors.push('invalid search transport');
+      let body='';
+      for await (const chunk of request) body+=chunk;
+      const query=JSON.parse(body);
+      pages.push(query);
+      if (query.search==='older') await delayed;
+      if (query.search==='outage') return reply({status:503,json:{error:'offline'}});
+      const second=query.after==='9007199254740993';
+      const username=query.search || (second ? 'second-card' : 'first-card');
+      const sessions=[{id:second?'2':'9007199254740993', username, uploadFormatted:'0 B', downloadFormatted:'—',durationFormatted:'3m'}];
+      return reply({json:{sessions, stats:{total:2400,upload:'0',download:null},partial:false,
+        nextCursor:second || query.search ? null : sessions[0].id}});
+    }
+    if (op==='notifications' && active && request.method==='PUT') {
+      let body='';
+      for await (const chunk of request) body+=chunk;
+      marked = JSON.parse(body)?.notificationIds?.[0] === 'previous';
+      return reply({json:{success:marked}});
+    }
+    if (op==='notifications' && active && url.searchParams.get('limit')==='10') {
+      notices++;
+      const older = url.searchParams.get('after')==='latest';
+      const id = older ? 'previous' : 'latest';
+      return reply({json:{success:true,unreadCount:marked?0:1,nextCursor:older?null:'latest',notifications:[
+        {id,type:'test',title:id,message:'notice',createdAt:'2026-01-01T00:00:00Z',isRead:!older||marked},
+      ]}});
+    }
     if (op==='logout') {
       attempt++;
       if (!online) return response.destroy();
@@ -117,9 +150,56 @@ try {
     assert.equal(await page.evaluate(()=>localStorage.length + sessionStorage.length),0);
   }
   await login();
+  const bell=page.getByRole('button',{name:'الإشعارات',exact:true});
+  await page.getByText('first-card',{exact:true}).first().waitFor();
+  await page.getByText('صفحة 1 · 1 من 2400').waitFor();
+  await bell.click();
+  await page.getByText('latest',{exact:true}).waitFor();
+  await page.setViewportSize({width:1440,height:900});
+  await page.getByText('latest',{exact:true}).waitFor();
+  assert.equal(await bell.count(),1);
+  assert.equal(notices,1);
+  await page.getByRole('button',{name:'الأقدم'}).click();
+  await page.getByText('previous',{exact:true}).waitFor();
+  const reread = page.waitForResponse(r=>r.url().includes('after=latest') && r.status()===200);
+  await page.getByRole('button',{name:'تحديد كمقروء',exact:true}).click();
+  await reread;
+  assert.ok(marked);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'التالية'}).click();
+  await page.getByText('second-card',{exact:true}).first().waitFor();
+  assert.equal(pages.at(-1).after,'9007199254740993');
+  const search=page.getByRole('searchbox');
+  const oldRequest=page.waitForRequest(req=>req.postData()?.includes('older'));
+  await search.fill('older');
+  await oldRequest;
+  await search.fill('fresh');
+  await page.getByText('fresh',{exact:true}).first().waitFor();
+  finishOld();
+  assert.equal(pages.at(-1).after,undefined);
+  assert.equal(await page.getByText('older',{exact:true}).count(),0);
+  // Simulate the visibility API without relying on a window manager.
+  const visibility = hidden => page.evaluate(value => {
+    Object.defineProperty(document,'hidden',{configurable:true,value});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },hidden);
+  await visibility(true);
+  const beforePause = pages.length;
+  await search.fill('paused');
+  await page.waitForTimeout(450);
+  assert.equal(pages.length,beforePause);
+  await visibility(false);
+  await page.getByText('paused',{exact:true}).first().waitFor();
+  assert.equal(pages.length,beforePause+1);
+  await search.fill('outage');
+  await page.getByRole('alert').waitFor();
+  assert.equal(await page.getByText('fresh',{exact:true}).count(),0);
+  await search.fill('');
+  await page.getByText('first-card',{exact:true}).first().waitFor();
+  await page.setViewportSize({width:393,height:860});
   const second=await tab('/agent/dashboard');
   await second.locator('#private').waitFor();
-  await page.getByText('agent.portal.logout',{exact:true}).first().click();
+  await page.getByRole('button',{name:'تسجيل الخروج من جميع الأجهزة'}).click();
   await page.getByRole('alert').waitFor();
   assert.equal(await page.locator('#private').count(),0);
   assert.equal(await second.locator('#private').count(),1);
@@ -137,7 +217,7 @@ try {
   await phone.waitFor();
   assert.ok(calls.includes('verify-otp') && calls.includes('notifications'));
   assert.deepEqual(errors,[]);
-  console.log('PASS agent portal: cookie, OTP, legacy storage, failed logout, retry, two tabs, expiration');
+  console.log('PASS agent portal: cookie, OTP, legacy storage, failed logout, retry, two tabs, expiration, session search, stale requests, hidden tab, single responsive bell');
 } finally {
   server.close();
   await browser.close();

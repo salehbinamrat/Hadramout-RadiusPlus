@@ -181,11 +181,11 @@
 | [`/api/agent/deposit/webhook`](../backend/src/app/api/agent/deposit/webhook/route.ts) | `POST` — |
 | [`/api/agent/generate-voucher`](../backend/src/app/api/agent/generate-voucher/route.ts) | `GET` ويب، و<br>`POST` ويب، و |
 | [`/api/agent/login`](../backend/src/app/api/agent/login/route.ts) | `POST` ويب، و |
-| [`/api/agent/logout`](../backend/src/app/api/agent/logout/route.ts) | `POST` و |
+| [`/api/agent/logout`](../backend/src/app/api/agent/logout/route.ts) | `POST` ويب، و |
 | [`/api/agent/notifications`](../backend/src/app/api/agent/notifications/route.ts) | `DELETE` ويب<br>`GET` ويب، و<br>`PUT` ويب، و |
 | [`/api/agent/push-token`](../backend/src/app/api/agent/push-token/route.ts) | `DELETE` و<br>`POST` و |
 | [`/api/agent/record-sales`](../backend/src/app/api/agent/record-sales/route.ts) | `POST` — |
-| [`/api/agent/sessions`](../backend/src/app/api/agent/sessions/route.ts) | `GET` ويب، و |
+| [`/api/agent/sessions`](../backend/src/app/api/agent/sessions/route.ts) | `GET` نسخ الوكيل السابقة<br>`POST` ويب، و |
 | [`/api/agent/tickets`](../backend/src/app/api/agent/tickets/route.ts) | `GET` ويب، و<br>`POST` ويب، و |
 | [`/api/agent/tickets/[id]`](../backend/src/app/api/agent/tickets/%5Bid%5D/route.ts) | `GET` و<br>`POST` ويب، و |
 | [`/api/agent/tickets/upload`](../backend/src/app/api/agent/tickets/upload/route.ts) | `POST` — |

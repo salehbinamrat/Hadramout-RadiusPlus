@@ -35,12 +35,12 @@ export const agentApi = {
   markNotificationRead(id: string): Promise<AgentNotificationActionResponse> {
     return apiAgent<AgentNotificationActionResponse>('/api/agent/notifications', {
       method: 'PUT',
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({ notificationIds: [id] }),
     });
   },
 
   /** Delete notification */
   deleteNotification(id: string): Promise<AgentNotificationActionResponse> {
-    return apiAgent<AgentNotificationActionResponse>(`/api/agent/notifications?id=${id}`, { method: 'DELETE' });
+    return apiAgent<AgentNotificationActionResponse>(`/api/agent/notifications?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 };
