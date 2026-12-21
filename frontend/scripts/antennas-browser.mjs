@@ -7,6 +7,18 @@ import { readFileSync } from 'node:fs'
 const frontend = path.join(process.argv[2], 'frontend')
 const tmp = path.dirname(fileURLToPath(import.meta.url))
 const shots = process.argv[3]
+// Reduce the CSS viewport for reflow checks. This does not simulate a device
+// or an assistive technology. Keep the guide's two screenshot sizes stable.
+const matrix = process.env.ANTENNA_VIEWPORT_MATRIX === 'yes'
+const layouts = matrix
+  ? [360, 390, 768, 1280, 1440].flatMap((size) =>
+      [false, true].flatMap((dark) => [1, 2].map((zoom) => ({ size, dark, zoom }))),
+    )
+  : [
+      { size: 1280, dark: false, zoom: 1 },
+      { size: 390, dark: true, zoom: 1 },
+      { size: 360, dark: false, zoom: 2 },
+    ]
 const bundle = await build({
   stdin: {
     contents:
@@ -123,8 +135,12 @@ const base = {
   fast: true,
 }
 try {
-  for (const width of [1280, 390]) {
-    const page = await browser.newPage({ viewport: { width, height: width === 390 ? 860 : 980 } })
+  for (const { size, dark, zoom } of layouts) {
+    const width = size / zoom
+    const page = await browser.newPage({
+      viewport: { width, height: (size < 400 ? 860 : 980) / zoom },
+      colorScheme: dark ? 'dark' : 'light',
+    })
     page.setDefaultTimeout(5000)
     const errors = [],
       sent = []
@@ -139,7 +155,7 @@ try {
           contentType: 'text/html',
           body:
             '<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8"><style>@font-face{font-family:Cairo;src:url(/font)}body{margin:12px;font:14px Cairo,sans-serif;background:' +
-            (width === 390 ? '#14232f;color:#eef3fa' : '#fff;color:#182939') +
+            (dark ? '#14232f;color:#eef3fa' : '#fff;color:#182939') +
             '}' +
             file('.css') +
             '</style><body>بيانات مختبر · عينة مصطنعة لدليل الاستخدام<div id="root"></div><script src="/bundle"></script></body></html>',
@@ -172,7 +188,7 @@ try {
     const checkWidth = async () =>
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
     await checkWidth()
-    if (shots && width > 400)
+    if (shots && width === 1280 && !dark)
       await page.screenshot({ path: path.join(shots, 'dashboard.png'), fullPage: true })
     await click('التقارير والإحصائيات')
     await page.locator('.ant-timeline').waitFor()
@@ -181,8 +197,27 @@ try {
     await click('محطة المكلا')
     await click('المحطات المتصلة')
     await button('محطة سيئون').waitFor()
+    await checkWidth()
     await click('الرسوم البيانية')
     await page.locator('.ant-chart svg').waitFor()
+    const slider = page.getByRole('slider', { name: 'تكبير آخر القراءات' })
+    await slider.press('End')
+    assert.equal(await slider.inputValue(), '10')
+    await slider.press('Home')
+    assert.equal(await slider.inputValue(), '1')
+    assert.ok(
+      await slider.evaluate((el) => {
+        const rect = el.getBoundingClientRect()
+        const panel = el.closest('section').getBoundingClientRect()
+        return (
+          rect.left >= panel.left &&
+          rect.right <= panel.right &&
+          rect.height >= 44 &&
+          el.matches(':focus-visible') &&
+          getComputedStyle(el).outlineStyle !== 'none'
+        )
+      }),
+    )
     await page.locator('.ant-check summary').click()
     await checkWidth()
     const download = async (button) => {
@@ -193,7 +228,7 @@ try {
     assert.equal(template.pairs.length, 30)
     assert.equal(template.pairs[0].actual.at, history[10].radioAt)
     assert.equal(template.pairs[0].reference.value, null)
-    if (shots && width > 400)
+    if (shots && width === 1280 && !dark)
       await page.locator('.ant-check').screenshot({ path: path.join(shots, 'field.png') })
     const verify = async () => {
       const [chooser] = await Promise.all([
@@ -224,6 +259,7 @@ try {
     await checkWidth()
     await page.getByLabel('الفترة', { exact: true }).selectOption('0')
     await page.locator('[name=from]').fill('2026-02-17T16:00')
+    await checkWidth()
     await page.locator('[name=to]').fill('2026-02-16T16:00')
     await click('عرض')
     await page.getByText('اختر نهاية بعد البداية', { exact: false }).waitFor()
@@ -237,7 +273,7 @@ try {
     await click('الفحص والمحاذاة')
     await page.getByText('وضع المحاذاة المباشرة').waitFor()
     await checkWidth()
-    if (shots && width < 400)
+    if (shots && width === 390 && dark)
       await page.screenshot({ path: path.join(shots, 'alignment.png'), fullPage: true })
     await click('قراءة كل ثانيتين لمدة 90 ثانية')
     await page.locator('[role=status]').waitFor()
@@ -281,7 +317,7 @@ try {
     assert.equal(await page.locator('.ant-check').count(), 0)
     assert.deepEqual(errors, [])
     console.log(
-      'PASS RTL, width, grants, stations, chart, field comparison, discovery and alignment · ' + width,
+      `PASS RTL, grants, stations, chart, field comparison, discovery and alignment · ${size} / ${zoom}x / ${dark ? 'dark' : 'light'}`,
     )
     await page.close()
   }
