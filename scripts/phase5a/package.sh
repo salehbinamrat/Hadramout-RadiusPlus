@@ -28,10 +28,17 @@ mkdir -p "$dir/tools"
 install -m755 "$(command -v node)" "$dir/tools/node"
 npm install --prefix "$dir/tools" pm2@6.0.8 --no-audit --no-fund
 printf '%s\n' "$GITHUB_SHA" > "$dir/tools/revision"
+# The recovery worker verifies the restored Git HEAD. Bundle a shallow
+# snapshot of this exact checkout without remotes, hooks or runner config.
+git clone --bare --no-local --quiet --depth 1 . "$dir/tools/revision.git"
+snapshot=(git --git-dir="$dir/tools/revision.git")
+"${snapshot[@]}" remote remove origin
+[[ $("${snapshot[@]}" rev-parse HEAD) == "$GITHUB_SHA" ]]
+"${snapshot[@]}" config core.bare false
 tar --exclude='.env' --exclude='.env.*' --exclude='.npmrc' --exclude='.git' \
     --exclude='*/.next/cache' --exclude='*/.next/trace' \
     -cf "$dir/payload.tar" scripts/phase5a deploy/ecosystem.config.js package.json pnpm-workspace.yaml packages \
-    node_modules backend frontend/.next/standalone frontend/vps-install/safe-update/http-health.sh \
+    node_modules backend frontend/.next/standalone frontend/vps-install/safe-update \
     -C "$dir" tools
 # The runner extracts the archive only into a new staging tree.
 test "$(stat -c %s "$dir/payload.tar")" -gt 0

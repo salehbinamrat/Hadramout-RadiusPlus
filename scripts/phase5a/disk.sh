@@ -22,7 +22,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=4 -o APT::Update::Error-Mode=any update -qq
 apt-get -o Acquire::Retries=4 install -y -qq --no-install-recommends \
   systemd-sysv udev kmod initramfs-tools linux-image-cloud-amd64 \
-  mariadb-server mariadb-client nginx freeradius freeradius-utils curl openssl ca-certificates \
+  mariadb-server mariadb-client git redis-server redis-tools nginx freeradius freeradius-utils curl openssl ca-certificates \
   python3 procps util-linux iproute2 passwd hostname tzdata bash coreutils gzip tar >/dev/null
 printf 'MODULES=most\nRESUME=none\n' >/etc/initramfs-tools/conf.d/phase5a
 printf 'virtio_pci\nvirtio_blk\next4\n' >>/etc/initramfs-tools/modules

@@ -161,6 +161,8 @@ UNIT
   mark resurrection
   systemctl enable --now pm2-salfanet.service
   check_services
+  mark interrupted_switch
+  bash scripts/phase5a/rollback.sh interrupt "$commit"
   mark installed
   printf '%s\n' "$commit" >"$state/installed"
 }
@@ -171,6 +173,8 @@ offline() {
   install -m600 /dev/null /run/phase5a-lab
   set -a; source .env; set +a
   check_services
+  mark verify_rollback
+  bash scripts/phase5a/rollback.sh verify "$commit"
   mark diagnostics
   bash scripts/phase5a/diagnose.sh >"$state/local-readiness"
   mark persistence
@@ -200,7 +204,7 @@ offline() {
 import json, sys
 from pathlib import Path
 state = Path('/var/lib/phase5a')
-evidence = {key: json.loads((state/'evidence'/(key+'.json')).read_text()) for key in ['files','database','login']}
+evidence = {key: json.loads((state/'evidence'/(key+'.json')).read_text()) for key in ['files','database','login','rollback']}
 print(json.dumps(dict(
     commit=sys.argv[1], debian=sys.argv[2], firstBoot=(state/'first').read_text().strip(),
     secondBoot=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
