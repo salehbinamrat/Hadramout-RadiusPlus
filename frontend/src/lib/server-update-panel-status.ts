@@ -26,6 +26,7 @@ export function canConfirmUpdate(input: { fresh: boolean; phase?: UpdatePhase; c
 export function validUpdateOffer(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
+  if (v.storage !== undefined && (!v.checks || typeof v.checks !== 'object' || !Object.hasOwn(v.checks, 'space'))) return false;
   if (v.checks !== undefined) {
     if (!v.checks || typeof v.checks !== 'object' || Array.isArray(v.checks)) return false;
     const checks = v.checks as Record<string, unknown>;
@@ -33,11 +34,13 @@ export function validUpdateOffer(value: unknown): boolean {
     if (Object.hasOwn(checks, 'space')) {
       fields.push('space');
       const storage = v.storage as Record<string,unknown> | null;
+      const required = storage?.requiredMiB ?? 4096;
+      if (typeof required !== 'number' || !Number.isSafeInteger(required) || required < 4096) return false;
       if (storage === null) {
         if (checks.space !== false) return false;
       } else if (!storage ||
           ![storage.appMiB,storage.backupMiB,storage.retained].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) ||
-          storage.enough !== checks.space || checks.space !== (Math.min(Number(storage.appMiB),Number(storage.backupMiB)) >= 4096)) return false;
+          storage.enough !== checks.space || checks.space !== (Math.min(Number(storage.appMiB),Number(storage.backupMiB)) >= required)) return false;
     }
     if (Object.hasOwn(checks, 'recovery')) fields.push('recovery');
     if (!fields.every(name => typeof checks[name] === 'boolean') || v.ready !== fields.every(name => checks[name])) return false;

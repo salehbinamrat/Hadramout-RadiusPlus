@@ -70,6 +70,14 @@ try{
  await visible('لم يُثبت فحص الاستعادة بعد الإقلاع');
  await enabled('تحديث الآن',false);
  assert.equal(posts,0);
+ // Both mounts exceed the old floor, but the smaller one is short for this installation.
+ offer={...accepted,ready:false,checks:{source:true,build:true,supervisor:true,publisher:true,recovery:true,space:false},
+   storage:{appMiB:9216,backupMiB:5000,requiredMiB:8000,retained:2,enough:false}};
+ await page.reload();await visible('ينقص المسار الأقل مساحة 3,000 MiB');await enabled('تحديث الآن',false);
+ assert.equal(posts,0);
+ offer={...offer,ready:true,checks:{...offer.checks,space:true},storage:{...offer.storage,backupMiB:8000,enough:true}};
+ await page.reload();await visible('المساحة المقدّرة لكل مسار 8,000 MiB');await enabled('تحديث الآن',true);
+ await button('تحديث الآن').click();await button('إلغاء').click();assert.equal(posts,0);
  offer={...accepted,approval:{...accepted.approval,expiresAt:new Date(0).toISOString()}};
  await page.reload();await visible('انتهت صلاحية العرض');await enabled('تحديث الآن',false);
  offer={...accepted,checks:{source:true,build:true,supervisor:true,publisher:true,recovery:true}};
