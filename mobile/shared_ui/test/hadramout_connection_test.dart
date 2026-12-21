@@ -1,6 +1,26 @@
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:salfanet_shared_ui/salfanet_shared_ui.dart';
 void main() {
+  test('local QR requires a private address and the independent origin-bound pin', () {
+    const authority = 'MIIBeDCCAR+gAwIBAgIUMVQuhTh9VLM/sZ9KTNBxXzRhGLMwCgYIKoZIzj0EAwIwEjEQMA4GA1UEAwwHRml4dHVyZTAeFw0yNjEyMjEyMDU0NDRaFw0yNzAyMTkyMDU0NDRaMBIxEDAOBgNVBAMMB0ZpeHR1cmUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARN0Pf2TMaYirieiKcutu4o2CUhidAq3m9CCLZ7W5F4YgTknIMlVDqyiKtXD35XuANSJars1x9hTcwL6nk5mPlio1MwUTAdBgNVHQ4EFgQUFoholue3XlmfSUvnl4QEZL5c4W4wHwYDVR0jBBgwFoAUFoholue3XlmfSUvnl4QEZL5c4W4wDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBY+gVDw6gsiA9WMTQzkFUVaqhiucTjtzyP/LXhWak7nQIgLn8hb1opHc/vuPBCIwCYzVpvUdzhNzFmV1j1q+fz8zI=';
+    String payload(String origin, [String cert = authority]) => jsonEncode({
+      'product': 'hadramout-radius', 'apiVersion': 1, 'origin': origin, 'localCa': cert,
+    });
+    const address = 'https://10.0.3.39';
+    final endpoint = HadramoutEndpoint.parse(payload(address))!;
+    expect(endpoint.origin, address);
+    expect(endpoint.verifies(''), isFalse);
+    expect(endpoint.verifies('65d505aa92e0837b'), isTrue);
+    expect(HadramoutEndpoint.parse(endpoint.stored)!.verifies('65d505aa92e0837b'), isTrue);
+    expect(HadramoutEndpoint.parse(payload('https://10.0.3.40'))!.verifies('65d505aa92e0837b'), isFalse);
+    endpoint.newClient().close(force: true);
+    for (final bad in ['https://public.example', 'http://10.0.3.39', 'https://10.0.3.39:8443',
+        'https://172.32.0.1', 'https://127.0.0.1', 'https://169.254.1.1']) {
+      expect(HadramoutEndpoint.parse(payload(bad)), isNull);
+    }
+    expect(HadramoutEndpoint.parse(payload(address, 'bad')), isNull);
+  });
   test('connection accepts an HTTPS origin and compatible pairing only', () {
     expect(parseHadramoutPairing('radius.example.org'), 'https://radius.example.org');
     expect(parseHadramoutPairing('{"product":"hadramout-radius","apiVersion":1,"origin":"https://radius.example.org"}'), 'https://radius.example.org');

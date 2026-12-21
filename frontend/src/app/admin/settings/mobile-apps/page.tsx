@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { apiAdmin } from '@/lib/api';
+import { apiAdmin, ApiError } from '@/lib/api';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,13 +15,15 @@ const roles = [
 export default function MobileAppsPage() {
   const [origin, setOrigin] = useState('');
   const [pairing, setPairing] = useState<{ payload: string; qr: string } | null>(null);
+  const [local, setLocal] = useState(false);
+  const lan = /^https:\/\/(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)[\d.]+\/?$/i.test(origin.trim());
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  useEffect(() => { setOrigin(window.location.origin); }, []);
+  useEffect(() => { setOrigin(window.location.protocol === 'http:' ? 'https://' + window.location.hostname : window.location.origin); }, []);
   async function generate() {
     setBusy(true); setPairing(null); setMessage('');
-    try { setPairing(await apiAdmin<{ payload: string; qr: string }>('/api/admin/mobile-connection', { method: 'POST', body: JSON.stringify({ origin }) })); }
-    catch { setMessage('تعذر إنشاء الرمز. تحقق من صلاحياتك وعنوان HTTPS.'); }
+    try { setPairing(await apiAdmin<{ payload: string; qr: string }>('/api/admin/mobile-connection', { method: 'POST', body: JSON.stringify({ origin, local: lan && local }) })); }
+    catch (error) { setMessage(error instanceof ApiError && error.status === 409 ? error.message : 'تعذر إنشاء الرمز. تحقق من صلاحياتك وعنوان HTTPS.'); }
     finally { setBusy(false); }
   }
   async function copy() {
@@ -33,9 +35,16 @@ export default function MobileAppsPage() {
     <header><h1 className="text-2xl font-bold text-foreground">تطبيقات الهاتف والربط بالخادم</h1><p className="mt-2 text-muted-foreground">دليل تثبيت وربط تطبيقات حضرموت راديوس</p></header>
     <Card className="py-5"><CardHeader><CardTitle>بيانات الاتصال</CardTitle></CardHeader><CardContent className="space-y-4">
       <p>اتصل بالشبكة المحلية أو VPN، أو استخدم النطاق الخارجي المصرح به. أدخل عنوان HTTPS بشهادة موثوقة من الهاتف، دون مسار API. العنوان الحالي اقتراح من المتصفح وليس إثباتًا لإمكانية وصول الهاتف.</p>
-      <label htmlFor="mobile-origin">عنوان الخادم</label><Input id="mobile-origin" dir="ltr" type="url" value={origin} disabled={busy} onChange={e=>{setOrigin(e.target.value);setPairing(null);setMessage('');}} />
+      <label htmlFor="mobile-origin">عنوان الخادم</label><Input id="mobile-origin" dir="ltr" type="url" value={origin} disabled={busy} onChange={e=>{setOrigin(e.target.value);setLocal(false);setPairing(null);setMessage('');}} />
+      {lan && <div className="space-y-2 rounded-xl border border-border bg-muted p-4 text-sm">
+        <label className="flex items-center gap-2 font-bold"><input type="checkbox" checked={local} disabled={busy} onChange={e=>{setLocal(e.target.checked);setPairing(null);setMessage('');}}/>ربط محلي بشهادة حضرموت</label>
+        {local ? <>
+          <p>جهّز الشهادة من جهاز الخادم مرة واحدة. امسح الرمز بالتطبيق المحدّث وأدخل بصمة الربط من شاشة الخادم عبر قناة موثوقة. أعد المسح بعد تجديد الشهادة.</p>
+          <a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/FIRST-PANEL-UPDATE-AR.md#mobile" target="_blank" rel="noopener noreferrer">دليل الشهادة والبصمة والاستعادة</a>
+        </> : <p>يشترط الربط العادي شهادة يثق بها الهاتف وتتضمن عنوان الشبكة. تغيير بادئة العنوان إلى HTTPS وحده لا يجهز الشهادة.</p>}
+      </div>}
       <Button onClick={generate} disabled={busy || !origin}>{busy?'جارٍ الإنشاء…':'إنشاء رمز الربط'}</Button>
-      {pairing && <div className="space-y-3"><img src={pairing.qr} alt="رمز QR لعنوان الخادم دون بيانات اعتماد" width={280} height={280} className="max-w-full rounded-lg border bg-white"/><textarea dir="ltr" readOnly value={pairing.payload} aria-label="بيانات الربط" className="w-full rounded-lg border border-border p-2"/><Button variant="outline" onClick={copy}>نسخ بيانات الربط</Button></div>}
+      {pairing && <div className="space-y-3"><img src={pairing.qr} alt="رمز QR لعنوان الخادم دون بيانات اعتماد" width={local ? 440 : 300} height={local ? 440 : 300} className="max-w-full rounded-lg border bg-white"/><textarea dir="ltr" readOnly value={pairing.payload} aria-label="بيانات الربط" className="w-full rounded-lg border border-border p-2"/><Button variant="outline" onClick={copy}>نسخ بيانات الربط</Button></div>}
       <p aria-live="polite">{message}</p><p>افتح إعدادات الخادم في التطبيق، الصق العنوان أو نص رمز QR المقروء، ثم اختبر الاتصال وراجع اسم الخادم قبل الحفظ. لا يتضمن الرمز كلمات مرور.</p>
     </CardContent></Card>
     <section className="grid gap-3 sm:grid-cols-2">{roles.map(([name,login])=><Card key={name} className="py-4"><CardHeader><CardTitle>حضرموت راديوس — {name}</CardTitle></CardHeader><CardContent><p>{login}</p><p className="mt-2 text-muted-foreground">حالة APK والإصدار والتنزيل: راجع صفحة إدارة التطبيقات؛ لا يعني وجود التطبيق أن بناءه معتمد.</p><Link className="mt-3 inline-block font-semibold text-primary underline" href="/admin/download-apk">إدارة حزم التطبيقات</Link></CardContent></Card>)}</section>

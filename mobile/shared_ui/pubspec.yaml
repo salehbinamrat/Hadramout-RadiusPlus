@@ -12,6 +12,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   mobile_scanner: ^6.0.2
+  crypto: ^3.0.7
   dio: ^5.7.0
 
 dev_dependencies:

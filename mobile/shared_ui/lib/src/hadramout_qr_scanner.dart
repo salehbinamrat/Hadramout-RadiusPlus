@@ -3,7 +3,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'hadramout_connection.dart';
 
 /// شاشة مسح رمز QR بالكاميرا لربط تطبيقات حضرموت راديوس الخمسة بالخادم.
-/// تتحقق من صيغة رمز الربط عبر `parseHadramoutPairing` قبل إرجاع عنوان HTTPS صالح.
+/// تتحقق من صيغة رمز الربط عبر `HadramoutEndpoint.parse` قبل إرجاع عنوان HTTPS صالح.
 class HadramoutQrScannerScreen extends StatefulWidget {
   const HadramoutQrScannerScreen({super.key});
 
@@ -31,10 +31,10 @@ class _HadramoutQrScannerScreenState extends State<HadramoutQrScannerScreen> {
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue;
       if (raw == null || raw.trim().isEmpty) continue;
-      final origin = parseHadramoutPairing(raw);
+      final origin = HadramoutEndpoint.parse(raw);
       if (origin != null) {
         _handled = true;
-        Navigator.of(context).pop<String>(origin);
+        Navigator.of(context).pop<String>(origin.stored);
         return;
       }
       setState(() {
