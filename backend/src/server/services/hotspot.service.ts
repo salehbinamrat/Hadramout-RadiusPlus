@@ -14,7 +14,7 @@ import { randomInt, createHash } from 'node:crypto';
 import { prisma } from '@/server/db/client';
 import { hotspotRateReply } from '@/lib/hotspot-speed';
 import { logActivity } from '@/server/services/activity-log.service';
-import { transferStock } from './voucher-transfer';
+import { assignIssuedStock, transferStock } from './voucher-transfer';
 import { deleteVoucherSelection, voucherInputError } from '@/server/services/voucher-deletion';
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service';
 import { formatInTimeZone } from 'date-fns-tz';
@@ -144,6 +144,7 @@ export interface GenerateVouchersInput {
   profileId: string;
   routerId?: string;
   agentId?: string;
+  assignmentSnapshot?: string;
   codeLength?: number;
   prefix?: string;
   voucherType?: string;
@@ -297,10 +298,8 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     if (prior?.number === part && prior.count === quantity) {
       return { count: prior.count, issued: batch.issued, replayed: true, profileName: '' };
     }
-    // Keep acknowledgements for already committed legacy parts idempotent.
-    // Only transferStock can validate and debit an agent against a reviewed allocation.
-    if (agentId) {
-      throw voucherInputError('أصدر مخزونًا دون وكيل ودون تجهيز ملف الطباعة، ثم خصّص الكروت عبر تعديل الوكيل ومراجعة صافي الخصم.');
+    if (agentId && (!session?.user?.id || !routerId || !data.assignmentSnapshot || total !== quantity || total > 500)) {
+      throw voucherInputError('راجع التخصيص قبل إصدار دفعة للموزع، بحد أقصى 500 كرت.');
     }
     if (offset !== batch.issued || parts.length !== part - 1) {
       throw voucherInputError('أكمل الجزء السابق من الدفعة أولاً.');
@@ -335,6 +334,11 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
         parts: [...parts, { number: part, count: result.count, issuedAt: new Date().toISOString() }],
       },
     });
+    if (agentId) {
+      await assignIssuedStock(tx, voucherData.map(v=>v.id!), {
+        agentId, routerId:routerId!, profileId, batchCode, quantity,
+      }, session!.user.id, data.assignmentSnapshot!);
+    }
     return { count: result.count, issued, replayed: false, profileName: profile.name };
   }, { isolationLevel: 'Serializable', timeout: 120_000 });
   const result = await retryVoucherIssue(issue);
@@ -357,7 +361,7 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       description: `Generated ${result.count} vouchers in batch ${batchCode}`,
       module: 'hotspot',
       status: 'success',
-      metadata: { batchCode, profileId, part, total, quantity: result.count },
+      metadata: { batchCode, profileId, agentId, part, total, quantity: result.count },
     });
   } catch (logError) {
     console.error('Activity log error:', logError);

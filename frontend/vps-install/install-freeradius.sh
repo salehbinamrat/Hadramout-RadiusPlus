@@ -671,6 +671,7 @@ install_freeradius() {
     configure_openssl_mschapv2 || return 1
     configure_firewall
     configure_sudoers || return 1
+    bash "$SCRIPT_DIR/install-nas-sync.sh" "$APP_USER" || return 1
     install_watchdog
     # Fix file ownership BEFORE starting FreeRADIUS.
     # All cp/cat/sed operations above ran as root, so files are root-owned.

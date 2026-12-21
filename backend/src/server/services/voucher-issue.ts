@@ -82,9 +82,12 @@ export async function retryVoucherIssue<T>(run: () => Promise<T>): Promise<T> {
     try {
       return await run();
     } catch (error) {
-      const db = error as { code?: string; meta?: { code?: string } };
+      const db = error as { code?: string; meta?: {
+        code?: string; driverAdapterError?: { cause?: { originalCode?: string } };
+      } };
+      const driverCode = db.meta?.code ?? db.meta?.driverAdapterError?.cause?.originalCode;
       const conflict = db.code === 'P2002' || db.code === 'P2034' ||
-        (db.code === 'P2010' && ['1020', '1205', '1213'].includes(db.meta?.code ?? ''));
+        (db.code === 'P2010' && ['1020', '1205', '1213'].includes(driverCode ?? ''));
       if (!conflict || n >= 3) throw error;
       await new Promise(resolve => setTimeout(resolve, 60 * (n + 1)));
     }

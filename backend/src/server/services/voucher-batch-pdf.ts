@@ -66,86 +66,17 @@ export async function createBatchPdf(scope: OperatorScope, body: Record<string, 
   if (!template || ('isActive' in template && !template.isActive) || !template.backgroundImage || !template.visualConfig) {
     throw voucherInputError('اختر قالب صورة نشطًا أو اربط الباقة بقالب من المصمم المرئي.');
   }
-  const config = template.visualConfig as Record<string, unknown>;
-  let design;
-  try {
-    const { size, items, mode, fit } = config;
-    design = parseCardDesign({ version: 1, name: 'PDF', size, items, mode, fit,
-      background: designImageFromDataUrl(template.backgroundImage) });
-  } catch { throw voucherInputError('راجع مواضع العناصر وصورة الخلفية في المصمم ثم احفظ القالب.'); }
-  const fields = new Set(design.items.map(i => i.field));
-  if (!fields.has('username') || (!fields.has('password') && first.rows.some(v => v.voucherType === 'different'))) {
-    throw voucherInputError('أضف رقم الكرت وكلمة المرور المستقلة عند الحاجة إلى القالب.');
-  }
-  const { width, height } = design.size;
-  const a4 = (config.a4 || {}) as Record<string, number>;
-  const gap = a4.gapMm ?? 3;
-  const margin = a4.marginMm ?? 6;
-  const cols = Math.min(a4.columns ?? 3, Math.floor((210 - 2 * margin + gap) / (width + gap)));
-  const rows = Math.min(a4.rows ?? 7, Math.floor((297 - 2 * margin + gap) / (height + gap)));
-  if (![cols, rows].every(n => Number.isInteger(n) && n > 0) ||
-      ![gap, margin].every(n => Number.isFinite(n) && n >= 0)) throw voucherInputError('راجع أبعاد الكرت وهوامش A4.');
+  const a4 = (template.visualConfig as Record<string, unknown>).a4 || {};
   const routerId = first.rows[0].routerId;
   const router = routerId && await prisma.router.findUnique({ where: { id: routerId }, select: { name: true } });
   const network = (router && router.name) || (await prisma.company.findFirst({ select: { name: true } }))?.name || 'حضرموت راديوس';
-  const image = await sharp(Buffer.from(design.background!.base64, 'base64'), { limitInputPixels: 16000000 })
-    .rotate().resize(Math.round(width * 12), Math.round(height * 12), { fit: design.fit, background: '#fff' })
-    .flatten({ background: '#fff' }).png().toBuffer();
-  const font = await readFile('public/fonts/Cairo-Regular.ttf').catch(() => readFile('backend/public/fonts/Cairo-Regular.ttf'));
-  const doc = new PDFDocument({ autoFirstPage: false, margin: 0 });
-  doc.registerFont('Arabic', font);
-  // A single embedded XObject is shared across all cards, even across page breaks.
-  const bg = (doc as unknown as { openImage(data: Buffer): Buffer }).openImage(image);
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  doc.on('data', (chunk: Buffer) => {
-    bytes += chunk.length;
-    if (bytes <= 96 * 1024 * 1024) chunks.push(chunk);
-  });
-  const complete = new Promise<void>((resolve, reject) => {
-    doc.on('end', resolve);
-    doc.on('error', reject);
-  });
   // Administrative PDF jobs have no authenticated agent to disclose.
   const common = { agentContact: '', network, profile: snapshot.name, validity: interval(snapshot.validity[0], snapshot.validity[1]),
     quota: formatQuotaBytes(snapshot.usage[0] ? BigInt(snapshot.usage[0]) : null),
     duration: interval(snapshot.usage[1], snapshot.usage[2]) };
-  try {
-    for (const [index, v] of first.rows.entries()) {
-      if (index % 100 === 0) await yieldTurn();
-      if (bytes > 96 * 1024 * 1024) throw voucherInputError('حجم الملف كبير. استخدم الطباعة المجزأة.');
-      const pos = index % (cols * rows);
-      if (!pos) doc.addPage({ size: [210 * mm, 297 * mm], margin: 0 });
-      const x0 = ((210 - cols * width - (cols - 1) * gap) / 2 + (cols - 1 - pos % cols) * (width + gap)) * mm;
-      const y0 = (margin + Math.floor(pos / cols) * (height + gap)) * mm;
-      doc.image(bg, x0, y0, { width: width * mm, height: height * mm });
-      const pass = resolveVoucherPrintPassword(v.voucherType, v.code, v.password);
-      if (!pass.valid || (pass.mode === 'different' && !fields.has('password'))) throw changed();
-      const values = { ...common, username: v.code, password: pass.passwordDisplay,
-        serial: batchCode + '-' + String(index + 1).padStart(4, '0'), price: String(v.snapshotSellingPrice ?? 'غير مثبت') };
-      for (const item of design.items) {
-        const x = x0 + item.x * mm, y = y0 + item.y * mm, w = item.width * mm, h = item.height * mm;
-        if (item.field === 'qr') {
-          drawQr(doc, pass.mode === 'username_only' ? v.code : v.code + ':' + pass.passwordDisplay, x, y, w, h);
-          continue;
-        }
-        const text = item.field === 'custom' ? item.text : values[item.field];
-        if (!text) continue;
-        const latin = /^[ -~]+$/.test(text);
-        const family = item.fontFamily === 'monospace' ? 'Courier' : 'Helvetica';
-        doc.font(latin ? family + (item.bold ? '-Bold' : '') : 'Arabic').fontSize(item.fontPt);
-        const scale = Math.min(1, w / doc.widthOfString(text), h / doc.currentLineHeight());
-        doc.fontSize(item.fontPt * scale);
-        const offset = (w - doc.widthOfString(text)) * (item.align === 'center' ? .5 : item.align === 'right' ? 1 : 0);
-        doc.save().rect(x, y, w, h).clip().fillColor(item.color)
-          .text(text, x + offset, y + (h - doc.currentLineHeight()) / 2, { lineBreak: false }).restore();
-      }
-    }
-  } finally {
-    doc.end();
-    await complete;
-  }
-  if (bytes > 96 * 1024 * 1024) throw voucherInputError('حجم الملف كبير. استخدم الطباعة المجزأة.');
+  const { bytes, design } = await renderCardPdf(first.rows.map((voucher, index) => ({
+    voucher, template, common, serial: batchCode + '-' + String(index + 1).padStart(4, '0'),
+  })), 'a4');
   const last = await stock();
   if (last.rows.length !== totalQuantity ||
       first.rows.some(v => first.stockVersions.get(v.code) !== last.stockVersions.get(v.code))) throw changed();
@@ -168,5 +99,117 @@ export async function createBatchPdf(scope: OperatorScope, body: Record<string, 
       description: 'تجهيز ملف كروت', metadata: JSON.stringify({ batchCode, designId, totalQuantity, attempt: batch.printCount + 1 }),
     }});
   }, {timeout: 20000});
-  return Buffer.concat(chunks);
+  return bytes;
+}
+
+type PdfCard = {
+  template: { id: string; visualConfig: unknown; backgroundImage: string | null };
+  voucher: { code: string; voucherType: string; password: string | null; snapshotSellingPrice: number | null };
+  serial: string;
+  common: { agentContact: string; network: string; profile: string; validity: string; quota: string; duration: string };
+};
+
+async function prepareLayout(doc: PDFKit.PDFDocument, template: PdfCard['template'], paper: string) {
+  if (!template.visualConfig) throw voucherInputError('اختر قالبًا من المصمم المرئي لملف PDF أو اطبع قالب HTML مباشرة.');
+  const config = template.visualConfig as Record<string, unknown>;
+  let design;
+  try {
+    const { size, items, mode, fit } = config;
+    design = parseCardDesign({ version: 1, name: 'PDF', size, items, mode, fit,
+      background: designImageFromDataUrl(template.backgroundImage) });
+  } catch { throw voucherInputError('راجع مواضع العناصر وصورة الخلفية في المصمم ثم احفظ القالب.'); }
+  const fields = new Set(design.items.map(i => i.field));
+  if (!fields.has('username')) {
+    throw voucherInputError('أضف رقم الكرت وكلمة المرور المستقلة عند الحاجة إلى القالب.');
+  }
+  const { width, height } = design.size;
+  const a4 = (config.a4 || {}) as Record<string, number>;
+  const roll = paper === '58' || paper === '80';
+  const pageWidth = roll ? Number(paper) : 210;
+  const scale = roll ? Math.min(1, (pageWidth - 4) / width) : 1;
+  const pageHeight = roll ? height * scale + 4 : 297;
+  const gap = roll ? 0 : a4.gapMm ?? 3;
+  const margin = roll ? 2 / scale : a4.marginMm ?? 6;
+  const cols = roll ? 1 : Math.min(a4.columns ?? 3, Math.floor((210 - 2 * margin + gap) / (width + gap)));
+  const rows = roll ? 1 : Math.min(a4.rows ?? 7, Math.floor((297 - 2 * margin + gap) / (height + gap)));
+  if (![cols, rows].every(n => Number.isInteger(n) && n > 0) ||
+      ![gap, margin].every(n => Number.isFinite(n) && n >= 0)) throw voucherInputError('راجع أبعاد الكرت وهوامش A4.');
+  const image = design.background && await sharp(Buffer.from(design.background.base64, 'base64'), { limitInputPixels: 16000000 })
+    .rotate().resize(Math.round(width * 12), Math.round(height * 12), { fit: design.fit, background: '#fff' })
+    .flatten({ background: '#fff' }).png().toBuffer();
+  const bg = image && (doc as unknown as { openImage(data: Buffer): Buffer }).openImage(image);
+  return { design, fields, cols, rows, width, height, gap, margin, bg, pageWidth, pageHeight, scale };
+}
+
+/** Share each template image across pages. Preserve selection order and start
+ * a new sheet when the dimensions or template change. No issuance or settlement. */
+export async function renderCardPdf(cards: PdfCard[], paper: string) {
+  if (!cards.length) throw changed();
+  let firstDesign: ReturnType<typeof parseCardDesign>;
+  const font = await readFile('public/fonts/Cairo-Regular.ttf').catch(() => readFile('backend/public/fonts/Cairo-Regular.ttf'));
+  const doc = new PDFDocument({ autoFirstPage: false, margin: 0 });
+  doc.registerFont('Arabic', font);
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  doc.on('data', (chunk: Buffer) => {
+    bytes += chunk.length;
+    if (bytes <= 96 * 1024 * 1024) chunks.push(chunk);
+  });
+  const complete = new Promise<void>((resolve, reject) => {
+    doc.on('end', resolve);
+    doc.on('error', reject);
+  });
+  try {
+    const cache = new Map<string, Awaited<ReturnType<typeof prepareLayout>>>();
+    let previous = '', pageIndex = 0;
+    for (const [index, { voucher: v, serial, template, common }] of cards.entries()) {
+      let layout = cache.get(template.id);
+      if (!layout) {
+        layout = await prepareLayout(doc, template, paper);
+        cache.set(template.id, layout);
+      }
+      const { design, fields, cols, rows, width, height, gap, margin, bg, pageWidth, pageHeight, scale } = layout;
+      if (previous !== template.id) {
+        previous = template.id;
+        pageIndex = 0;
+      }
+      if (index % 100 === 0) await yieldTurn();
+      if (bytes > 96 * 1024 * 1024) throw voucherInputError('حجم الملف كبير. استخدم الطباعة المجزأة.');
+      const pos = pageIndex++ % (cols * rows);
+      if (!pos) doc.addPage({ size: [pageWidth * mm, pageHeight * mm], margin: 0 });
+      doc.save().scale(scale);
+      const x0 = ((pageWidth / scale - cols * width - (cols - 1) * gap) / 2 + (cols - 1 - pos % cols) * (width + gap)) * mm;
+      const y0 = (margin + Math.floor(pos / cols) * (height + gap)) * mm;
+      if (bg) doc.image(bg, x0, y0, { width: width * mm, height: height * mm });
+      const pass = resolveVoucherPrintPassword(v.voucherType, v.code, v.password);
+      if (!pass.valid) throw changed();
+      if (pass.mode === 'different' && !fields.has('password')) throw voucherInputError('أضف كلمة المرور المستقلة إلى القالب.');
+      const values = { ...common, username: v.code, password: pass.passwordDisplay,
+        serial, price: String(v.snapshotSellingPrice ?? 'غير مثبت') };
+      for (const item of design.items) {
+        const x = x0 + item.x * mm, y = y0 + item.y * mm, w = item.width * mm, h = item.height * mm;
+        if (item.field === 'qr') {
+          drawQr(doc, pass.mode === 'username_only' ? v.code : v.code + ':' + pass.passwordDisplay, x, y, w, h);
+          continue;
+        }
+        const text = item.field === 'custom' ? item.text : values[item.field];
+        if (!text) continue;
+        const latin = /^[ -~]+$/.test(text);
+        const family = item.fontFamily === 'monospace' ? 'Courier' : 'Helvetica';
+        doc.font(latin ? family + (item.bold ? '-Bold' : '') : 'Arabic').fontSize(item.fontPt);
+        const scale = Math.min(1, w / doc.widthOfString(text), h / doc.currentLineHeight());
+        doc.fontSize(item.fontPt * scale);
+        const offset = (w - doc.widthOfString(text)) * (item.align === 'center' ? .5 : item.align === 'right' ? 1 : 0);
+        doc.save().rect(x, y, w, h).clip().fillColor(item.color)
+          .text(text, x + offset, y + (h - doc.currentLineHeight()) / 2, { lineBreak: false }).restore();
+      }
+      doc.restore();
+    }
+    firstDesign = cache.get(cards[0].template.id)!.design;
+  } finally {
+    doc.end();
+    await complete;
+  }
+  if (bytes > 96 * 1024 * 1024) throw voucherInputError('حجم الملف كبير. استخدم الطباعة المجزأة.');
+  return { bytes: Buffer.concat(chunks), design: firstDesign };
 }

@@ -2,19 +2,29 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requirePermission } from '@/server/middleware/api-auth';
 import { requireGlobalOperation } from '@/server/middleware/operation-access';
 import { prisma } from '@/server/db/client';
-import { exec, execFile } from 'child_process';
-import { promisify } from 'util';
-import { writeFile, mkdir } from 'fs/promises';
+import { spawn } from 'child_process';
+import { existsSync } from 'fs';
 import { getTunnelStatus } from '@/server/network/tunnel-status';
-import { tunnelOrigin, updateAuthOrigins, changeHttpPort } from '@/server/network/tunnel-settings';
+import { tunnelOrigin, updateAuthOrigins } from '@/server/network/tunnel-settings';
 
-const run = promisify(execFile);
 const app = '/var/www/salfanet-radius';
 const envPaths = ['.env','backend/.env','frontend/.env','backend/.next/standalone/backend/.env',
   'frontend/.next/standalone/frontend/.env'].map(path => app + '/' + path);
 let pendingChange = false;
 
-const execAsync = promisify(exec);
+const helper = '/usr/local/sbin/hadramout-tunnel';
+
+function control(action: string, args: Record<string, string> = {}) {
+  return new Promise<void>((resolve, reject) => {
+    const proc = spawn('/usr/bin/sudo', ['-n', '--', helper], {
+      stdio: ['pipe', 'ignore', 'ignore'], timeout: 135_000,
+    });
+    proc.once('error', reject);
+    proc.stdin.once('error', reject);
+    proc.once('close', code => code === 0 ? resolve() : reject(new Error('tunnel operation failed')));
+    proc.stdin.end(JSON.stringify({ action, ...args }));
+  });
+}
 
 /**
  * GET /api/admin/cloudflare-tunnel
@@ -32,7 +42,7 @@ export async function GET() {
       baseUrl: company?.baseUrl || '',
       envNextauthUrl: process.env.NEXTAUTH_URL || '',
       envAppUrl: process.env.NEXT_PUBLIC_APP_URL || '',
-      ...status,
+      ...status, helperInstalled: existsSync(helper),
     }, {headers:{'Cache-Control':'private, no-store'}});
   } catch {
     return NextResponse.json({ error:'تعذّر تحميل حالة النفق.' }, {status:500});
@@ -48,6 +58,12 @@ export async function POST(req: NextRequest) {
   pendingChange = true;
   try {
     const {action} = body;
+    if (body.tunnelToken && !req.headers.get('origin')?.startsWith('https://')) {
+      return NextResponse.json({error:'استخدم HTTPS موثوقًا أو أدخل الرمز محليًا على الخادم.'},{status:400});
+    }
+    if (!existsSync(helper) && (action !== 'save_config' || body.tunnelToken)) {
+      return NextResponse.json({error:'ثبّت أداة إدارة النفق أولًا من نسخة الخادم المعتمدة.'},{status:503});
+    }
     switch (action) {
       case 'save_config': {
         const baseUrl = tunnelOrigin(body.tunnelDomain);
@@ -55,6 +71,9 @@ export async function POST(req: NextRequest) {
         const company = await prisma.company.findFirst({select:{id:true}});
         if (!company) return NextResponse.json({error:'إعدادات المنشأة غير موجودة.'},{status:404});
         const token = typeof body.tunnelToken === 'string' ? body.tunnelToken.trim() : '';
+        if (token && !/^[A-Za-z0-9_+/-]{40,8192}={0,2}$/.test(token)) {
+          return NextResponse.json({error:'أدخل رمز النفق وحده دون أمر التثبيت.'},{status:400});
+        }
         try {
           await updateAuthOrigins(envPaths, baseUrl, () =>
             prisma.company.update({where:{id:company.id}, data:{baseUrl}, select:{id:true}}));
@@ -63,8 +82,7 @@ export async function POST(req: NextRequest) {
         }
         if (token) {
           try {
-            await mkdir('/etc/cloudflared',{recursive:true});
-            await writeFile('/etc/cloudflared/token',token,{encoding:'utf8',mode:0o600});
+            await control('save_token', { token });
           } catch {
             return NextResponse.json({success:false,baseUrl,error:'حُفظ النطاق وتعذّر حفظ رمز النفق. راجع صلاحيات الخدمة.'},{status:500});
           }
@@ -76,27 +94,10 @@ export async function POST(req: NextRequest) {
 
       case 'install': {
         try {
-          // Install cloudflared via apt
-          const commands = [
-            'mkdir -p --mode=0755 /usr/share/keyrings',
-            'curl -fsSL https://pkg.cloudflare.com/cloudflare-public-v2.gpg -o /usr/share/keyrings/cloudflare-public-v2.gpg',
-            `echo 'deb [signed-by=/usr/share/keyrings/cloudflare-public-v2.gpg] https://pkg.cloudflare.com/cloudflared any main' > /etc/apt/sources.list.d/cloudflared.list`,
-            'apt-get update -qq',
-            'DEBIAN_FRONTEND=noninteractive apt-get install -y cloudflared',
-          ];
-
-          await execAsync(commands.join(' && '), { timeout: 120000 });
-          const versionOut = await execAsync('cloudflared --version 2>&1');
-
-          return NextResponse.json({
-            success: true,
-            message: 'تم تثبيت cloudflared بنجاح',
-            version: versionOut.stdout.trim(),
-          });
+          await control('install');
+          return NextResponse.json({ success:true, message:'تم تثبيت cloudflared والتحقق من بصمة الإصدار. أكمل تسجيل الخدمة.' });
         } catch {
-          return NextResponse.json({
-            error: 'تعذّر تثبيت cloudflared',
-          }, { status: 500 });
+          return NextResponse.json({error:'تعذّر تثبيت cloudflared. تحقق من اتصال الخادم بـ GitHub ومعمارية الجهاز وأداة النفق.'},{status:500});
         }
       }
 
@@ -110,7 +111,7 @@ export async function POST(req: NextRequest) {
           enable:'تفعيل التشغيل التلقائي', disable:'تعطيل التشغيل التلقائي',
         };
         try {
-          await run('systemctl',[action,'cloudflared.service'],{timeout:30000});
+          await control(action);
           return NextResponse.json({success:true,message:'تم ' + actions[action] + '.'});
         } catch {
           return NextResponse.json({error:'تعذّر تأكيد ' + actions[action] + '. راجع حالة الخدمة.'},{status:500});
@@ -118,16 +119,9 @@ export async function POST(req: NextRequest) {
       }
 
       case 'install_service': {
-        // Install cloudflared as systemd service with token
-        const { tunnelToken } = body;
-        if (typeof tunnelToken !== 'string' || !tunnelToken.trim()) {
-          return NextResponse.json({ error: 'رمز النفق مطلوب.' }, { status: 400 });
-        }
-
+        const token = typeof body.tunnelToken === 'string' ? body.tunnelToken.trim() : '';
         try {
-          await run('cloudflared',['service','install',tunnelToken.trim()],{timeout:30000});
-          await run('systemctl',['enable','cloudflared.service'],{timeout:30000});
-
+          await control('install_service', { token });
           return NextResponse.json({
             success: true,
             message: 'تم تثبيت خدمة Cloudflared بنجاح وستعمل تلقائياً عند إقلاع الخادم.',
@@ -143,10 +137,7 @@ export async function POST(req: NextRequest) {
         if (body.port !== '80' && body.port !== '8080')
           return NextResponse.json({error:'اختر المنفذ 80 أو 8080.'},{status:400});
         try {
-          await changeHttpPort('/etc/nginx/sites-available/salfanet',body.port,async () => {
-            await run('nginx',['-t'],{timeout:10000});
-            await run('systemctl',['reload','nginx'],{timeout:20000});
-          });
+          await control(action,{port:body.port});
           return NextResponse.json({success:true,message:'تم تبديل منفذ Nginx إلى ' + body.port});
         } catch {
           return NextResponse.json({error:'تعذّر تأكيد تغيير المنفذ. راجع إعدادات Nginx.'},{status:500});

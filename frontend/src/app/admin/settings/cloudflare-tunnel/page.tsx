@@ -9,6 +9,7 @@ interface TunnelStatus {
   baseUrl: string;
   envNextauthUrl: string;
   envAppUrl: string;
+  helperInstalled?: boolean;
   cloudflared: {
     installed: boolean | null;
     version: string;
@@ -62,6 +63,8 @@ export default function CloudflareTunnelPage() {
   });
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [tunnelDomain, setTunnelDomain] = useState('');
+  const [secure, setSecure] = useState(false);
+  useEffect(() => { setSecure(window.location.protocol === 'https:') }, []);
   const [tunnelToken, setTunnelToken] = useState('');
   const [localPort, setLocalPort] = useState('');
   const domainEdited = useRef(false);
@@ -95,7 +98,7 @@ export default function CloudflareTunnelPage() {
     setActionLoading(action);
     try {
       const data = await apiAdmin<{ success?: boolean; message?: string; error?: string }>('/api/admin/cloudflare-tunnel', {
-        method: 'POST',
+        method: 'POST', signal: AbortSignal.timeout(145_000),
         body: JSON.stringify({ action, ...extra }),
       });
       if (data.success !== false) {
@@ -321,6 +324,18 @@ export default function CloudflareTunnelPage() {
           </div>
         )}
 
+        {status?.helperInstalled === false && (
+          <div role="alert" className="rounded-xl bg-warning/10 text-foreground p-4 text-sm">
+            أداة إدارة النفق غير مثبّتة. شغّل install-tunnel-helper.sh من نسخة موثوقة بصلاحيات مدير الخادم ثم حدّث الحالة.
+          </div>
+        )}
+        {!secure && cf?.serviceStatus === 'not-installed' && (
+          <div className="rounded-xl bg-primary/5 text-foreground border p-4 text-sm space-y-2">
+            <p>بعد تثبيت cloudflared أدخل الرمز من طرفية الخادم بالأمر التالي لحمايته على اتصال HTTP. يمكنك أيضًا تسجيل الخدمة من اللوحة عبر HTTPS موثوق.</p>
+            <code dir="ltr" className="block break-all">sudo /usr/local/sbin/hadramout-tunnel --enroll</code>
+            <p>وجّه اسم النطاق في Cloudflare إلى منفذ Nginx المحلي. اختبر النفق قبل تغيير عنوان الدخول. لا يمرّ اتصال RADIUS عبر نفق الويب.</p>
+          </div>
+        )}
         {/* Install cloudflared (if not installed) */}
         {isInstalled === false && (
           <div className="bg-card border border-border rounded-xl p-4 space-y-3">
@@ -329,7 +344,7 @@ export default function CloudflareTunnelPage() {
               <span className="font-semibold text-sm text-foreground">تثبيت cloudflared</span>
             </div>
             <p className="text-sm text-muted-foreground">
-              لم يُثبّت cloudflared على الخادم بعد. اضغط الزر أدناه للتثبيت التلقائي عبر مدير الحزم apt.
+              لم يُثبّت cloudflared على الخادم بعد. اضغط الزر أدناه للتثبيت التلقائي من إصدار Cloudflare الرسمي مع التحقق من بصمته على أجهزة AMD64 وARM64.
             </p>
             <button
               onClick={() => doAction('install')}
@@ -370,21 +385,19 @@ export default function CloudflareTunnelPage() {
             </p>
           </div>
 
-          {/* Token input */}
-          <div className="space-y-2">
+          {secure && <div className="space-y-2">
             <label className="text-sm font-medium text-foreground">رمز وصول النفق (اختياري)</label>
-            <textarea
+            <input type="password" autoComplete="off"
               dir="ltr" disabled={!!actionLoading} value={tunnelToken}
               onChange={e => setTunnelToken(e.target.value)}
               placeholder="ألصق رمز النفق هنا"
-              rows={3}
               className="w-full px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 font-mono text-xs"
             />
             <p className="text-xs text-muted-foreground">
               الرمز من لوحة Cloudflare Zero Trust. يُحفظ في <code className="bg-muted px-1 rounded">/etc/cloudflared/token</code>.
               حفظ الملف وحده لا يغيّر الرمز الذي تستخدمه الخدمة. اترك الحقل فارغاً للاحتفاظ بالملف الحالي.
             </p>
-          </div>
+          </div>}
 
           {/* Local port */}
           <div className="space-y-2">
@@ -434,19 +447,12 @@ export default function CloudflareTunnelPage() {
               <span className="font-semibold text-sm text-foreground">تثبيت كخدمة systemd</span>
             </div>
             <p className="text-sm text-muted-foreground">
-              تم تثبيت cloudflared لكنه غير مسجل كخدمة systemd. أدخل رمز النفق لتثبيت الخدمة.
+              سجّل الخدمة بالرمز المحفوظ، أو أدخل رمزًا جديدًا في حقل رمز الوصول عند الاتصال عبر HTTPS.
             </p>
             <div className="space-y-2">
-              <textarea
-                dir="ltr" disabled={!!actionLoading} value={tunnelToken}
-                onChange={e => setTunnelToken(e.target.value)}
-                placeholder="ألصق رمز النفق هنا"
-                rows={3}
-                className="w-full px-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/30 font-mono text-xs"
-              />
               <button
                 onClick={() => doAction('install_service', { tunnelToken: tunnelToken.trim() })}
-                disabled={busy || !tunnelToken.trim()}
+                disabled={busy || (!tunnelToken.trim() && !cf.tunnelConfig?.hasToken)}
                 className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-success hover:bg-success/90 text-success-foreground rounded-lg transition-colors disabled:opacity-50"
               >
                 {actionLoading === 'install_service' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Power className="w-4 h-4" />}

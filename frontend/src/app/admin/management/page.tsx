@@ -23,6 +23,7 @@ import { formatWIB } from '@/lib/timezone';
 import { apiAdmin } from '@/lib/api';
 import { useApiQuery, useQueryClient, buildQueryKey } from '@/lib/api/hooks';
 import { staffAccess } from './staff-access';
+import { permissionGroup, permissionLabel } from './permission-labels';
 
 interface User {
   id: string;
@@ -85,6 +86,7 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
     sessionRequest.current = controller;
     return () => controller.abort();
   }, []);
+  const [permissionSearch, setPermissionSearch] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingUser, setEditingUser] = useState<(User & { effective: string[] }) | null>(null);
   const [formData, setFormData] = useState({
@@ -196,6 +198,7 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
       if (data.success !== true || data.userId !== operatorId ||
           (data.subjectId ?? data.userId) !== user.id || !Array.isArray(data.permissions) ||
           !data.permissions.every(key => typeof key === 'string' && key.trim())) throw new Error();
+      setPermissionSearch('');
       setEditingUser({ ...user, effective: data.permissions });
 
       setFormData({
@@ -245,6 +248,7 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
 
   const resetForm = () => {
     ++editRequest.current;
+    setPermissionSearch('');
     setFormData({
       username: '',
       email: '',
@@ -277,12 +281,14 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
     });
   };
 
-  const permissionsByCategory = (Array.isArray(permissions) ? permissions : []).reduce((acc, perm) => {
-    if (!acc[perm.category]) {
-      acc[perm.category] = [];
+  const filter = permissionSearch.trim().toLowerCase();
+  const permissionsByCategory = permissions.reduce((groups, perm) => {
+    const label = permissionLabel(perm.key, perm.name);
+    const group = permissionGroup(perm.category, perm.key);
+    if (!filter || [label, group, perm.key, perm.name].some(value => value?.toLowerCase().includes(filter))) {
+      (groups[group] ??= []).push({ ...perm, name: label });
     }
-    acc[perm.category].push(perm);
-    return acc;
+    return groups;
   }, {} as Record<string, Permission[]>);
 
   const getRoleBadgeColor = (role: string) => {
@@ -313,7 +319,7 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
 
   const getPermissionLabel = (key: string) => {
     const found = permissions.find((p) => p.key === key);
-    return found ? found.name : key;
+    return permissionLabel(key, found?.name);
   };
 
   if (loading) {
@@ -549,7 +555,7 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
                                 <span
                                   key={perm}
                                   className="inline-flex px-1 py-0.5 text-[11px] font-medium bg-muted text-muted-foreground rounded"
-                                  title={perm}
+                                  title={getPermissionLabel(perm)}
                                 >
                                   {getPermissionLabel(perm)}
                                 </span>
@@ -656,21 +662,35 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
                 <p className="text-xs mb-2">{access.custom ? 'صلاحيات مخصّصة لهذا الحساب' : 'تُطبّق صلاحيات الدور تلقائيًا.'}</p>
                 {!access.fields && <p role="alert" className="text-xs text-destructive">حدّد صلاحية واحدة على الأقل قبل الحفظ.</p>}
                 {!access.selected ? <p role="status">معاينة الصلاحيات غير متاحة. سيطبّق الخادم قالب الدور المحدّد عند الحفظ.</p> :
-                <div className="border border-border rounded-lg p-2 max-h-48 overflow-y-auto space-y-2 bg-muted/50 dark:bg-card/50">
-                  {Object.entries(permissionsByCategory).map(([category, perms]) => (
-                    <div key={category}>
-                      <p className="text-[11px] font-semibold text-brand-500 mb-1">{category}</p>
-                      <div className="grid grid-cols-2 gap-1">
-                        {perms.map((perm) => (
-                          <label key={perm.id} className="flex items-center gap-1.5 cursor-pointer p-1 hover:bg-primary/10 rounded transition-colors">
-                            <input type="checkbox" checked={access.selected.includes(perm.key)} onChange={() => togglePermission(perm.key)} className="w-3 h-3 rounded border-border bg-background dark:bg-background dark:bg-card accent-brand-500 dark:accent-brand-500" />
-                            <span className="text-[11px] text-foreground">{perm.name}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                  {permissions.length === 0 && (<p className="text-[11px] text-muted-foreground text-center py-2">{t('management.noPermissions')}</p>)}
+                <div dir="rtl" className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <input type="search" aria-label="البحث في الصلاحيات" placeholder="ابحث عن صلاحية أو مجموعة"
+                      className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                      value={permissionSearch} onChange={e => setPermissionSearch(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} />
+                    <span className="text-xs text-muted-foreground" aria-live="polite">المحدّد {access.selected.length}</span>
+                  </div>
+                  <div className="max-h-64 overflow-y-auto rounded-xl border border-border bg-card p-3 space-y-4">
+                    {Object.entries(permissionsByCategory).map(([category, perms]) => (
+                      <fieldset key={category} className="min-w-0">
+                        <legend className="mb-1.5 text-sm font-semibold text-foreground">{category}</legend>
+                        <div className="grid gap-1.5 sm:grid-cols-2">
+                          {perms.map(perm => {
+                            const checked = access.selected.includes(perm.key);
+                            return (
+                              <label key={perm.id} className={`flex cursor-pointer items-center gap-2 rounded-lg border p-2 text-xs text-foreground focus-within:ring-2 focus-within:ring-primary ${checked ? 'border-primary bg-muted' : 'border-transparent hover:bg-muted'}`}>
+                                <input type="checkbox" checked={checked} onChange={() => togglePermission(perm.key)} className="size-4 shrink-0 accent-brand-500" />
+                                <span>{perm.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </fieldset>
+                    ))}
+                    {!Object.keys(permissionsByCategory).length && <p role="status" className="py-3 text-center text-xs text-muted-foreground">
+                      {permissions.length ? 'لا توجد صلاحيات تطابق البحث.' : t('management.noPermissions')}
+                    </p>}
+                  </div>
                 </div>}
               </div>}
             </ModalBody>

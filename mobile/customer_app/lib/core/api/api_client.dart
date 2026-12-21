@@ -1,4 +1,4 @@
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed, HadramoutEndpoint;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../storage/secure_storage.dart';
@@ -66,19 +66,19 @@ class ApiClient {
   Future<void> restoreSavedBaseUrl() async {
     final saved = await SecureStorage.instance.readServerUrl();
     if (saved != null && saved.isNotEmpty) {
-      _dio.options.baseUrl = saved;
+      HadramoutEndpoint.restore(_dio, saved);
     }
   }
 
   Future<void> setBaseUrl(String url) async {
     final normalized = url.trim().replaceAll(RegExp(r'/+$'), '');
     // A bearer token belongs to one operator; never carry it to a new server.
-    if (_dio.options.baseUrl != normalized) {
+    if (await SecureStorage.instance.readServerUrl() != normalized) {
       uploads.invalidate();
       await SecureStorage.instance.clearToken();
     }
     await SecureStorage.instance.saveServerUrl(normalized);
-    _dio.options.baseUrl = normalized;
+    HadramoutEndpoint.restore(_dio, normalized);
   }
 
   Future<Map<String, dynamic>> get(String path, {Map<String, dynamic>? query}) {

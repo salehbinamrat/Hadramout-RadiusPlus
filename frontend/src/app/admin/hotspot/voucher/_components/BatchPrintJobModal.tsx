@@ -35,9 +35,9 @@ import {
 } from "lucide-react"
 import { buildUrl } from "@/lib/api"
 import { showError, showSuccess } from "@/lib/sweetalert"
-import { nextPrintChunk, showVoucherPreview, type PrintChunkStatus } from "@/lib/voucher-print-preview"
+import { nextPrintChunk, showVoucherPreview, readVoucherFile, type PrintJobFormat, type PrintChunkStatus } from "@/lib/voucher-print-preview"
 
-export type PrintJobFormat = "html" | "csv"
+export type { PrintJobFormat }
 export type PrintJobPaper = "a4" | "80" | "58"
 export type PrintJobStatus = "queued" | "running" | "completed" | "cancelled" | "failed"
 export type { PrintChunkStatus }
@@ -77,6 +77,11 @@ export interface VoucherPrintJobSummary {
   failedChunks: number
   pendingChunks: number
   progressPercent: number
+}
+
+function formatLabel(job: VoucherPrintJobSummary) {
+  const type = job.format.toUpperCase()
+  return job.format === "html" || job.format === "pdf" ? type + " · " + job.paper.toUpperCase() : type
 }
 
 interface BatchPrintJobModalProps {
@@ -287,7 +292,7 @@ export function BatchPrintJobModal({
           codes: selection?.map(card => card.code),
           voucherIds: selection?.map(card => card.id),
           search: search.trim() || undefined,
-          templateId: templateId !== "__profile__" ? templateId : null,
+          templateId: (format === "html" || format === "pdf") && templateId !== "__profile__" ? templateId : null,
           paper,
           format,
           chunkSize: selection ? 500 : Math.min(500, Math.max(50, Number.parseInt(chunkSize, 10) || 500)),
@@ -356,16 +361,11 @@ export function BatchPrintJobModal({
             acknowledge(job.id, chunkIndex, attemptId, "opened")
           )
         } else {
-          const res = await load()
-          if (!res.ok || !res.headers.get("content-type")?.includes("text/csv")) {
-            const errData = await res.json().catch(() => null)
-            throw new Error(errData?.error || `تعذر تجهيز ملف الجزء ${chunkIndex + 1}.`)
-          }
-          const blob = await res.blob()
+          const blob = await readVoucherFile(await load(), job.format)
           const objectUrl = URL.createObjectURL(blob)
           const a = document.createElement("a")
           a.href = objectUrl
-          a.download = `vouchers-${job.batchCode || job.id}-part-${chunkIndex + 1}.csv`
+          a.download = `vouchers-${job.batchCode || job.id}-part-${chunkIndex + 1}.${job.format}`
           document.body.appendChild(a)
           a.click()
           document.body.removeChild(a)
@@ -386,8 +386,8 @@ export function BatchPrintJobModal({
     [acknowledge, refreshJob]
   )
 
-  const handleRunAllRemainingCsv = async () => {
-    if (!activeJob || activeJob.format !== "csv") return
+  const handleRunAllRemainingFiles = async () => {
+    if (!activeJob || activeJob.format === "html") return
     stopAutoRef.current = false
     setAutoRunning(true)
     try {
@@ -468,12 +468,12 @@ export function BatchPrintJobModal({
     <Dialog open={open} onOpenChange={onOpenChange} modal={false}>
       <DialogContent
         dir="rtl"
-        className="max-w-3xl max-h-[90vh] overflow-y-auto bg-card text-foreground border-border"
+        className="sm:max-w-3xl max-h-[90vh] overflow-y-auto bg-card text-foreground border-border"
       >
-        <DialogHeader className="border-b border-border pb-3 text-right">
-          <div className="flex items-center justify-between gap-2">
+        <DialogHeader className="border-b border-border pb-3 text-right sm:text-right">
+          <div className="flex items-center justify-between gap-2 ps-9">
             <div className="flex items-center gap-2">
-              <div className="h-9 w-9 rounded-lg bg-[#800020] text-white flex items-center justify-center shrink-0">
+              <div className="h-9 w-9 rounded-lg ao-gradient-primary text-white flex items-center justify-center shrink-0">
                 <Layers className="h-5 w-5" />
               </div>
               <div>
@@ -513,7 +513,7 @@ export function BatchPrintJobModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3.5 rounded-xl bg-muted/40 border border-border">
               <div>
                 <Label className="text-xs font-medium text-foreground">الدفعة (Batch)</Label>
-                <Select
+                <Select dir="rtl"
                   value={batchCode}
                   onValueChange={(v) => {
                     setBatchCode(v)
@@ -536,7 +536,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">الباقة</Label>
-                <Select
+                <Select dir="rtl"
                   value={profileId}
                   onValueChange={(v) => {
                     setProfileId(v)
@@ -559,7 +559,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">الشبكة / الراوتر</Label>
-                <Select
+                <Select dir="rtl"
                   value={routerId}
                   onValueChange={(v) => {
                     setRouterId(v)
@@ -582,7 +582,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">الوكيل</Label>
-                <Select
+                <Select dir="rtl"
                   value={agentId}
                   onValueChange={(v) => {
                     setAgentId(v)
@@ -605,7 +605,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">حجم الجزء الواحد</Label>
-                <Select
+                <Select dir="rtl"
                   value={chunkSize}
                   onValueChange={(v) => {
                     setChunkSize(v)
@@ -643,7 +643,7 @@ export function BatchPrintJobModal({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#800020]/5 dark:bg-[#800020]/15 border border-[#800020]/20">
               <div>
                 <Label className="text-xs font-medium text-foreground">صيغة الإخراج</Label>
-                <Select
+                <Select dir="rtl"
                   value={format}
                   onValueChange={(v) => {
                     setFormat(v as PrintJobFormat)
@@ -654,17 +654,19 @@ export function BatchPrintJobModal({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="html">طباعة كروت HTML (قالب مرئي)</SelectItem>
-                    <SelectItem value="csv">تصدير ملفات CSV آمنة</SelectItem>
+                    <SelectItem value="html">طباعة مباشرة (HTML)</SelectItem>
+                    <SelectItem value="pdf">قالب الكرت (PDF)</SelectItem>
+                    <SelectItem value="xlsx">جدول Excel ‏(XLSX)</SelectItem>
+                    <SelectItem value="csv">جدول CSV</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
               <div>
                 <Label className="text-xs font-medium text-foreground">مقاس الورق</Label>
-                <Select
+                <Select dir="rtl"
                   value={paper}
-                  disabled={format !== "html"}
+                  disabled={format === "csv" || format === "xlsx"}
                   onValueChange={(v) => {
                     setPaper(v as PrintJobPaper)
                     resetIdempotencyKey()
@@ -683,9 +685,9 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">قالب الكرت</Label>
-                <Select
+                <Select dir="rtl"
                   value={templateId}
-                  disabled={format !== "html"}
+                  disabled={format === "csv" || format === "xlsx"}
                   onValueChange={(v) => {
                     setTemplateId(v)
                     resetIdempotencyKey()
@@ -705,6 +707,13 @@ export function BatchPrintJobModal({
                 </Select>
               </div>
             </div>
+
+            {format !== "html" && (
+              <p className="text-xs text-muted-foreground">
+                {format === "pdf" && "يستخدم PDF القوالب المحفوظة من المصمم المرئي. "}
+                تحتوي الملفات على بيانات الدخول. احفظها في مكان آمن وتحقق من كل تنزيل.
+              </p>
+            )}
 
             {/* Recent Resumable Jobs */}
             <div className="space-y-2">
@@ -737,7 +746,7 @@ export function BatchPrintJobModal({
                               {meta.label}
                             </Badge>
                             <Badge variant="outline" className="text-[10px] font-mono uppercase">
-                              {job.format === "html" ? `HTML · ${job.paper}` : "CSV"}
+                              {formatLabel(job)}
                             </Badge>
                             {job.batchCode && (
                               <span className="text-[11px] text-muted-foreground font-mono truncate">
@@ -780,14 +789,14 @@ export function BatchPrintJobModal({
                 size="sm"
                 disabled={creating}
                 onClick={handleCreateJob}
-                className="h-9 text-xs px-5 bg-[#800020] hover:bg-[#580018] text-white"
+                className="h-9 text-xs px-5 ao-gradient-primary text-white"
               >
                 {creating ? (
                   <>
                     <Loader2 className="h-4 w-4 ms-1.5 animate-spin" />
                     جارٍ تجهيز المهمة...
                   </>
-                ) : format === "csv" ? (
+                ) : format !== "html" ? (
                   <>
                     <FileSpreadsheet className="h-4 w-4 ms-1.5" />
                     إنشاء مهمة التصدير الدفعي
@@ -834,7 +843,7 @@ export function BatchPrintJobModal({
                   </Badge>
                 </div>
                 <Badge variant="outline" className="font-mono text-[11px] uppercase">
-                  {activeJob.format === "html" ? `HTML · ${activeJob.paper}` : "CSV"}
+                  {formatLabel(activeJob)}
                 </Badge>
               </div>
 
@@ -873,7 +882,7 @@ export function BatchPrintJobModal({
               <p className="text-[11px] text-muted-foreground">
                 {activeJob.format === "html"
                   ? "بعد خروج الورق ومراجعة الكروت، أكّد طباعة الجزء هنا. إن ألغيت الطباعة أو لم تكتمل، اختر إعادة الفتح. تبقى الأجزاء غير المؤكدة ضمن المهمة."
-                  : "يتتبع المؤشر تجهيز ملفات CSV. تحقّق من حفظها في مجلد التنزيلات."}
+                  : "يتتبع المؤشر تجهيز الملفات. تحقّق من حفظها في مجلد التنزيلات."}
               </p>
 
               {activeJob.requiresReview && (
@@ -884,7 +893,7 @@ export function BatchPrintJobModal({
 
               {/* Primary Job Controls */}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                {activeJob.format === "csv" ? (
+                {activeJob.format !== "html" ? (
                   autoRunning ? (
                     <Button
                       type="button"
@@ -900,6 +909,7 @@ export function BatchPrintJobModal({
                     </Button>
                   ) : (
                     <div className="flex flex-wrap items-center gap-2">
+                      {activeJob.format === "csv" && (
                       <Button
                         type="button"
                         size="sm"
@@ -934,11 +944,20 @@ export function BatchPrintJobModal({
                             setProcessingChunk(null)
                           }
                         }}
-                        className="h-8 text-xs bg-[#800020] hover:bg-[#580018] text-white"
+                        className="h-8 text-xs ao-gradient-primary text-white"
                       >
                         <Download className="h-3.5 w-3.5 ms-1.5" />
                         تنزيل ملف CSV موحد (كل الكروت)
                       </Button>
+                      )}
+                      {activeJob.format !== "csv" && nextActionableChunk && (
+                        <Button type="button" size="sm" className="h-8 text-xs ao-gradient-primary text-white"
+                          disabled={mutatingJob || !!activeJob.requiresReview || activeJob.status === "cancelled" || processingChunk !== null}
+                          onClick={() => runSingleChunk(activeJob, nextActionableChunk.index)}>
+                          {processingChunk !== null ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+                          تنزيل {activeJob.format.toUpperCase()} · الجزء {nextActionableChunk.index + 1}
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"
@@ -948,7 +967,7 @@ export function BatchPrintJobModal({
                           activeJob.requiresReview || activeJob.status === "cancelled" ||
                           processingChunk !== null
                         }
-                        onClick={handleRunAllRemainingCsv}
+                        onClick={handleRunAllRemainingFiles}
                         className="h-8 text-xs"
                       >
                         <Play className="h-3.5 w-3.5 ms-1.5" />
@@ -966,7 +985,7 @@ export function BatchPrintJobModal({
                       processingChunk !== null
                     }
                     onClick={handlePrintNextHtmlChunk}
-                    className="h-8 text-xs bg-[#800020] hover:bg-[#580018] text-white"
+                    className="h-8 text-xs ao-gradient-primary text-white"
                   >
                     {processingChunk !== null ? (
                       <>
@@ -1050,7 +1069,7 @@ export function BatchPrintJobModal({
                 {activeJob.chunks.map((chunk) => {
                   const meta = CHUNK_META[chunk.status]
                   const isBusy = processingChunk === chunk.index
-                  const done = chunk.status === "confirmed" || (activeJob.format === "csv" && chunk.status === "rendered")
+                  const done = chunk.status === "confirmed" || (activeJob.format !== "html" && chunk.status === "rendered")
                   const rangeStart = chunk.startOffset + 1
                   const rangeEnd = chunk.startOffset + chunk.count
                   return (
@@ -1096,15 +1115,15 @@ export function BatchPrintJobModal({
                         className={
                           done
                             ? "h-7 text-[11px] px-2 shrink-0"
-                            : "h-7 text-[11px] px-2 shrink-0 bg-[#800020] hover:bg-[#580018] text-white"
+                            : "h-7 text-[11px] px-2 shrink-0 ao-gradient-primary text-white"
                         }
                       >
                         {isBusy ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : activeJob.format === "csv" ? (
+                        ) : activeJob.format !== "html" ? (
                           <>
                             <Download className="h-3 w-3 ms-1" />
-                            {chunk.status === "rendered" ? "إعادة" : "CSV"}
+                            {chunk.status === "rendered" ? "إعادة" : activeJob.format.toUpperCase()}
                           </>
                         ) : (
                           <>

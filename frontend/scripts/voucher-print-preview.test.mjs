@@ -85,3 +85,22 @@ test('HTML resumes from unconfirmed previews while CSV skips already rendered pa
   assert.equal(nextPrintChunk(chunks, 'html'), chunks[2]);
   assert.equal(nextPrintChunk([{ status: 'confirmed' }], 'html'), undefined);
 });
+
+test('PDF and Excel are downloads, never print confirmations or HTML error pages', async () => {
+  const { readVoucherFile } = await import('../src/lib/voucher-print-preview.ts');
+  for (const [format,mime] of [['pdf','application/pdf'],['xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']]) {
+    assert.equal(nextPrintChunk([{status:'rendered'},{status:'pending'}],format).status,'pending');
+    const file = await readVoucherFile(new Response('test',{headers:{'Content-Type':mime}}),format);
+    assert.equal(file.size,4);
+    await assert.rejects(readVoucherFile(new Response('<html>',{status:502}),format),/502/);
+    await assert.rejects(readVoucherFile(new Response('',{headers:{'Content-Type':mime}}),format),/فارغ/);
+  }
+});
+test('A missing raster layer cannot be acknowledged or printed', async t => {
+  const {events,popup,load,opened} = preview(t);
+  popup.document.querySelectorAll = () => [{className:'hr-bg-0'}];
+  popup.getComputedStyle = () => ({backgroundImage:'none'});
+  await assert.rejects(showVoucherPreview(load,2,opened), /خلفية القالب/);
+  assert.equal(events.includes('print'),false);
+  assert.equal(events.includes('preview-2'),false);
+});

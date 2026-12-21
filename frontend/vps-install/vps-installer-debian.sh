@@ -85,6 +85,7 @@ run_installation() {
 
     run_step "Step 5: FreeRADIUS"          install-freeradius.sh     install_freeradius
     run_step "Step 6: Nginx"               install-nginx.sh          install_nginx
+    bash "$BASE_DIR/install-tunnel-helper.sh" "$APP_USER" || exit 1
     run_step "Step 7: PM2 & Build"         install-pm2.sh            install_pm2_and_build
 
     print_info "Running Step 8: Security Setup..."

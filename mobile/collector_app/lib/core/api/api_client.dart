@@ -1,4 +1,4 @@
-import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed;
+import 'package:salfanet_shared_ui/salfanet_shared_ui.dart' show PrivateUploadSession, hadramoutApiError, hadramoutTransportAllowed, HadramoutEndpoint;
 import 'dart:io' show File;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -64,7 +64,7 @@ class ApiClient {
     uploads.bind();
     final saved = await AppStorage.instance.readServerUrl();
     if (saved != null && saved.isNotEmpty) {
-      _dio.options.baseUrl = saved;
+      HadramoutEndpoint.restore(_dio, saved);
     }
     _ready = true;
   }
@@ -79,10 +79,10 @@ class ApiClient {
 
   Future<void> setBaseUrl(String url) async {
     final normalized = url.trim().replaceAll(RegExp(r'/+$'), '');
-    if (_dio.options.baseUrl == normalized) return;
+    if (await AppStorage.instance.readServerUrl() == normalized) return;
     await clearSession();
     await AppStorage.instance.saveServerUrl(normalized);
-    _dio.options.baseUrl = normalized;
+    HadramoutEndpoint.restore(_dio, normalized);
     // Switching server means any previously-stored session cookie belongs
     // to a different install — drop it so we don't send a stale cookie.
   }

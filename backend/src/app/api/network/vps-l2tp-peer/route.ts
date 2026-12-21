@@ -352,9 +352,8 @@ export async function PATCH(req: NextRequest) {
         ...(info.publicIp ? { host: info.publicIp } : {}),
       },
     })
-    const { syncNasClients, reloadFreeRadius } = await import('@/server/services/radius/freeradius.service')
-    const changed = await syncNasClients()
-    if (changed) reloadFreeRadius().catch(() => {})
+    const { reloadFreeRadius } = await import('@/server/services/radius/freeradius.service')
+    await reloadFreeRadius()
   } catch (e) {
     console.error('[vps-l2tp-peer] PATCH: DB/FreeRADIUS sync failed (non-fatal):', e)
   }

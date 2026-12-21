@@ -226,15 +226,13 @@ export function createVoucherBackgroundRegistry(): VoucherBackgroundRegistry {
     },
     buildStyleTag(): string {
       if (map.size === 0) return '';
-      const vars: string[] = [];
       const rules: string[] = [
         '.hr-bg-layer{position:absolute;inset:0;width:100%;height:100%;background-position:center;background-repeat:no-repeat;pointer-events:none;-webkit-print-color-adjust:exact;print-color-adjust:exact;}',
       ];
       for (const [dataUrl, className] of map.entries()) {
-        vars.push(`--${className}:url("${dataUrl}");`);
-        rules.push(`.${className}{background-image:var(--${className});}`);
+        rules.push(`.${className}{background-image:url("${dataUrl}");}`);
       }
-      return `<style>:root{${vars.join('')}}${rules.join('')}</style>`;
+      return `<style>${rules.join('')}</style>`;
     },
     size(): number {
       return map.size;
@@ -258,11 +256,14 @@ export function fillVisualVoucher(
   backgroundImageDataUrl?: string | null,
   options?: FillVisualVoucherOptions,
 ): string {
-  const safeBg = safeVoucherBackgroundDataUrl(backgroundImageDataUrl);
   const bgClass = options?.backgroundClassName && /^[a-z0-9_-]+$/i.test(options.backgroundClassName)
     ? options.backgroundClassName
     : '';
 
+  // The registry validated this background once, even for a 500-card sheet.
+  const safeBg = bgClass ? '' : safeVoucherBackgroundDataUrl(backgroundImageDataUrl);
+  // Old saved templates contain a guide border on the editor's outer wrapper.
+  template = template.replace(/(<div class="hr-voucher-card"[^>]*?)border:0\.2mm solid #e5e7eb;/i, '$1');
   let prepared: string;
   if (!safeBg && !bgClass) {
     // Avoid broken <img src="" /> boxes when backgroundImage is absent or invalid.
@@ -332,10 +333,7 @@ function clampFinite(value: unknown, min: number, max: number, fallback: number)
  * attributes on visual templates so actual A4 print output matches the Visual Editor preview.
  * Returns empty string for legacy non-visual templates.
  */
-export function buildVisualA4PrintStyle(
-  visualConfig: unknown,
-  htmlTemplate: string,
-): string {
+export function visualA4Layout(visualConfig: unknown, htmlTemplate: string): VisualA4LayoutSettings | null {
   const isVisual = htmlTemplate.includes('class="hr-voucher-card"');
   const vcObj = visualConfig && typeof visualConfig === 'object' && !Array.isArray(visualConfig)
     ? (visualConfig as Record<string, unknown>)
@@ -344,17 +342,32 @@ export function buildVisualA4PrintStyle(
     ? (vcObj.a4 as Record<string, unknown>)
     : null;
 
-  if (!isVisual && !a4Obj) return '';
+  if (!isVisual && !a4Obj) return null;
 
   const attrNum = (name: string): number | undefined => {
-    const m = new RegExp(`data-${name}=["']([0-9]+(?:\.[0-9]+)?)["']`, 'i').exec(htmlTemplate);
+    const m = new RegExp(`data-${name}=["']([0-9]+(?:\\.[0-9]+)?)["']`, 'i').exec(htmlTemplate);
     return m ? Number(m[1]) : undefined;
   };
 
-  const columns = Math.round(clampFinite(a4Obj?.columns ?? attrNum('cols'), 1, 12, 3));
+  let columns = Math.round(clampFinite(a4Obj?.columns ?? attrNum('cols'), 1, 12, 3));
   const marginMm = clampFinite(a4Obj?.marginMm ?? attrNum('margin'), 0, 25, 6);
   const gapMm = clampFinite(a4Obj?.gapMm ?? attrNum('gap'), 0, 15, 3);
 
+  let rows = Math.round(clampFinite(a4Obj?.rows ?? attrNum('rows'), 1, 30, 7));
+  const size = vcObj?.size as { width?: number; height?: number } | undefined;
+  if (size?.width && size.width > 0) {
+    columns = Math.min(columns, Math.max(1, Math.floor((210 - 2 * marginMm + gapMm) / (size.width + gapMm))));
+  }
+  if (size?.height && size.height > 0) {
+    rows = Math.min(rows, Math.max(1, Math.floor((297 - 2 * marginMm + gapMm) / (size.height + gapMm))));
+  }
+  return { columns, rows, marginMm, gapMm };
+}
+
+export function buildVisualA4PrintStyle(visualConfig: unknown, htmlTemplate: string): string {
+  const grid = visualA4Layout(visualConfig, htmlTemplate);
+  if (!grid) return '';
+  const { columns, marginMm, gapMm } = grid;
   return `<style data-hr-a4-grid="1">
   @page { size: A4; margin: ${marginMm}mm; }
   html, body { width: auto !important; height: auto !important; margin: 0 !important; padding: 0 !important; }
@@ -362,10 +375,11 @@ export function buildVisualA4PrintStyle(
     display: grid !important;
     grid-template-columns: repeat(${columns}, max-content) !important;
     gap: ${gapMm}mm !important;
-    justify-content: start !important;
+    justify-content: center !important;
     align-content: start !important;
     min-height: 0 !important;
   }
+  .voucher-container + .voucher-container { page-break-before: always; break-before: page; }
   .voucher-container > .hr-voucher-card {
     break-inside: avoid;
     page-break-inside: avoid;

@@ -37,21 +37,32 @@ case "${1:-}" in
     openssl pkey -in "$keys/publisher-private.pem" -pubout -out "$keys/publisher.pem"
     printf 'SHA256  %s\n' "$(rp_public_pin "$keys/publisher.pem")"
     ;;
-  authorize)
-    [[ $# = 3 ]] || usage
+  authorize|authorize-installed)
+    if [[ $1 == authorize ]]; then
+        [[ $# = 3 ]] || usage
+        source_dir=$root
+    else
+        [[ $# = 5 && "$4" = /* && "$5" =~ ^[0-9a-f]{40}$ ]] || usage
+        source_dir=$4
+    fi
     prepare_paths "$2" "$3"
     commit=$(git -C "$root" rev-parse HEAD)
     [[ "$commit" = "$(git -C "$root" rev-parse refs/remotes/origin/main)" ]]
+    if [[ $1 == authorize-installed ]]; then
+        git -C "$root" merge-base --is-ancestor "$5" "$commit"
+        [[ $(git -C "$source_dir" rev-parse HEAD) = "$5" ]]
+        commit=$5
+    fi
     expires=$(( $(date +%s) + 604800 ))
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
-    rp_authorization_message "$root" "$commit" "$pin" "$expires" >"$work/permit"
+    rp_authorization_message "$source_dir" "$commit" "$pin" "$expires" >"$work/permit"
     echo "إذن تثبيت المشرف فقط، صالح سبعة أيام للإيداع $commit"
     openssl pkeyutl -sign -inkey "$private" -rawin -in "$work/permit" -out "$work/install.sig"
     mkdir -m 700 -- "$out"
     install -m 600 "$keys/publisher.pem" "$work/install.sig" "$out/"
     printf '%s\n' "$expires" >"$out/expires"
-    rp_verify_authorization "$out" "$pin" "$root" "$commit"
+    rp_verify_authorization "$out" "$pin" "$source_dir" "$commit"
     echo "انقل مجلد الإذن وحده. تحقق من هذه البصمة عبر قناة مستقلة."
     echo "SHA256  $pin"
     ;;

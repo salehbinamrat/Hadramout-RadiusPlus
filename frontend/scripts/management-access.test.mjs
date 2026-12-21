@@ -32,3 +32,20 @@ test('assignment changes only send the selected branch, and hidden super-admin c
   assert.deepEqual(body({areaId:''}), {areaId:null});
   assert.deepEqual(body({role:'SUPER_ADMIN',areaId:'south',permissions:['reports.view']}), {role:'SUPER_ADMIN'});
 });
+
+test('every permission and group in the authoritative catalog has an Arabic display name', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { permissionLabel, permissionGroup, permissionNamesAr, permissionGroupsAr } =
+    await import('../src/app/admin/management/permission-labels.ts');
+  const source = await readFile(new URL('../../backend/prisma/seeds/permissions.ts', import.meta.url),'utf8');
+  const keys = [...source.matchAll(/key: '([^']+)', name: '[^']+', category: '([^']+)'/g)];
+  assert.ok(keys.length >= 76);
+  assert.deepEqual(keys.map(match => match[1]).sort(), Object.keys(permissionNamesAr).sort());
+  for (const [,key,category] of keys) {
+    assert.match(permissionLabel(key, 'legacy English name'), /^[\p{Script=Arabic}\p{M}\s]+$/u);
+    assert.ok(Object.hasOwn(permissionGroupsAr,category));
+    assert.match(permissionGroup(category,key), /\p{Script=Arabic}/u);
+  }
+  assert.equal(permissionLabel('customers.create'),'إضافة المشتركين');
+  assert.equal(permissionLabel('external.example','صلاحية إضافية'),'صلاحية إضافية');
+});

@@ -32,7 +32,7 @@ export const MAX_PRINT_CHUNK_SIZE = 500;
 export const LARGE_RASTER_MAX_CHUNK_SIZE = 150;
 const MAX_STORED_JOBS = 200;
 
-export type PrintJobFormat = 'html' | 'csv';
+export type PrintJobFormat = 'html' | 'csv' | 'pdf' | 'xlsx';
 export type PrintJobPaper = 'a4' | '58' | '80';
 export type PrintJobStatus = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
 export type PrintChunkStatus = 'pending' | 'rendered' | 'opened' | 'confirmed' | 'failed' | 'cancelled';
@@ -293,11 +293,14 @@ export class VoucherPrintJobManager {
     );
     const paper: PrintJobPaper =
       input.paper === '58' || input.paper === '80' || input.paper === 'a4' ? input.paper : 'a4';
-    const format: PrintJobFormat = input.format === 'csv' ? 'csv' : 'html';
+    const format = input.format ?? 'html';
+    if (format !== 'html' && format !== 'csv' && format !== 'pdf' && format !== 'xlsx') {
+      throw Object.assign(new Error('صيغة الإخراج غير مدعومة.'), { code: 'VALIDATION' });
+    }
 
     let chunkSize = requestedChunkSize;
     let chunkSizeAdjustedReason: string | null = null;
-    if (format === 'html' && input.hasLargeRasterBackground && chunkSize > LARGE_RASTER_MAX_CHUNK_SIZE) {
+    if ((format === 'html' || format === 'pdf') && input.hasLargeRasterBackground && chunkSize > LARGE_RASTER_MAX_CHUNK_SIZE) {
       chunkSize = LARGE_RASTER_MAX_CHUNK_SIZE;
       chunkSizeAdjustedReason = `تم تقليص حجم الجزء تلقائياً إلى ${LARGE_RASTER_MAX_CHUNK_SIZE} كرت لحماية الذاكرة مع صورة الخلفية عالية الدقة.`;
     }

@@ -76,6 +76,19 @@ export async function GET(
 
       const check = () => verifyPrintPart(operatorScope, id, job.routerId, index, codes);
       const rows = await check();
+      if (job.format === 'xlsx') {
+        const { voucherWorkbook } = await import('@/server/services/voucher-workbook');
+        const bytes = await voucherWorkbook(rows);
+        await check();
+        if (!voucherPrintJobManager.markChunkResult(id, index, { ok: true }, chunk)) {
+          return NextResponse.json({ success: false, error: 'انتهت المهمة.' }, { status: 409 });
+        }
+        return new NextResponse(new Uint8Array(bytes), { headers: {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': 'attachment; filename="vouchers-' + id + '-part-' + (index + 1) + '.xlsx"',
+          'Cache-Control': 'private, no-store',
+        } });
+      }
       if (job.format === 'csv') {
         const csv = csvHeader + csvRows(rows);
         if (!voucherPrintJobManager.markChunkResult(id, index, { ok: true }, chunk)) {
@@ -89,6 +102,7 @@ export async function GET(
       }, undefined, operatorScope, {
         routerId: job.routerId, jobId: id, part: index + 1, totalParts: job.totalChunks,
         startOffset: chunk.startOffset, copy: (chunk.copy ?? 0) + 1,
+        ...(job.format === 'pdf' && { pdf: true }),
       });
       if (!res.ok) {
         voucherPrintJobManager.markChunkResult(id, index, { ok: false, error: `HTTP ${res.status}` }, chunk);
@@ -97,6 +111,7 @@ export async function GET(
       // Rendering can take seconds, especially with a QR on every card.
       await check();
       const saved = voucherPrintJobManager.markChunkResult(id, index, { ok: true }, chunk, auth.userId);
+      if (job.format === 'pdf' && saved) return res;
       const attempt = saved?.chunks[index]?.attemptId;
       if (!attempt) return NextResponse.json({ success: false, error: 'تعذر حفظ محاولة الطباعة.' }, { status: 409 });
       res.headers.set('X-Print-Attempt', attempt);
@@ -116,7 +131,7 @@ export async function GET(
     if (err.code === 'NOT_FOUND') return NextResponse.json({ success: false, error: err.message }, { status: 404 });
     if (err.code === 'VALIDATION') return NextResponse.json({ success: false, error: err.message }, { status: 400 });
     if (err.code === 'CONFLICT') return NextResponse.json({ success: false, error: err.message }, { status: 409 });
-    console.error('[PrintJobs GET chunk] error:', error);
+    console.error('[PrintJobs GET chunk] failed');
     return NextResponse.json({ success: false, error: 'تعذر معالجة جزء الطباعة.' }, { status: 500 });
   }
 }

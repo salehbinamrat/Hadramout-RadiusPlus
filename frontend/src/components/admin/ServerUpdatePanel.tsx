@@ -140,6 +140,21 @@ export function ServerUpdatePanel() {
             </strong>
           </li>)}
       </ul>
+      {(offer.tagPresent === null || !offer.ready) && <div className="space-y-2 rounded-xl border border-border p-3 text-sm">
+        <h4 className="font-semibold">فحص الجهاز قبل التحديث</h4>
+        <ol className="list-decimal space-y-1 ps-5">
+          {offer.tagPresent === null && <li>افحص اتصال حساب الخدمة بالمستودع على المنفذ 443. حالة وسم الاعتماد مجهولة حتى ينجح الاتصال.</li>}
+          {(!offer.checks.supervisor || !offer.checks.publisher) && <li>جهّز إذن التثبيت لبصمة هذا الخادم. انقل المفتاح العام فقط مع الإذن.</li>}
+          {!offer.checks.recovery && <li>بعد تجهيز المشرف أعد الإقلاع في موعد صيانة، ثم تأكد من ظهور <bdi>RECOVERY_BOOT=PASS</bdi>.</li>}
+          {!offer.checks.space && <li>تحقق من مساحة التطبيق ومجلد النسخ على الجهاز. يظهر مقدار المساحة المطلوبة في فحص القرص.</li>}
+        </ol>
+        <p>من نسخة المراجعة الموثوقة على الخادم شغّل الفحص التالي. لا يغيّر الإعدادات أو يعيد تشغيل الخدمات.</p>
+        <code dir="ltr" className="block break-all rounded-lg bg-muted p-2 text-left" translate="no">sudo bash /root/radiusplus-review/scripts/first-panel-update.sh diagnose</code>
+      </div>}
+      {(!offer.checks.supervisor || !offer.checks.publisher) && <p className="text-sm">
+        للتثبيت القائم، جهّز مفتاح الناشر وإذن المشرف المطابق لبصمة النسخة الحالية دون إعادة التنصيب.
+        {' '}<a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/FIRST-PANEL-UPDATE-AR.md" target="_blank" rel="noopener noreferrer">خطوات أول تحديث</a>
+      </p>}
       {offer.storage && <div className="rounded-xl border border-border p-3 text-sm">
         <p>المساحة المتاحة للتطبيق {(offer.storage.appMiB/1024).toFixed(1)} GiB وللنسخ الاحتياطي {(offer.storage.backupMiB/1024).toFixed(1)} GiB. مجلدات الإصدارات السابقة {offer.storage.retained}.</p>
         {offer.storage.requiredMiB ? <>

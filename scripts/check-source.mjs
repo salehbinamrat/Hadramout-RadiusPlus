@@ -62,7 +62,9 @@ const required = [
   'scripts/radiusplus-ci-summary.mjs', 'scripts/radiusplus-ci-summary.test.mjs', 'scripts/radiusplus-switch-lab.sh',
   'frontend/scripts/tunnel-browser.mjs',
   'backend/tests/network-overview.test.mjs', 'frontend/src/lib/vpn-overview.ts',
-  ...['tunnel-settings','tunnel-status','vpn-directory'].map(name => 'backend/src/server/network/' + name + '.ts'),
+  'frontend/vps-install/hadramout-tunnel.py', 'frontend/vps-install/install-tunnel-helper.sh',
+  'frontend/vps-install/hadramout-nas-sync.py', 'frontend/vps-install/install-nas-sync.sh',
+  ...['tunnel-settings','tunnel-status','vpn-directory','radius-endpoint'].map(name => 'backend/src/server/network/' + name + '.ts'),
   ...['admin/cloudflare-tunnel','network/vpn-server','network/vpn-client','network/vps-wg-peer','network/vps-l2tp-info']
     .map(name => 'backend/src/app/api/' + name + '/route.ts'),
   ...['settings/cloudflare-tunnel','network/vpn-server','network/vpn-client']

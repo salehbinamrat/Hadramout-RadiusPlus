@@ -63,12 +63,12 @@ export async function POST(request: NextRequest) {
     // Detect large raster background on selected template so chunk size auto-clamps safely
     let hasLargeRasterBackground = false;
     const cleanTemplateId = typeof body.templateId === 'string' && body.templateId.trim() ? body.templateId.trim() : null;
-    if (cleanTemplateId && (body.format !== 'csv')) {
+    if (cleanTemplateId && body.format !== 'csv' && body.format !== 'xlsx') {
       const tpl = await prisma.voucherTemplate.findUnique({
         where: { id: cleanTemplateId },
-        select: { htmlTemplate: true },
+        select: { htmlTemplate: true, backgroundImage: true },
       });
-      if (tpl?.htmlTemplate && tpl.htmlTemplate.length > 100_000) {
+      if ((tpl?.htmlTemplate.length ?? 0) + (tpl?.backgroundImage?.length ?? 0) > 100_000) {
         hasLargeRasterBackground = true;
       }
     }

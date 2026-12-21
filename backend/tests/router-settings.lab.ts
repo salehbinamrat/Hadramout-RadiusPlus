@@ -8,7 +8,7 @@ import { GET, POST, PUT, DELETE } from '@/app/api/network/routers/route';
 import { routerForm, routerPayload } from '../../frontend/src/app/admin/network/routers/router-form';
 
 const fixture = vi.hoisted(() => ({
-  probes: 0, closed: 0, reloads: 0, writes: 0, fail: false, denied: false, scoped: false, leaked: false,
+  probes: 0, closed: 0, reloads: 0, failSync: false, writes: 0, fail: false, denied: false, scoped: false, leaked: false,
   password: crypto.randomUUID(), secret: crypto.randomUUID(), community: crypto.randomUUID(),
   row: {} as Record<string, unknown>, keys: [] as string[],
 }));
@@ -33,7 +33,7 @@ vi.mock('@/server/cache/redis', () => ({
   CACHE_KEYS: {}, CACHE_TTL: {}, invalidateKey: () => {},
 }));
 vi.mock('@/server/services/radius/freeradius.service', () => ({
-  reloadFreeRadius: () => { fixture.reloads++; },
+  reloadFreeRadius: () => { fixture.reloads++; if (fixture.failSync) throw new Error(fixture.secret); },
 }));
 vi.mock('@/server/services/activity-log.service', () => ({
   logActivity: ({ metadata }: { metadata: unknown }) => { fixture.leaked ||= sensitive(metadata); },
@@ -71,7 +71,7 @@ function metadataPreserved(before: Record<string, unknown>, allowed: string[]) {
 }
 beforeEach(() => {
   vi.stubEnv("RADIUS_SERVER_IP", "192.0.2.111");
-  Object.assign(fixture, { probes: 0, closed: 0, reloads: 0, writes: 0, fail: false, denied: false, scoped: false, leaked: false, keys: [] });
+  Object.assign(fixture, { probes: 0, closed: 0, reloads: 0, failSync: false, writes: 0, fail: false, denied: false, scoped: false, leaked: false, keys: [] });
   fixture.row = {
     id: 'r', name: 'fixture', shortname: 'legacy', description: 'original',
     type: 'mikrotik', authMode: 'radius', ipAddress: '192.0.2.1', nasname: '192.0.2.2',
@@ -184,4 +184,16 @@ test('delegated management cannot redirect a saved router or attach a different 
   expect(fixture.probes + fixture.writes + fixture.reloads).toBe(0);
   expect((await PUT(make('PUT', { id: 'r', description: 'ok' }))).status).toBe(200);
   expect(fixture.keys).toEqual(['description']);
+});
+
+test('NAS rejects loopback and reports a persisted change when the synchronizer fails', async () => {
+  expect((await PUT(make('PUT', {id:'r',nasIpAddress:'127.0.0.1'}))).status).toBe(400);
+  expect(fixture.writes).toBe(0);
+  fixture.failSync = true;
+  const body = await (await PUT(make('PUT',{id:'r',nasIpAddress:'192.0.2.8'}))).json();
+  expect(body.success).toBe(false);
+  expect(body.radiusWarning).toContain('FreeRADIUS');
+  expect(fixture.row.nasname).toBe('192.0.2.8');
+  expect(fixture.reloads).toBe(1);
+  expect(sensitive(body)).toBe(false);
 });

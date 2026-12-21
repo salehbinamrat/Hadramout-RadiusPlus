@@ -107,7 +107,20 @@ async function discover() {
       const [hash,date,author,...subject]=line.split('\t');return {hash,date,author,subject:subject.join(' ')};
     });
     return {installedVersion,localCommit,mainCommit,tagPresent,remoteCommit:approval.commit,hasUpdate:true,behindCount,approval,restored,storage,ready,checks,reason:ready?'':'أكمل متطلبات التحديث الموضحة في اللوحة.',commits};
-  } catch {
+  } catch (error) {
+    if (failureStage === 'fetch') {
+      // Never return Git output, paths, proxy credentials or headers to the browser.
+      const problem = error as { killed?:boolean; stderr?: string };
+      const reason = problem.stderr ?? '';
+      if (problem.killed || /timed out|timeout/i.test(reason))
+        return unavailable('انتهت مهلة اتصال الخادم بـ GitHub. تحقّق من جودة الاتصال وأعد الفحص.');
+      if (/could not resolve|name resolution/i.test(reason))
+        return unavailable('تعذّر حل اسم GitHub أو الوكيل. راجع إعدادات DNS على الخادم.');
+      if (/certificate|SSL|TLS/i.test(reason))
+        return unavailable('تعذّر التحقق من اتصال HTTPS. راجع ساعة الخادم وشهادات الثقة.');
+      if (/permission denied|dubious ownership/i.test(reason))
+        return unavailable('تحقّق من ملكية مجلد التطبيق وصلاحيات حساب الخدمة لقراءة Git.');
+    }
     const reasons={local:'تعذّرت قراءة بصمة Git المحلية. تحقّق من أن التثبيت تم من نسخة Git كاملة.',origin:'تعذر قراءة مصدر Git المحلي.',fetch:'تعذر جلب main من المستودع الرسمي. تحقق من اتصال الخادم وصلاحيات حساب الخدمة.',main:'تعذر إثبات بصمة main.',approval:'تعذر التحقق من الإصدار المعتمد.',history:'تعذر التحقق من تاريخ الترقية.'};
     return unavailable(reasons[failureStage]);
   } finally {

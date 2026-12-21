@@ -37,9 +37,10 @@ test('probe rejects unknown role, DB failure and rate limit, distinguishes login
 test('admin QR is permission checked and generated using local payload only',async()=>{
  let allowed=false,generated=0;
  const route=load('app/api/admin/mobile-connection/route.ts',{'next/server':{NextResponse:reply},'qrcode':{toDataURL:async text=>{generated++;assert.equal(JSON.parse(text).origin,'https://radius.example.org');return 'data:image/png;base64,fixture'}},'@/server/middleware/api-auth':{requirePermission:async p=>{assert.equal(p,'settings.view');return allowed?{authorized:true}:{authorized:false,response:{status:403}}}},'@/lib/mobile-connection':protocol});
- const req=origin=>({json:async()=>({origin,password:'must-not-be-in-qr'})});
+ const req=(origin,local=false)=>({json:async()=>({origin,local,password:'must-not-be-in-qr'})});
  assert.equal((await route.POST(req('https://radius.example.org'))).status,403);assert.equal(generated,0);allowed=true;
  assert.equal((await route.POST(req('http://radius.example.org'))).status,400);assert.equal(generated,0);
+ assert.equal((await route.POST(req('https://10.0.3.39',true))).status,409);assert.equal(generated,0);
  const r=await route.POST(req('https://radius.example.org'));assert.equal(r.status,200);assert.equal(generated,1);assert.ok(!r.body.payload.includes('password'));
 });
 const schema={max(){return this},min(){return this},optional(){return this},refine(){return this}};
