@@ -468,10 +468,10 @@ export function BatchPrintJobModal({
     <Dialog open={open} onOpenChange={onOpenChange} modal={false}>
       <DialogContent
         dir="rtl"
-        className="max-w-3xl max-h-[90vh] overflow-y-auto bg-card text-foreground border-border"
+        className="sm:max-w-3xl max-h-[90vh] overflow-y-auto bg-card text-foreground border-border"
       >
-        <DialogHeader className="border-b border-border pb-3 text-right">
-          <div className="flex items-center justify-between gap-2">
+        <DialogHeader className="border-b border-border pb-3 text-right sm:text-right">
+          <div className="flex items-center justify-between gap-2 ps-9">
             <div className="flex items-center gap-2">
               <div className="h-9 w-9 rounded-lg ao-gradient-primary text-white flex items-center justify-center shrink-0">
                 <Layers className="h-5 w-5" />
@@ -513,7 +513,7 @@ export function BatchPrintJobModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3.5 rounded-xl bg-muted/40 border border-border">
               <div>
                 <Label className="text-xs font-medium text-foreground">الدفعة (Batch)</Label>
-                <Select
+                <Select dir="rtl"
                   value={batchCode}
                   onValueChange={(v) => {
                     setBatchCode(v)
@@ -536,7 +536,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">الباقة</Label>
-                <Select
+                <Select dir="rtl"
                   value={profileId}
                   onValueChange={(v) => {
                     setProfileId(v)
@@ -559,7 +559,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">الشبكة / الراوتر</Label>
-                <Select
+                <Select dir="rtl"
                   value={routerId}
                   onValueChange={(v) => {
                     setRouterId(v)
@@ -582,7 +582,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">الوكيل</Label>
-                <Select
+                <Select dir="rtl"
                   value={agentId}
                   onValueChange={(v) => {
                     setAgentId(v)
@@ -605,7 +605,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">حجم الجزء الواحد</Label>
-                <Select
+                <Select dir="rtl"
                   value={chunkSize}
                   onValueChange={(v) => {
                     setChunkSize(v)
@@ -643,7 +643,7 @@ export function BatchPrintJobModal({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#800020]/5 dark:bg-[#800020]/15 border border-[#800020]/20">
               <div>
                 <Label className="text-xs font-medium text-foreground">صيغة الإخراج</Label>
-                <Select
+                <Select dir="rtl"
                   value={format}
                   onValueChange={(v) => {
                     setFormat(v as PrintJobFormat)
@@ -654,17 +654,17 @@ export function BatchPrintJobModal({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="html">طباعة كروت HTML (قالب مرئي)</SelectItem>
-                    <SelectItem value="pdf">ملف PDF بقالب الكرت</SelectItem>
-                    <SelectItem value="xlsx">ملف Excel ‏(XLSX)</SelectItem>
-                    <SelectItem value="csv">تصدير ملفات CSV آمنة</SelectItem>
+                    <SelectItem value="html">طباعة مباشرة (HTML)</SelectItem>
+                    <SelectItem value="pdf">قالب الكرت (PDF)</SelectItem>
+                    <SelectItem value="xlsx">جدول Excel ‏(XLSX)</SelectItem>
+                    <SelectItem value="csv">جدول CSV</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
               <div>
                 <Label className="text-xs font-medium text-foreground">مقاس الورق</Label>
-                <Select
+                <Select dir="rtl"
                   value={paper}
                   disabled={format === "csv" || format === "xlsx"}
                   onValueChange={(v) => {
@@ -685,7 +685,7 @@ export function BatchPrintJobModal({
 
               <div>
                 <Label className="text-xs font-medium text-foreground">قالب الكرت</Label>
-                <Select
+                <Select dir="rtl"
                   value={templateId}
                   disabled={format === "csv" || format === "xlsx"}
                   onValueChange={(v) => {
