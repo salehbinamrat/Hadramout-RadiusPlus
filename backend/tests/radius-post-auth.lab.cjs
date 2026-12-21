@@ -66,6 +66,11 @@ async function run() {
       ...Array.from({length:4}, () => ['accounting', 204]),
     ]);
     process.stdout.write(stdout);
+    if (process.env.ANTENNA_LAB_SHARED === 'yes') {
+      outcomes.length = 0;
+      const compare = require('./antennas/shared-load.cjs');
+      console.log(JSON.stringify(await compare(db, outcomes)));
+    }
   } finally {
     server.close();
     server.closeAllConnections();

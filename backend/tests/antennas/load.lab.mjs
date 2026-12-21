@@ -3,16 +3,28 @@
 // one pinned loopback SSH fixture. This does not establish a field poll rate.
 import assert from 'node:assert/strict'
 import { createHash, randomUUID, randomBytes } from 'node:crypto'
+import { existsSync, readdirSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import ssh2 from 'ssh2'
 import { PrismaClient } from '@prisma/client'
+import { pollWindow, startGap } from '../../src/server/antennas/poll-window.ts'
 import { tick } from '../../src/server/antennas/worker.ts'
 import { bind } from '../../src/server/antennas/store.ts'
 import { ssh, fingerprint } from '../../src/server/antennas/transport.ts'
 import { config } from '../../src/server/antennas/policy.ts'
 const url = new URL(process.env.DATABASE_URL)
 assert.equal(url.hostname, '127.0.0.1')
-assert.equal(url.pathname, '/antenna_lab')
+const shared = process.env.ANTENNA_LAB_SHARED === 'yes'
+if (shared) {
+  assert.equal(process.env.V24_DISPOSABLE_DB, 'yes')
+  assert.ok(existsSync('/.dockerenv'))
+  assert.deepEqual(readdirSync('/sys/class/net'), ['lo'])
+  assert.equal(url.protocol, 'mysql:')
+  assert.equal(url.host, '127.0.0.1:3306')
+  assert.equal(url.pathname, '/phase_radsql')
+  assert.equal(url.search + url.hash, '')
+} else assert.equal(url.pathname, '/antenna_lab')
+const gap = startGap(process.env.ANTENNA_START_GAP_MS)
 assert.equal(process.env.ANTENNA_DISPOSABLE, 'yes')
 // Reproduce an individual cohort at a lower concurrency without changing
 // the production worker or the default full lab sweep.
@@ -21,7 +33,16 @@ const countOverride = process.env.ANTENNA_LAB_COUNT
 const parallelism = Number(process.env.ANTENNA_LAB_CONCURRENCY ?? 8)
 assert.ok(Number.isInteger(parallelism) && parallelism >= 1 && parallelism <= 8)
 assert.ok(countOverride === undefined || sizes.map(String).includes(countOverride))
-const db = globalThis.antennaFixtureDb ?? new PrismaClient()
+const db =
+  globalThis.antennaFixtureDb ?? new PrismaClient(shared ? { log: [{ level: 'query', emit: 'event' }] } : {})
+let queries = 0
+if (shared) {
+  db.$on('query', () => {
+    queries++
+  })
+  assert.equal(await db.router.count(), 1)
+  assert.equal(await db.router.count({ where: { id: 'loopback-lab', ipAddress: '127.0.0.1' } }), 1)
+}
 assert.equal(await db.antennaNode.count(), 0)
 const key = ssh2.utils.generateKeyPairSync('ed25519'),
   password = randomBytes(24).toString('hex')
@@ -68,17 +89,23 @@ const routerId = randomUUID(),
 process.env.SECRETS_ENCRYPTION_KEY = randomBytes(32).toString('hex')
 process.env.ANTENNAS_ENABLED = 'lab'
 process.env.ANTENNA_MANAGEMENT_NETWORKS = JSON.stringify({ [routerId]: { cidrs: ['10.225.0.0/16'] } })
+const prepared = []
 const collected = []
+const starts = []
+const finishById = new Map()
 const fixture = {
   async ssh(target) {
     const begin = performance.now()
+    if (shared) starts.push(begin)
     const data = await ssh({
       ...target,
       address: '127.0.0.1',
       fingerprint: pin,
       config: { ...target.config, port: server.address().port },
     })
-    collected.push(performance.now())
+    const received = performance.now()
+    collected.push(received)
+    if (gap) finishById.set(prepared[Number(target.credentials.username) - 1].id, received)
     times.push(performance.now() - begin)
     return data
   },
@@ -103,7 +130,6 @@ try {
   await db.pppoeArea.create({ data: { id: areaId, name: areaId } })
   const link = process.env.ANTENNA_LAB_LINK === 'PtP' ? 'PtP' : 'unknown'
   const options = config.parse({ site: 'lab', poll: 3600, link })
-  const prepared = []
   for (const count of countOverride ? [Number(countOverride)] : sizes) {
     while (prepared.length < count) {
       const i = prepared.length + 1,
@@ -120,6 +146,19 @@ try {
       })
     }
     await db.antennaNode.createMany({ data: prepared })
+    const persisted = []
+    const pace = pollWindow(gap)
+    const window = gap
+      ? (rows, limit, read) =>
+          pace(rows, limit, async (row) => {
+            const ok = await read(row)
+            if (ok) persisted.push(performance.now() - finishById.get(row.id))
+            return ok
+          })
+      : undefined
+    queries = 0
+    starts.length = 0
+    if (shared) console.log('SWEEP_START')
     const begin = performance.now(),
       cpu = process.cpuUsage()
     sessions = 0
@@ -127,12 +166,23 @@ try {
     times = []
     let rss = process.memoryUsage().rss
     const commits = []
-    while (await tick(db, parallelism, fixture)) {
+    while (await tick(db, parallelism, fixture, window)) {
       // Upper bound from completed SSH to batch settlement, including DB commit.
       // This does not measure an external Web Push delivery.
       const settled = performance.now()
       for (const received of collected.splice(0)) commits.push(settled - received)
       rss = Math.max(rss, process.memoryUsage().rss)
+    }
+    const queryCount = queries
+    if (shared) {
+      console.log('SWEEP_END')
+      assert.equal(starts.length, count)
+    }
+    if (gap) {
+      assert.equal(persisted.length, count)
+      assert.ok(persisted.every(Number.isFinite))
+      persisted.sort((a, b) => a - b)
+      finishById.clear()
     }
     commits.sort((a, b) => a - b)
     const elapsed = performance.now() - begin,
@@ -143,6 +193,16 @@ try {
     console.log(
       JSON.stringify({
         count,
+        // All rows are due together. This includes queueing, policy and credential
+        // checks before SSH, not the network round-trip or time to commit.
+        ...(shared
+          ? {
+              queryCount,
+              sshStartP95Ms: Math.ceil(starts[Math.ceil(count * 0.95) - 1] - begin),
+              lastSshStartMs: Math.ceil(starts.at(-1) - begin),
+            }
+          : {}),
+        ...(gap ? { startGapMs: gap, savedP95Ms: Math.ceil(persisted[Math.ceil(count * 0.95) - 1]) } : {}),
         elapsedMs: Math.round(elapsed),
         cpuMs: Math.round((used.user + used.system) / 1000),
         rssMiB: Math.ceil(rss / 1048576),
