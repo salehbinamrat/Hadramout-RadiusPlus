@@ -56,12 +56,8 @@ export async function verifyAgentToken(token: string): Promise<AgentJwtPayload |
 
       // Session version mismatch → token revoked
       if (agent.sessionVersion !== tokenSessionVersion) return null;
-    } catch (dbError) {
-      // Fail-Closed: never allow token acceptance when revocation state cannot be verified
-      console.error(
-        '[agent-jwt] Fail-closed: database verification failed for agent session:',
-        dbError instanceof Error ? dbError.message : 'unknown error',
-      );
+    } catch {
+      console.error('[agent-jwt] Session verification unavailable');
       return null;
     }
 

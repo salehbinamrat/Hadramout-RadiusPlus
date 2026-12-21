@@ -250,8 +250,8 @@ async function sendToStoredSubscriptions(
   // and a throw here discarded the app push too on installs with no VAPID.
   try {
     ensureVapidConfiguration();
-  } catch (error) {
-    console.warn(`[WebPush] ${error instanceof Error ? error.message : error}; ${subscriptions.length} browser subscription(s) skipped`);
+  } catch {
+    console.warn('[WebPush] Configuration unavailable, subscriptions skipped', subscriptions.length);
     return { sent: 0, failed: subscriptions.length, total: subscriptions.length };
   }
 
@@ -265,6 +265,7 @@ async function sendToStoredSubscriptions(
     try {
       await webpush.sendNotification(toWebPushSubscription(subscription), serializedPayload, {
         TTL: 60,
+        timeout: 8000,
         urgency: 'high',
       });
       sent += 1;
@@ -275,7 +276,7 @@ async function sendToStoredSubscriptions(
       if (isExpiredSubscriptionError(error)) {
         expiredIds.push(subscription.id);
       } else {
-        console.error('[WebPush] Failed to send notification:', error);
+        console.error('[WebPush] Delivery failed');
       }
     }
   }

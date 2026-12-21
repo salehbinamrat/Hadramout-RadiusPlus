@@ -56,8 +56,8 @@ function getFcmApp(): admin.app.App | null {
   try {
     fcmApp = admin.initializeApp({ credential: admin.credential.cert(sa.account as admin.ServiceAccount) }, `${FCM_APP_NAME}-${Date.now()}`);
     return fcmApp;
-  } catch (error) {
-    console.error('[FCM] Failed to initialize firebase-admin:', error);
+  } catch {
+    console.error('[FCM] Failed to initialize firebase-admin');
     return null;
   }
 }
@@ -74,8 +74,8 @@ async function storeCustomerNotices(userIds: string[], payload: FcmPushPayload) 
         url: payload.url?.slice(0, 500) || null,
       })),
     });
-  } catch (error) {
-    console.error('[FCM] Storing customer app notices failed:', error);
+  } catch {
+    console.error('[FCM] Storing customer app notices failed');
   }
 }
 
@@ -149,9 +149,9 @@ async function sendToTokenRows(
           }
         }
       });
-    } catch (error) {
+    } catch {
       failed += chunk.length;
-      console.error('[FCM] sendEachForMulticast batch error:', error);
+      console.error('[FCM] sendEachForMulticast batch error');
     }
   }
 

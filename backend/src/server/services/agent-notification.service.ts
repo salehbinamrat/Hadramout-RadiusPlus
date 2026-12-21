@@ -26,32 +26,25 @@ export async function createAgentNotificationAndPush(
         link: data.link || null,
       },
     });
-  } catch (e) {
-    console.error('[AgentNotif] Failed to create notification:', e);
+  } catch {
+    console.error('[AgentNotif] Failed to create notification');
   }
 
-  // Send web push (best-effort)
-  try {
-    await sendWebPushToAgent(agentId, {
-      title: data.title,
-      body: data.message,
-      url: data.link || '/agent/dashboard',
-      tag: data.type,
-      data: { type: data.type },
-    });
-  } catch (e) {
-    console.error('[AgentNotif] Push failed:', e);
-  }
-
-  // Native app push (FCM), best-effort
-  try {
-    await sendFcmToAgent(agentId, {
-      title: data.title,
-      body: data.message,
-      tag: data.type,
-      data: { type: data.type },
-    });
-  } catch (e) {
-    console.error('[AgentNotif] FCM failed:', e);
+  // A delayed browser subscription must not prevent the phone push.
+  const payload = {
+    title: data.title,
+    body: data.message,
+    url: data.link || '/agent/dashboard',
+    tag: data.type,
+    data: { type: data.type },
+  };
+  const results = await Promise.allSettled([
+    sendWebPushToAgent(agentId, payload),
+    sendFcmToAgent(agentId, payload),
+  ]);
+  for (const [i, result] of results.entries()) {
+    if (result.status === 'rejected' || result.value.failed > 0) {
+      console.warn(i === 0 ? '[AgentNotif] Web push incomplete' : '[AgentNotif] FCM incomplete');
+    }
   }
 }
