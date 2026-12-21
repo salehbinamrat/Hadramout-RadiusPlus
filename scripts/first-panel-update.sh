@@ -55,5 +55,6 @@ else
     rp_installed_host "$source_dir" "$base" salfanet
     rp_apply_supervisor "$source_dir" salfanet "$3" "$4" "$base"
     bash "$root/frontend/vps-install/install-nas-sync.sh" salfanet
-    echo 'تم تجهيز المشرف وأداة NAS. أعد الإقلاع في موعد صيانة ثم نفّذ فحص الجاهزية.'
+    bash "$root/frontend/vps-install/install-tunnel-helper.sh" salfanet
+    echo 'تم تجهيز المشرف وأداتي NAS والنفق. أعد الإقلاع في موعد صيانة ثم نفّذ فحص الجاهزية.'
 fi
