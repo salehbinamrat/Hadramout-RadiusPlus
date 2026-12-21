@@ -1,0 +1,221 @@
+{
+  "date": "2026-12-21",
+  "method": "Debian 13, FreeRADIUS 3.2.7, SQL + REST, one synthetic PPPoE account, serial PAP, simulated PtP SSH, shared host",
+  "pyrad": "2.6.0",
+  "pause_ms": 5,
+  "timeout_ms": 1000,
+  "retries": 0,
+  "warmup_per_series": 40,
+  "measured": 16800,
+  "access_accept_including_warmup": 17360,
+  "post_auth_rows_including_warmup": 17360,
+  "nonempty_password_fields": 0,
+  "periods": {
+    "off1": {
+      "worker": null,
+      "radius": [
+        {
+          "n": 1200,
+          "p50_us": 8398.3495,
+          "p95_us": 13834.303,
+          "p99_us": 22950.186,
+          "max_us": 60770.549
+        },
+        {
+          "n": 1200,
+          "p50_us": 8740.848,
+          "p95_us": 20064.994,
+          "p99_us": 118394.067,
+          "max_us": 324763.392
+        }
+      ],
+      "median_p95_ms": 16.9496485,
+      "accepted_with_warmup": 2480
+    },
+    "four1": {
+      "worker": {
+        "count": 500,
+        "elapsedMs": 76305,
+        "cpuMs": 29456,
+        "rssMiB": 300,
+        "sessions": 500,
+        "peak": 4,
+        "p95Ms": 463,
+        "alertCommitUpperP95Ms": 231,
+        "lost": 0,
+        "alerts": 500,
+        "allocatedBytes": 5554176
+      },
+      "radius": [
+        {
+          "n": 1200,
+          "p50_us": 9483.371,
+          "p95_us": 31649.989,
+          "p99_us": 85840.297,
+          "max_us": 172422.592
+        },
+        {
+          "n": 1200,
+          "p50_us": 9820.275000000001,
+          "p95_us": 26638.511,
+          "p99_us": 54336.914,
+          "max_us": 125786.405
+        }
+      ],
+      "median_p95_ms": 29.14425,
+      "accepted_with_warmup": 2480
+    },
+    "off2": {
+      "worker": null,
+      "radius": [
+        {
+          "n": 1200,
+          "p50_us": 7983.7095,
+          "p95_us": 13413.027,
+          "p99_us": 25246.944,
+          "max_us": 60614.72
+        },
+        {
+          "n": 1200,
+          "p50_us": 7642.2175,
+          "p95_us": 12151.284,
+          "p99_us": 17285.314,
+          "max_us": 131690.304
+        }
+      ],
+      "median_p95_ms": 12.7821555,
+      "accepted_with_warmup": 2480
+    },
+    "two": {
+      "worker": {
+        "count": 500,
+        "elapsedMs": 142533,
+        "cpuMs": 36208,
+        "rssMiB": 319,
+        "sessions": 500,
+        "peak": 2,
+        "p95Ms": 458,
+        "alertCommitUpperP95Ms": 125,
+        "lost": 0,
+        "alerts": 500,
+        "allocatedBytes": 5554176
+      },
+      "radius": [
+        {
+          "n": 1200,
+          "p50_us": 9330.82,
+          "p95_us": 15751.361,
+          "p99_us": 24670.738,
+          "max_us": 137759.778
+        },
+        {
+          "n": 1200,
+          "p50_us": 8306.9705,
+          "p95_us": 15905.502,
+          "p99_us": 27742.023,
+          "max_us": 58768.956
+        }
+      ],
+      "median_p95_ms": 15.8284315,
+      "accepted_with_warmup": 2480
+    },
+    "off3": {
+      "worker": null,
+      "radius": [
+        {
+          "n": 1200,
+          "p50_us": 8291.068500000001,
+          "p95_us": 14624.725,
+          "p99_us": 42982.247,
+          "max_us": 126343.245
+        },
+        {
+          "n": 1200,
+          "p50_us": 8536.8975,
+          "p95_us": 16296.24,
+          "p99_us": 24697.425,
+          "max_us": 65985.108
+        }
+      ],
+      "median_p95_ms": 15.4604825,
+      "accepted_with_warmup": 2480
+    },
+    "four2": {
+      "worker": {
+        "count": 500,
+        "elapsedMs": 72492,
+        "cpuMs": 26233,
+        "rssMiB": 314,
+        "sessions": 500,
+        "peak": 4,
+        "p95Ms": 434,
+        "alertCommitUpperP95Ms": 116,
+        "lost": 0,
+        "alerts": 500,
+        "allocatedBytes": 5652480
+      },
+      "radius": [
+        {
+          "n": 1200,
+          "p50_us": 9118.805499999999,
+          "p95_us": 17920.364,
+          "p99_us": 33676.006,
+          "max_us": 97991.127
+        },
+        {
+          "n": 1200,
+          "p50_us": 8718.5125,
+          "p95_us": 15318.999,
+          "p99_us": 23412.9,
+          "max_us": 144176.752
+        }
+      ],
+      "median_p95_ms": 16.6196815,
+      "accepted_with_warmup": 2480
+    },
+    "off4": {
+      "worker": null,
+      "radius": [
+        {
+          "n": 1200,
+          "p50_us": 8379.429,
+          "p95_us": 15129.889,
+          "p99_us": 48218.798,
+          "max_us": 80236.593
+        },
+        {
+          "n": 1200,
+          "p50_us": 8383.605,
+          "p95_us": 14927.156,
+          "p99_us": 29340.742,
+          "max_us": 92346.651
+        }
+      ],
+      "median_p95_ms": 15.0285225,
+      "accepted_with_warmup": 2480
+    }
+  },
+  "comparisons": [
+    {
+      "load": "four1",
+      "before": "off1",
+      "after": "off2",
+      "delta_percent": 71.95,
+      "delta_vs_sides_percent": 96.05
+    },
+    {
+      "load": "two",
+      "before": "off2",
+      "after": "off3",
+      "delta_percent": 23.83,
+      "delta_vs_sides_percent": 12.09
+    },
+    {
+      "load": "four2",
+      "before": "off3",
+      "after": "off4",
+      "delta_percent": 7.5,
+      "delta_vs_sides_percent": 9.02
+    }
+  ]
+}
