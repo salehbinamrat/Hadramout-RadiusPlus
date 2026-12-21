@@ -1,0 +1,392 @@
+[
+  {
+    "revision": "1b0ec1d",
+    "mixed": false,
+    "maxUsedConnections": {
+      "before": 13,
+      "throughSweep": 19
+    },
+    "parallelism": 4,
+    "startGapMs": 180,
+    "worker": {
+      "count": 500,
+      "queryCount": 5564,
+      "sshStartP95Ms": 101179,
+      "lastSshStartMs": 106420,
+      "startGapMs": 180,
+      "savedP95Ms": 29,
+      "elapsedMs": 106834,
+      "cpuMs": 20295,
+      "rssMiB": 273,
+      "sessions": 500,
+      "peak": 4,
+      "p95Ms": 440,
+      "alertCommitUpperP95Ms": 1237,
+      "lost": 0,
+      "alerts": 500,
+      "allocatedBytes": 5586944
+    },
+    "before": {
+      "n": 1200,
+      "p50_us": 9468.933,
+      "p95_us": 15986.518,
+      "p99_us": 27727.073,
+      "max_us": 110722.026
+    },
+    "during": {
+      "n": 1200,
+      "p50_us": 10320.742,
+      "p95_us": 18793.719,
+      "p99_us": 33893.056,
+      "max_us": 96934.815
+    },
+    "after": {
+      "n": 1200,
+      "p50_us": 9019.876,
+      "p95_us": 17963.439,
+      "p99_us": 53534.859,
+      "max_us": 101823.384
+    },
+    "acceptedWithWarmup": 3720,
+    "p95ChangePercent": 17.56
+  },
+  {
+    "revision": "2b8a0d0",
+    "mixed": false,
+    "maxUsedConnections": {
+      "before": 14,
+      "throughSweep": 19
+    },
+    "parallelism": 4,
+    "startGapMs": 180,
+    "worker": {
+      "count": 500,
+      "queryCount": 5564,
+      "sshStartP95Ms": 100561,
+      "lastSshStartMs": 105793,
+      "startGapMs": 180,
+      "savedP95Ms": 23,
+      "elapsedMs": 106207,
+      "cpuMs": 18144,
+      "rssMiB": 329,
+      "sessions": 500,
+      "peak": 4,
+      "p95Ms": 421,
+      "alertCommitUpperP95Ms": 1233,
+      "lost": 0,
+      "alerts": 500,
+      "allocatedBytes": 5619712
+    },
+    "before": {
+      "n": 1200,
+      "p50_us": 5667.8895,
+      "p95_us": 9985.628,
+      "p99_us": 13711.103,
+      "max_us": 132404.241
+    },
+    "during": {
+      "n": 1200,
+      "p50_us": 5773.9645,
+      "p95_us": 11332.99,
+      "p99_us": 16886.887,
+      "max_us": 120768.165
+    },
+    "after": {
+      "n": 1200,
+      "p50_us": 4995.1065,
+      "p95_us": 8864.357,
+      "p99_us": 17539.628,
+      "max_us": 118414.693
+    },
+    "acceptedWithWarmup": 3720,
+    "p95ChangePercent": 13.49
+  },
+  {
+    "revision": "1b0ec1d",
+    "mixed": true,
+    "maxUsedConnections": {
+      "before": 13,
+      "throughSweep": 20
+    },
+    "parallelism": 4,
+    "startGapMs": 180,
+    "worker": {
+      "count": 500,
+      "queryCount": 5564,
+      "sshStartP95Ms": 106317,
+      "lastSshStartMs": 111608,
+      "startGapMs": 180,
+      "savedP95Ms": 84,
+      "elapsedMs": 112074,
+      "cpuMs": 25683,
+      "rssMiB": 307,
+      "sessions": 500,
+      "peak": 4,
+      "p95Ms": 576,
+      "alertCommitUpperP95Ms": 1269,
+      "lost": 0,
+      "alerts": 500,
+      "allocatedBytes": 5586944
+    },
+    "before": {
+      "n": 1200,
+      "p50_us": 9888.6715,
+      "p95_us": 18306.194,
+      "p99_us": 43972.685,
+      "max_us": 162375.619,
+      "accounting": {
+        "n": 240,
+        "p50_us": 5949.6065,
+        "p95_us": 11280.944,
+        "p99_us": 13084.043,
+        "max_us": 29060.85
+      }
+    },
+    "during": {
+      "n": 1200,
+      "p50_us": 9932.784500000002,
+      "p95_us": 21865.034,
+      "p99_us": 38011.651,
+      "max_us": 126482.208,
+      "accounting": {
+        "n": 240,
+        "p50_us": 5847.5265,
+        "p95_us": 13328.615,
+        "p99_us": 19401.166,
+        "max_us": 95533.798
+      }
+    },
+    "after": {
+      "n": 1200,
+      "p50_us": 10140.577,
+      "p95_us": 20211.248,
+      "p99_us": 71472.233,
+      "max_us": 151683.754,
+      "accounting": {
+        "n": 240,
+        "p50_us": 6288.1625,
+        "p95_us": 11808.215,
+        "p99_us": 45485.12,
+        "max_us": 110083.26
+      }
+    },
+    "acceptedWithWarmup": 3720,
+    "p95ChangePercent": 19.44
+  },
+  {
+    "revision": "2b8a0d0",
+    "mixed": true,
+    "maxUsedConnections": {
+      "before": 13,
+      "throughSweep": 19
+    },
+    "parallelism": 4,
+    "startGapMs": 180,
+    "worker": {
+      "count": 500,
+      "queryCount": 5564,
+      "sshStartP95Ms": 102098,
+      "lastSshStartMs": 107321,
+      "startGapMs": 180,
+      "savedP95Ms": 36,
+      "elapsedMs": 107737,
+      "cpuMs": 22458,
+      "rssMiB": 314,
+      "sessions": 500,
+      "peak": 4,
+      "p95Ms": 452,
+      "alertCommitUpperP95Ms": 1241,
+      "lost": 0,
+      "alerts": 500,
+      "allocatedBytes": 5586944
+    },
+    "before": {
+      "n": 1200,
+      "p50_us": 6298.3795,
+      "p95_us": 13995.152,
+      "p99_us": 23827.996,
+      "max_us": 58398.756,
+      "accounting": {
+        "n": 240,
+        "p50_us": 5492.7375,
+        "p95_us": 10381.004,
+        "p99_us": 12104.312,
+        "max_us": 23710.416
+      }
+    },
+    "during": {
+      "n": 1200,
+      "p50_us": 6048.545,
+      "p95_us": 12831.919,
+      "p99_us": 21036.133,
+      "max_us": 120689.125,
+      "accounting": {
+        "n": 240,
+        "p50_us": 4789.0185,
+        "p95_us": 9308.509,
+        "p99_us": 16884.158,
+        "max_us": 33892.952
+      }
+    },
+    "after": {
+      "n": 1200,
+      "p50_us": 5529.271,
+      "p95_us": 11863.682,
+      "p99_us": 32858.305,
+      "max_us": 100394.095,
+      "accounting": {
+        "n": 240,
+        "p50_us": 4785.5599999999995,
+        "p95_us": 9034.695,
+        "p99_us": 12411.885,
+        "max_us": 45769.947
+      }
+    },
+    "acceptedWithWarmup": 3720,
+    "p95ChangePercent": -8.31
+  },
+  {
+    "revision": "2b8a0d0",
+    "mixed": true,
+    "maxUsedConnections": {
+      "before": 13,
+      "throughSweep": 19
+    },
+    "parallelism": 4,
+    "startGapMs": 180,
+    "worker": {
+      "count": 500,
+      "queryCount": 5564,
+      "sshStartP95Ms": 107233,
+      "lastSshStartMs": 112685,
+      "startGapMs": 180,
+      "savedP95Ms": 87,
+      "elapsedMs": 113191,
+      "cpuMs": 28235,
+      "rssMiB": 332,
+      "sessions": 500,
+      "peak": 4,
+      "p95Ms": 539,
+      "alertCommitUpperP95Ms": 1275,
+      "lost": 0,
+      "alerts": 500,
+      "allocatedBytes": 5570560
+    },
+    "before": {
+      "n": 1200,
+      "p50_us": 5852.682000000001,
+      "p95_us": 11597.221,
+      "p99_us": 19710.61,
+      "max_us": 76439.958,
+      "accounting": {
+        "n": 240,
+        "p50_us": 4936.3255,
+        "p95_us": 10234.071,
+        "p99_us": 10978.267,
+        "max_us": 13397.403
+      }
+    },
+    "during": {
+      "n": 1200,
+      "p50_us": 6564.380999999999,
+      "p95_us": 16111.539,
+      "p99_us": 34616.424,
+      "max_us": 142737.992,
+      "accounting": {
+        "n": 240,
+        "p50_us": 5157.766,
+        "p95_us": 11054.053,
+        "p99_us": 18254.949,
+        "max_us": 31948.576
+      }
+    },
+    "after": {
+      "n": 1200,
+      "p50_us": 6517.8645,
+      "p95_us": 16285.229,
+      "p99_us": 47606.624,
+      "max_us": 165105.21,
+      "accounting": {
+        "n": 240,
+        "p50_us": 5064.684499999999,
+        "p95_us": 13055.014,
+        "p99_us": 41080.395,
+        "max_us": 123714.415
+      }
+    },
+    "acceptedWithWarmup": 3720,
+    "p95ChangePercent": 38.93
+  },
+  {
+    "revision": "2b8a0d0",
+    "mixed": true,
+    "maxUsedConnections": {
+      "before": 13,
+      "throughSweep": 20
+    },
+    "parallelism": 4,
+    "startGapMs": 180,
+    "worker": {
+      "count": 500,
+      "queryCount": 5564,
+      "sshStartP95Ms": 103620,
+      "lastSshStartMs": 108911,
+      "startGapMs": 180,
+      "savedP95Ms": 42,
+      "elapsedMs": 109322,
+      "cpuMs": 24503,
+      "rssMiB": 320,
+      "sessions": 500,
+      "peak": 4,
+      "p95Ms": 508,
+      "alertCommitUpperP95Ms": 1239,
+      "lost": 0,
+      "alerts": 500,
+      "allocatedBytes": 5619712
+    },
+    "before": {
+      "n": 1200,
+      "p50_us": 6413.7935,
+      "p95_us": 13485.826,
+      "p99_us": 33864.898,
+      "max_us": 129054.961,
+      "accounting": {
+        "n": 240,
+        "p50_us": 5506.771500000001,
+        "p95_us": 11841.817,
+        "p99_us": 16848.256,
+        "max_us": 116193.014
+      }
+    },
+    "during": {
+      "n": 1200,
+      "p50_us": 6163.6900000000005,
+      "p95_us": 13244.976,
+      "p99_us": 24215.767,
+      "max_us": 120356.057,
+      "accounting": {
+        "n": 240,
+        "p50_us": 5194.412,
+        "p95_us": 11671.197,
+        "p99_us": 14491.424,
+        "max_us": 52623.978
+      }
+    },
+    "after": {
+      "n": 1200,
+      "p50_us": 5858.4905,
+      "p95_us": 14284.854,
+      "p99_us": 38564.496,
+      "max_us": 150281.946,
+      "accounting": {
+        "n": 240,
+        "p50_us": 4563.8215,
+        "p95_us": 10370.822,
+        "p99_us": 14204.521,
+        "max_us": 15309.321
+      }
+    },
+    "acceptedWithWarmup": 3720,
+    "p95ChangePercent": -1.79
+  }
+]
