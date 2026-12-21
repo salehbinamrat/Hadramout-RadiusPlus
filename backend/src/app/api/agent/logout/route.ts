@@ -6,17 +6,16 @@ import { buildPortalClearCookieHeader } from '@/server/auth/portal-cookie';
 // POST /api/agent/logout — revoke agent session and clear HttpOnly session cookie
 export async function POST(request: NextRequest) {
   const auth = await requireAgentAuth(request);
-  if (!auth.authorized) {
-    return NextResponse.json({ error: 'غير مصرح' }, { status: 401 });
-  }
+  if (!auth.authorized) return auth.response;
 
   try {
-    await revokeAgentSession(auth.agentId);
+    const revoked = await revokeAgentSession(auth.agentId, auth.sessionVersion);
     const res = NextResponse.json({ success: true, message: 'تم إنهاء الجلسة بنجاح' });
-    res.headers.append('Set-Cookie', buildPortalClearCookieHeader('agent'));
+    res.headers.set('Cache-Control', 'private, no-store');
+    if (revoked && auth.binding) res.headers.append('Set-Cookie', buildPortalClearCookieHeader('agent', true));
     return res;
-  } catch (error) {
-    console.error('[agent/logout] error:', error);
+  } catch {
+    console.error('[agent/logout] Session revocation unavailable');
     return NextResponse.json({ error: 'تعذر إنهاء الجلسة' }, { status: 500 });
   }
 }

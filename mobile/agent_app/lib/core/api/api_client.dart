@@ -101,13 +101,20 @@ class ApiClient {
     return Map<String, dynamic>.from(data as Map);
   }
 
-  Future<void> signOut() async {
+  Future<bool> signOut() async {
     uploads.invalidate();
     final generation = uploads.generation;
+    var confirmed = false;
     try {
-      await _dio.post('/api/agent/logout');
-    } catch (_) {}
-    if (generation == uploads.generation) await clearSession();
+      final response = await _dio.post('/api/agent/logout');
+      final body = response.data;
+      confirmed = response.statusCode == 200 && body is Map && body['success'] == true;
+    } on DioException {
+      // Always remove the local session, including when the server is offline.
+    } finally {
+      if (generation == uploads.generation) await clearSession();
+    }
+    return confirmed;
   }
 
   // ── Generic helpers ────────────────────────────────────────────────
@@ -120,7 +127,7 @@ class ApiClient {
 
   Future<dynamic> put(String path, {Object? data}) => _run(() => _dio.put(path, data: data));
 
-  Future<dynamic> delete(String path, {Map<String, dynamic>? query}) => _run(() => _dio.delete(path, queryParameters: query));
+  Future<dynamic> delete(String path, {Object? data, Map<String, dynamic>? query}) => _run(() => _dio.delete(path, data: data, queryParameters: query));
 
   String _errorMessage(dynamic res) => hadramoutApiError(res.statusCode as int?);
 

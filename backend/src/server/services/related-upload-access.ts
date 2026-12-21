@@ -1,6 +1,7 @@
 import 'server-only';
 import type { NextRequest } from 'next/server';
 import { prisma } from '@/server/db/client';
+import { requireAgentAuth } from '@/server/middleware/agent-auth';
 import { verifyAgentToken } from '@/server/auth/agent-jwt';
 import { verifyTechnician } from '@/server/auth/technician-auth';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -100,6 +101,13 @@ async function readTicket(req: NextRequest, path: string, owner: Owner | null) {
  * Explicit bearer credentials never fall back to a different portal cookie. */
 export async function canReadRelatedUpload(req: NextRequest, path: string): Promise<boolean> {
   const directory = path.split('/')[2];
+  if (req.headers.has('x-hadramout-agent')) {
+    if (directory !== 'tickets' && directory !== 'payment-proofs') return false;
+    const auth = await requireAgentAuth(req);
+    if (!auth.authorized) return false;
+    const agent = { type: 'agent' as const, id: auth.agentId };
+    return directory === 'tickets' ? readTicket(req, path, agent) : readReceipt(path, agent);
+  }
   if (directory === 'face-ref' && !req.headers.has('authorization')) {
     // Clock-in/out and employee self-service are disabled. The staff profile
     // screen still has a reference photo, without a reliable branch field.

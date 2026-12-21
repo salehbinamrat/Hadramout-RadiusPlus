@@ -1,11 +1,12 @@
 'use client';
 
+import { agentPortalHeaders, getAgentBinding } from '@/lib/api/agent-session';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 export type PushRole = 'customer' | 'agent' | 'admin' | 'technician';
 
 interface PushRoleConfig {
-  /** localStorage key for Bearer token (customer/agent). null = use cookies (admin/technician) */
+  /** localStorage key for Bearer token (customer). null = use cookies (agent/admin/technician) */
   tokenKey?: string | null;
   /** Subscribe endpoint */
   subscribeUrl: string;
@@ -27,7 +28,8 @@ const ROLE_CONFIGS: Record<PushRole, PushRoleConfig> = {
     sessionLabel: 'جلسة المشترك',
   },
   agent: {
-    tokenKey: 'agentToken',
+    tokenKey: null,
+    credentials: 'same-origin',
     subscribeUrl: '/api/push/agent-subscribe',
     unsubscribeUrl: '/api/push/agent-unsubscribe',
     sessionLabel: 'جلسة الموزع',
@@ -87,18 +89,24 @@ export function usePushNotification(role: PushRole = 'customer', extraBody?: Rec
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const binding = role === 'agent' ? getAgentBinding() : null;
   const buildHeaders = useCallback(() => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (config.tokenKey) {
       const token = localStorage.getItem(config.tokenKey);
       if (token) headers.Authorization = `Bearer ${token}`;
     }
+    if (role === 'agent') {
+      if (!binding || binding !== getAgentBinding()) throw new Error('تغيّرت الجلسة.');
+      Object.assign(headers, agentPortalHeaders());
+    }
     return headers;
-  }, [config.tokenKey]);
+  }, [config.tokenKey, role, binding]);
 
   const getToken = useCallback(() => {
+    if (role === 'agent') return getAgentBinding();
     return config.tokenKey ? localStorage.getItem(config.tokenKey) : 'cookie';
-  }, [config.tokenKey]);
+  }, [config.tokenKey, role]);
 
   const refresh = useCallback(async () => {
     if (typeof window === 'undefined') return;
@@ -117,24 +125,33 @@ export function usePushNotification(role: PushRole = 'customer', extraBody?: Rec
     try {
       const registration = await registerServiceWorker();
       const subscription = await registration.pushManager.getSubscription();
-      setIsSubscribed(Boolean(subscription));
+      if (role !== 'agent' || !subscription) setIsSubscribed(Boolean(subscription));
 
       if (subscription) {
         const token = getToken();
         if (token) {
-          fetch(config.subscribeUrl, {
+          const sync = fetch(config.subscribeUrl, {
             method: 'POST',
             headers: buildHeaders(),
             credentials: config.credentials,
+            ...(role === 'agent' ? { mode: 'same-origin', redirect: 'error' } as const : {}),
             body: JSON.stringify({ ...config.extraBody, subscription: subscription.toJSON() }),
-          }).catch(() => { /* silent sync */ });
+          });
+          if (role === 'agent') {
+            const response = await sync;
+            const saved = response.ok && (await response.json()).success === true;
+            setIsSubscribed(saved);
+            if (!saved) setError('لم يؤكد الخادم تسجيل هذا الجهاز للإشعارات.');
+          } else {
+            void sync.catch(() => { /* silent sync */ });
+          }
         }
       }
-    } catch (serviceWorkerError) {
-      console.error('[Push Hook] Failed to refresh subscription:', serviceWorkerError);
+    } catch {
+      if (role === 'agent') setIsSubscribed(false);
       setError('تعذر تهيئة خدمة الإشعارات الفورية.');
     }
-  }, [config, buildHeaders, getToken]);
+  }, [config, buildHeaders, getToken, role]);
 
   useEffect(() => {
     void refresh();
@@ -191,6 +208,7 @@ export function usePushNotification(role: PushRole = 'customer', extraBody?: Rec
         method: 'POST',
         headers: buildHeaders(),
         credentials: config.credentials,
+        ...(role === 'agent' ? { mode: 'same-origin', redirect: 'error' } as const : {}),
         body: JSON.stringify({ ...config.extraBody, subscription: subscription.toJSON() }),
       });
 
@@ -209,7 +227,7 @@ export function usePushNotification(role: PushRole = 'customer', extraBody?: Rec
     } finally {
       setIsLoading(false);
     }
-  }, [config, buildHeaders, getToken]);
+  }, [config, buildHeaders, getToken, role]);
 
   const unsubscribe = useCallback(async () => {
     if (typeof window === 'undefined') return false;
@@ -227,14 +245,18 @@ export function usePushNotification(role: PushRole = 'customer', extraBody?: Rec
       const subscription = await registration.pushManager.getSubscription();
       const endpoint = subscription?.endpoint;
 
-      if (subscription) {
-        await subscription.unsubscribe();
+      if (!endpoint && role === 'agent') {
+        setIsSubscribed(false);
+        return true;
       }
+      if (role === 'agent' && token !== getToken()) throw new Error('تغيّرت الجلسة.');
+      if (subscription) await subscription.unsubscribe();
 
       const response = await fetch(config.unsubscribeUrl, {
         method: 'POST',
         headers: buildHeaders(),
         credentials: config.credentials,
+        ...(role === 'agent' ? { mode: 'same-origin', redirect: 'error' } as const : {}),
         body: JSON.stringify({ ...config.extraBody, endpoint }),
       });
 
@@ -252,7 +274,7 @@ export function usePushNotification(role: PushRole = 'customer', extraBody?: Rec
     } finally {
       setIsLoading(false);
     }
-  }, [config, buildHeaders, getToken]);
+  }, [config, buildHeaders, getToken, role]);
 
   return {
     isSupported,

@@ -2,7 +2,6 @@
 
 import { sharedTicketCategories } from '@/lib/ticket-policy';
 import { useState, useEffect, useRef } from 'react';
-import { useRouter } from 'next/navigation';
 import {
   TicketPlus,
   RefreshCw,
@@ -84,7 +83,6 @@ function fmtDate(val: string) {
 }
 
 export default function AgentTicketsPage() {
-  const router = useRouter();
   const { t: _t } = useTranslation();
 
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -109,20 +107,16 @@ export default function AgentTicketsPage() {
   const messagesRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const data = localStorage.getItem('agentData');
-    if (!data) { router.push('/agent'); return; }
     loadTickets();
     if (sharedTicketCategories) void loadCategories();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router]);
+  }, []);
 
   const loadTickets = async (status = filterStatus) => {
     const request = ++ticketRequestRef.current;
     setLoading(true);
     setLoadError(false);
     try {
-      const token = localStorage.getItem('agentToken');
-      if (!token) { router.push('/agent'); return; }
       const params = new URLSearchParams();
       if (status) params.append('status', status);
       const data = await apiAgent<{ success: boolean; tickets: Ticket[] }>(`/api/agent/tickets?${params}`);
@@ -173,7 +167,6 @@ export default function AgentTicketsPage() {
     }
     setCreating(true);
     try {
-      const _token = localStorage.getItem('agentToken');
       let finalDescription = form.description;
       if (locationTag || (latitude && longitude)) {
         finalDescription += '\n\n---';
@@ -217,7 +210,6 @@ export default function AgentTicketsPage() {
     if (!msg) return;
     setSendingReply(ticketId);
     try {
-      const _token = localStorage.getItem('agentToken');
       const data = await apiAgent<{ success: boolean; error?: string }>(
         `/api/agent/tickets/${ticketId}`,
         {

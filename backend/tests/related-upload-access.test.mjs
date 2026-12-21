@@ -78,7 +78,11 @@ function fixture() {
     '@/server/middleware/api-auth': { requirePermission: async key => state.grants.has(key)
       ? { authorized: true, userId: state.actor.id, session: {} } : { authorized: false, response: new Response(null, { status: 403 }) } },
     '@/server/auth/resolve-operator-scope': { resolveSessionOperatorScope: async () => tenant.buildOperatorScope(state.actor) },
-    '@/server/auth/agent-jwt': { verifyAgentToken: async token => token === 'agent' && state.agent ? { agentId: state.agent } : null },
+    '@/server/auth/agent-portal': load('server/auth/agent-portal', {
+      './portal-cookie': load('server/auth/portal-cookie'),
+    }),
+    '@/server/auth/agent-jwt': { verifyAgentToken: async (token,web) =>
+      token === (web ? 'web' : 'agent') && state.agent ? { agentId: state.agent, binding: web ? binding : undefined } : null },
     '@/server/auth/technician-auth': { verifyTechnician: async () => state.tech },
     '@/server/auth/tenant-scope': tenant,
     '@/server/auth/agent-deposit-scope': depositScope,
@@ -103,10 +107,14 @@ function fixture() {
     json: async () => body, formData: async () => { state.parsed++; return body; },
   });
   state.read = (file, token) => canReadRelatedUpload(state.request(token), file);
+  state.portal = (file, headers = {}) => canReadRelatedUpload(new Request('https://example.invalid/', {
+    headers: { cookie: 'hadramout_agent_session=web', 'sec-fetch-site': 'same-origin', 'x-hadramout-agent': binding, ...headers },
+  }), file);
   state.route = route => load('app/api/' + route + '/route', deps);
   return state;
 }
 
+const binding = '11111111-2222-4333-8444-555555555555';
 const proof = '/uploads/payment-proofs/proof.jpg';
 const ticket = '/uploads/tickets/photo.png';
 
@@ -150,6 +158,21 @@ test('branch move, disabled user, revoked permission and explicit foreign bearer
   f.actor.isActive = true;
   f.grants.clear();
   assert.equal(await f.read(proof), false);
+});
+
+test('bound portal reads only its files even with an active staff session', async () => {
+  const f = fixture();
+  f.deposits = [{ receiptImage: proof, agentId: 'agent1', paymentGateway: 'manual' }];
+  f.tickets = [{ attachments: JSON.stringify([ticket]), customerEmail: 'agent:agent1', customerId: null, messages: [] }];
+  for (const file of [proof, ticket]) {
+    assert.equal(await f.portal(file), true);
+    assert.equal(await f.portal(file, { 'sec-fetch-site': 'cross-site' }), false);
+    assert.equal(await f.portal(file, { 'x-hadramout-agent': binding.replace('1','2') }), false);
+    assert.equal(await f.portal(file, { authorization: 'Bearer agent' }), false);
+  }
+  f.agent = 'agent2';
+  assert.equal(await f.portal(proof), false);
+  assert.equal(await f.portal(ticket), false);
 });
 
 test('ticket owner, internal messages, technician reassignment and agent separation', async () => {

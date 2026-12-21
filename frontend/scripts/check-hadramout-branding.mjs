@@ -1813,8 +1813,15 @@ test('Arabic customer dashboard and navigation preserve route and payment identi
 
 test('Arabic agent dashboard preserves voucher generation and deposit contracts', () => {
   const dashboard = read('frontend/src/app/agent/dashboard/page.tsx');
-  for (const term of ['تعذر تحميل لوحة التحكم', 'أحرف كبيرة وصغيرة وأرقام', 'تم إرسال طلب الإيداع اليدوي إلى الإدارة', 'اختر قناة الدفع', 'رفع إثبات التحويل', "v.status === 'WAITING'", 'quote.costPrice', 'quote.totalCost', 'quote.margin', 'quote.remaining', 'quote.minBalance', 'quote.deficit', '!quote?.eligible', 'quantity: quote.quantity, quote', "cache: 'no-store'", "value=\"alpha-mixed\"", "value=\"alphanumeric-lower\"", "value=\"alphanumeric-mixed\"", 'min="1"', 'max="500"', 'Math.min(12, Math.max(4,', '/api/agent/generate-voucher', 'prefix: voucherPrefix', '/api/agent/deposit/create', '/api/agent/deposit/manual-request', '/api/upload/payment-proof', "uploadForm.append('file', proofFile)", "senderAccountNumber: senderAccountNumber.trim() || undefined", "receiptImage: uploadData.url", 'amount < 10000', "toLocaleString('en-US')} ر.ي"]) assert.ok(dashboard.includes(term), term);
+  for (const term of ['تعذر تحميل لوحة التحكم', 'أحرف كبيرة وصغيرة وأرقام', 'تم إرسال طلب الإيداع اليدوي إلى الإدارة', 'اختر قناة الدفع', 'رفع إثبات التحويل', 'quote.costPrice', 'quote.totalCost', 'quote.margin', 'quote.remaining', 'quote.minBalance', 'quote.deficit', '!quote?.eligible', 'quantity: quote.quantity, quote', "cache: 'no-store'", "value=\"alpha-mixed\"", "value=\"alphanumeric-lower\"", "value=\"alphanumeric-mixed\"", 'min="1"', 'max="500"', 'Math.min(12, Math.max(4,', '/api/agent/generate-voucher', 'prefix: voucherPrefix', '/api/agent/deposit/create', '/api/agent/deposit/manual-request', '/api/upload/payment-proof', "uploadForm.append('file', proofFile)", "senderAccountNumber: senderAccountNumber.trim() || undefined", "receiptImage: uploadData.url", 'amount < 10000', "toLocaleString('en-US')} ر.ي"]) assert.ok(dashboard.includes(term), term);
+  const vouchers = read('frontend/src/app/agent/vouchers/page.tsx');
+  assert.ok(vouchers.includes("v.status === 'WAITING'") && vouchers.includes("v.status !== 'WAITING'"));
+  assert.ok(!dashboard.includes('/api/hotspot/voucher/send-whatsapp'));
   const layout = read('frontend/src/app/agent/AgentLayoutClient.tsx');
+  assert.ok(layout.includes('/api/agent/logout') && layout.includes('/api/agent/dashboard?view=identity'));
+  for (const file of ['page.tsx','AgentLayoutClient.tsx','dashboard/page.tsx','sessions/page.tsx','tickets/page.tsx','vouchers/page.tsx']) {
+    assert.doesNotMatch(read('frontend/src/app/agent/' + file), /(?:localStorage|sessionStorage)\.(?:getItem|setItem)\(['"]agent(?:Token|Data)/);
+  }
   for (const term of ['التنقل الرئيسي', 'فتح القائمة', '/agent/dashboard', '/agent/vouchers', '/agent/sessions', '/agent/tickets', "localStorage.removeItem('agentToken')"]) assert.ok(layout.includes(term), term);
   const login = read('frontend/src/app/agent/page.tsx');
   for (const term of ['رجوع', '/api/agent/login', '/api/agent/verify-otp', 'otpCode: otp', 'otp.length !== 6']) assert.ok(login.includes(term), term);

@@ -80,12 +80,18 @@ class AuthProvider extends ChangeNotifier {
     PushService.instance.onSignedIn();
   }
 
-  Future<void> logout() async {
+  Future<bool> logout() async {
+    final client = ApiClient.instance;
+    final generation = client.uploads.generation;
     await PushService.instance.onSigningOut();
-    await ApiClient.instance.signOut();
-    user = null;
-    status = AuthStatus.unauthenticated;
-    notifyListeners();
+    if (generation != client.uploads.generation) return false;
+    final confirmed = await client.signOut();
+    if (!client.hasToken) {
+      user = null;
+      status = AuthStatus.unauthenticated;
+      notifyListeners();
+    }
+    return confirmed;
   }
 
   /// Called by ApiClient when any request comes back 401.

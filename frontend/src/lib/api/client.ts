@@ -17,8 +17,10 @@
  * Auth modes:
  *   - admin: NextAuth cookies (credentials: 'include')
  *   - customer: Bearer token from localStorage('customer_token')
- *   - agent: Bearer token from localStorage('agentToken')
+ *   - agent: same-origin HttpOnly cookie
  */
+
+import { agentExpired, agentGeneration, agentIdentity, agentPortalHeaders } from './agent-session.ts';
 
 // Client-side API URL - NEXT_PUBLIC_ vars are safe to inline (empty = relative)
 const CLIENT_API_URL = process.env.NEXT_PUBLIC_API_URL || '';
@@ -104,8 +106,6 @@ function getBearerToken(mode: AuthMode): string | null {
   switch (mode) {
     case 'customer':
       return localStorage.getItem('customer_token');
-    case 'agent':
-      return localStorage.getItem('agentToken');
     case 'admin':
     default:
       return null; // admin uses NextAuth cookies
@@ -124,14 +124,20 @@ function getBearerToken(mode: AuthMode): string | null {
  *
  * @param path  API path (e.g. '/api/pppoe/users')
  * @param options  fetch options (method, body, etc.)
- * @param mode  Auth mode: 'admin' (cookies), 'customer' (Bearer), 'agent' (Bearer)
+ * @param mode  Auth mode: 'admin' (cookies), 'customer' (Bearer), 'agent' (bound cookie)
  */
 export async function apiCall<T = unknown>(
   path: string,
   options?: RequestInit,
   mode: AuthMode = 'admin',
 ): Promise<T> {
-  const url = buildUrl(path);
+  const portal = mode === 'agent';
+  const login = path === '/api/agent/login' || path === '/api/agent/verify-otp';
+  const generation = agentGeneration();
+  const ensureCurrent = () => {
+    if (portal && generation !== agentGeneration()) throw new ApiError(409, 'تغيرت الجلسة.', path);
+  };
+  const url = portal ? path : buildUrl(path);
   const token = getBearerToken(mode);
 
   // Build headers - only set Content-Type for JSON string bodies.
@@ -155,8 +161,13 @@ export async function apiCall<T = unknown>(
     }
   }
 
+  if (portal) {
+    Object.assign(headers, login || path === agentIdentity
+      ? { 'X-Hadramout-Agent': 'portal' } : agentPortalHeaders());
+  }
   const res = await fetch(url, {
     ...options,
+    ...(portal ? { mode: 'same-origin', redirect: 'error', cache: 'no-store' } as const : {}),
     credentials: mode === 'admin' ? 'include' : 'same-origin',
     headers,
   });
@@ -184,19 +195,23 @@ export async function apiCall<T = unknown>(
         message = `تعذر إكمال الطلب على الخادم (${res.status}). حاول لاحقًا.`;
       }
     }
-    // Trigger global 401 handler (debounced redirect to login)
+    ensureCurrent();
     if (res.status === 401) {
-      triggerUnauthorized();
+      if (!portal) triggerUnauthorized();
+      else if (!login && typeof window !== 'undefined') window.dispatchEvent(new Event(agentExpired));
     }
     throw new ApiError(res.status, message, path, errorBody);
   }
 
+  ensureCurrent();
   // Handle 204 No Content or empty body - return null for void responses
   if (res.status === 204 || res.headers.get('content-length') === '0') {
     return null as T;
   }
 
-  return res.json();
+  const data = await res.json();
+  ensureCurrent();
+  return data;
 }
 
 /**
@@ -220,7 +235,7 @@ export async function apiCustomer<T = unknown>(
 }
 
 /**
- * Agent API call (Bearer token from localStorage).
+ * Agent API call (same-origin cookie).
  */
 export async function apiAgent<T = unknown>(
   path: string,

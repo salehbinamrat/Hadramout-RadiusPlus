@@ -31,6 +31,16 @@ export async function GET(request: NextRequest) {
     const { agentId } = auth;
 
     const { searchParams } = new URL(request.url);
+    if (searchParams.get('view') === 'identity') {
+      const agent = await prisma.agent.findFirst({
+        where: { id: agentId, sessionVersion: auth.sessionVersion, isActive: true },
+        select: { id: true, name: true, phone: true, balance: true },
+      });
+      if (!agent) return NextResponse.json({ error: 'انتهت الجلسة' }, { status: 401 });
+      return NextResponse.json({ agent, binding: auth.binding }, {
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
+    }
     // Pagination & filter params (V23 C05: bounded limits)
     const page = Math.min(100000, Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1));
     const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '20', 10) || 20));

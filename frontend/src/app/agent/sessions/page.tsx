@@ -1,6 +1,5 @@
 'use client';
 import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
 import { nowWIB, formatWIB } from '@/lib/timezone';
 import { useTranslation } from '@/hooks/useTranslation';
 import { apiAgent } from '@/lib/api';
@@ -12,11 +11,6 @@ import {
   RefreshCcw,
   Search,
 } from 'lucide-react';
-
-interface AgentData {
-  id: string;
-  name: string;
-}
 
 interface Session {
   id: string;
@@ -37,10 +31,8 @@ interface Session {
 }
 
 export default function AgentSessionsPage() {
-  const router = useRouter();
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
-  const [_agent, setAgent] = useState<AgentData | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [filteredSessions, setFilteredSessions] = useState<Session[]>([]);
@@ -58,14 +50,6 @@ export default function AgentSessionsPage() {
   }, []);
 
   useEffect(() => {
-    const agentDataStr = localStorage.getItem('agentData');
-    if (!agentDataStr) {
-      router.push('/agent');
-      return;
-    }
-
-    const agentData = JSON.parse(agentDataStr);
-    setAgent(agentData);
     loadSessions();
 
     // Auto-refresh setiap 30 detik agar trafik upload/download hotspot ter-update
@@ -85,7 +69,7 @@ export default function AgentSessionsPage() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router]);
+  }, []);
 
   useEffect(() => {
     if (searchQuery) {
@@ -103,8 +87,6 @@ export default function AgentSessionsPage() {
   const loadSessions = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const token = localStorage.getItem('agentToken');
-      if (!token) { router.push('/agent'); return; }
       const data = await apiAgent<{ sessions: Session[] }>('/api/agent/sessions', {
         signal: AbortSignal.timeout(15000),
       });

@@ -39,7 +39,7 @@ export async function checkAgentPassword(input: string, password: string) {
 
 // Issue the same scoped session for both paths. Re-check policy after async
 // password verification / OTP consumption, including parent suspension.
-export async function finishAgentLogin(id: string, sessionVersion: number, otpVerified: boolean) {
+export async function finishAgentLogin(id: string, sessionVersion: number, otpVerified: boolean, channel: 'native' | 'web') {
   const agent = await prisma.agent.findUnique({ where: { id }, select: {
     ...parentSelection, ...tree, phone: true, email: true, sessionVersion: true,
     credential: { select: { requireOtp: true } },
@@ -50,9 +50,10 @@ export async function finishAgentLogin(id: string, sessionVersion: number, otpVe
   }
   const updated = await prisma.agent.updateMany({ where: { id, sessionVersion, isActive: true }, data: { lastLogin: new Date() } });
   if (updated.count !== 1) return NextResponse.json({ error: 'أعد تسجيل الدخول.' }, { status: 403 });
-  const token = await signAgentToken(id, agent.phone, sessionVersion);
-  const res = NextResponse.json({ success: true, requireOTP: false, token, expiresIn: '7d',
+  const web = channel === 'web';
+  const token = await signAgentToken(id, agent.phone, sessionVersion, web);
+  const res = NextResponse.json({ success: true, requireOTP: false, ...(web ? {} : { token }), expiresIn: '7d',
     agent: { id, name: agent.name, phone: agent.phone, email: agent.email } }, { headers: { 'Cache-Control': 'no-store' } });
-  res.headers.append('Set-Cookie', buildPortalSetCookieHeader('agent', token));
+  if (web) res.headers.append('Set-Cookie', buildPortalSetCookieHeader('agent', token, { isProduction: true }));
   return res;
 }

@@ -2,7 +2,7 @@
 
 import { HadramoutBrand } from '@/components/HadramoutBrand';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
@@ -18,7 +18,8 @@ import {
   Clock,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { onUnauthorized, apiAgent } from '@/lib/api/client';
+import { agentChannel, agentExpired, bindAgentSession, clearAgentSession } from '@/lib/api/agent-session';
+import { apiAgent } from '@/lib/api/client';
 import AgentNotificationDropdown from '@/components/agent/NotificationDropdown';
 import SidebarPushToggle from '@/components/push/SidebarPushToggle';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -193,6 +194,7 @@ function AgentSidebar({
             </div>
           )}
           <button
+            title="إنهاء جلسات الحساب على جميع الأجهزة"
             onClick={onLogout}
             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold text-red-400 hover:text-white bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-xl transition duration-300"
           >
@@ -223,17 +225,48 @@ function AgentLayoutInner({ children }: { children: React.ReactNode }) {
     return () => clearInterval(tick);
   }, []);
 
-  // Register global 401 handler - redirect to agent login on any API 401
-  useEffect(() => {
-    onUnauthorized(() => {
-      if (typeof window !== 'undefined' && pathname !== '/agent') {
-        queryClient.clear();
-        router.push('/agent');
-      }
-    });
-  }, [router, pathname, queryClient]);
-
   const isLoginPage = pathname === '/agent';
+  const [retry, setRetry] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [logout, setLogout] = useState<'sending' | 'failed' | null>(null);
+
+  const leavePortal = useCallback((notify = false) => {
+    clearAgentSession(notify);
+    setAgent(null);
+    setLogout(null);
+    queryClient.clear();
+    router.replace('/agent');
+  }, [queryClient, router]);
+
+  useEffect(() => {
+    // One-time cleanup for installations that used persistent bearer tokens.
+    try {
+      localStorage.removeItem('agentToken');
+      localStorage.removeItem('agentData');
+    } catch { /* Storage may be disabled. */ }
+    if (isLoginPage) {
+      clearAgentSession();
+      setAgent(null);
+      setLogout(null);
+      return;
+    }
+    const expire = () => leavePortal();
+    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(agentChannel);
+    if (channel) channel.onmessage = expire;
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setAgent(null);
+        setRetry(n => n + 1);
+      }
+    };
+    window.addEventListener(agentExpired, expire);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      window.removeEventListener(agentExpired, expire);
+      window.removeEventListener('pageshow', restore);
+      channel?.close();
+    };
+  }, [isLoginPage, leavePortal]);
 
   useEffect(() => {
     setMounted(true);
@@ -252,26 +285,20 @@ function AgentLayoutInner({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!isLoginPage) {
-      const agentDataStr = localStorage.getItem('agentData');
-      if (agentDataStr) {
-        const localAgent = JSON.parse(agentDataStr);
-        const token = localStorage.getItem('agentToken');
-        setAgent(localAgent);
-        if (token) {
-          apiAgent<{ agent?: { balance: number } }>('/api/agent/dashboard?limit=1')
-            .then(data => {
-              if (data?.agent) {
-                const updated = { ...localAgent, balance: data.agent.balance };
-                setAgent(updated);
-                localStorage.setItem('agentData', JSON.stringify(updated));
-              }
-            })
-            .catch(() => {});
-        }
-      }
-    }
-  }, [isLoginPage, pathname]);
+    if (isLoginPage || logout) return;
+    const controller = new AbortController();
+    setLoadFailed(false);
+    apiAgent<{ agent: AgentData; binding: string }>('/api/agent/dashboard?view=identity', { signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        if (!data?.agent?.id || !bindAgentSession(data.binding)) return leavePortal();
+        setAgent(data.agent);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadFailed(true);
+      });
+    return () => controller.abort();
+  }, [isLoginPage, pathname, retry, leavePortal, logout]);
 
   useEffect(() => {
     fetch('/api/public/company')
@@ -282,16 +309,31 @@ function AgentLayoutInner({ children }: { children: React.ReactNode }) {
       .catch(() => {});
   }, []);
 
-  const handleLogout = () => {
-    queryClient.clear();
-    localStorage.removeItem('agentData');
-    localStorage.removeItem('agentToken');
-    router.push('/agent');
+  const handleLogout = async () => {
+    setLogout('sending');
+    try {
+      const result = await apiAgent<{ success: boolean }>('/api/agent/logout', { method: 'POST' });
+      if (!result.success) throw new Error();
+      leavePortal(true);
+    } catch {
+      setLogout('failed');
+    }
   };
 
-  // Login page - no layout
-  if (isLoginPage) {
-    return <>{children}</>;
+  if (isLoginPage) return <>{children}</>;
+  if (logout || !agent || loadFailed) {
+    const failed = logout ? logout === 'failed' : loadFailed;
+    return (
+      <main dir="rtl" className="min-h-dvh grid place-content-center gap-4 p-6 text-center">
+        <p role={failed ? 'alert' : 'status'}>
+          {logout
+            ? failed ? 'لم يؤكد الخادم تسجيل الخروج. أعد المحاولة عند عودة الاتصال.' : 'جارٍ تسجيل الخروج…'
+            : failed ? 'تعذر التحقق من الجلسة.' : 'جارٍ التحقق من الجلسة…'}
+        </p>
+        {failed && <button className="rounded-lg bg-primary px-4 py-3 text-primary-foreground"
+          onClick={logout ? handleLogout : () => setRetry(n => n + 1)}>إعادة المحاولة</button>}
+      </main>
+    );
   }
 
   // Desktop layout with sidebar
@@ -369,7 +411,7 @@ function AgentLayoutInner({ children }: { children: React.ReactNode }) {
               <button
                 onClick={handleLogout}
                 className="p-2 bg-card/50 hover:bg-card rounded-xl transition border border-border flex items-center justify-center"
-                aria-label="تسجيل الخروج"
+                aria-label="تسجيل الخروج من جميع الأجهزة"
               >
                 <LogOut className="w-4 h-4 text-foreground" />
               </button>

@@ -136,7 +136,7 @@ Future<void> showNewNotices(FlutterLocalNotificationsPlugin plugin) async {
 /// supports:
 /// - Firebase (FCM), with the options the server hands out at
 ///   /api/public/push-config — nothing Firebase is baked into the APK, so
-///   the same APK works with every Salfanet installation;
+///   the same APK works with every Hadramout installation;
 /// - otherwise polling: a WorkManager task about every 15 minutes, plus
 ///   every minute while the app is open, over the agent portal's notifications.
 class PushService with WidgetsBindingObserver {
@@ -316,7 +316,9 @@ class PushService with WidgetsBindingObserver {
   }
 
   Future<void> onSigningOut() async {
+    final generation = ApiClient.instance.uploads.generation;
     await unregisterToken();
+    if (generation != ApiClient.instance.uploads.generation) return;
     signedIn = false;
     await _syncPolling();
   }
@@ -365,6 +367,7 @@ class PushService with WidgetsBindingObserver {
   /// Android shows nothing for a push that arrives while the app is open,
   /// so show it ourselves.
   void _showForegroundNotification(RemoteMessage message) {
+    if (!signedIn) return;
     incoming.value++;
     final n = message.notification;
     if (n == null) return;
@@ -382,22 +385,24 @@ class PushService with WidgetsBindingObserver {
     await _syncPolling();
     if (!available || !signedIn) return;
     try {
+      final generation = ApiClient.instance.uploads.generation;
       final token = await FirebaseMessaging.instance.getToken();
-      if (token == null) return;
+      if (token == null || !signedIn || generation != ApiClient.instance.uploads.generation) return;
       await ApiClient.instance.post('/api/agent/push-token', data: {'token': token, 'platform': 'android'});
-    } catch (e) {
-      debugPrint('[Push] Token registration failed: $e');
+    } catch (_) {
+      debugPrint('[Push] Token registration failed');
     }
   }
 
   Future<void> unregisterToken() async {
     if (!available || !signedIn) return;
     try {
+      final generation = ApiClient.instance.uploads.generation;
       final token = await FirebaseMessaging.instance.getToken();
-      if (token == null) return;
-      await ApiClient.instance.delete('/api/agent/push-token', query: {'token': token});
-    } catch (e) {
-      debugPrint('[Push] Token unregistration failed: $e');
+      if (token == null || !signedIn || generation != ApiClient.instance.uploads.generation) return;
+      await ApiClient.instance.delete('/api/agent/push-token', data: {'token': token});
+    } catch (_) {
+      debugPrint('[Push] Token unregistration failed');
     }
   }
 }

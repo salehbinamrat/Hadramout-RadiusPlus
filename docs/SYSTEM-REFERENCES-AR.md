@@ -2,7 +2,7 @@
 
 [الخطة وبنود القبول](SYSTEM-DEVELOPMENT-PLAN-AR.md) · [المكتبة الهندسية الأصلية](reference-v24.0.2/reference-register.csv) · [قرارات الاستفادة](../REFERENCE-TRACEABILITY.md) · [دليل التطوير](DEVELOPMENT-REFERENCES-AR.md) · [دراسة الأنتينات](antennas/REFERENCES.md)
 
-اعتمدت الخطة في 21 ديسمبر 2026. تشمل المكتبة السابقة 213 مدخلًا ثابت الترقيم. يربط هذا الملحق 63 مدخلًا تخصصيًا بالخطة. يتكرر بعض المصادر بين المجموعتين وفي أكثر من موضوع. الترقيم وسيلة للإحالة ولا يمثل عدد مصادر فريدة أو اعتمادات برمجية.
+اعتمدت الخطة في 21 ديسمبر 2026. تشمل المكتبة السابقة 213 مدخلًا ثابت الترقيم. يربط هذا الملحق 66 مدخلًا تخصصيًا بالخطة. يتكرر بعض المصادر بين المجموعتين وفي أكثر من موضوع. الترقيم وسيلة للإحالة ولا يمثل عدد مصادر فريدة أو اعتمادات برمجية.
 
 ## ضوابط الاستفادة
 
@@ -94,6 +94,9 @@
 | [X14 · OWASP Authorization](https://github.com/OWASP/CheatSheetSeries/blob/e87325e273ef8f1b602b3ad3faddb14d33b8c392/cheatsheets/Authorization_Cheat_Sheet.md) | 1، 5 | D03 وT01 | التحقق من التفويض عند كل طلب. | دراسة سابقة في المشروع |
 | [X15 · Pikro](https://github.com/digino/pikro) | 2 | T09 | مقارنة محدودة ضمن دليل المشروع. | دراسة سابقة في المشروع |
 | [X16 · ToughRADIUS](https://github.com/talkincode/toughradius) | 2 | T09 | مقارنة محدودة لمسارات المحاسبة. | دراسة سابقة في المشروع |
+| [X17 · OWASP Session Management](https://github.com/OWASP/CheatSheetSeries/blob/9b44ea2c3c0cda4ae91bfb46874151cdf60c2dd0/cheatsheets/Session_Management_Cheat_Sheet.md) | 1، 5 | T01 وT03 | الاحتفاظ برمز الويب في ملف ارتباط محمي وإبطال الجلسة في الخادم. | قُرئ الدليل وربط القرار [باختبارات الجلسة](SYSTEM-DEVELOPMENT-EVIDENCE-AR.md#agent-session). |
+| [X18 · OWASP CSRF Prevention](https://github.com/OWASP/CheatSheetSeries/blob/9b44ea2c3c0cda4ae91bfb46874151cdf60c2dd0/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.md) | 1، 5 | T01 وT03 | قصر طلبات المتصفح على المصدر نفسه مع ترويسة مخصصة والتحقق من سياق الطلب. | قُرئ الدليل وربط القرار [باختبارات الجلسة](SYSTEM-DEVELOPMENT-EVIDENCE-AR.md#agent-session). |
+| [X19 · OWASP SSRF Prevention](https://github.com/OWASP/CheatSheetSeries/blob/9b44ea2c3c0cda4ae91bfb46874151cdf60c2dd0/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.md) | 1، 5 | T16 | حصر وجهات إشعارات الموزعين في خدمات معروفة مع التحقق عند الحفظ والإرسال. | قُرئ الدليل وربط القرار [باختبارات الجلسة](SYSTEM-DEVELOPMENT-EVIDENCE-AR.md#agent-session). |
 
 ## ملفات المختبر المشار إليها في التكليف
 

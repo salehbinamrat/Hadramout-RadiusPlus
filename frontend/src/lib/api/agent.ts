@@ -1,6 +1,6 @@
 /**
  * Agent portal API client.
- * Uses Bearer token from localStorage('agentToken').
+ * Uses the HttpOnly agent session and a per-tab binding.
  */
 import { apiAgent } from './client';
 import type {

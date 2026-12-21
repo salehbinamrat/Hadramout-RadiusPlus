@@ -85,9 +85,6 @@ export default function AgentNotificationDropdown({ agentId, enableToasts = true
 
   const loadNotifications = async (skipToasts = false) => {
     if (!agentId) return;
-    const token = typeof window !== 'undefined' ? localStorage.getItem('agentToken') : null;
-    if (!token) return;
-
     try {
       const data = await apiAgent<{
         success: boolean;
