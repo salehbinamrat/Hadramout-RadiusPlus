@@ -1,4 +1,3 @@
-import { requirePermission } from '@/server/middleware/api-auth';
 import { prisma } from '@/server/db/client';
 import { quoteAssignment } from './voucher-transfer';
 import type { Session } from 'next-auth';
@@ -41,9 +40,14 @@ export async function issueVoucherRequest(request: Request, session: Session, re
       body.routerId = targetRouterId;
     }
     if (body.agentId || body.previewAssignment) {
-      const manage = await requirePermission('hotspot.manage');
-      if (!manage.authorized) return manage.response;
-      if (manage.session.user.id !== session.user.id || !body.agentId || !body.routerId ||
+      // Both issuance routes already authenticate vouchers.generate. Check the
+      // second grant against the active operator, without opening a second session.
+      if (operatorScope.role !== 'SUPER_ADMIN') {
+        const { hasPermission } = await import('@/server/auth/permissions');
+        if (!await hasPermission(operatorScope.userId, 'hotspot.manage'))
+          return NextResponse.json({ error: 'ليست لديك صلاحية تخصيص الكروت.' }, {status:403});
+      }
+      if (!body.agentId || !body.routerId ||
           !body.batchCode || body.batchCode.length > 191 || body.part !== 1 || body.quantity !== body.totalQuantity ||
           !Number.isInteger(body.quantity) || body.quantity > 500 || body.quantity < 1)
         return badRequest('حدّد شبكة الموزع والباقة وكمية لا تتجاوز 500 كرت.');

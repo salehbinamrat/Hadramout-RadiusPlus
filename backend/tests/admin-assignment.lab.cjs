@@ -9,6 +9,7 @@ test('administrator issues and allocates stock atomically with a reviewed quote'
   assert.equal(url.pathname, '/phase_radsql');
   const {prisma:db} = require('@/server/db/client');
   const {quoteAssignment} = require('@/server/services/voucher-transfer');
+  const {issueVoucherRequest} = require('@/server/services/voucher-issue-request');
   const {generateVouchers} = require('@/server/services/hotspot.service');
   const key = 'test'+crypto.randomUUID().slice(0,8);
   const actor = {user:{id:key,username:'lab'}};
@@ -22,7 +23,15 @@ test('administrator issues and allocates stock atomically with a reviewed quote'
     await db.agent.create({data:{id:key+'p',name:'parent',phone:key+'p',routerId}});
     await db.agent.create({data:{id:agentId,name:'distributor',phone:key,routerId,accrualPoint:'ASSIGNMENT',
       balance:200, parentAgentId:key+'p',parentShareBps:2000}});
-    const quote=await quoteAssignment(db,input,key);
+    const submit = body => issueVoucherRequest(new Request('http://localhost/api/hotspot/voucher/issue/part',
+      {method:'POST',body:JSON.stringify(body)}), actor, true);
+    await db.adminUser.create({data:{id:key,username:key,name:key,role:'SUPER_ADMIN',password:'lab-invalid',isActive:false}});
+    assert.equal((await submit({...input,previewAssignment:true})).status,403);
+    await db.adminUser.update({where:{id:key},data:{isActive:true}});
+    assert.equal((await submit(input)).status,400);
+    const preview = await submit({...input,previewAssignment:true});
+    assert.equal(preview.status,200);
+    const quote = await preview.json();
     assert.equal(quote.charge,180);
     assert.equal(quote.commission,20);
     await assert.rejects(quoteAssignment(db,{...input,routerId:key+'wrong'},key));
@@ -41,10 +50,12 @@ test('administrator issues and allocates stock atomically with a reviewed quote'
     await assert.rejects(quoteAssignment(db,input,key));
     assert.equal(await db.activityLog.count({where:{userId:key,action:'VOUCHER_STOCK_TRANSFER'}}),2);
     await db.agent.update({where:{id:key},data:{accrualPoint:'ACTIVATION'}});
-    const single={...input,batchCode:input.batchCode+'a',totalQuantity:1,quantity:1};
+    const single={...input,batchCode:'BATCH-'+crypto.randomUUID().replaceAll('-','').slice(0,24),totalQuantity:1,quantity:1};
     const next=await quoteAssignment(db,single,key);
     assert.equal(next.charge,null);
-    await generateVouchers({...single,assignmentSnapshot:next.snapshot},actor);
+    const confirmed = {...single,assignmentSnapshot:next.snapshot};
+    assert.equal((await submit(confirmed)).status,201);
+    assert.equal((await submit(confirmed)).status,200);
     assert.equal(await db.hotspotVoucher.count({where:{agentId,batchCode:single.batchCode}}),1);
     assert.equal((await db.agent.findUniqueOrThrow({where:{id:key}})).balance,20);
   } finally { await db.$disconnect(); }
