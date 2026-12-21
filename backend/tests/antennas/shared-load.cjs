@@ -12,7 +12,9 @@ const measured = 1200,
   warmed = 40
 
 async function series(db, outcomes) {
+  const mixed = process.env.ANTENNA_LAB_ACCOUNTING === 'yes'
   const start = await db.radpostauth.count()
+  const startSessions = mixed ? await db.radacct.count() : 0
   assert.equal(outcomes.length, 0)
   const { stdout } = await promisify(execFile)('python3', ['-B', join(__dirname, 'radius-timing.py')], {
     timeout: 90000,
@@ -23,10 +25,26 @@ async function series(db, outcomes) {
   for (const key of ['p50_us', 'p95_us', 'p99_us', 'max_us'])
     assert.ok(Number.isFinite(record[key]) && record[key] > 0)
   const expected = measured + warmed
-  assert.equal(outcomes.length, expected * 2)
-  for (let i = 0; i < outcomes.length; i += 2) {
-    assert.deepEqual(outcomes[i], ['authorize', 204])
-    assert.deepEqual(outcomes[i + 1], ['post-auth', 204])
+  const auth = outcomes.filter(([route]) => route !== 'accounting')
+  assert.equal(auth.length, expected * 2)
+  for (let i = 0; i < auth.length; i += 2) {
+    assert.deepEqual(auth[i], ['authorize', 204])
+    assert.deepEqual(auth[i + 1], ['post-auth', 204])
+  }
+  const packets = outcomes.filter(([route]) => route === 'accounting')
+  assert.equal(packets.length, mixed ? 240 : 0)
+  if (mixed) {
+    assert.equal(record.accounting.n, packets.length)
+    assert.ok(packets.every(([, status]) => status === 204))
+    const [usage] = await db.$queryRaw`
+      SELECT COUNT(*) AS entries, COUNT(DISTINCT acctsessionid) AS sessions,
+             SUM(CASE WHEN username = 'phase5a' AND acctstoptime IS NOT NULL
+                      AND acctsessiontime = 120 AND acctinputoctets = 2000 AND acctoutputoctets = 1000
+                      THEN 0 ELSE 1 END) AS invalid
+      FROM radacct`
+    assert.equal(Number(usage.entries), startSessions + 60)
+    assert.equal(Number(usage.sessions), startSessions + 60)
+    assert.equal(Number(usage.invalid), 0)
   }
   outcomes.length = 0
   const [total] = await db.$queryRaw`
@@ -48,6 +66,7 @@ module.exports = async function compare(db, outcomes) {
   assert.equal(url.host, '127.0.0.1:3306')
   assert.equal(url.pathname, '/phase_radsql')
   assert.equal(url.search + url.hash, '')
+  assert.ok([undefined, 'yes'].includes(process.env.ANTENNA_LAB_ACCOUNTING))
   const count = process.env.ANTENNA_LAB_COUNT
   assert.ok(['100', '500', '1000'].includes(count))
   const parallelism = process.env.ANTENNA_LAB_CONCURRENCY

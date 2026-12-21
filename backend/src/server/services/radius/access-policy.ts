@@ -9,9 +9,13 @@ export async function assignedNasAllowed(db: Pick<PrismaClient,'router'>, owner:
     where:{OR:[{nasname:source},{ipAddress:source}]},
     select:{id:true,isActive:true,authMode:true},take:2,
   });
-  if(matches.length!==1)return false;
-  const router=matches[0];
-  return router.isActive && router.authMode==='radius' && (owner===null||router.id===owner);
+  return matches.length === 1 && matchesNasOwner(matches[0], owner);
+}
+
+export function matchesNasOwner(
+  router: Pick<SubscriberRouter, 'id' | 'isActive' | 'authMode'>, owner: string | null,
+) {
+  return router.isActive && router.authMode === 'radius' && (owner === null || router.id === owner);
 }
 
 export const onlineRouterSelect = {

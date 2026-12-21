@@ -42,6 +42,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - database: phase_login_scope
+            lab: radius-login
+          - database: phase_antenna_retention
+            lab: antenna-retention
           - database: phase_agent_sessions
             lab: agent-sessions
           - database: phase2_login

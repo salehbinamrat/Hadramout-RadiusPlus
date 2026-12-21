@@ -415,19 +415,3 @@ export async function tick(db: Db, concurrency = 4, transport: Collector = io, w
   if (result.failed) console.warn('[antennas] collection failed; retry is bounded')
   return result.completed
 }
-export async function prune(db: Db, now = Date.now()) {
-  const before = (days: number) => ({ lt: new Date(now - days * 86400000) })
-  const samples = await db.antennaSample.findMany({
-    where: { at: before(2) },
-    select: { id: true },
-    take: 5000,
-  })
-  if (samples.length) await db.antennaSample.deleteMany({ where: { id: { in: samples.map((s) => s.id) } } })
-  await db.antennaHour.deleteMany({ where: { at: before(120) } })
-  await db.antennaEvent.deleteMany({
-    where: {
-      at: before(180),
-      OR: [{ kind: { in: ['RECOVERY', 'SYSLOG', 'CHANGE'] } }, { kind: 'ALERT', resolved: { not: null } }],
-    },
-  })
-}

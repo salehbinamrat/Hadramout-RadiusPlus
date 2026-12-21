@@ -27,12 +27,20 @@ check_auth() {
   [[ $(db "SELECT COUNT(*) FROM radpostauth WHERE id>$before AND username='phase5a' AND reply='$expected' AND LENGTH(pass)=0 AND authdate IS NOT NULL") == 1 ]]
 }
 
-check_auth User-Password Access-Accept
-check_auth CHAP-Password Access-Accept
 restore_fixture() {
   db "UPDATE pppoe_users SET status='active' WHERE id='loopback-lab' AND username='phase5a' AND status='suspended'"
 }
 trap restore_fixture EXIT
+if [[ ${1:-} == --late-hold ]]; then
+  check_auth User-Password Access-Reject
+  [[ $(db "SELECT status FROM pppoe_users WHERE id='loopback-lab'") == suspended ]]
+  restore_fixture
+  check_auth User-Password Access-Accept
+  echo 'Late subscriber hold: signed rejection, recovery and two redacted SQL decisions'
+  exit 0
+fi
+check_auth User-Password Access-Accept
+check_auth CHAP-Password Access-Accept
 db "UPDATE pppoe_users SET status='suspended' WHERE id='loopback-lab' AND username='phase5a' AND status='active'"
 check_auth User-Password Access-Reject
 check_auth CHAP-Password Access-Reject

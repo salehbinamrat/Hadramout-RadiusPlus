@@ -25,6 +25,7 @@ async function run() {
     ['/api/radius/accounting', require('@/app/api/radius/accounting/route').POST],
   ]);
   const outcomes = [];
+  let holdBeforeAccept = false;
   const server = createServer(async (req, res) => {
     const handler = routes.get(req.url);
     if (!handler || req.method !== 'POST') return res.writeHead(404).end();
@@ -35,6 +36,15 @@ async function run() {
         size += part.length;
         if (size > 16384) return res.writeHead(413).end();
         parts.push(part);
+      }
+      // The standalone test pauses only the seeded subscriber after PAP
+      // succeeded, before the application's final decision. Never time this.
+      if (holdBeforeAccept && req.url === '/api/radius/post-auth') {
+        holdBeforeAccept = false;
+        const held = await db.pppoeUser.updateMany({
+          where: { id: 'loopback-lab', username: 'phase5a', status: 'active' }, data: { status: 'suspended' },
+        });
+        assert.equal(held.count, 1);
       }
       const response = await handler(new NextRequest('http://127.0.0.1:3001' + req.url, {
         method: 'POST', headers: req.headers, body: Buffer.concat(parts),
@@ -70,6 +80,14 @@ async function run() {
       outcomes.length = 0;
       const compare = require('./antennas/shared-load.cjs');
       console.log(JSON.stringify(await compare(db, outcomes)));
+    } else {
+      outcomes.length = 0;
+      holdBeforeAccept = true;
+      const late = await promisify(execFile)('bash',
+        [__dirname + '/radius-post-auth.lab.sh', '--late-hold'], { timeout: 20000 });
+      assert.equal(holdBeforeAccept, false);
+      assert.deepEqual(outcomes, [['authorize', 204], ['post-auth', 200], ...accepted]);
+      process.stdout.write(late.stdout);
     }
   } finally {
     server.close();

@@ -3,7 +3,8 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { prisma } from './src/server/db/client'
 import { enabled } from './src/server/antennas/policy'
 import { pollWindow, startGap } from './src/server/antennas/poll-window'
-import { tick, prune } from './src/server/antennas/worker'
+import { prune, retentionQueue } from './src/server/antennas/retention'
+import { tick } from './src/server/antennas/worker'
 import { dispatchCycle, receive } from './src/server/antennas/notify'
 
 async function run() {
@@ -11,8 +12,8 @@ async function run() {
   const gap = startGap(process.env.ANTENNA_START_GAP_MS)
   const socket = process.env.ANTENNA_SYSLOG_BIND ? receive(prisma, process.env.ANTENNA_SYSLOG_BIND) : null
   let end = false,
-    heartbeat = 0,
-    clean = 0
+    heartbeat = 0
+  const cleanup = retentionQueue(() => prune(prisma))
   for (const sig of ['SIGINT', 'SIGTERM'])
     process.once(sig, () => {
       end = true
@@ -43,10 +44,7 @@ async function run() {
             notifying = undefined
           })
       }
-      if (Date.now() > clean) {
-        await prune(prisma)
-        clean = Date.now() + 60000
-      }
+      cleanup.start()
       const requested = Number(process.env.ANTENNA_CONCURRENCY)
       const limit = Number.isInteger(requested) && requested > 0 ? Math.min(8, requested) : 4
       const work = await tick(prisma, limit, undefined, window)
@@ -59,7 +57,7 @@ async function run() {
     }
   }
   socket?.close()
-  await notifying
+  await Promise.all([notifying, cleanup.drain()])
 }
 run()
   .catch(() => {
