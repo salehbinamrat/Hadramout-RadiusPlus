@@ -638,12 +638,12 @@ export default function KeuanganPage() {
         {/* Bulk Action Toolbar */}
         {!blocked && (selectedIds.size > 0 || transactions.length > 0) && (
           <div className="px-3 py-2 bg-muted/50 border-b border-border flex flex-wrap items-center gap-2">
-            <label className="flex min-h-11 items-center gap-1.5 cursor-pointer select-none">
+            <label className="flex min-h-[44px] items-center gap-1.5 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={transactions.length > 0 && selectedIds.size === transactions.length}
                 onChange={toggleSelectAll}
-                className="w-6 h-6 focus-visible:ring-2 accent-primary cursor-pointer"
+                className="w-[24px] h-[24px] focus-visible:ring-2 accent-primary cursor-pointer"
               />
               <span className="text-[11px] text-muted-foreground">
                 {selectedIds.size > 0 ? `تم تحديد ${selectedIds.size}` : 'تحديد الكل'}
@@ -653,14 +653,14 @@ export default function KeuanganPage() {
               <>
                 <button
                   onClick={handleBulkDelete}
-                  className="min-h-11 focus-visible:ring-2 px-3 text-sm bg-destructive text-destructive-foreground rounded hover:bg-destructive/90 flex items-center gap-1"
+                  className="min-h-[44px] focus-visible:ring-2 px-3 text-sm bg-destructive text-destructive-foreground rounded hover:bg-destructive/90 flex items-center gap-1"
                 >
                   <Trash2 className="w-3 h-3" />
                   حذف المحدد ({selectedIds.size})
                 </button>
                 <button
                   onClick={clearSelection}
-                  className="min-h-11 focus-visible:ring-2 px-3 text-sm bg-muted text-muted-foreground rounded hover:bg-muted/80"
+                  className="min-h-[44px] focus-visible:ring-2 px-3 text-sm bg-muted text-muted-foreground rounded hover:bg-muted/80"
                 >
                   إلغاء
                 </button>
@@ -668,7 +668,7 @@ export default function KeuanganPage() {
             )}
             <button
               onClick={handleDeleteByFilter}
-              className="ms-auto min-h-11 focus-visible:ring-2 px-3 text-sm border border-destructive/50 text-destructive rounded hover:bg-destructive/10 flex items-center gap-1"
+              className="ms-auto min-h-[44px] focus-visible:ring-2 px-3 text-sm border border-destructive/50 text-destructive rounded hover:bg-destructive/10 flex items-center gap-1"
             >
               <Trash2 className="w-3 h-3" />
               حذف حسب التصفية ({total})
@@ -694,7 +694,7 @@ export default function KeuanganPage() {
                       type="checkbox"
                       aria-label={`اختيار حركة ${tx.description} رقم ${tx.id}`} disabled={blocked} checked={selectedIds.has(tx.id)}
                       onChange={() => toggleSelect(tx.id)}
-                      className="w-6 h-6 focus-visible:ring-2 accent-primary cursor-pointer flex-shrink-0"
+                      className="w-[24px] h-[24px] focus-visible:ring-2 accent-primary cursor-pointer flex-shrink-0"
                     />
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-foreground truncate">{tx.description}</p>
@@ -703,10 +703,10 @@ export default function KeuanganPage() {
                     </div>
                   </label>
                   <div className="flex items-center gap-0.5 flex-shrink-0">
-                    <button disabled={blocked} onClick={() => handleEditTransaction(tx)} aria-label={`تعديل حركة رقم ${tx.id}`} className="min-w-11 min-h-11 inline-grid place-items-center focus-visible:ring-2 hover:bg-muted rounded cursor-pointer" title="تعديل المعاملة">
+                    <button disabled={blocked} onClick={() => handleEditTransaction(tx)} aria-label={`تعديل حركة رقم ${tx.id}`} className="min-w-[44px] min-h-[44px] inline-grid place-items-center focus-visible:ring-2 hover:bg-muted rounded cursor-pointer" title="تعديل المعاملة">
                       <Edit className="w-3.5 h-3.5 text-muted-foreground" />
                     </button>
-                    <button disabled={blocked} onClick={() => handleDeleteTransaction(tx)} aria-label={`حذف حركة رقم ${tx.id}`} className="min-w-11 min-h-11 inline-grid place-items-center focus-visible:ring-2 hover:bg-destructive/10 rounded cursor-pointer" title="حذف المعاملة">
+                    <button disabled={blocked} onClick={() => handleDeleteTransaction(tx)} aria-label={`حذف حركة رقم ${tx.id}`} className="min-w-[44px] min-h-[44px] inline-grid place-items-center focus-visible:ring-2 hover:bg-destructive/10 rounded cursor-pointer" title="حذف المعاملة">
                       <Trash2 className="w-3.5 h-3.5 text-destructive" />
                     </button>
                   </div>
@@ -769,7 +769,7 @@ export default function KeuanganPage() {
                         type="checkbox"
                         aria-label={`اختيار حركة ${t.description} رقم ${t.id}`} disabled={blocked} checked={selectedIds.has(t.id)}
                         onChange={() => toggleSelect(t.id)}
-                        className="w-6 h-6 focus-visible:ring-2 accent-primary cursor-pointer"
+                        className="w-[24px] h-[24px] focus-visible:ring-2 accent-primary cursor-pointer"
                       />
                     </TableCell>
                     <TableCell className="py-2 text-[11px]">
@@ -802,10 +802,10 @@ export default function KeuanganPage() {
                     </TableCell>
                     <TableCell className="py-2 text-right">
                       <div className="flex items-center justify-end gap-0.5">
-                        <button disabled={blocked} onClick={() => handleEditTransaction(t)} aria-label={`تعديل حركة رقم ${t.id}`} className="min-w-11 min-h-11 inline-grid place-items-center focus-visible:ring-2 hover:bg-muted rounded cursor-pointer" title="تعديل المعاملة">
+                        <button disabled={blocked} onClick={() => handleEditTransaction(t)} aria-label={`تعديل حركة رقم ${t.id}`} className="min-w-[44px] min-h-[44px] inline-grid place-items-center focus-visible:ring-2 hover:bg-muted rounded cursor-pointer" title="تعديل المعاملة">
                           <Edit className="w-3 h-3 text-muted-foreground" />
                         </button>
-                        <button disabled={blocked} onClick={() => handleDeleteTransaction(t)} aria-label={`حذف حركة رقم ${t.id}`} className="min-w-11 min-h-11 inline-grid place-items-center focus-visible:ring-2 hover:bg-destructive/10 rounded cursor-pointer" title="حذف المعاملة">
+                        <button disabled={blocked} onClick={() => handleDeleteTransaction(t)} aria-label={`حذف حركة رقم ${t.id}`} className="min-w-[44px] min-h-[44px] inline-grid place-items-center focus-visible:ring-2 hover:bg-destructive/10 rounded cursor-pointer" title="حذف المعاملة">
                           <Trash2 className="w-3 h-3 text-destructive" />
                         </button>
                       </div>

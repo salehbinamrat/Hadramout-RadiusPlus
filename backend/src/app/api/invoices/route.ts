@@ -1,4 +1,4 @@
-import { listWindow } from '@/server/services/billing/list-window';
+import { invoiceRemainder, listWindow } from '@/server/services/billing/list-window';
 import { settleInvoice, SettlementConflict } from '@/server/finance/settle-invoice';
 import { collectorInvoiceInfo, pendingCollectorTransfers } from '@/server/services/payment/collector-payment.service';
 import { getCollectorScope, inScope } from '@/server/auth/collector-scope';
@@ -64,15 +64,23 @@ export async function GET(request: NextRequest) {
     const baseWhere = buildInvoiceListWhere(searchParams, at);
     const cutoff = { createdAt: { lte: at } };
     const where = { AND: [baseWhere, scopeConstraint, cutoff] };
+    let remainder: ReturnType<typeof invoiceRemainder> | undefined;
     if (window.continuing) {
       // New issues are outside this traversal. Never quietly shift an unpaid
       // result set when a pre-existing invoice was paid between two requests.
       const changed = await prisma.invoice.findFirst({
         where: { AND: [scopeConstraint, cutoff, { updatedAt: { gt: at } }] }, select: { id: true },
       });
-      if (changed || (after && !await prisma.invoice.findFirst({
-        where: { AND: [where, { id: after }] }, select: { id: true },
-      }))) return NextResponse.json({ error: 'تغيّرت الفواتير. أعد تحميل القائمة.' }, { status: 409 });
+      const conflict = () => NextResponse.json({ error: 'تغيّرت الفواتير. أعد تحميل القائمة.' }, { status: 409 });
+      if (changed) return conflict();
+      if (after) {
+        const anchor = await prisma.invoice.findFirst({
+          where: { AND: [where, { id: after }] },
+          select: { id: true, createdAt: true, user: { select: { installer: { select: { name: true } } } } },
+        });
+        if (!anchor) return conflict();
+        remainder = invoiceRemainder(anchor, groupByInstaller ? anchor.user?.installer?.name ?? null : undefined);
+      }
     }
     const tabFilters = new URLSearchParams(searchParams);
     tabFilters.delete('status');
@@ -83,7 +91,7 @@ export async function GET(request: NextRequest) {
     const sameTab = !selected || selected === 'all';
     const [invoices, distinctTotal, groups] = await Promise.all([
       prisma.invoice.findMany({
-        where,
+        where: remainder ? { AND: [where, remainder] } : where,
         omit: { collectorProof: true },
         include: {
           user: {
@@ -109,9 +117,9 @@ export async function GET(request: NextRequest) {
           },
         },
         orderBy: installerSummary && installerSummary.length > 1
-          ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'asc' }]
-          : [{ createdAt: 'desc' }, { id: 'asc' }],
-        ...(after ? { cursor: { id: after }, skip: 1 } : { skip }),
+          ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'desc' }]
+          : [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: remainder ? 0 : skip,
         take: limit,
       }),
       sameTab ? null : prisma.invoice.count({ where }),

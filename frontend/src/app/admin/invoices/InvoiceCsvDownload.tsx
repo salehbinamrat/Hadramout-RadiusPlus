@@ -88,10 +88,10 @@ export function InvoiceCsvDownload({ query }: { query: string }) {
   }
 
   return <div className="flex flex-wrap items-center gap-2 text-sm">
-    <button type="button" className="min-h-11 rounded-lg border px-3" onClick={start} disabled={busy}>
+    <button type="button" className="min-h-[44px] rounded-lg border px-3" onClick={start} disabled={busy}>
       {resume ? 'استئناف CSV' : 'تصدير CSV مجزّأ'}
     </button>
-    {(busy || resume) && <button type="button" className="min-h-11 px-2" onClick={cancel}>إلغاء</button>}
+    {(busy || resume) && <button type="button" className="min-h-[44px] px-2" onClick={cancel}>إلغاء</button>}
     <span role="status">{message}</span>
     <small>حتى 10,000 فاتورة في Excel وPDF</small>
   </div>;

@@ -1,3 +1,4 @@
+import { subscriberRouterEvidence, onlineRouterSelect } from '@/server/services/radius/access-policy';
 import { postedLedgerWhere } from '@/server/finance/posted-ledger';
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/server/db/client";
@@ -208,9 +209,10 @@ export async function GET(request: NextRequest) {
     // ==================== SESSION MONITORING ====================
     if (type === 'all' || type === 'sessions') {
       const routers = routerIdScope.allowed ? await prisma.router.findMany({
-        where: { ...routerIdScope.where, authMode: 'radius' }, select: { id: true, nasname: true, ipAddress: true },
+        where: { ...routerIdScope.where, authMode: 'radius' }, select: onlineRouterSelect,
       }) : [];
-      const ips = [...new Set(routers.flatMap(r => [r.nasname, r.ipAddress]).filter(Boolean))];
+      const evidence = await subscriberRouterEvidence(prisma, routers);
+      const ips = [...new Set([...evidence.values()].flatMap(r => r.addresses))];
       const allowedNas = useGlobalLedger ? Prisma.sql`1=1` : ips.length
         ? Prisma.sql`nasipaddress IN (${Prisma.join(ips)})` : Prisma.sql`0=1`;
       // A branch restriction must apply to the history query as well as

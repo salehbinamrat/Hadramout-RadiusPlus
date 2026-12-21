@@ -1019,12 +1019,12 @@ export default function AdminDashboard() {
               </table>
             </div>
           )}
-          <div className="flex justify-end gap-3 px-4 text-sm">
-            {current && <button className="min-h-11" onClick={() => setPosition(undefined)}>العودة للبداية</button>}
-            {current && current.cursors.length > 1 && <button className="min-h-11" onClick={() =>
+          <div className="flex flex-wrap justify-end gap-3 px-4 text-sm">
+            {current && <button className="min-h-[44px]" onClick={() => setPosition(undefined)}>العودة للبداية</button>}
+            {current && current.cursors.length > 1 && <button className="min-h-[44px]" onClick={() =>
               setPosition({ ...current, cursors: current.cursors.slice(0,-1) })}>السابق</button>}
             {!newCustomersQuery.isError && customerPage?.nextCursor && customerPage.snapshot &&
-              <button className="min-h-11" disabled={newCustomersLoading} onClick={() =>
+              <button className="min-h-[44px]" disabled={newCustomersLoading} onClick={() =>
                 setPosition({ scope: customerScope, snapshot: customerPage.snapshot!,
                   cursors: [...(current?.cursors ?? []), customerPage.nextCursor!] })}>التالي</button>}
           </div>

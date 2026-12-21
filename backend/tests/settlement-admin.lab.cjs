@@ -73,6 +73,34 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
   const initial=['PENDING',150,'isolated',0,0,0,0];
   try {
     await db.pppoeProfile.create({data:{id:plan,name:plan,price:3000,groupName:plan,downloadSpeed:2,uploadSpeed:1,validityUnit:'DAYS',validityValue:7}});
+    await t.test('D16 equal timestamps cross from unassigned invoices to both installers', async () => {
+      const {invoiceRemainder}=require('../src/server/services/billing/list-window.ts');
+      const ids=['A0','A1','A2','A3'].map(key=>prefix+'cursor'+key);
+      const first=prefix+'tech1', second=prefix+'tech2';
+      await db.installer.createMany({data:[first,second].map(id=>({id,name:id}))});
+      for(const id of ids) {
+        await account(id);
+        await bill(id,id);
+      }
+      await db.invoice.updateMany({where:{id:{in:ids}},data:{createdAt:now}});
+      await db.pppoeUser.update({where:{id:ids[0]},data:{installerId:first}});
+      await db.pppoeUser.update({where:{id:ids[1]},data:{installerId:second}});
+      const seen=[];
+      let remaining={};
+      for (let n=0;n<=ids.length;n++){
+        const row=await db.invoice.findFirst({
+          where:{AND:[{id:{in:ids}},remaining]},
+          orderBy:[{user:{installer:{name:'asc'}}},{createdAt:'desc'},{id:'desc'}],
+          select:{id:true,createdAt:true,user:{select:{installer:{select:{name:true}}}}},
+        });
+        if (!row) break;
+        seen.push(row.id);
+        remaining=invoiceRemainder(row,row.user.installer?.name??null);
+      }
+      assert.deepEqual(seen,[ids[3],ids[2],ids[0],ids[1]]);
+      await db.invoice.deleteMany({where:{id:{in:ids}}});
+      await db.pppoeUser.deleteMany({where:{id:{in:ids}}});
+    });
     await t.test('all writes fail together, lost reply and 8 retries produce one posting; pending status visible',async()=>{
       const id=prefix+'A'; await account(id); await bill(id,id);
       const get=async()=> (await (await invoices.GET(new Request('http://localhost/api/invoices'))).json()).invoices.find(i=>i.id===id);
@@ -191,6 +219,7 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
     await db.payment.deleteMany({where:{invoiceId:{in:ids}}});
     await db.invoice.deleteMany({where:{userId:users}});
     await db.pppoeUser.deleteMany({where:{id:users}});
+    await db.installer.deleteMany({where:{id:{in:[prefix+'tech1',prefix+'tech2']}}});
     await db.pppoeProfile.deleteMany({where:{id:plan}});
     await db.$disconnect();
   }

@@ -27,3 +27,26 @@ export function listWindow(params: URLSearchParams, max = 200, defaultLimit = 50
   return { ok: true as const, page, limit, skip: (page - 1) * limit, after,
     at: snapshot ? new Date(snapshot) : new Date(), continuing: !!snapshot };
 }
+
+// The order is optional installer name ASC (NULL first), date DESC, id DESC.
+// A relation cursor alone cannot compare a non-null name with SQL NULL.
+export function invoiceRemainder(anchor: { id: string; createdAt: Date }, installer?: string | null) {
+  const later = { OR: [
+    { createdAt: { lt: anchor.createdAt } },
+    { createdAt: anchor.createdAt, id: { lt: anchor.id } },
+  ] };
+  if (installer === undefined) return later;
+  if (installer === null) {
+    return { OR: [
+      { user: { is: { installerId: { not: null } } } },
+      { AND: [
+        { OR: [{ userId: null }, { user: { is: { installerId: null } } }] },
+        later,
+      ] },
+    ] };
+  }
+  return { OR: [
+    { user: { is: { installer: { is: { name: { gt: installer } } } } } },
+    { AND: [{ user: { is: { installer: { is: { name: installer } } } } }, later] },
+  ] };
+}

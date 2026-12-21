@@ -1,3 +1,4 @@
+import { invoiceRemainder } from './list-window';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/server/db/client';
 import { issuedPackageName } from '@/server/finance/invoice-profile';
@@ -34,11 +35,8 @@ export async function invoiceCsvPart(where: Prisma.invoiceWhereInput, scope: Pri
     }))) return null;
     const totals = await tx.invoice.aggregate({ where, _count: true, _sum: { amount: true } });
     const rows = await tx.invoice.findMany({
-      where: anchor ? { AND: [where, { OR: [
-        { createdAt: { lt: anchor.createdAt } },
-        { createdAt: anchor.createdAt, id: { gt: anchor.id } },
-      ] }] } : where,
-      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      where: anchor ? { AND: [where, invoiceRemainder(anchor)] } : where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: invoiceReportFields, take: 501,
     });
     const more = rows.length > 500;

@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const window = listWindow(searchParams);
     if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
-  const format = searchParams.get("format") || "excel"; // excel or pdf
+    const format = searchParams.get("format") || "excel"; // excel or pdf
     const startDate = searchParams.get("startDate");
     const endDate = searchParams.get("endDate");
     const groupByInstaller = searchParams.get("groupBy") === "installer";

@@ -55,8 +55,8 @@ export async function GET(req: NextRequest) {
     const invoices = await prisma.invoice.findMany({
       where, select: invoiceReportFields, take: 10001,
       orderBy: groupByInstaller
-        ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'asc' }]
-        : [{ createdAt: 'desc' }, { id: 'asc' }],
+        ? [{ user: { installer: { name: 'asc' } } }, { createdAt: 'desc' }, { id: 'desc' }]
+        : [{ createdAt: 'desc' }, { id: 'desc' }],
     });
     if (invoices.length > 10000) return NextResponse.json({
       error: 'تجاوز التقرير 10,000 فاتورة. استخدم تصدير CSV المجزّأ أو حدّد فترة أقصر.',
