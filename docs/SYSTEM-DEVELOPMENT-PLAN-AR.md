@@ -120,3 +120,24 @@
 ## سجل المراجع بحسب المرحلة
 
 تُراجع [مراجع الوكلاء والطباعة والأنتينات والاختبارات](SYSTEM-REFERENCES-AR.md) قبل تعديل كل مسار. يحفظ السجل نطاق المراجعة والصفحات المحجوبة وملفات المختبر الخمسة ومواقع المصادر السابقة من R001 إلى R213. اختبارات T10 مستقلة عن T09، ولا يُشترط تفعيل الأنتينات لتشغيل خدمات النظام الأساسية.
+
+## دليل المصادر بالاسم
+
+يضم الجدول 63 مدخلًا. يشير كل رمز إلى [الرابط ونطاق المراجعة ووجه الاستفادة](SYSTEM-REFERENCES-AR.md). يحدد الجدول موضع الرجوع إلى المصدر، وتبقى نتيجة الاختبار هي دليل القبول. بعض الصفحات محجوب ولم تتوفر ملفات المختبر الخمسة.
+
+| مجال القرار | المراحل | أمثلة من البنود والاختبارات | المراجع |
+| --- | --- | --- | --- |
+| تطبيقات الجوال والطباعة | 2، 4، 5 | D08 وD18 وD28 وT04 | V01 Flutter Documentation، V02 Android Bluetooth، V03 Android USB Host / OTG، V04 Epson ESC/POS |
+| الجلسات وحركة البيانات | 2، 5 | D19 وD20 وT09 | V05 FreeRADIUS Documentation، V06 MikroTik RouterOS · RADIUS، Q08 FreeRADIUS · accounting، X02 RFC 2866، X03 RFC 5176 |
+| المحاسبة والتخزين والاسترجاع | 0، 1، 3، 5 | D02 وD09 وD22–D24 وT05 وT11 وT12 | V07 Prisma Transactions v6، V08 MariaDB، Q06 HTTP · safe methods، Q07 MariaDB · EXPLAIN، X07 MariaDB dump، X08 Prisma Migrate v6 |
+| الصلاحيات والخصوصية | 1، 2، 4، 5 | D03 وD15 وD28 وT01 وT03 | V09 OWASP MASVS، V10 OWASP API Security Top 10، X14 OWASP Authorization، A24 OWASP، A25 OWASP ASVS |
+| مسارات البيع والفوترة ومقارنة نظم RADIUS | 0، 1، 2، 4، 5 | T02 وT04 وT05 وT09 | V11 Mikhmon V3، V12 Salfanet Radius، V13 PHPNuxBill، V14 daloRADIUS، X15 Pikro، X16 ToughRADIUS |
+| قوائم الويب والجوال وسهولة الاستخدام | 1–4 | D01 وD06 وD10 وD15–D18 وD25 وD27 | Q01 TanStack · invalidation، Q02 TanStack · cancellation، Q03 Prisma · pagination، Q04 Flutter · State، Q05 W3C · WCAG 2.2، X01 TanStack Infinite Queries، X06 Next.js |
+| العقود والحمل والتسليم | 0، 2، 3، 5 | D08 وD15 وT13 وT14 وT16 | X04 Grafana k6، X05 OpenAPI، X12 Web Push، X13 Transactional Outbox |
+| أجهزة الأنتينات وإصدارات airOS | 4، 5 | T10 | A01 Ubiquiti UISP، A02 UISP Documentation، A03 airOS 8 User Guide، A04 Ubiquiti Firmware Downloads |
+| المقارنة وإدارة المواقع | 4، 5 | T10 | A05 Services-ISP، A06 FYP Signal Monitor، A07 UISP Extended، A17 Splynx Monitoring |
+| القياسات والشبكة | 2، 3، 5 | D19 وD20 وT10 | A08 Zabbix Ubiquiti Integration، A09 LibreNMS، A10 UBNT AirMAX MIB، A13 Prometheus، A14 Prometheus SNMP Exporter، X10 IF-MIB، X11 SNMPv2-MIB |
+| العرض والتنبيه | 2، 3، 5 | D14 وT10 وT16 | A15 Alertmanager، A16 Grafana |
+| الاتصال والنسخ وإعدادات الأجهزة | 5 | T10 وT11 | A11 Oxidized، A12 PyUbiquiti، A18 PyWISP، A19 AirOS Config، A20 UBNT-AirOS، A21 Monitoring AirOS، A22 Paramiko، A23 phpseclib، X09 ssh2 |
+
+تحتفظ [المكتبة الهندسية](reference-v24.0.2/reference-register.csv) بترقيمها الأصلي من R001 إلى R213. راجع [توزيعها على المراحل](SYSTEM-REFERENCES-AR.md#توزيع-المكتبة-السابقة-على-مراحل-الخطة) و[توثيق القرارات السابقة](DEVELOPMENT-REFERENCES-AR.md) و[دراسة تراخيص الأنتينات](antennas/REFERENCES.md). تتكرر مصادر بين الفهرسين، منها RFC 2866 وRFC 5176، وقد يشير أكثر من رابط إلى الوثيقة نفسها.
