@@ -92,10 +92,29 @@ const supervisorInputs=[
       'verify-recovery.sh','worker.sh'].map(file=>'frontend/vps-install/safe-update/'+file),
 ];
 
+// This pair is a lab-only qualification of the default FreeRADIUS site.
+// Do not treat a site change as a routine application switch.
+const radiusRevision = 'e005b0a8f365d3b8843a94fd6dd974e611f400f3';
+const radiusInputs = [
+  'backend/freeradius-config/sites-available/default',
+  'backend/freeradius-config/sites-enabled/default',
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
   const protectedAndGateway=[...protectedPaths,...gatewayInputs];
+  if (changed.split('\0').some(path => path.startsWith('backend/freeradius-config/'))) {
+    const diff = (a,b) => git(['diff','--name-only','--no-renames','-z',a,b,'--',...protectedAndGateway]);
+    if (git(['merge-base',maintenanceSupervisor,radiusRevision]).trim() === maintenanceSupervisor &&
+        git(['merge-base',radiusRevision,target]).trim() === radiusRevision &&
+        diff(maintenanceSupervisor,radiusRevision) === radiusInputs.join('\0')+'\0' &&
+        diff(radiusRevision,target) === '' &&
+        switchPlan(git,baseline,maintenanceSupervisor) === 'maintenance-9-to-25-uploads') {
+      return 'maintenance-9-to-25-uploads-radius';
+    }
+    throw new Error('Requires separate maintenance qualification');
+  }
   if (changed.includes('backend/src/server/server-update-policy.ts\0') &&
       git(['merge-base',wirelessRevision,maintenanceSupervisor]).trim()===wirelessRevision &&
       git(['merge-base',maintenanceSupervisor,target]).trim()===maintenanceSupervisor &&

@@ -6,7 +6,10 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
 base=e5e629051b36f86463e63521fbc523807d88aef1
 panel=d02a6e151296b0f60131f7db7a51be4d70ae8590
+radius=e005b0a8f365d3b8843a94fd6dd974e611f400f3
 tip=$(git rev-parse HEAD)
+git merge-base --is-ancestor "$radius" "$tip"
+git diff --quiet "$radius" "$tip" -- backend/freeradius-config
 objects=$(git rev-parse --path-format=absolute --git-path objects)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -24,9 +27,15 @@ transition() {
 git read-tree "$base"
 git diff-tree --no-commit-id --name-only -r -z "$panel" |
     xargs -0 git ls-tree -r -z "$panel" -- | git update-index -z --index-info
-bridge=$(snapshot "$(git write-tree)" "$base")
+pre_radius=$(snapshot "$(git write-tree)" "$base")
+# A 24-migration host still on the old site is not eligible for expansion.
+# Model a separately qualified site on the bridge without touching any host.
+git restore --staged --source="$radius" -- backend/freeradius-config/sites-{available,enabled}/default
+bridge=$(snapshot "$(git write-tree)" "$pre_radius")
+git diff --quiet "$bridge" "$radius" -- backend/freeradius-config
 candidate=$(snapshot "$(git rev-parse "$tip^{tree}")" "$bridge")
 if transition "$base" "$candidate" airmax-24-to-25 -; then exit 1; fi
+if transition "$pre_radius" "$candidate" airmax-24-to-25 -; then exit 1; fi
 transition "$bridge" "$candidate" airmax-24-to-25 -
 if transition "$candidate" "$bridge" airmax-24-to-25 -; then exit 1; fi
 # An application rollback retains the expanded schema and current supervisor.
@@ -35,4 +44,4 @@ git restore --staged --source="$bridge" -- frontend/src backend/src packages/sha
 restored=$(snapshot "$(git write-tree)" "$candidate")
 transition "$candidate" "$restored" unchanged "$bridge"
 test -z "$(git diff --name-only "$candidate" "$restored" -- backend/prisma deploy frontend/vps-install/safe-update)"
-echo "PASS offline Git policy: direct blocked, bridge accepted, reverse blocked, source restored on expanded schema"
+echo "PASS offline Git policy: direct and old site blocked, maintained bridge accepted, reverse blocked, source restored on expanded schema"

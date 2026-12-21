@@ -20,6 +20,15 @@ console.log(switchPlan(git,process.env.PLUS_BASE,process.env.GITHUB_SHA));
 NODE
 )
 echo "RadiusPlus switch baseline=$baseline candidate=$GITHUB_SHA"
+if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius ]]; then
+  echo 'Routine upgrade denied. Qualifying the pinned FreeRADIUS site before all prior rehearsals.'
+  DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends freeradius-mysql freeradius-rest
+  V24_DISPOSABLE_DB=yes bash scripts/radiusplus-site-lab.sh
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+    bash scripts/airmax-bridge-lab.sh
+  node --test backend/tests/p0-hardening-suite.test.mjs scripts/radiusplus-switch-plan.test.mjs
+  switch_plan=maintenance-9-to-25-uploads
+fi
 # Minimal Bookworm lacks the interpreter used by the site migration.
 # The disposable runner has already refreshed its Debian package indexes.
 if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads || "$switch_plan" == maintenance-9-to-21-uploads || "$switch_plan" == maintenance-9-to-22-uploads || "$switch_plan" == maintenance-9-to-23-uploads || "$switch_plan" == maintenance-9-to-24-uploads || "$switch_plan" == maintenance-9-to-25-uploads ]] && ! command -v python3 >/dev/null; then
