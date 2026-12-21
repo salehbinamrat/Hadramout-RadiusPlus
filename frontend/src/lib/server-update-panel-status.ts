@@ -72,3 +72,36 @@ export function installedUpdateCommit(offerLocal?: string, status?: UpdatePanelS
   if (typeof status?.localCommit === 'string' && sha.test(status.localCommit)) return status.localCommit;
   return undefined;
 }
+
+// Keep only public identifiers for a submission whose reply may have been
+// lost. No credential, approval, signature or confirmation survives a reload.
+export type UpdateAttempt = {operationId:string; targetCommit:string; archiveSha256:string};
+const attemptKey = 'hadramout.update.pending.v1';
+
+export function readUpdateAttempt(): UpdateAttempt | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(attemptKey) ?? 'null');
+    if (typeof v?.operationId !== 'string' || !/^[a-f0-9]{32}$/.test(v.operationId) ||
+        typeof v.targetCommit !== 'string' || !sha.test(v.targetCommit) ||
+        typeof v.archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(v.archiveSha256)) return null;
+    return {operationId:v.operationId, targetCommit:v.targetCommit, archiveSha256:v.archiveSha256};
+  } catch { return null; }
+}
+
+export function rememberUpdateAttempt(attempt: UpdateAttempt) {
+  try { sessionStorage.setItem(attemptKey, JSON.stringify(attempt)); }
+  catch { /* The mounted panel still holds its in-memory copy. */ }
+}
+
+export function forgetUpdateAttempt(attempt: UpdateAttempt) {
+  // A second instance of the panel may already be following another job.
+  try {
+    if (readUpdateAttempt()?.operationId === attempt.operationId) sessionStorage.removeItem(attemptKey);
+  } catch { /* Storage can be disabled in a private browser. */ }
+}
+
+export function attemptStatus(attempt: UpdateAttempt, current: UpdatePanelStatus,
+  history: UpdatePanelStatus[] | null): UpdatePanelStatus | undefined {
+  return [current, ...(history ?? [])].find(row =>
+    row.operationId === attempt.operationId && row.targetCommit === attempt.targetCommit);
+}

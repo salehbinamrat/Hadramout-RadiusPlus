@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiAdmin } from '@/lib/api';
+import { attemptStatus, readUpdateAttempt, rememberUpdateAttempt, forgetUpdateAttempt, type UpdateAttempt } from '@/lib/server-update-panel-status';
 import { validUpdatePanelStatus, canConfirmUpdate, validUpdateOffer, installedUpdateCommit, type UpdatePanelStatus as Status } from '@/lib/server-update-panel-status';
 
 type Approval = { schemaPolicy?:'unchanged'|'airmax-24-to-25'; version?:string; expiresAt?:string; fromVersion?:string; notes?:string; platform?:string; archiveSize?:number; commit:string; archiveSha256:string };
@@ -22,6 +23,9 @@ export function ServerUpdatePanel() {
   const [error,setError]=useState('');
   const [statusError,setStatusError]=useState('');
   const [fresh,setFresh]=useState(false);
+  const submitted=useRef<UpdateAttempt|null>(null);
+  const [unmatched,setUnmatched]=useState<UpdateAttempt|null>(null);
+  const [previousResult,setPreviousResult]=useState<Status|null>(null);
   const generation=useRef(0);
   const lastVerifiedAt=useRef(0);
   const [checking,setChecking]=useState(false);
@@ -29,7 +33,7 @@ export function ServerUpdatePanel() {
   const [confirmed,setConfirmed]=useState<Approval|null>(null);
   const pollLock=useRef(false),actionLock=useRef(false),checkLock=useRef(false);
   const poll=useCallback(async()=>{
-    if(pollLock.current||actionLock.current||checkLock.current)return;
+    if(pollLock.current||actionLock.current||document.hidden)return;
     pollLock.current=true;
     const request=generation.current;
     try {
@@ -37,11 +41,29 @@ export function ServerUpdatePanel() {
       if(request!==generation.current)return;
       if(!validUpdatePanelStatus(res.status))throw new Error('Invalid update status');
       if(res.installedVersion)setVersion(res.installedVersion);
-      setHistory(Array.isArray(res.history)&&res.history.every(validUpdatePanelStatus)?res.history:null);
+      const rows=Array.isArray(res.history)&&res.history.length<=20&&res.history.every(row=>
+        validUpdatePanelStatus(row)&&(row.phase==='done'||row.phase==='error'))?res.history:null;
+      setHistory(rows);
+      const attempt=submitted.current;
+      if(attempt){
+        const match=attemptStatus(attempt,res.status,rows);
+        setUnmatched(match?null:attempt);
+        if(match){
+          setError('');
+          if(match.phase!=='running'){
+            forgetUpdateAttempt(attempt);
+            submitted.current=null;
+            if(match!==res.status)setPreviousResult(match);
+            setConfirmed(null);
+            setOffer(null);
+            ++generation.current;
+          }
+        }
+      }
       lastVerifiedAt.current=Date.now();
       setStatus(res.status);setFresh(true);setStatusError('');
-      if(res.status.phase==='running'){setConfirmed(null);setOffer(null);}
-      if(res.status.phase==='done')setOffer(prev=>prev&&prev.approval?.commit===res.status.newCommit?{...prev,localCommit:res.status.newCommit!,hasUpdate:false,approval:null,restored:null,commits:[]}:prev);
+      // A past success for the same target cannot replace the installed Git revision.
+      if(res.status.phase==='running'){++generation.current;setConfirmed(null);setOffer(null);}
     }catch{
       if(request===generation.current){setFresh(false);setStatusError('تعذر قراءة الحالة الآن. قد يكون التحديث مستمرًا على الخادم.');}
     }
@@ -50,11 +72,16 @@ export function ServerUpdatePanel() {
   const check=useCallback(async()=>{
     if(checkLock.current||actionLock.current)return;
     checkLock.current=true;++generation.current;setFresh(false);setChecking(true);setConfirmed(null);setOffer(null);setError('');
-    try{const next=await apiAdmin<Changelog>('/api/admin/system/changelog',{cache:'no-store',signal:AbortSignal.timeout(55000)});if(!validUpdateOffer(next))throw new Error('Invalid update offer');setOffer(next);}
-    catch{setError('تعذر التحقق من الإصدار المعتمد.');}
+    const request=generation.current;
+    // Local status must remain available while the remote approval is slow.
+    void poll();
+    try{const next=await apiAdmin<Changelog>('/api/admin/system/changelog',{cache:'no-store',signal:AbortSignal.timeout(55000)});if(request!==generation.current)return;if(!validUpdateOffer(next))throw new Error('Invalid update offer');setOffer(next);}
+    catch{if(request===generation.current)setError('تعذر التحقق من الإصدار المعتمد.');}
     finally{checkLock.current=false;setChecking(false);void poll();}
   },[poll]);
   useEffect(()=>{
+    submitted.current=readUpdateAttempt();
+    setUnmatched(submitted.current);
     void check();
     const id=setInterval(()=>{
       if(Date.now()-lastVerifiedAt.current>10000)setFresh(false);
@@ -68,7 +95,8 @@ export function ServerUpdatePanel() {
     return()=>{clearInterval(id);document.removeEventListener('visibilitychange',invalidate);};
   },[check,poll]);
   const installed=installedUpdateCommit(offer?.localCommit,status);
-  const completionConflict=!!offer && status?.phase==='done' && offer.localCommit!==status.newCommit;
+  const completionConflict=status?.phase==='done' &&
+    (!!unmatched || (!!offer && offer.localCommit!==status.newCommit));
   const expired=!!offer?.approval?.expiresAt && Date.parse(offer.approval.expiresAt)<=Date.now();
   const allowed=!status?.recoveryRequired&&canConfirmUpdate({fresh,phase:status?.phase,checking,pending,ready:offer?.ready,hasUpdate:offer?.hasUpdate,target:offer?.approval?.commit,installed:offer?.localCommit,expiresAt:offer?.approval?.expiresAt});
   const expanding=offer?.approval?.schemaPolicy==='airmax-24-to-25';
@@ -82,12 +110,17 @@ export function ServerUpdatePanel() {
     }
     actionLock.current=true;++generation.current;setFresh(false);setPending(true);setError('');
     try{
-      const operationId=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      const prior=submitted.current;
+      const retry=prior?.targetCommit===confirmed.commit&&prior.archiveSha256===confirmed.archiveSha256;
+      const operationId=retry?prior.operationId:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      submitted.current={operationId,targetCommit:confirmed.commit,archiveSha256:confirmed.archiveSha256};
+      rememberUpdateAttempt(submitted.current);
+      setUnmatched(null);setPreviousResult(null);
       const res=await apiAdmin<{status:Status}>('/api/admin/system/changelog',{method:'POST',signal:AbortSignal.timeout(55000),headers:{'Content-Type':'application/json'},body:JSON.stringify({action:restored?'restore-code':expanding?'expand-antennas':'update',...(special?{baseCommit:offer.localCommit,restoreSource:restored??null}:{}),confirmed:true,operationId,targetCommit:confirmed.commit,archiveSha256:confirmed.archiveSha256})});
       if(!validUpdatePanelStatus(res.status)||!['running','done'].includes(res.status.phase)||res.status.targetCommit!==confirmed.commit||res.status.operationId!==operationId)throw new Error('Invalid acceptance');
       setStatus(res.status);
       setOffer(null);
-    }catch{setOffer(null);setError('لم يؤكد الخادم قبول الطلب. تحقق من الحالة وأعد الفحص قبل المحاولة.');}
+    }catch{setUnmatched(submitted.current);setOffer(null);setError('لم يؤكد الخادم قبول الطلب. تحقق من الحالة وأعد الفحص قبل المحاولة.');}
     finally{setConfirmed(null);setPending(false);actionLock.current=false;void poll();}
   };
   const busy=pending||status?.phase==='running';
@@ -136,7 +169,12 @@ export function ServerUpdatePanel() {
       </dl>
       <p className="mt-2 text-muted-foreground">حدّد البصمة الكاملة لنسخها. على الناشر مطابقة الإيداع المستهدف مع نتيجة الاختبار قبل التوقيع.</p>
     </details>}
-    {completionConflict&&<p role="alert" className="text-sm text-muted-foreground">آخر تحديث مسجل يختلف عن النسخة المثبتة التي جرى التحقق منها. لا يُعد السجل السابق إثباتًا للنسخة الحالية.</p>}
+    {unmatched&&<div role="alert" className="rounded-xl border border-border p-3 text-sm">
+      <p>لم تطابق اللوحة طلبك مع سجل الخادم بعد. معرّف الطلب <bdi dir="ltr" className="break-all">{unmatched.operationId}</bdi></p>
+      <p>راجع الحالة والسجل قبل التأكيد. عند إعادة تأكيد الحزمة نفسها يُستخدم معرّف الطلب نفسه.</p>
+    </div>}
+    {previousResult&&<p role="status">نتيجة طلبك في السجل <bdi dir="ltr" className="break-all">{previousResult.operationId}</bdi> · {previousResult.phase==='done'?'نجح':previousResult.recovered?'استعيد الإصدار السابق':'لم يكتمل'}</p>}
+    {completionConflict&&!!offer&&offer.localCommit!==status?.newCommit&&<p role="alert" className="text-sm text-muted-foreground">آخر تحديث مسجل يختلف عن النسخة المثبتة التي جرى التحقق منها. لا يُعد السجل السابق إثباتًا للنسخة الحالية.</p>}
     {offer&&<p className="text-sm font-medium">{!offer.ready?'متطلبات التحديث غير مكتملة':expired?'انتهت صلاحية العرض، أعد التحقق من التحديثات':offer.hasUpdate?'يوجد إصدار معتمد للتحديث اليدوي':'لا يوجد تحديث معتمد متاح الآن'}</p>}{offer?.reason&&<p className="text-sm text-muted-foreground">{offer.reason}</p>}
     {offer?.tagPresent!==undefined&&<details className="rounded-xl border border-border p-3 text-sm">
       <summary className="cursor-pointer font-medium">

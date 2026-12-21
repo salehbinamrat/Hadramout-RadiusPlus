@@ -19,18 +19,18 @@ const bundle=await build({
 const js=bundle.outputFiles[0].text;
 const a='a'.repeat(40),b='b'.repeat(40),digest='d'.repeat(64);
 let status={phase:'idle'},offer={ready:true,hasUpdate:true,localCommit:a,remoteCommit:b,mainCommit:b,approval:{commit:b,archiveSha256:digest,version:'24.0.5',fromVersion:'24.0.4',expiresAt:new Date(Date.now()+86400000).toISOString()},commits:[{hash:'bbbbbbb',subject:'CI fixture'}]};
-let offline=false,posts=0,dropPost=false,stallStatus=false;
+let offline=false,posts=0,dropPost=false,stallStatus=false,stallOffer=false,history=[];
 const received=[];
 const server=createServer(async(req,res)=>{
  const send=(code,data)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
  if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><body><div id="root"></div><script src="/bundle.js"></script></body></html>');}
  if(req.url==='/bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(js);}
  if(req.url==='/api/admin/system/changelog?action=status' && stallStatus) return;
- if(req.url==='/api/admin/system/changelog?action=status')return offline?send(503,{}):send(200,{status});
- if(req.url==='/api/admin/system/changelog'&&req.method==='GET')return send(200,offer);
+ if(req.url==='/api/admin/system/changelog?action=status')return offline?send(503,{}):send(200,{status,history});
+ if(req.url==='/api/admin/system/changelog'&&req.method==='GET')return stallOffer?undefined:send(200,offer);
  if(req.url==='/api/admin/system/changelog'&&req.method==='POST'){
   posts++;let raw='';for await(const c of req)raw+=c;received.push(JSON.parse(raw));
-  status={phase:'running',step:'switch',targetCommit:b,stepLabel:'تبديل الإصدار'};
+  status={operationId:received.at(-1).operationId,phase:'running',step:'switch',targetCommit:b,stepLabel:'تبديل الإصدار'};
   if(dropPost){
    // Deliver acceptance headers before truncating the body. Cutting a reused
    // socket before headers permits Chromium transport-level replay; that is
@@ -104,12 +104,28 @@ try{
  assert.equal(posts,1,'one logical request after truncated acceptance');assert.match(received[0].operationId,/^[a-f0-9]{32}$/);assert.deepEqual(received[0],{action:'update',confirmed:true,operationId:received[0].operationId,targetCommit:b,archiveSha256:digest});
  offline=false;await button('إعادة فحص الحالة').click();await visible('التحديث جارٍ على الخادم');
  await enabled('تحديث الآن',false);assert.equal(posts,1);
+ // Even a stalled remote check must not hide a job running locally.
+ stallOffer=true;
  await page.reload();await visible('التحديث جارٍ على الخادم');await enabled('تحديث الآن',false);
+ assert.equal(await page.getByText('لم تطابق اللوحة',{exact:false}).count(),0);
+ stallOffer=false;
+ // Neither the same target nor a completed operation with another id acknowledges our POST.
+ status={phase:'done',step:'complete',targetCommit:b,newCommit:b,operationId:'0'.repeat(32)};
+ await page.reload();await visible('لم تطابق اللوحة');await visible('سجل تحديث سابق');
+ await visible('آخر تحديث مسجل يختلف');
+ assert.equal(await page.getByText('اكتمل التحديث وفحص الصحة',{exact:true}).count(),0);
+ assert.equal(posts,1);
+ // No server receipt for this operation. A fresh explicit confirmation
+ // reuses the original request ID. A reload by itself never submits a POST.
+ dropPost=false;status={phase:'idle'};await page.reload();await enabled('تحديث الآن',true);
+ await button('تحديث الآن').click();await button('نعم، حدّث الآن').click();
+ await visible('التحديث جارٍ على الخادم');
+ assert.equal(posts,2);assert.deepEqual(received[1],received[0]);
  // A malformed completion must never be treated as success.
  status={phase:'done',step:'health',targetCommit:b,newCommit:b};
  await visible('تعذر قراءة الحالة الآن');await enabled('تحديث الآن',false);
  assert.equal(await page.getByText('اكتمل التحديث وفحص الصحة',{exact:true}).count(),0);
- status={phase:'done',step:'complete',targetCommit:b,newCommit:b};
+ status={phase:'done',step:'complete',targetCommit:b,newCommit:b,operationId:received[0].operationId};
  await visible('اكتمل التحديث وفحص الصحة');await enabled('تحديث الآن',false);
  offline=true;await visible('آخر حالة مؤكدة');await enabled('تحديث الآن',false);
  // A recovered failure is shown as failure, not completion.
@@ -119,7 +135,7 @@ try{
  // Invalid offer must be blocked even with a fresh idle status.
  status={phase:'idle'};offer={...offer,approval:{commit:b,archiveSha256:'invalid'}};
  await button('التحقق من التحديثات').click();await visible('تعذر التحقق من الإصدار المعتمد');
- await enabled('تحديث الآن',false);assert.equal(posts,1);
+ await enabled('تحديث الآن',false);assert.equal(posts,2);
  // A historical completion must not replace an independently verified installed revision.
  status={phase:'done',step:'complete',targetCommit:b,newCommit:b};
  const c='c'.repeat(40);offer={...offer,localCommit:a,remoteCommit:c,mainCommit:c,approval:{commit:c,archiveSha256:digest}};
@@ -130,7 +146,7 @@ try{
  await approved.getByText(digest,{exact:true}).waitFor({state:'visible'});
  // Unknown installed identity is never actionable.
  status={phase:'idle'};offer={...offer,localCommit:'unknown'};
- await button('التحقق من التحديثات').click();await visible('تعذر التحقق من الإصدار المعتمد');await enabled('تحديث الآن',false);assert.equal(posts,1);
+ await button('التحقق من التحديثات').click();await visible('تعذر التحقق من الإصدار المعتمد');await enabled('تحديث الآن',false);assert.equal(posts,2);
  dropPost=false;offline=false;
  for(const restore of [false,true]){
    status={phase:'idle'};
@@ -146,6 +162,11 @@ try{
    assert.equal(received.at(-1).action,restore?'restore-code':'expand-antennas');
    assert.equal(received.at(-1).baseCommit,a);
    assert.equal(received.at(-1).restoreSource,restore?c:null);
+   assert.notEqual(received.at(-1).operationId,received.at(-2).operationId);
+   history=[{phase:'error',step:'rollback',targetCommit:b,recovered:true,operationId:received.at(-1).operationId}];
+   status={phase:'idle'};
+   await page.reload();await visible('نتيجة طلبك في السجل');
+   assert.equal(await page.getByText('لم تطابق اللوحة',{exact:false}).count(),0);
  }
  assert.deepEqual(errors,[]);
  console.log('PASS: actual Chromium panel: cancel, connection loss, ambiguous POST, reload, invalid completion, confirmed completion, rollback and malformed offer.');
