@@ -8,6 +8,7 @@ import QRCode from 'qrcode';
 import {
   assertPrintHtmlBudget,
   buildVisualA4PrintStyle,
+  visualA4Layout,
   chooseVoucherTemplate,
   createVoucherBackgroundRegistry,
   escapeHtml,
@@ -40,7 +41,7 @@ export async function printVoucherHtml(
   body: any,
   agentId?: string,
   operatorScope?: OperatorScope | null,
-  jobSlice?: { routerId: string | null; startOffset: number; jobId: string; part: number; totalParts: number; copy: number },
+  jobSlice?: { routerId: string | null; startOffset: number; jobId: string; part: number; totalParts: number; copy: number; pdf?: boolean },
   track?: (templates: { id: string; version: string }[]) => Promise<string>,
 ) {
   try {
@@ -62,12 +63,12 @@ export async function printVoucherHtml(
 
     const vouchers = await prisma.hotspotVoucher.findMany({
       where: { pausedAt: null, code: { in: codes }, ...(agentId ? { agentId } : {}), ...(scopeCheck.where as Record<string, unknown>) },
-      include: {
-        profile: {
-          include: {
-            voucherTemplate: true,
-          },
-        },
+      select: {
+        code: true, password: true, voucherType: true, updatedAt: true, batchCode: true, snapshotSellingPrice: true,
+        profile: { select: {
+          name: true, voucherTemplateId: true, usageQuota: true, usageDuration: true,
+          usageDurationUnit: true, validityUnit: true, validityValue: true,
+        } },
         router: { select: { name: true, shortname: true } },
       },
     });
@@ -85,11 +86,19 @@ export async function printVoucherHtml(
     if (body.templateId && !explicit) {
       return NextResponse.json({ error: 'القالب المحدد غير متاح' }, { status: 404 });
     }
-    const fallback = explicit ? null : (await prisma.voucherTemplate.findFirst({
+    // Avoid materialising a multi-megabyte background for every card in the Prisma result.
+    const ids = explicit && !agentId ? [] :
+      [...new Set(vouchers.flatMap(v => v.profile.voucherTemplateId ? [v.profile.voucherTemplateId] : []))];
+    if (ids.length > 16) return NextResponse.json({ error: 'قسّم الكروت حسب القالب أو اختر قالبًا موحدًا للجزء.' }, { status: 413 });
+    const linked = new Map((ids.length ? await prisma.voucherTemplate.findMany({
+      where: { id: { in: ids }, isActive: true },
+    }) : []).map(t => [t.id, t]));
+    const profileTemplate = (v: typeof vouchers[number]) => linked.get(v.profile.voucherTemplateId ?? '') ?? null;
+    const fallback = explicit || vouchers.every(profileTemplate) ? null : (await prisma.voucherTemplate.findFirst({
       where: { isActive: true, isDefault: true }, orderBy: { id: 'asc' },
     })) ?? (await prisma.voucherTemplate.findFirst({ where: { isActive: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }));
     const company = await prisma.company.findFirst({ select: { name: true } });
-    const issuer = agentId && vouchers.some(v=>v.profile.voucherTemplate?.htmlTemplate.includes('{{agentContact}}') ||
+    const issuer = agentId && vouchers.some(v=>profileTemplate(v)?.htmlTemplate.includes('{{agentContact}}') ||
       explicit?.htmlTemplate.includes('{{agentContact}}') || fallback?.htmlTemplate.includes('{{agentContact}}'))
       ? await prisma.agent.findFirst({
       where:{id:agentId,isActive:true,printContact:true},select:{name:true,phone:true},
@@ -97,9 +106,8 @@ export async function printVoucherHtml(
     const unitAr: Record<string, string> = { MINUTES: 'دقيقة', HOURS: 'ساعة', DAYS: 'يوم', MONTHS: 'شهر' };
     const usedTemplates = new Map<string, { id: string; name: string }>();
     const resolved = vouchers.map((v, idx) => {
-      const template = agentId && v.profile.voucherTemplate?.isActive
-        ? v.profile.voucherTemplate
-        : chooseVoucherTemplate(explicit, v.profile.voucherTemplate, fallback);
+      const own = profileTemplate(v);
+      const template = agentId && own?.isActive ? own : chooseVoucherTemplate(explicit, own, fallback);
       const cred = resolveVoucherPrintPassword(v.voucherType, v.code, v.password);
       return { v, idx, template, cred };
     });
@@ -112,6 +120,23 @@ export async function printVoucherHtml(
         { error: `الكرت ${invalidCred.v.code} بياناته لا تتطابق مع نمط الدخول — تعذرت الطباعة لمنع طباعة بيانات خاطئة.` },
         { status: 409 },
       );
+    }
+
+    if (jobSlice?.pdf) {
+      const { renderCardPdf } = await import('./voucher-batch-pdf');
+      const pdf = await renderCardPdf(resolved.map(({ v, idx, template }) => ({
+        template: template!, voucher: v, serial: (v.batchCode || 'HR') + '-' + String(jobSlice.startOffset + idx + 1).padStart(4, '0'),
+        common: {
+          agentContact: '', network: v.router?.name || company?.name || 'حضرموت راديوس', profile: v.profile.name,
+          quota: formatQuotaBytes(v.profile.usageQuota),
+          duration: v.profile.usageDuration ? v.profile.usageDuration + ' ' + (unitAr[v.profile.usageDurationUnit] || v.profile.usageDurationUnit) : 'غير محدود',
+          validity: v.profile.validityValue + ' ' + (unitAr[v.profile.validityUnit] || v.profile.validityUnit),
+        },
+      })), paper);
+      return new NextResponse(new Uint8Array(pdf.bytes), { headers: {
+        'Content-Type': 'application/pdf', 'Cache-Control': 'private, no-store',
+        'Content-Disposition': 'attachment; filename="vouchers-' + jobSlice.jobId + '-part-' + jobSlice.part + '.pdf"',
+      } });
     }
 
     // Validate & deduplicate unique raster backgrounds once per print document.
@@ -203,7 +228,15 @@ export async function printVoucherHtml(
         parts[offset + i] = renderedSlice[i];
       }
     }
-    const rendered = parts.join('\n');
+    const primary = resolved[0].template!;
+    const layout = paper === 'a4' && usedTemplates.size === 1
+      ? visualA4Layout(primary.visualConfig, primary.htmlTemplate) : null;
+    const perPage = layout && layout.rows * layout.columns;
+    // Older browsers fragment long CSS grids at a different row count than the designer.
+    const rendered = perPage && parts.length > perPage
+      ? parts.map((part, i) => i && i % perPage === 0
+        ? '</div><div class="voucher-container">' + part : part).join('\n')
+      : parts.join('\n');
     const sharedBgStyle = bgRegistry.buildStyleTag();
 
     let html = getPrintableHtml(rendered).replace('<head>', `<head>
@@ -237,9 +270,7 @@ export async function printVoucherHtml(
     if (jobSlice) {
       const { jobId, part, totalParts, copy } = jobSlice;
       const label = escapeHtml(`${jobId} · الجزء ${part} من ${totalParts} · النسخة ${copy}`);
-      html = html.replace('<title>طباعة الكروت</title>', `<title>${label}</title>`)
-        .replace('</head>', '<style>@media print{.job-receipt{display:none}}</style></head>')
-        .replace(/<body[^>]*>/, tag => tag + `<div class="job-receipt" dir="rtl">${label}</div>`);
+      html = html.replace('<title>طباعة الكروت</title>', `<title>${label}</title>`);
     }
     const budget = assertPrintHtmlBudget(html);
     if (!budget.ok) {
@@ -278,7 +309,10 @@ export async function printVoucherHtml(
       count: vouchers.length,
       printRun: jobSlice,
     }, { headers: { 'Cache-Control': 'no-store' } });
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'VALIDATION') {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     console.error('تعذر تجهيز الكروت للطباعة');
     return NextResponse.json({ error: 'تعذر تجهيز صفحة الطباعة' }, { status: 500 });
   }

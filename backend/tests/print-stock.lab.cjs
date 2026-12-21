@@ -51,6 +51,52 @@ async function expect(response, status) {
   return r;
 }
 const create = async body => (await (await expect(make(body), 201)).json()).job;
+async function checkFiles(codes) {
+  const sharp = require('sharp');
+  const { Workbook } = require('exceljs');
+  const items = ['username','profile','qr'].map((field,n) => ({
+    id:field,field,x:n===2?41:2,y:n===1?14:3,width:n===2?16:36,height:n===2?16:8,
+    fontPt:10,color:'#112233',bold:true,align:'center',text:'',
+  }));
+  const visualConfig = {size:{width:60,height:26},mode:'username-only',fit:'cover',items,a4:{columns:3,rows:7,gapMm:2,marginMm:5}};
+  const image = await sharp({create:{width:960,height:416,channels:3,background:'#cae5e0'}}).png().toBuffer();
+  const backgroundImage = 'data:image/png;base64,' + image.toString('base64');
+  const saved = await db.voucherTemplate.findUniqueOrThrow({where:{id:root}});
+  await db.voucherTemplate.update({where:{id:root},data:{ visualConfig,backgroundImage,htmlTemplate:
+    '<div class="hr-voucher-card" style="position:relative;width:60mm;height:26mm;border:0.2mm solid #e5e7eb;"><img src="{{backgroundImage}}" /><span style="position:relative">{{username}}</span></div>' }});
+  const original = codes[0], testCode = '000046' + root;
+  await set(original,{code:testCode});
+  const selected = [testCode,...codes.slice(1,100)].reverse();
+  const args = { codes:selected, templateId:null };
+  const htmlJob = await create({...args,format:'html'});
+  const preview = await (await expect(get(htmlJob.id,'chunk=0'),200)).json();
+  assert.equal(preview.count,100);
+  assert.equal(preview.html.split('class="voucher-container"').length-1,5);
+  assert.equal(preview.html.split(backgroundImage).length,2);
+  assert.ok(!preview.html.includes('border:0.2mm'));
+  for (const [paper, n, pages] of [['a4',100,5],['58',2,2],['80',1,1]]) {
+    const job = await create({...args,codes:selected.slice(0,n),format:'pdf',paper});
+    const res = await expect(get(job.id,'chunk=0'),200);
+    assert.equal(res.headers.get('content-type'),'application/pdf');
+    assert.equal(res.headers.get('X-Print-Attempt'),null);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.toString('latin1').match(/\/Type \/Page\b/g).length,pages);
+    assert.equal((await detail(job.id)).status,'completed');
+  }
+  const xlsx = await create({...args,format:'xlsx'});
+  const file = await expect(get(xlsx.id,'chunk=0'),200);
+  const wb = new Workbook();
+  await wb.xlsx.load(await file.arrayBuffer());
+  assert.equal(wb.worksheets[0].rowCount,101);
+  assert.deepEqual(wb.worksheets[0].getColumn(1).values.slice(2),selected);
+  assert.equal((await detail(xlsx.id)).chunks[0].status,'rendered');
+  await expect(get(xlsx.id,'chunk=0&expectedStatus=rendered'),200);
+  assert.equal(await db.hotspotVoucher.count({where:{batchCode:root}}),501);
+  await set(testCode,{code:original});
+  await expect(get(xlsx.id,'chunk=0'),409);
+  await db.voucherTemplate.update({where:{id:root},data:{htmlTemplate:saved.htmlTemplate,backgroundImage:null}});
+  console.log('100 selected vouchers, borderless HTML, A4/58/80 PDF, XLSX order, retry and conflict passed.');
+}
 async function main() {
   await db.router.create({data:{id:root,name:root,shortname:root,nasname:'192.0.2.38',ipAddress:'192.0.2.38',secret:randomUUID()}});
   await db.agent.createMany({data:[root,root+'other'].map(id=>({id,name:id,phone:id,routerId:root}))});
@@ -62,6 +108,7 @@ async function main() {
   const last = codes[500], when = new Date();
   await db.hotspotVoucher.createMany({data:codes.map(code=>({id:code,profileId:root,code,batchCode:root,createdAt:when,
     routerId:root, agentId:code===codes[0]?root:null, snapshotSellingPrice:200,voucherType:'username_only'}))});
+  if (!original) await checkFiles(codes);
   const { id, totalVouchers, chunks } = await create({ chunkSize:500 });
   assert.equal(totalVouchers,501);
   assert.deepEqual(chunks.map(c=>c.count),[500,1]);

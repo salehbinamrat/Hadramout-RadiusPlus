@@ -216,7 +216,7 @@ export function compileVisualDesignToHtml(params: {
     : '';
 
   return `<!-- Hadramout RADIUS Visual Template | A4: ${a4.columns}x${a4.rows} margin:${a4.marginMm}mm gap:${a4.gapMm}mm -->
-<div class="hr-voucher-card" data-cols="${a4.columns}" data-rows="${a4.rows}" data-margin="${a4.marginMm}" data-gap="${a4.gapMm}" style="position:relative;width:${size.width}mm;height:${size.height}mm;overflow:hidden;background:#ffffff;box-sizing:border-box;page-break-inside:avoid;break-inside:avoid;border:0.2mm solid #e5e7eb;">
+<div class="hr-voucher-card" data-cols="${a4.columns}" data-rows="${a4.rows}" data-margin="${a4.marginMm}" data-gap="${a4.gapMm}" style="position:relative;width:${size.width}mm;height:${size.height}mm;overflow:hidden;background:#ffffff;box-sizing:border-box;page-break-inside:avoid;break-inside:avoid;">
   ${bgHtml}
   ${elementsHtml}
 </div>`;
