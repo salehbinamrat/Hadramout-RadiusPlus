@@ -14,6 +14,8 @@
  *   node backend/node_modules/tsx/dist/cli.mjs backend/cron-runner.ts (from project root)
  */
 import 'dotenv/config'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import cron from 'node-cron'
 import { PrismaClient } from '@prisma/client'
 import http from 'http'
@@ -580,16 +582,29 @@ async function main() {
     console.error('[CRON] Catch-up sweep failed:', err instanceof Error ? err.message : err)
   })
 
+  // A signed application rollback restores backend/src and antenna-worker.ts,
+  // while this scheduler stays installed. Older releases have no collector.
+  const supervisor = join(__dirname, 'src/server/antennas/supervisor.ts')
+  let stopAntennas: () => Promise<void> = async () => {}
+  if (existsSync(supervisor)) {
+    try {
+      const { superviseAntennas } = await import(supervisor)
+      stopAntennas = superviseAntennas(__dirname)
+    } catch {
+      console.error('[antennas] supervisor unavailable, check the installed application files')
+    }
+  }
+
   process.on('SIGINT', async () => {
     console.log('\n[CRON] Shutting down...')
     tasks.forEach(t => t.stop())
-    await prisma.$disconnect()
+    await Promise.all([stopAntennas(), prisma.$disconnect()])
     process.exit(0)
   })
   process.on('SIGTERM', async () => {
     console.log('\n[CRON] SIGTERM, shutting down...')
     tasks.forEach(t => t.stop())
-    await prisma.$disconnect()
+    await Promise.all([stopAntennas(), prisma.$disconnect()])
     process.exit(0)
   })
 }

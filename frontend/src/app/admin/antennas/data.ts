@@ -98,6 +98,15 @@ export type Panel = {
   grants: string[]
   locations: Ref[]
   networks: Ref[]
+  subscriptions?: { external: boolean; networks: string[] }
+  management?: {
+    external: boolean
+    policies: Array<{
+      routerId: string
+      revision: string
+      policy: { cidrs: string[]; ssh: number[]; https: number[]; snmp: number[]; isolatedV2: boolean } | null
+    }>
+  }
   overview: Point[]
   limited: boolean
   backlog?: {count: number; seconds: number} | null

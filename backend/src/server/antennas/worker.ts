@@ -1,3 +1,4 @@
+import { alignmentAvailable } from './runtime.ts'
 import { randomUUID } from 'node:crypto'
 import { maxBatch, pollWindow, type PollWindow } from './poll-window.ts'
 import type { antennaNode, Prisma } from '@prisma/client'
@@ -28,7 +29,7 @@ import { ssh, snmp, ping, httpsStatus } from './transport.ts'
 
 export type Raw = Awaited<ReturnType<typeof ssh>>
 type Collector = { ssh: typeof ssh; snmp: typeof snmp; ping: typeof ping; httpsStatus: typeof httpsStatus }
-export type Last = Metrics & { stations?: Raw['clients']; capabilities?: Raw['capabilities'] }
+export type Last = Metrics & { verifiedWebPort?: number; stations?: Raw['clients']; capabilities?: Raw['capabilities'] }
 type Track = Continuity & {
   wireless?: Counter | null
   lan?: Counter | null
@@ -105,13 +106,14 @@ export async function sample(
     previous = (n.latest ?? {}) as Last,
     t = (n.counters ?? {}) as Track
   const start = Date.now()
-  const fast = process.env.ANTENNA_FAST_LAB === 'yes' && (n.fastUntil?.getTime() ?? 0) > start && !t.errors
+  const fast = alignmentAvailable() && (n.fastUntil?.getTime() ?? 0) > start && !t.errors
   const confirm = c.ping && (t.failures ?? 0) === c.limits.down - 1
   const pull = !!n.request || fast || !t.nextPoll || start >= t.nextPoll || confirm
   let radio: Raw | null = null,
     issue: string | null = null
   let probe: Awaited<ReturnType<typeof ping>> | null = null
   let indexMissing = false
+  let verifiedWebPort: number | undefined
   let web: boolean | null = null,
     sn: Awaited<ReturnType<typeof snmp>> | null = null
   const backup = backupWanted(c, t, start, n.request)
@@ -143,8 +145,15 @@ export async function sample(
         if (radio && !fast) {
           const https = c.https
             ? transport.httpsStatus(n.address, c.httpsPort).then(
-                () => true,
-                () => false,
+                (data) => {
+                  if (data.mac && data.mac !== radio?.identity.mac) return false
+                  verifiedWebPort = c.httpsPort
+                  return true
+                },
+                (error) => {
+                  if (error?.message === 'HTTPS_LOGIN') verifiedWebPort = c.httpsPort
+                  return false
+                },
               )
             : null
           if (c.snmp !== 'off' && c.ifIndex > 255) indexMissing = true
@@ -193,6 +202,7 @@ export async function sample(
       snmpSignal: sn?.signal ?? null,
       snmpNoise: sn?.noise ?? null,
       https: web,
+      verifiedWebPort,
     })
   }
   if (m.seconds != null && t.wireless) m.counterStart = t.wireless.at
@@ -201,7 +211,7 @@ export async function sample(
   if (m.uptime != null) m.restarts = d.boots.length
   const errors = pull ? (radio ? 0 : (t.errors ?? 0) + 1) : (t.errors ?? 0)
   const interval =
-    fast && radio && process.env.ANTENNA_FAST_LAB === 'yes'
+    fast && radio && alignmentAvailable()
       ? 2
       : Math.min(Math.max(c.poll, 900), c.poll * 2 ** Math.min(errors, 4))
   const nextPoll = pull ? ts + interval * 1000 : t.nextPoll!

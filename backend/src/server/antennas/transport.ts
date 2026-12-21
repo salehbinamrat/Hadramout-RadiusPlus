@@ -252,8 +252,13 @@ export function httpsStatus(address: string, port: number) {
       },
       (res) => {
         if (res.statusCode !== 200) {
+          // Record an authenticated TLS endpoint separately from valid metrics.
+          // Never follow a redirect or transmit credentials.
+          const login = res.statusCode === 401 || res.statusCode === 403 ||
+            ([301, 302, 303, 307, 308].includes(res.statusCode ?? 0) &&
+              /^\/login(?:\.cgi)?(?:\?|$)/.test(res.headers.location ?? ''))
+          reject(Error(login ? 'HTTPS_LOGIN' : 'HTTPS'))
           req.destroy()
-          reject(Error('HTTPS'))
           return
         }
         let bytes = 0

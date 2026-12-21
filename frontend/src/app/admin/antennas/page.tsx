@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { apiAdmin } from '@/lib/api'
+import { Management, Subscriptions } from './Management'
 import { Editor } from './Editor'
 import { Fleet, Table, Incidents, NetworkReport } from './Fleet'
 import { Details } from './Details'
@@ -20,6 +21,7 @@ const sections = {
   alerts: 'الأعطال والتنبيهات',
   reports: 'التقارير والإحصائيات',
   audit: 'سجل العمليات',
+  management: 'شبكة الإدارة',
 }
 const detail = {
   device: 'نظرة عامة',
@@ -43,7 +45,7 @@ const permissions: Record<string, string[]> = {
   edit: ['update'],
 }
 export default function Antennas() {
-  if (process.env.NEXT_PUBLIC_ANTENNAS_ENABLED !== 'lab') return null
+  if (!['', 'lab', 'true', 'yes', 'on', '1'].includes((process.env.NEXT_PUBLIC_ANTENNAS_ENABLED ?? '').trim().toLowerCase())) return null
   return <Console />
 }
 function Console() {
@@ -64,7 +66,7 @@ function Console() {
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('tab') === 'alerts') navigate('alerts')
   }, [])
-  const editing = tab === 'edit' || tab === 'new'
+  const editing = tab === 'edit' || tab === 'new' || tab === 'management'
   useEffect(() => {
     let cancelled = false,
       timer: ReturnType<typeof setTimeout>
@@ -72,6 +74,7 @@ function Console() {
     async function update() {
       try {
         const query = new URLSearchParams({ q, page: String(page), events: String(events) })
+        if (tab === 'alerts') query.set('notifications', '1')
         if (tab === 'reports') query.set('days', days)
         if (id) {
           query.set('id', id)
@@ -160,7 +163,7 @@ function Console() {
         result.changed
           ? 'الحقول المتغيرة · ' + (result.changed.join('، ') || 'لا فرق')
           : result.verified
-            ? 'تطابقت سلامة النسخة وهوية الجهاز'
+            ? (action === 'compatible' ? 'تطابقت النسخة مع هوية الجهاز وإصداره ورقم البناء' : 'تطابقت سلامة النسخة وهوية الجهاز')
             : ['discover', 'probe', 'align', 'backup'].includes(action)
               ? 'حُفظ الطلب في طابور المراقبة. راقب نتيجة القراءة.'
               : 'حُفظت العملية',
@@ -175,7 +178,7 @@ function Console() {
   }
   const p = panel,
     d = p?.device?.id === id ? p.device : undefined
-  const can = (k: string) => (permissions[k] ?? []).every((g) => p?.grants.includes(g))
+  const can = (k: string) => (k !== 'management' || !!p?.management) && (permissions[k] ?? []).every((g) => p?.grants.includes(g))
   function nav(items: Record<string, string>, key = '') {
     return (
       <nav>
@@ -194,7 +197,7 @@ function Console() {
     <main className="antennas" dir="rtl">
       <header>
         <div>
-          <small>حضرموت راديوس بلس · مختبر القراءة</small>
+          <small>حضرموت راديوس بلس · الشبكات اللاسلكية</small>
           <h1>إدارة الأنتينات</h1>
         </div>
         <div>
@@ -209,6 +212,12 @@ function Console() {
         </div>
       )}
       {p && nav(sections)}
+      {p?.management && !p.management.external && !p.management.policies.length && ['home','new'].includes(tab) && (
+        <div role="status">
+          قبل إضافة أول أنتينا، حدّد العناوين المسموحة في شبكة الإدارة.{' '}
+          <button disabled={busy} onClick={() => open('', 'management')}>إعداد الشبكة</button>
+        </div>
+      )}
       {error && (
         <div role="alert">
           {error} <button onClick={() => refresh((n) => n + 1)}>إعادة التحميل</button>
@@ -253,10 +262,13 @@ function Console() {
             ) : (
               <p>جارٍ تحميل الأنتينا…</p>
             )
+          ) : tab === 'management' ? (
+            <Management p={p} send={send} busy={busy} />
           ) : tab === 'new' ? (
             <Editor panel={p} send={send} busy={busy} />
           ) : tab === 'alerts' || tab === 'audit' ? (
             <>
+              {tab === 'alerts' && <Subscriptions p={p} send={send} busy={busy} />}
               <Incidents p={p} audit={tab === 'audit'} open={open} send={send} busy={busy} />
               {tab === 'alerts' && (
                 <div className="ant-row">

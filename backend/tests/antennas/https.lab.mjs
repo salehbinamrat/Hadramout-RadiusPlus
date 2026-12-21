@@ -36,6 +36,8 @@ try {
     assert.equal(req.headers.authorization, undefined)
     assert.equal(req.method, 'GET')
     if (mode === 'redirect') res.writeHead(302, { location: '/login' })
+    if (mode === 'external') res.writeHead(302, { location: 'https://example.invalid/login' })
+    if (mode === 'auth') res.writeHead(401)
     if (mode === 'timeout') return
     res.end(mode === 'status' ? '{"wireless":{"signal":-63}}' : '<html>login</html>')
   })
@@ -53,12 +55,14 @@ try {
           adapter.href +
           "';try{const v=await httpsStatus('127.0.0.1'," +
           port +
-          ");console.log(v.signal)}catch{console.log('refused')}",
+          ");console.log(v.signal)}catch(e){console.log(e.message==='HTTPS_LOGIN'?'auth-required':'refused')}",
       ],
       { env: { NODE_EXTRA_CA_CERTS: cert }, timeout: 10000 },
     )
   assert.equal((await probe()).stdout.trim(), '-63')
-  for (mode of ['login', 'redirect', 'timeout']) assert.equal((await probe()).stdout.trim(), 'refused')
+  // A TLS-verified local challenge provides a login link, never telemetry.
+  for (mode of ['redirect', 'auth']) assert.equal((await probe()).stdout.trim(), 'auth-required')
+  for (mode of ['login', 'external', 'timeout']) assert.equal((await probe()).stdout.trim(), 'refused')
   console.log('PASS local HTTPS, untrusted certificate, trusted IP SAN, silent peer, login page and redirect')
 } finally {
   server?.closeAllConnections()

@@ -33,7 +33,7 @@ const bundle = await build({
   format: 'iife',
   outdir: 'out',
   external: ['@/lib/report-export'],
-  define: { 'process.env.NEXT_PUBLIC_API_URL': '""', 'process.env.NEXT_PUBLIC_ANTENNAS_ENABLED': '"lab"' },
+  define: { 'process.env.NEXT_PUBLIC_API_URL': '""', 'process.env.NEXT_PUBLIC_ANTENNAS_ENABLED': 'undefined' },
   nodePaths: [path.join(tmp, 'node_modules')],
   plugins: [
     {
@@ -90,6 +90,7 @@ const d = {
   areaId: 'a',
   latest: {
     at: now,
+    ssh: true, verifiedWebPort: 443,
     signal: history.at(-1).signal,
     chain0: -59,
     chain1: -62,
@@ -98,7 +99,7 @@ const d = {
     stations: [{ name: 'العميل', mac: points[1].mac, signal: -62 }],
   },
   identity: { model: 'LiteBeam 5AC', firmware: '8.7.22', build: 'fixture' },
-  config: { link: 'PtP', site: sites[0], limits: { weak: -75, recover: -70 }, poll: 60 },
+  config: { https: true, httpsPort: 443, link: 'PtP', site: sites[0], limits: { weak: -75, recover: -70 }, poll: 60 },
   health: { score: 100, reasons: [] },
 }
 const grants = [
@@ -108,6 +109,7 @@ const grants = [
   'backup',
   'view_stations',
   'schedule',
+  'configure', 'firmware', 'reboot', 'restore',
   'update',
   'audit',
   'manage_credentials',
@@ -170,13 +172,19 @@ try {
       if (url.pathname !== '/api/antennas') return route.abort()
       if (r.method() === 'POST') {
         sent.push(r.postDataJSON())
+        if (sent.at(-1).action === 'native')
+          return route.fulfill({ json: { id: d.id, url: 'https://' + d.address + '/' } })
         return route.fulfill({ json: { id: d.id } })
       }
       return route.fulfill({
         json: {
           ...base,
           grants: limited ? ['view'] : grants,
-          ...(url.searchParams.has('id') ? { device: d, history, snapshots: [], overview: [] } : {}),
+          ...(url.searchParams.get('notifications') === '1' ? { subscriptions: { external: false, networks: [] } } : {}),
+          ...(!limited ? { management: { external: false, policies: [] } } : {}),
+          ...(url.searchParams.has('id') ? {
+            device: d, history, snapshots: [{ id: 'copy', at: new Date().toISOString() }], overview: []
+          } : {}),
         },
       })
     })
@@ -299,14 +307,44 @@ try {
     assert.ok(
       !(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes('local-only'))),
     )
+    await click('التحديثات')
+    await checkWidth()
+    await page.locator('[name=operation]').selectOption('firmware')
+    await page.locator('[name=recovery]').check()
+    await click('فحص النسخة وتجهيز رابط الجهاز')
+    const link = page.getByRole('link', { name: /فتح واجهة airOS/ })
+    assert.equal(await link.getAttribute('href'), 'https://' + d.address + '/')
+    assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
+    assert.equal(sent.at(-1).action, 'native')
+    assert.equal(sent.at(-1).data.operation, 'firmware')
+    await page.locator('[name=recovery]').uncheck()
+    assert.equal(await link.count(), 0)
+    await click('لوحة المراقبة')
+    await click('شبكة الإدارة')
+    await page.locator('textarea[name=cidrs]').fill(d.address + '/32')
+    await checkWidth()
+    if (shots && width === 1280 && !dark)
+      await page.screenshot({ path: path.join(shots, 'management.png'), fullPage: true })
+    await click('حفظ شبكة الإدارة')
+    await page.getByText('حُفظت العملية').waitFor()
+    assert.deepEqual(sent.at(-1), { action: 'management', data: { routerId: 'r', revision: null, policy: {
+      cidrs: [d.address + '/32'], ssh: [22], https: [443], snmp: [161], isolatedV2: false,
+    } } })
+    await click('الأعطال والتنبيهات')
+    await click('الاشتراك بتنبيهات الشبكة')
+    await page.getByText('حُفظت العملية').waitFor()
+    assert.deepEqual(sent.at(-1), { action: 'subscribe', data: { routerId: 'r', subscribed: true } })
     limited = true
     await page.reload()
+    await button('محطة المكلا').waitFor()
+    assert.equal(await button('شبكة الإدارة').count(), 0)
     await click('محطة المكلا')
     await button('نظرة عامة').waitFor()
     for (const name of [
       'إضافة أنتينا',
       'إعدادات المراقبة',
       'أرشفة السجل',
+      'إدارة الجهاز عبر airOS',
       'الفحص والمحاذاة',
       'النسخ الاحتياطية',
       'المحطات المتصلة',
@@ -317,7 +355,7 @@ try {
     assert.equal(await page.locator('.ant-check').count(), 0)
     assert.deepEqual(errors, [])
     console.log(
-      `PASS RTL, grants, stations, chart, field comparison, discovery and alignment · ${size} / ${zoom}x / ${dark ? 'dark' : 'light'}`,
+      `PASS RTL, grants, stations, chart, field comparison, discovery, alignment, access policy and native handoff · ${size} / ${zoom}x / ${dark ? 'dark' : 'light'}`,
     )
     await page.close()
   }

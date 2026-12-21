@@ -46,6 +46,8 @@ jobs:
             lab: import-stock
           - database: phase_login_scope
             lab: radius-login
+          - database: phase_antenna_access
+            lab: antenna-access
           - database: phase_antenna_retention
             lab: antenna-retention
           - database: phase_agent_sessions

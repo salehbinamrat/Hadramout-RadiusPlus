@@ -250,7 +250,7 @@ const menuGroups: MenuGroup[] = [
         icon: <Wifi className="w-4 h-4" />,
         href: '/admin/antennas',
         requiredPermission: 'antennas.view',
-        hiddenFromNavigation: process.env.NEXT_PUBLIC_ANTENNAS_ENABLED !== 'lab',
+        hiddenFromNavigation: !['', 'lab', 'true', 'yes', 'on', '1'].includes((process.env.NEXT_PUBLIC_ANTENNAS_ENABLED ?? '').trim().toLowerCase()),
       },
       {
         titleKey: 'nav.starlinkManagement',

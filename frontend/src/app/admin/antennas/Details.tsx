@@ -1,3 +1,4 @@
+import { Native } from './Native'
 import { Reports } from './Reports'
 import { useState } from 'react'
 import { fmt, time, reasons, states, labels, type Panel, type Send } from './data'
@@ -50,8 +51,9 @@ export function Details({
         )}
         <p>
           يمكن التحقق من سلامة أرشيف الجهاز وتنزيله مشفّرًا بعد تغيّر الإصدار. لا يعني ذلك أهليته للاستعادة.
-          الاستعادة معطّلة حتى اختبارها ميدانيًا.
+          تتم الاستعادة من ملف airOS الأصلي. احتفظ به منفصلًا عن هذا الأرشيف.
         </p>
+        {can('restore') && <button onClick={() => open(d.id, 'firmware')}>إدارة الاستعادة عبر airOS</button>}
         {list.length > 1 && (
           <form
             className="ant-row"
@@ -79,6 +81,7 @@ export function Details({
             'إصدار النسخة',
             'SHA-256',
             'التحقق',
+            ...(can('restore') ? ['الجهاز والإصدار'] : []),
             ...(can('manage_credentials') ? ['التنزيل'] : []),
           ]}
           rows={list.map((s) => [
@@ -89,6 +92,9 @@ export function Details({
             <button disabled={busy} onClick={() => send('verify', { id: d.id, snapshot: s.id })}>
               فحص السلامة
             </button>,
+            ...(can('restore') ? [
+              <button disabled={busy} onClick={() => send('compatible', { id: d.id, snapshot: s.id })}>مطابقة النسخة</button>,
+            ] : []),
             ...(can('manage_credentials')
               ? [
                   <button disabled={busy} onClick={() => send('download', { id: d.id, snapshot: s.id })}>
@@ -221,10 +227,7 @@ export function Details({
             البناء: d.identity?.build,
           }}
         />
-        <p>
-          التوافق الميداني غير مثبت. حُجبت كتابة الإعدادات وإعادة التشغيل وترقية Firmware حتى اختبار الاسترداد
-          واعتماد هذا الطراز والإصدار.
-        </p>
+        <Native key={[d.id, d.revision, d.mac, d.identity?.build, p.snapshots?.[0]?.id].join(':')} p={p} send={send} busy={busy} />
       </section>
     )
   const fields =
@@ -330,6 +333,9 @@ export function Details({
               >
                 اختبار الاتصال واكتشاف الإمكانيات
               </button>
+            )}
+            {['configure', 'firmware', 'restore', 'reboot'].some(can) && (
+              <button onClick={() => open(d.id, 'firmware')}>إدارة الجهاز عبر airOS</button>
             )}
             {can('delete') && (
               <button

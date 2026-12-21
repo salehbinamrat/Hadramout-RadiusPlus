@@ -1,3 +1,4 @@
+import { recipientList } from './subscriptions.ts'
 import { Prisma } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { json, type Db } from './store.ts'
@@ -77,11 +78,7 @@ export async function dispatch(
   push: Sender,
   now = new Date(),
 ) {
-  const receivers = JSON.parse(process.env.ANTENNA_RECIPIENTS || '[]') as Array<{
-    network: string
-    site?: string
-    admin: string
-  }>
+  const receivers = await recipientList(db)
   if (!Array.isArray(receivers) || !receivers.length) return
   // The first page determines which incidents to process. Continue across
   // ties and page boundaries within the same ten-second aggregation window.
