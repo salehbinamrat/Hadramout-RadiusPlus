@@ -52,7 +52,7 @@ interface ScriptConfig {
   authPort: number | string;
   acctPort: number | string;
   coaPort: number | string;
-  radiusSecret: string;
+  nasSrcAddress: string;
 }
 
 interface RouterSaveResponse {
@@ -359,7 +359,7 @@ export default function RouterPage() {
                   <button
                     onClick={() => setScriptRosTab(7)}
                     className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-colors ${
-                      scriptRosTab === 7 ? 'bg-brand-500 text-black' : 'text-muted-foreground hover:text-foreground'
+                      scriptRosTab === 7 ? 'ao-gradient-primary text-white' : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >RouterOS 7.x</button>
                 </div>
@@ -375,7 +375,8 @@ export default function RouterPage() {
                   <div>{t('network.server')}: <b className="text-foreground">{scriptModalData.config.radiusServer}</b> ({scriptModalData.config.connectionType})</div>
                   <div>{t('network.authAcct')}: <b className="text-foreground">{scriptModalData.config.authPort}/{scriptModalData.config.acctPort}</b></div>
                   <div>{t('network.coa')}: <b className="text-foreground">{scriptModalData.config.coaPort}</b></div>
-                  <div>{t('network.secret')}: <b className="text-foreground">{scriptModalData.config.radiusSecret}</b></div>
+                  <div>مصدر NAS في MikroTik ‏(Src. Address) <b dir="ltr" className="text-foreground">{scriptModalData.config.nasSrcAddress}</b></div>
+                  <p className="text-foreground">راجع اسم خادم Hotspot عند تقييد Called ID. السكربت الكامل يضبط جميع ملفات Hotspot وPPP ويحتوي مفتاحًا سريًا. لا تشاركه.</p>
                 </div>
               </div>
             </div>

@@ -4,7 +4,7 @@ import { logActivity } from '@/server/services/activity-log.service';
 import { requireAnyPermission, requirePermission } from '@/server/middleware/api-auth';
 import { hasPermission, isSuperAdmin } from '@/server/auth/permissions';
 import crypto from 'crypto';
-import os from 'os';
+import { radiusServerAddress } from '@/server/network/radius-endpoint';
 import { isIP } from 'node:net';
 import { createRouterFields, updateRouterFields, changedRouterFields, verifyRouterApi } from '@/server/services/router-settings';
 import { prisma } from '@/server/db/client';
@@ -31,23 +31,6 @@ function invalidNas(address: string, secret: string) {
   return null;
 }
 
-// Auto-detect server IP from network interfaces
-const getServerIp = (): string => {
-  const interfaces = os.networkInterfaces();
-  for (const name of Object.keys(interfaces)) {
-    for (const iface of interfaces[name] || []) {
-      // Skip internal (loopback) and non-IPv4 addresses
-      if (iface.family === 'IPv4' && !iface.internal) {
-        return iface.address;
-      }
-    }
-  }
-  return '127.0.0.1';
-};
-
-// RADIUS Server IP - prioritas: ENV > auto-detect
-const getRadiusServerIp = () => process.env.RADIUS_SERVER_IP || process.env.VPS_IP || getServerIp();
-
 // GET - Load all routers
 // Customer, voucher and hotspot pages need the router names for their
 // filters and forms; those roles get the list without credentials (API
@@ -61,7 +44,7 @@ export async function GET() {
   }
   const fullAccess = (await isSuperAdmin(authCheck.userId)) || (await hasPermission(authCheck.userId, 'routers.view'));
   try {
-    const radiusServerIp = getRadiusServerIp();
+    const radiusServerIp = radiusServerAddress();
 
     // Cache routers + vpnClients (static data, rarely changes)
     const cached = await cacheAside(

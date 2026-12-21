@@ -219,12 +219,19 @@ test('preparing a script on an assigned router cannot create global RADIUS defau
     async findFirst() { f.events.push('read'); return null; },
     async create() { f.events.push('write'); },
   };
-  f.deps.os.networkInterfaces = () => ({});
+  const endpoint = await import('../src/server/network/radius-endpoint.ts');
+  f.deps['@/server/network/radius-endpoint'] = { ...endpoint, radiusServerAddress: () => '10.0.3.39' };
   f.deps['@/server/crypto/secret-vault'].decryptSecret = () => 'synthetic';
   const run = f.route('network/routers/[id]/setup-radius').POST;
   const response = await run(f.request,target('west'));
   assert.equal(response.status,200);
   assert.equal(response.headers.get('cache-control'),'private, no-store');
+  const prepared = await response.json();
+  for (const script of [prepared.scriptRos6, prepared.scriptRos7]) {
+    assert.match(script,/address=10\.0\.3\.39 secret="synthetic" src-address=192\.0\.2\.10 /);
+    assert.doesNotMatch(script,/require-message-auth=no/);
+    assert.match(script,/use-radius=yes radius-accounting=yes/);
+  }
   assert.deepEqual(f.events,[]);
   f.actor.role = f.session.user.role = 'SUPER_ADMIN';
   assert.equal((await run(f.request,target('west'))).status,200);

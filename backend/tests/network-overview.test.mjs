@@ -138,3 +138,18 @@ test('editing a VPN server preserves every omitted protocol and port',()=>{
   for (const bad of [{wgPort:65536},{apiPort:0},{apiPort:'8728x'},{wgEnabled:'false'},{wgPort:[]}])
     assert.equal(vpnProtocolPatch(bad),null);
 });
+
+test('The router list and RouterOS scripts use the UDP endpoint independently of Cloudflare', async () => {
+  const { radiusServerAddress, routerOsSecret, usableRadiusIPv4 } = await import('../src/server/network/radius-endpoint.ts');
+  const networks = {
+    docker0:[{address:'172.17.0.1'}],wg0:[{address:'10.200.0.1'}],eth0:[{address:'10.0.3.39'}],
+  };
+  assert.equal(radiusServerAddress({NEXTAUTH_URL:'https://isp.example'},networks),'10.0.3.39');
+  assert.equal(radiusServerAddress({RADIUS_SERVER_IP:'10.0.3.40'},networks),'10.0.3.40');
+  assert.equal(radiusServerAddress({RADIUS_SERVER_IP:'isp.example'},networks),'');
+  assert.equal(radiusServerAddress({},{}),'');
+  assert.equal(usableRadiusIPv4('192.168.220.1'),true);
+  for (const value of ['127.0.0.1','0.0.0.0','192.168.3.1\n','239.1.1.1']) assert.equal(usableRadiusIPv4(value),false);
+  assert.equal(routerOsSecret('word$1 #'),'"word\\$1 #"');
+  assert.equal(routerOsSecret('a\nb123'),null);
+});
