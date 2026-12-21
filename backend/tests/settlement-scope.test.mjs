@@ -140,12 +140,14 @@ test('D03 ledger writes retain the requested router for global and area-bound op
   for (const area of [false, true]) {
     if (area) scope = tenant.buildOperatorScope({ id: 'staff', role: 'FINANCE', areaId: 'west', collectorRouterIds: ['A'] });
     const target = { pppoeUser: area ? { routerId: 'A', areaId: 'west' } : { routerId: 'A' } };
-    assert.equal((await DELETE(request({}, 'routerId=A&filterDelete=true&type=INCOME'))).status, 200);
+    const filter = request({}, 'routerId=A&filterDelete=true&type=INCOME&expectedCount=1');
+    assert.equal((await DELETE(filter)).status, 409);
+    assert.equal((await DELETE({ ...filter, headers: new Headers({ 'X-Ledger-Revision': 'a'.repeat(64) }) })).status, 200);
     assert.equal((await DELETE(request({}, 'routerId=A&ids=one,two'))).status, 200);
     assert.equal((await DELETE(request({}, 'routerId=A&id=one'))).status, 404);
     assert.equal((await PUT(request({ id: 'one', amount: 2 }, 'routerId=A'))).status, 404);
     assert.deepEqual(structuredClone(deletes.splice(0)), [
-      [[target, { type: 'INCOME' }], undefined], [[target, { id: { in: ['one', 'two'] } }], 2],
+      [[target, { type: 'INCOME' }], 1], [[target, { id: { in: ['one', 'two'] } }], 2],
     ]);
     assert.deepEqual(structuredClone(reads.splice(0)), [{ id: 'one', ...target }, { id: 'one', ...target }]);
   }

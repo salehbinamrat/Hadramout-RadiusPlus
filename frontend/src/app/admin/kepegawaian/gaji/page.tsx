@@ -49,7 +49,7 @@ export default function GajiPage() {
 
   const [tab, setTab] = useState<'periode' | 'komponen'>('periode');
   const [openId, setOpenId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [saving, setBusy] = useState(false);
   const [newMonth, setNewMonth] = useState(thisMonth());
   const [expanded, setExpanded] = useState<string | null>(null);
   const [lineFor, setLineFor] = useState<PayslipRow | null>(null);
@@ -57,9 +57,11 @@ export default function GajiPage() {
   const [profile, setProfile] = useState<SalaryProfileRow | null>(null);
   const [pForm, setPForm] = useState<Record<string, string>>({});
 
-  const { data: pData, isLoading: pLoading, error: loadError, refetch } = useApiQuery<{ periods: PayrollPeriodSummary[] }>('/api/admin/payroll/periods', { staleTime: 15000 });
-  const { data: detailData, isLoading: dLoading } = useApiQuery<{ period: PayrollPeriodDetail }>(`/api/admin/payroll/periods/${openId}`, { enabled: !!openId, staleTime: 5000 });
-  const { data: profData, isLoading: profLoading } = useApiQuery<{ profiles: SalaryProfileRow[] }>('/api/admin/payroll/profiles', { staleTime: 15000 });
+  const { data: pData, isLoading: pLoading, error: loadError } = useApiQuery<{ periods: PayrollPeriodSummary[] }>('/api/admin/payroll/periods', { staleTime: 15000 });
+  const { data: detailData, isLoading: dLoading, error: detailError } = useApiQuery<{ period: PayrollPeriodDetail }>(`/api/admin/payroll/periods/${openId}`, { enabled: !!openId, staleTime: 5000 });
+  const { data: profData, isLoading: profLoading, error: profileError } = useApiQuery<{ profiles: SalaryProfileRow[] }>('/api/admin/payroll/profiles', { staleTime: 15000 });
+  const refreshError = loadError || profileError || (openId && detailError);
+  const busy = saving || !!refreshError;
   const periods = pData?.periods || [];
   const detail = openId ? detailData?.period : undefined;
   const profiles = profData?.profiles || [];
@@ -68,13 +70,14 @@ export default function GajiPage() {
     '/api/admin/payroll/periods',
     '/api/admin/payroll/profiles',
     ...(openId ? [`/api/admin/payroll/periods/${openId}`] : []),
-  ].map(path => queryClient.invalidateQueries({ queryKey: buildQueryKey(path) })));
+  ].map(path => queryClient.invalidateQueries({ queryKey: buildQueryKey(path) }, { throwOnError: true })));
   const act = async (fn: () => Promise<unknown>, ok: string) => {
+    if (busy) return;
     setBusy(true);
     try {
       await fn();
       showSuccess(ok);
-      await refresh();
+      await refresh().catch(() => showError('حُفظ التغيير وتعذّر تحديث العرض. أعد تحميل البيانات قبل أي إجراء جديد.'));
     } catch (err: any) {
       showError(err?.message || 'فشل التنفيذ');
     } finally {
@@ -165,7 +168,7 @@ export default function GajiPage() {
         description="احسب الرواتب الشهرية من المكونات الثابتة وسجل الحضور. تُضاف الضرائب والتأمينات (BPJS) يدويًا كبنود إضافية."
         actions={<button onClick={refresh} aria-label="إعادة تحميل" className={btnIcon}><RefreshCw className="h-4 w-4" /></button>}
       />
-      <LoadError error={loadError} onRetry={() => refetch()} />
+      <LoadError error={refreshError || null} onRetry={() => void refresh().catch(() => {})} />
 
       <div role="tablist" className="flex gap-1 border-b border-border">{tabBtn('periode', 'فترات الرواتب')}{tabBtn('komponen', 'مكونات الراتب')}</div>
 

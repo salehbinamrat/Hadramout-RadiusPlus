@@ -23,3 +23,20 @@ test('D02 D11 old receipt categories and unrelated income reconcile in both aggr
   assert.equal(summary.pppoeCount,3);
   assert.equal(summary.pppoeIncome+summary.hotspotIncome+summary.installIncome+summary.otherIncome,summary.totalIncome);
 });
+
+test('D01 changing an id or amount with identical count prevents deletion',async()=>{
+  const {inspectManualRows,deleteManualLedgerRows,LedgerConflict}=await import('../src/server/finance/invoice-ledger-guard.ts');
+  const row={id:'a',amount:40,updatedAt:new Date(),reference:null,type:'INCOME'};
+  let writes=0;
+  const tx={transaction:{findMany:async()=>[row],deleteMany:async()=>{writes++;return {count:1}}}};
+  const db={$transaction:run=>run(tx)};
+  const {revision}=await inspectManualRows(tx,{});
+  row.id='b';
+  await assert.rejects(deleteManualLedgerRows(db,{},1,revision),LedgerConflict);
+  row.id='a';row.amount=50;
+  await assert.rejects(deleteManualLedgerRows(db,{},1,revision),LedgerConflict);
+  assert.equal(writes,0);
+  row.amount=40;
+  await deleteManualLedgerRows(db,{},1,revision);
+  assert.equal(writes,1);
+});

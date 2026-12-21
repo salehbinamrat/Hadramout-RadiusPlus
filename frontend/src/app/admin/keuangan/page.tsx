@@ -376,20 +376,32 @@ export default function KeuanganPage() {
   const handleDeleteByFilter = async () => {
     if (blocked || !total) return;
     const version = selectionVersion.current;
-    const confirmed = await showConfirm(`حذف جميع ${total} معاملة مطابقة للتصفية الحالية؟ لا يمكن التراجع عن هذا الإجراء.`, "حذف الكل");
-    if (!confirmed || version !== selectionVersion.current) return;
     try {
+      const preview = await apiAdmin<{count: number; income: number; expense: number; revision: string}>(
+        `/api/keuangan/transactions?previewDelete=true&${filters}`, { cache: 'no-store' });
+      if (version !== selectionVersion.current) return;
+      if (total !== preview.count || preview.income !== stats.totalIncome || preview.expense !== stats.totalExpense ||
+          !/^[a-f0-9]{64}$/.test(preview.revision)) {
+        await ledger.refetch();
+        return showError('تغيّرت النتائج. راجع الحركات مجددًا قبل الحذف.');
+      }
+      const confirmed = await showConfirm(
+        `حذف كل الحركات المطابقة للتصفية في جميع الصفحات؟ العدد ${total}، الإيرادات ${formatCurrency(preview.income)}، المصروفات ${formatCurrency(preview.expense)}. لا يمكن التراجع.`, 'حذف الكل');
+      if (!confirmed || version !== selectionVersion.current) return;
       const url = `/api/keuangan/transactions?filterDelete=true&expectedCount=${total}&${filters}`;
-      const data = await apiAdmin<{ success: boolean; message: string; error: string }>(url, { method: "DELETE" });
+      const data = await apiAdmin<KeuanganActionResponse>(url, {
+        method: 'DELETE', headers: { 'X-Ledger-Revision': preview.revision },
+      });
       if (data.success) {
-        await showSuccess(data.message);
+        await showSuccess(data.message || 'تم الحذف');
         clearSelection();
         queryClient.invalidateQueries({ queryKey: ["/api/keuangan/transactions"] });
       } else {
-        await showError(data.error);
+        await showError(data.error || 'تعذّر الحذف');
       }
-    } catch (_error) {
-      await showError(t('keuangan.failedDeleteTransaction'));
+    } catch (error) {
+      void ledger.refetch();
+      await showError(error instanceof Error ? error.message : t('keuangan.failedDeleteTransaction'));
     }
   };
 
@@ -502,6 +514,7 @@ export default function KeuanganPage() {
     return (
       <div role="alert" className="ao-card p-5 space-y-3">
         <h2 className="font-semibold">تعذّر تحميل الحركات المالية</h2>
+        {ledger.dataUpdatedAt > 0 && <p>فشل التحديث. آخر قراءة ناجحة في {new Date(ledger.dataUpdatedAt).toLocaleString("ar-YE", {timeZone: "Asia/Aden"})}</p>}
         <p>الرصيد والإجماليات غير متاحة حاليًا. تحقّق من الاتصال ثم أعد المحاولة.</p>
         <Button disabled={isFetching} onClick={() => void ledger.refetch()}>إعادة المحاولة</Button>
         <Button variant="outline" onClick={resetFilters}>إعادة ضبط التصفية</Button>

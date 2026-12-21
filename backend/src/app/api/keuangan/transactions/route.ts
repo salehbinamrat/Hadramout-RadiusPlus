@@ -6,7 +6,7 @@ import { logActivity } from "@/server/services/activity-log.service";
 import { requirePermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
 import { buildPppoeScopeWhere, type OperatorScope } from '@/server/auth/tenant-scope';
-import { assertManualReferences, deleteManualLedgerRows, LedgerConflict } from '@/server/finance/invoice-ledger-guard';
+import { assertManualReferences, inspectManualRows, deleteManualLedgerRows, LedgerConflict } from '@/server/finance/invoice-ledger-guard';
 import { prisma } from '@/server/db/client';
 import { z, parseBody } from '@/lib/parse-body';
 import type { Prisma } from '@prisma/client';
@@ -26,7 +26,7 @@ const createTransactionSchema = z.object({
 });
 
 // A selected router narrows even global access. Apply the same constraint
-// to edits and every deletion mode, including clients without expectedCount.
+// to edits and every deletion mode, including selections made by ID.
 function ledgerScope(scope: OperatorScope, params: URLSearchParams): Prisma.transactionWhereInput | null {
   const restriction = buildPppoeScopeWhere(scope, params.get('routerId'));
   if (!restriction.allowed) return null;
@@ -54,6 +54,12 @@ export async function GET(request: NextRequest) {
     if (!scopeFilter) return deniedNetwork();
     const { list: rawWhere, stats: rawStatsWhere } = buildTransactionFilters(searchParams);
     const where: Prisma.transactionWhereInput = { AND: [rawWhere, scopeFilter] };
+    if (searchParams.get('previewDelete') === 'true') {
+      const permission = await requirePermission('keuangan.delete');
+      if (!permission.authorized) return permission.response;
+      const preview = await prisma.$transaction(tx => inspectManualRows(tx, where), { isolationLevel: 'RepeatableRead' });
+      return NextResponse.json(preview, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     const statsWhere: Prisma.transactionWhereInput = { AND: [rawStatsWhere, scopeFilter] };
     const include = {
       category: true,
@@ -114,7 +120,8 @@ export async function GET(request: NextRequest) {
       resultStats: filtered ? ledgerSummary(filtered, names) : stats,
     });
   } catch (error) {
-    console.error("Get transactions error:", error);
+    if (error instanceof LedgerConflict) return NextResponse.json({ error: error.message }, { status: 409 });
+    console.error('Get transactions error');
     return NextResponse.json(
       { success: false, error: "Failed to fetch transactions" },
       { status: 500 },
@@ -317,9 +324,13 @@ export async function DELETE(request: NextRequest) {
       if (expected !== null && (!/^\d+$/.test(expected) || !Number.isSafeInteger(Number(expected)) || Number(expected) < 1)) {
         return NextResponse.json({ error: 'عدد الحركات غير صالح' }, { status: 400 });
       }
+      const revision = request.headers?.get('X-Ledger-Revision');
+      if (!revision || !/^[a-f0-9]{64}$/.test(revision) || !expected) {
+        return NextResponse.json({ error: 'أعد معاينة الحركات قبل تأكيد الحذف.' }, { status: 409 });
+      }
       const { list: where } = buildTransactionFilters(searchParams);
       const result = await deleteManualLedgerRows(prisma, { AND: [scope, where] },
-        expected === null ? undefined : Number(expected));
+        Number(expected), revision);
       return NextResponse.json({ success: true, message: `تم حذف ${result.count} معاملة`, count: result.count });
     }
 
