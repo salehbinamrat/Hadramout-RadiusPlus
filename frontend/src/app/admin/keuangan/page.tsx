@@ -1,13 +1,14 @@
 "use client";
 
-import { Fragment, useEffect, useState } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { Fragment, useEffect, useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { showSuccess, showError, showConfirm } from "@/lib/sweetalert";
-import { formatWIB, nowWIB } from "@/lib/timezone";
+import { formatWIB, todayWIBStr } from "@/lib/timezone";
 import { useTranslation } from "@/hooks/useTranslation";
 import { apiAdmin, buildUrl } from "@/lib/api";
 import { InstallerFilter, InstallerSummaryBar, groupHeading, type InstallerGroup } from "@/components/InstallerFilter";
@@ -86,13 +87,15 @@ interface Stats {
   hotspotCount?: number;
   installIncome?: number;
   installCount?: number;
+  otherIncome?: number;
 }
 
 interface TransactionsListResponse {
   success: boolean;
   transactions: Transaction[];
   stats: Stats;
-  total?: number;
+  resultStats?: Stats;
+  total: number;
   installerSummary?: InstallerGroup[];
 }
 
@@ -115,11 +118,6 @@ interface KeuanganExportResponse {
 export default function KeuanganPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [extraTransactions, setExtraTransactions] = useState<Transaction[]>([]);
-
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
   const [filterType, setFilterType] = useState("all");
   const [filterCategory, setFilterCategory] = useState("all");
 
@@ -147,7 +145,7 @@ export default function KeuanganPage() {
     type: "INCOME" as "INCOME" | "EXPENSE",
     amount: "",
     description: "",
-    date: new Date().toISOString().split("T")[0],
+    date: todayWIBStr(),
     reference: "",
     notes: "",
   });
@@ -164,25 +162,60 @@ export default function KeuanganPage() {
   // ─── React Query: Categories (rarely change - 5min stale) ─────────────────────
   const { data: categoriesData } = useApiQuery<CategoriesListResponse>("/api/keuangan/categories", { staleTime: 5 * 60 * 1000 });
 
-  // ─── React Query: Transactions list (page 1, auto-refetches on filter change) ─
-  const transactionParams: Record<string, unknown> = {
-    page: 1,
-    limit: 50,
-    type: filterType !== "all" ? filterType : undefined,
-    categoryId: filterCategory !== "all" ? filterCategory : undefined,
-    startDate: startDate && endDate ? startDate : undefined,
-    endDate: startDate && endDate ? endDate : undefined,
-    search: debouncedSearch || undefined,
-    installerId: filterInstaller || undefined,
-    groupBy: groupByInstaller ? "installer" : undefined,
-  };
-  const { data: transactionsData, isLoading: loading, isFetching } = useApiQuery<TransactionsListResponse>("/api/keuangan/transactions", {
-    params: transactionParams,
-    placeholderData: "keepPreviousData",
+  // The result pages, export and bulk action share one serialized filter.
+  const params = new URLSearchParams();
+  if (filterType !== "all") params.set("type", filterType);
+  if (filterCategory !== "all") params.set("categoryId", filterCategory);
+  if (startDate && endDate) {
+    params.set("startDate", startDate);
+    params.set("endDate", endDate);
+  }
+  if (debouncedSearch) params.set("search", debouncedSearch);
+  if (filterInstaller) params.set("installerId", filterInstaller);
+  if (groupByInstaller) params.set("groupBy", "installer");
+  const filters = params.toString();
+  const ledger = useInfiniteQuery({
+    queryKey: ["/api/keuangan/transactions", "pages", filters],
+    initialPageParam: 1,
+    queryFn: async ({ pageParam, signal }) => {
+      const result = await apiAdmin<TransactionsListResponse>(
+        `/api/keuangan/transactions?page=${pageParam}&limit=50&${filters}`, { signal, cache: "no-store" }
+      );
+      if (!result.success || !Array.isArray(result.transactions) || !result.stats ||
+          !Number.isSafeInteger(result.total) || result.total < 0 ||
+          ![result.stats.totalIncome, result.stats.totalExpense, result.stats.balance].every(Number.isFinite)) {
+        throw new Error("تعذر التحقق من بيانات الحركات");
+      }
+      return result;
+    },
+    getNextPageParam: (last, pages) => last.transactions.length === 50 && pages.length * 50 < last.total
+      ? pages.length + 1 : undefined,
+    retry: false,
+    gcTime: 0,
   });
-  const transactions = [...(transactionsData?.transactions || []), ...extraTransactions];
+  const { isFetching, isFetchingNextPage: loadingMore, hasNextPage: hasMore, fetchNextPage } = ledger;
+  const transactionsData = ledger.data?.pages[0];
+  const transactions = ledger.data?.pages.flatMap(p => p.transactions) ?? [];
+  const blocked = isFetching || ledger.isError || !transactionsData || searchQuery !== debouncedSearch ||
+    !!startDate !== !!endDate || (startDate !== "" && endDate < startDate);
+  const selectionVersion = useRef(0);
+  useEffect(() => {
+    selectionVersion.current++;
+    setSelectedIds(new Set());
+    return () => { selectionVersion.current++; };
+  }, [filters, searchQuery, startDate, endDate, transactionsData]);
+  useEffect(() => {
+    if (!hasMore || blocked) return;
+    const scroll = () => {
+      if (window.innerHeight + document.documentElement.scrollTop >= document.documentElement.offsetHeight - 100) {
+        void fetchNextPage({ cancelRefetch: false });
+      }
+    };
+    window.addEventListener("scroll", scroll);
+    return () => window.removeEventListener("scroll", scroll);
+  }, [fetchNextPage, hasMore, blocked]);
   const categories = categoriesData?.categories || [];
-  const stats = transactionsData?.stats || {
+  const stats = transactionsData?.resultStats ?? transactionsData?.stats ?? {
     totalIncome: 0,
     totalExpense: 0,
     balance: 0,
@@ -244,58 +277,6 @@ export default function KeuanganPage() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Reset infinite-scroll state when filters change (React Query auto-refetches page 1)
-  useEffect(() => {
-    setPage(1);
-    setExtraTransactions([]);
-  }, [filterType, filterCategory, startDate, endDate, debouncedSearch, filterInstaller, groupByInstaller]);
-
-  // Sync hasMore from query data (page 1)
-  useEffect(() => {
-    if (transactionsData) {
-      setHasMore(transactionsData.transactions.length === 50);
-    }
-  }, [transactionsData]);
-
-  useEffect(() => {
-    const handleScroll = () => {
-      if (window.innerHeight + document.documentElement.scrollTop >= document.documentElement.offsetHeight - 100) {
-        if (!isFetching && !loadingMore && hasMore) loadMoreData();
-      }
-    };
-    window.addEventListener("scroll", handleScroll);
-    return () => window.removeEventListener("scroll", handleScroll);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFetching, loadingMore, hasMore, page]);
-
-  const buildTransactionsUrl = (pageNum: number) => {
-    let url = `/api/keuangan/transactions?page=${pageNum}&limit=50`;
-    if (filterType !== "all") url += `&type=${filterType}`;
-    if (filterCategory !== "all") url += `&categoryId=${filterCategory}`;
-    if (startDate && endDate) url += `&startDate=${startDate}&endDate=${endDate}`;
-    if (debouncedSearch) url += `&search=${encodeURIComponent(debouncedSearch)}`;
-    if (filterInstaller) url += `&installerId=${encodeURIComponent(filterInstaller)}`;
-    if (groupByInstaller) url += `&groupBy=installer`;
-    return url;
-  };
-
-  const loadMoreData = async () => {
-    const nextPage = page + 1;
-    setPage(nextPage);
-    setLoadingMore(true);
-    try {
-      const data = await apiAdmin<TransactionsListResponse>(buildTransactionsUrl(nextPage));
-      if (data.success) {
-        setExtraTransactions((prev) => [...prev, ...data.transactions]);
-        setHasMore(data.transactions.length === 50);
-      }
-    } catch {
-      await showError(t('keuangan.failedLoadData'));
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
   const handleAddTransaction = () => {
     setEditingTransaction(null);
     setTransactionForm({
@@ -303,7 +284,7 @@ export default function KeuanganPage() {
       type: "INCOME",
       amount: "",
       description: "",
-      date: new Date().toISOString().split("T")[0],
+      date: todayWIBStr(),
       reference: "",
       notes: "",
     });
@@ -317,7 +298,7 @@ export default function KeuanganPage() {
       type: transaction.type,
       amount: transaction.amount.toString(),
       description: transaction.description,
-      date: new Date(transaction.date).toISOString().split("T")[0],
+      date: formatWIB(new Date(transaction.date), 'yyyy-MM-dd'),
       reference: transaction.reference || "",
       notes: transaction.notes || "",
     });
@@ -339,8 +320,7 @@ export default function KeuanganPage() {
       if (data.success) {
         await showSuccess(data.message || '');
         setIsTransactionDialogOpen(false);
-        setPage(1);
-        setExtraTransactions([]);
+        clearSelection();
       } else {
         await showError(data.error || '');
       }
@@ -350,8 +330,10 @@ export default function KeuanganPage() {
   };
 
   const handleDeleteTransaction = async (transaction: Transaction) => {
-    const confirmed = await showConfirm(`Delete: ${transaction.description}?`, "Delete");
-    if (!confirmed) return;
+    if (blocked) return;
+    const version = selectionVersion.current;
+    const confirmed = await showConfirm(`حذف الحركة «${transaction.description}» بقيمة ${formatCurrency(transaction.amount)}؟`, "حذف");
+    if (!confirmed || version !== selectionVersion.current) return;
 
     try {
       const data = await apiAdmin<KeuanganActionResponse>(`/api/keuangan/transactions?id=${transaction.id}`, { method: "DELETE" });
@@ -359,8 +341,6 @@ export default function KeuanganPage() {
       if (data.success) {
         await showSuccess(data.message || '');
         clearSelection();
-        setPage(1);
-        setExtraTransactions([]);
         queryClient.invalidateQueries({ queryKey: ["/api/keuangan/transactions"] });
       } else {
         await showError(data.error || '');
@@ -371,17 +351,19 @@ export default function KeuanganPage() {
   };
 
   const handleBulkDelete = async () => {
-    if (selectedIds.size === 0) return;
-    const confirmed = await showConfirm(`حذف ${selectedIds.size} معاملة محددة؟`, "حذف");
-    if (!confirmed) return;
+    if (blocked || !selectedIds.size) return;
+    const rows = transactions.filter(row => selectedIds.has(row.id));
+    if (rows.length !== selectedIds.size) return clearSelection();
+    const version = selectionVersion.current;
+    const amount = rows.reduce((sum, row) => sum + Number(row.amount), 0);
+    const confirmed = await showConfirm(`حذف ${rows.length} حركة محددة بإجمالي ${formatCurrency(amount)}؟`, "حذف");
+    if (!confirmed || version !== selectionVersion.current) return;
     try {
       const ids = Array.from(selectedIds).join(",");
       const data = await apiAdmin<KeuanganActionResponse>(`/api/keuangan/transactions?ids=${encodeURIComponent(ids)}`, { method: "DELETE" });
       if (data.success) {
         await showSuccess(data.message || '');
         clearSelection();
-        setPage(1);
-        setExtraTransactions([]);
         queryClient.invalidateQueries({ queryKey: ["/api/keuangan/transactions"] });
       } else {
         await showError(data.error || '');
@@ -392,19 +374,16 @@ export default function KeuanganPage() {
   };
 
   const handleDeleteByFilter = async () => {
+    if (blocked || !total) return;
+    const version = selectionVersion.current;
     const confirmed = await showConfirm(`حذف جميع ${total} معاملة مطابقة للتصفية الحالية؟ لا يمكن التراجع عن هذا الإجراء.`, "حذف الكل");
-    if (!confirmed) return;
+    if (!confirmed || version !== selectionVersion.current) return;
     try {
-      let url = `/api/keuangan/transactions?filterDelete=true&type=${filterType}&categoryId=${filterCategory}`;
-      if (startDate && endDate) url += `&startDate=${startDate}&endDate=${endDate}`;
-      if (debouncedSearch) url += `&search=${encodeURIComponent(debouncedSearch)}`;
-      if (filterInstaller) url += `&installerId=${encodeURIComponent(filterInstaller)}`;
+      const url = `/api/keuangan/transactions?filterDelete=true&expectedCount=${total}&${filters}`;
       const data = await apiAdmin<{ success: boolean; message: string; error: string }>(url, { method: "DELETE" });
       if (data.success) {
         await showSuccess(data.message);
         clearSelection();
-        setPage(1);
-        setExtraTransactions([]);
         queryClient.invalidateQueries({ queryKey: ["/api/keuangan/transactions"] });
       } else {
         await showError(data.error);
@@ -432,8 +411,7 @@ export default function KeuanganPage() {
       if (data.success) {
         await showSuccess(data.message || '');
         setIsCategoryDialogOpen(false);
-        setPage(1);
-        setExtraTransactions([]);
+        clearSelection();
       } else {
         await showError(data.error || '');
       }
@@ -456,15 +434,9 @@ export default function KeuanganPage() {
     setFilterInstaller("");
   };
 
-  const _formatDateLocal = (date: Date) => {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  };
-
   const setQuickDate = (type: "thisMonth" | "lastMonth" | "thisYear") => {
-    const now = nowWIB();
+    // The accounting date advances at 21:00 UTC in Asia/Aden.
+    const now = new Date(todayWIBStr() + 'T00:00:00Z');
     let start: Date, end: Date;
     if (type === "thisMonth") {
       start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
@@ -482,13 +454,7 @@ export default function KeuanganPage() {
 
   const handleExport = async (format: "excel" | "pdf") => {
     try {
-      let url = `/api/keuangan/export?format=${format}&type=${filterType}`;
-      if (startDate && endDate) url += `&startDate=${startDate}&endDate=${endDate}`;
-      if (filterCategory !== "all") url += `&categoryId=${filterCategory}`;
-      if (debouncedSearch) url += `&search=${encodeURIComponent(debouncedSearch)}`;
-      if (filterInstaller) url += `&installerId=${encodeURIComponent(filterInstaller)}`;
-      if (groupByInstaller) url += `&groupBy=installer`;
-
+      const url = `/api/keuangan/export?format=${format}&${filters}`;
       if (format === "excel") {
         const res = await fetch(buildUrl(url), { credentials: 'include' });
         if (!res.ok) { await showError(t('keuangan.exportFailed')); return; }
@@ -496,7 +462,7 @@ export default function KeuanganPage() {
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
         const suffix = startDate && endDate ? `${startDate}-${endDate}` : "الكل";
-        a.download = `Laporan-Keuangan-${suffix}.xlsx`;
+        a.download = `الحركات-المالية-${suffix}.xlsx`;
         a.click();
         URL.revokeObjectURL(a.href);
       } else {
@@ -532,7 +498,17 @@ export default function KeuanganPage() {
     doc.save(`${t('keuangan.pdfFilenamePrefix')}${startDate}-${endDate}.pdf`);
   };
 
-  if (loading) {
+  if (ledger.isError && !ledger.isFetchNextPageError) {
+    return (
+      <div role="alert" className="ao-card p-5 space-y-3">
+        <h2 className="font-semibold">تعذّر تحميل الحركات المالية</h2>
+        <p>الرصيد والإجماليات غير متاحة حاليًا. تحقّق من الاتصال ثم أعد المحاولة.</p>
+        <Button disabled={isFetching} onClick={() => void ledger.refetch()}>إعادة المحاولة</Button>
+        <Button variant="outline" onClick={resetFilters}>إعادة ضبط التصفية</Button>
+      </div>
+    );
+  }
+  if (ledger.isPending) {
     return (
       <div className="space-y-6" aria-busy="true">
         <div className="space-y-2"><Skeleton className="h-7 w-52" /><Skeleton className="h-4 w-40" /></div>
@@ -559,22 +535,31 @@ export default function KeuanganPage() {
         }
       />
 
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <h2 className="font-semibold">{transactionsData?.resultStats ? "إجمالي النتائج المطابقة" : "إجمالي الفترة"}</h2>
+        {transactionsData?.resultStats && (debouncedSearch || filterType !== 'all' || filterCategory !== 'all') && (
+          <span className="text-muted-foreground">
+            رصيد الفترة لكل الفئات ضمن نطاق الفني {formatCurrency(transactionsData.stats.balance)}
+          </span>
+        )}
+      </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
         <StatCard
           title={t('keuangan.income')}
           value={formatCurrency(stats.totalIncome)}
           icon={<TrendingUp />}
           tone="emerald"
-          hint={`${stats.incomeCount} trans`}
+          hint={`${stats.incomeCount} حركة`}
           footer={
             <div className="space-y-1">
               <div className="flex justify-between gap-2"><span className="text-muted-foreground">{t('keuangan.pppoeLabel')}</span><span className="truncate font-medium tabular-nums text-foreground">{formatCurrency(stats.pppoeIncome || 0)}</span></div>
               <div className="flex justify-between gap-2"><span className="text-muted-foreground">{t('keuangan.hotspotLabel')}</span><span className="truncate font-medium tabular-nums text-foreground">{formatCurrency(stats.hotspotIncome || 0)}</span></div>
               <div className="flex justify-between gap-2"><span className="text-muted-foreground">{t('keuangan.installLabel')}</span><span className="truncate font-medium tabular-nums text-foreground">{formatCurrency(stats.installIncome || 0)}</span></div>
+              {!!stats.otherIncome && <div className="flex justify-between gap-2"><span>إيرادات أخرى</span><span>{formatCurrency(stats.otherIncome)}</span></div>}
             </div>
           }
         />
-        <StatCard title={t('keuangan.expense')} value={formatCurrency(stats.totalExpense)} icon={<TrendingDown />} tone="red" hint={`${stats.expenseCount} trans`} />
+        <StatCard title={t('keuangan.expense')} value={formatCurrency(stats.totalExpense)} icon={<TrendingDown />} tone="red" hint={`${stats.expenseCount} حركة`} />
         <StatCard title={t('keuangan.balance')} value={formatCurrency(stats.balance)} icon={<Wallet />} tone={stats.balance >= 0 ? 'blue' : 'amber'} hint={`${t('keuangan.income')} - ${t('keuangan.expense')}`} />
       </div>
 
@@ -585,8 +570,8 @@ export default function KeuanganPage() {
             <h2 className="text-[15px] font-semibold text-foreground">{t('keuangan.transactions')}</h2>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <ActionButton size="sm" variant="success" icon={<Download />} onClick={() => handleExport("excel")} disabled={!startDate || !endDate} title={!startDate || !endDate ? 'حدد تاريخ البداية والنهاية للتصدير' : undefined}>Excel</ActionButton>
-            <ActionButton size="sm" variant="danger" icon={<Download />} onClick={() => handleExport("pdf")} disabled={!startDate || !endDate} title={!startDate || !endDate ? 'حدد تاريخ البداية والنهاية للتصدير' : undefined}>PDF</ActionButton>
+            <ActionButton size="sm" variant="success" icon={<Download />} onClick={() => handleExport("excel")} disabled={blocked || !startDate || !endDate} title={!startDate || !endDate ? 'حدد تاريخ البداية والنهاية للتصدير' : undefined}>Excel</ActionButton>
+            <ActionButton size="sm" variant="danger" icon={<Download />} onClick={() => handleExport("pdf")} disabled={blocked || !startDate || !endDate} title={!startDate || !endDate ? 'حدد تاريخ البداية والنهاية للتصدير' : undefined}>PDF</ActionButton>
           </div>
         </div>
 
@@ -623,7 +608,7 @@ export default function KeuanganPage() {
               onChange={(e) => toggleGrouping(e.target.checked)}
               className="h-3.5 w-3.5 accent-primary"
             />
-            Kelompokkan per فني التركيب
+            تجميع حسب فنّي التركيب
           </label>
           {filterInstaller && (
             <p className="text-xs text-muted-foreground">
@@ -638,7 +623,7 @@ export default function KeuanganPage() {
         )}
 
         {/* Bulk Action Toolbar */}
-        {(selectedIds.size > 0 || transactions.length > 0) && (
+        {!blocked && (selectedIds.size > 0 || transactions.length > 0) && (
           <div className="px-3 py-2 bg-muted/50 border-b border-border flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1.5 cursor-pointer select-none">
               <input
@@ -694,7 +679,7 @@ export default function KeuanganPage() {
                   <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
                     <input
                       type="checkbox"
-                      checked={selectedIds.has(tx.id)}
+                      disabled={blocked} checked={selectedIds.has(tx.id)}
                       onChange={() => toggleSelect(tx.id)}
                       className="w-3.5 h-3.5 accent-primary cursor-pointer flex-shrink-0"
                     />
@@ -705,10 +690,10 @@ export default function KeuanganPage() {
                     </div>
                   </label>
                   <div className="flex items-center gap-0.5 flex-shrink-0">
-                    <button onClick={() => handleEditTransaction(tx)} className="p-1.5 hover:bg-muted rounded cursor-pointer" title="تعديل المعاملة">
+                    <button disabled={blocked} onClick={() => handleEditTransaction(tx)} className="p-1.5 hover:bg-muted rounded cursor-pointer" title="تعديل المعاملة">
                       <Edit className="w-3.5 h-3.5 text-muted-foreground" />
                     </button>
-                    <button onClick={() => handleDeleteTransaction(tx)} className="p-1.5 hover:bg-destructive/10 rounded cursor-pointer" title="حذف المعاملة">
+                    <button disabled={blocked} onClick={() => handleDeleteTransaction(tx)} className="p-1.5 hover:bg-destructive/10 rounded cursor-pointer" title="حذف المعاملة">
                       <Trash2 className="w-3.5 h-3.5 text-destructive" />
                     </button>
                   </div>
@@ -716,7 +701,7 @@ export default function KeuanganPage() {
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <Badge className={`text-[11px] px-1.5 py-0 ${tx.type === "INCOME" ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive"}`}>
-                      {tx.type}
+                      {tx.type === 'INCOME' ? t('keuangan.income') : t('keuangan.expense')}
                     </Badge>
                     <Badge variant="outline" className="text-[11px] px-1.5 py-0">{tx.category.name}</Badge>
                     <span className="text-[11px] text-muted-foreground flex items-center gap-1">
@@ -769,7 +754,7 @@ export default function KeuanganPage() {
                     <TableCell className="py-2 w-8">
                       <input
                         type="checkbox"
-                        checked={selectedIds.has(t.id)}
+                        aria-label={`اختيار حركة ${t.description} رقم ${t.id}`} disabled={blocked} checked={selectedIds.has(t.id)}
                         onChange={() => toggleSelect(t.id)}
                         className="w-3.5 h-3.5 accent-primary cursor-pointer"
                       />
@@ -794,7 +779,7 @@ export default function KeuanganPage() {
                     )}
                     <TableCell className="py-2">
                       <Badge className={`text-[11px] px-1.5 py-0 ${t.type === "INCOME" ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive"}`}>
-                        {t.type}
+                        {t.type === 'INCOME' ? 'إيراد' : 'مصروف'}
                       </Badge>
                     </TableCell>
                     <TableCell className="py-2 text-right font-medium">
@@ -804,10 +789,10 @@ export default function KeuanganPage() {
                     </TableCell>
                     <TableCell className="py-2 text-right">
                       <div className="flex items-center justify-end gap-0.5">
-                        <button onClick={() => handleEditTransaction(t)} className="p-1 hover:bg-muted rounded cursor-pointer" title="تعديل المعاملة">
+                        <button disabled={blocked} onClick={() => handleEditTransaction(t)} className="p-1 hover:bg-muted rounded cursor-pointer" title="تعديل المعاملة">
                           <Edit className="w-3 h-3 text-muted-foreground" />
                         </button>
-                        <button onClick={() => handleDeleteTransaction(t)} className="p-1 hover:bg-destructive/10 rounded cursor-pointer" title="حذف المعاملة">
+                        <button disabled={blocked} onClick={() => handleDeleteTransaction(t)} className="p-1 hover:bg-destructive/10 rounded cursor-pointer" title="حذف المعاملة">
                           <Trash2 className="w-3 h-3 text-destructive" />
                         </button>
                       </div>
@@ -827,7 +812,13 @@ export default function KeuanganPage() {
           </div>
         )}
 
-        {!loading && !loadingMore && !hasMore && transactions.length > 0 && (
+        {ledger.isFetchNextPageError && (
+          <div role="alert" className="flex flex-wrap gap-3 items-center p-4">
+            تعذّر تحميل مزيد من الحركات. القائمة غير مكتملة.
+            <Button disabled={isFetching} onClick={() => void fetchNextPage({ cancelRefetch: false })}>إعادة تحميل الصفحة التالية</Button>
+          </div>
+        )}
+        {!loadingMore && !hasMore && transactions.length > 0 && (
           <div className="text-center py-3 text-[11px] text-muted-foreground">
             {t('table.showing')} {transactions.length} {t('table.of')} {total}
           </div>

@@ -32,10 +32,12 @@ class _KeuanganScreenState extends State<KeuanganScreen> {
   String? _error;
   String _period = 'month';
   String _type = 'all';
+  int _generation = 0;
+  bool _filteredTotal = false;
 
   (String, String)? get _range {
-    final now = DateTime.now();
-    final f = DateFormat('yyyy-MM-dd');
+    final now = DateTime.now().toUtc().add(const Duration(hours: 3));
+    final f = DateFormat('yyyy-MM-dd', 'en_US');
     switch (_period) {
       case 'today':
         return (f.format(now), f.format(now));
@@ -55,23 +57,42 @@ class _KeuanganScreenState extends State<KeuanganScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final generation = ++_generation;
     setState(() {
       _loading = _tx.isEmpty;
       _error = null;
     });
     try {
       final r = _range;
-      _tx = await fetchAllPages(
+      Map<String, dynamic>? summary;
+      var filtered = false;
+      int? expected;
+      final rows = await fetchAllPages(
         '/api/keuangan/transactions',
         listKey: 'transactions',
         pageSize: 200,
         query: {'type': _type, if (r != null) 'startDate': r.$1, if (r != null) 'endDate': r.$2},
-        onFirst: (res) => _stats = res is Map<String, dynamic> ? mapOf(res, 'stats') : null,
+        onFirst: (res) {
+          if (res is! Map<String, dynamic>) return;
+          expected = totalOf(res);
+          filtered = res['resultStats'] is Map;
+          summary = mapOf(res, filtered ? 'resultStats' : 'stats');
+        },
       );
+      if (!mounted || generation != _generation) return;
+      if (summary?['balance'] is! num || summary?['totalIncome'] is! num ||
+          summary?['totalExpense'] is! num || (expected != null && rows.length != expected) ||
+          rows.map((row) => row['id']).toSet().length != rows.length) {
+        throw ApiException('تعذّر تأكيد كل الحركات. أعد المحاولة أو اختر فترة أقصر.');
+      }
+      _stats = summary;
+      _filteredTotal = filtered;
+      _tx = rows;
     } on ApiException catch (e) {
-      _error = e.message;
+      if (mounted && generation == _generation) _error = e.message;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _generation) setState(() => _loading = false);
     }
   }
 
@@ -90,7 +111,7 @@ class _KeuanganScreenState extends State<KeuanganScreen> {
       context,
       title: 'إضافة معاملة',
       fields: _fields(),
-      initial: {'date': DateTime.now(), 'type': _type == 'EXPENSE' ? 'EXPENSE' : 'INCOME'},
+      initial: {'date': DateTime.parse(formatDate(DateTime.now().toUtc())), 'type': _type == 'EXPENSE' ? 'EXPENSE' : 'INCOME'},
       success: 'تم تسجيل المعاملة.',
       onSubmit: (v) => ApiClient.instance.post('/api/keuangan/transactions', data: v),
     );
@@ -123,7 +144,7 @@ class _KeuanganScreenState extends State<KeuanganScreen> {
     await downloadAndShare(
       context,
       '/api/keuangan/export',
-      'الحركة-المالية-${DateTime.now().toIso8601String().substring(0, 10)}.xlsx',
+      'الحركة-المالية-${formatDate(DateTime.now().toUtc())}.xlsx',
       query: {'format': 'excel', 'type': _type, if (r != null) 'startDate': r.$1, if (r != null) 'endDate': r.$2},
     );
   }
@@ -154,7 +175,7 @@ class _KeuanganScreenState extends State<KeuanganScreen> {
         ),
       ],
       actions: (sheet) => [
-        ActionSpec('Edit', Icons.edit_rounded, () async {
+        ActionSpec('تعديل', Icons.edit_rounded, () async {
           if (await _edit(sheet, t)) {
             if (sheet.mounted) Navigator.pop(sheet);
             _load();
@@ -250,7 +271,7 @@ class _KeuanganScreenState extends State<KeuanganScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              LabeledFigure(label: 'رصيد الفترة', value: formatCurrency(numOf(s, 'balance')), valueSize: 24),
+                              LabeledFigure(label: _filteredTotal ? 'رصيد النتائج' : 'رصيد الفترة', value: formatCurrency(numOf(s, 'balance')), valueSize: 24),
                               const SizedBox(height: Gap.md),
                               const Divider(),
                               const SizedBox(height: Gap.md),

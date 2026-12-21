@@ -2,7 +2,7 @@ import { settleInvoice, SettlementConflict } from '@/server/finance/settle-invoi
 import { collectorInvoiceInfo, pendingCollectorTransfers } from '@/server/services/payment/collector-payment.service';
 import { getCollectorScope, inScope } from '@/server/auth/collector-scope';
 import { NextRequest, NextResponse } from 'next/server';
-import { installerInvoiceWhere, parseInstallerFilter, summarizeInvoicesByInstaller } from '@/server/services/installer.service';
+import { summarizeInvoicesByInstaller } from '@/server/services/installer.service';
 import { buildInvoiceListWhere } from '@/server/services/billing/invoice-filter.service';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -61,7 +61,8 @@ export async function GET(request: NextRequest) {
     // Same filters as the export (status, month, search, customer, installer) + strict OperatorScope
     const baseWhere = buildInvoiceListWhere(searchParams);
     const where = Object.keys(scopeConstraint).length > 0 ? { AND: [baseWhere, scopeConstraint] } : baseWhere;
-    const installerWhere = installerInvoiceWhere(parseInstallerFilter(searchParams.get('installerId')));
+    const tabFilters = new URLSearchParams(searchParams);
+    tabFilters.delete('status');
 
     const skip = (page - 1) * limit;
 
@@ -104,20 +105,26 @@ export async function GET(request: NextRequest) {
 
     const totalPages = Math.ceil(total / limit) || 1;
 
-    // Calculate stats — run all 7 queries in parallel
-    // Tab counters follow the installer filter (not status/month: they are
-    // the tabs themselves), so the numbers match what the list can show.
-    const sw = (extra: Record<string, unknown> = {}) => ({ AND: [installerWhere, scopeConstraint, extra] });
-    const [totalAll, unpaid, paid, pending, overdue, totalUnpaidAgg, totalPaidAgg] = await Promise.all([
-      prisma.invoice.count({ where: sw() }),
-      prisma.invoice.count({ where: sw({ status: { in: ['PENDING', 'OVERDUE'] } }) }),
-      prisma.invoice.count({ where: sw({ status: 'PAID' }) }),
-      prisma.invoice.count({ where: sw({ status: 'PENDING' }) }),
-      prisma.invoice.count({ where: sw({ status: 'OVERDUE' }) }),
-      prisma.invoice.aggregate({ where: sw({ status: { in: ['PENDING', 'OVERDUE'] } }), _sum: { amount: true } }),
-      prisma.invoice.aggregate({ where: sw({ status: 'PAID' }), _sum: { amount: true } }),
-    ]);
-    const stats = { total: totalAll, unpaid, paid, pending, overdue, totalUnpaidAmount: totalUnpaidAgg, totalPaidAmount: totalPaidAgg };
+    // Tab counts ignore only the selected status. Reuse the list/export scope.
+    const groups = await prisma.invoice.groupBy({
+      by: ['status'],
+      where: { AND: [scopeConstraint, buildInvoiceListWhere(tabFilters)] },
+      _sum: { amount: true }, _count: { _all: true },
+    });
+    const stats = { total: 0, unpaid: 0, paid: 0, pending: 0, overdue: 0, totalUnpaidAmount: 0, totalPaidAmount: 0 };
+    for (const group of groups) {
+      const count = group._count._all;
+      stats.total += count;
+      if (group.status === 'PAID') {
+        stats.paid += count;
+        stats.totalPaidAmount += group._sum.amount ?? 0;
+      } else if (group.status === 'PENDING' || group.status === 'OVERDUE') {
+        stats.unpaid += count;
+        stats.totalUnpaidAmount += group._sum.amount ?? 0;
+        if (group.status === 'OVERDUE') stats.overdue += count;
+        else stats.pending += count;
+      }
+    }
 
     // Batch payment review and activation states for the visible page only.
     const paidIds = invoices.filter(i => i.status === 'PAID').map(i => i.id);
@@ -140,11 +147,7 @@ export async function GET(request: NextRequest) {
       page,
       limit,
       ...(installerSummary ? { installerSummary } : {}),
-      stats: {
-        ...stats,
-        totalUnpaidAmount: stats.totalUnpaidAmount._sum.amount || 0,
-        totalPaidAmount: stats.totalPaidAmount._sum.amount || 0,
-      },
+      stats,
     });
   } catch {
     console.error('Get invoices error:');

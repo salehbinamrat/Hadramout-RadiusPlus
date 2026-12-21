@@ -16,45 +16,41 @@
  * Anything else (vouchers, agent deposits, referral, manual entries) has no
  * customer and stays null.
  */
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/server/db/client';
 
-/**
- * Resolves every row not looked at yet. Cheap when there is nothing new
- * (indexed `customer_linked_at IS NULL`), so callers run it before reading.
- * A row that finds no customer is only written off (stamped) once it is more
- * than 10 minutes old, so one written just before its invoice is visible gets
- * another chance. Returns the number of rows looked at.
- */
+/** Reconcile historical references in bounded batches outside list and export requests. */
 export async function linkTransactionCustomers(): Promise<number> {
-  return prisma.$executeRaw`
-    UPDATE transactions t
-    LEFT JOIN invoices i
-      ON i.invoiceNumber IN (
-        t.reference,
-        CASE WHEN t.reference LIKE 'INV-%' THEN SUBSTRING(t.reference, 5) END,
-        CASE WHEN t.reference LIKE 'TOPUP-%' THEN SUBSTRING(t.reference, 7) END
-      )
-    LEFT JOIN pppoe_users u
-      ON u.id = COALESCE(
-        i.userId,
-        CASE
-          WHEN t.reference LIKE 'AUTO-RENEW-%' THEN SUBSTRING(t.reference, 12, 36)
-          WHEN t.reference LIKE 'TOPUP-%' THEN SUBSTRING(t.reference, 7, 36)
-        END
-      )
-    SET t.pppoe_user_id = u.id,
-        t.customer_linked_at = CASE
-          WHEN u.id IS NOT NULL OR t.createdAt < UTC_TIMESTAMP(3) - INTERVAL 10 MINUTE THEN NOW(3)
-        END
-    WHERE t.customer_linked_at IS NULL
-  `;
-}
-
-/** Same as linkTransactionCustomers but never throws: a failed link only means fewer rows are grouped. */
-export async function linkTransactionCustomersSafe(): Promise<void> {
-  try {
-    await linkTransactionCustomers();
-  } catch (e) {
-    console.error('[transactions] linking customers failed:', e);
+  let after: string | undefined;
+  let changes = 0;
+  for (;;) {
+    const rows: { id: string }[] = await prisma.transaction.findMany({
+      where: { customerLinkedAt: null, ...(after && { id: { gt: after } }) },
+      select: { id: true }, orderBy: { id: 'asc' }, take: 250,
+    });
+    if (!rows.length) return changes;
+    changes += await prisma.$executeRaw`
+      UPDATE transactions t
+      LEFT JOIN invoices i
+        ON i.invoiceNumber IN (
+          t.reference,
+          CASE WHEN t.reference LIKE 'INV-%' THEN SUBSTRING(t.reference, 5) END,
+          CASE WHEN t.reference LIKE 'TOPUP-%' THEN SUBSTRING(t.reference, 7) END
+        )
+      LEFT JOIN pppoe_users u
+        ON u.id = COALESCE(
+          i.userId,
+          CASE
+            WHEN t.reference LIKE 'AUTO-RENEW-%' THEN SUBSTRING(t.reference, 12, 36)
+            WHEN t.reference LIKE 'TOPUP-%' THEN SUBSTRING(t.reference, 7, 36)
+          END
+        )
+      SET t.pppoe_user_id = COALESCE(t.pppoe_user_id, u.id),
+          t.customer_linked_at = UTC_TIMESTAMP(3)
+      WHERE t.customer_linked_at IS NULL AND t.id IN (${Prisma.join(rows.map(row => row.id))})
+        AND (t.pppoe_user_id IS NOT NULL OR u.id IS NOT NULL OR t.createdAt < UTC_TIMESTAMP(3) - INTERVAL 10 MINUTE)
+    `;
+    if (rows.length < 250) return changes;
+    after = rows[rows.length - 1].id;
   }
 }

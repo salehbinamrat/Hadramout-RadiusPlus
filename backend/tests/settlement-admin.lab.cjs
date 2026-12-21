@@ -35,7 +35,7 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
     '@/server/services/notifications/dispatcher.service':{NotificationService:{notifyPaymentReceived:ok}},
     '@/server/services/notifications/push-templates.service':{}, '@/server/services/billing/invoice.service':{},
     '@/server/services/billing/regulatory-report.service':{remindRegulatoryDeadline:ok},
-    '@/server/services/billing/transaction-customer.service':{linkTransactionCustomersSafe:ok},
+    '@/server/services/billing/transaction-customer.service':{linkTransactionCustomers:ok},
     '@/server/services/billing/invoice-income.service':{},
     '@/server/services/app-flag.service':{hasFlag:async()=>true},
     '@/server/services/installer.service':{parseInstallerFilter:()=>null,installerInvoiceWhere:()=>({})},

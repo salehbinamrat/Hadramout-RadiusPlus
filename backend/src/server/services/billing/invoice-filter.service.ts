@@ -29,7 +29,13 @@ export function buildInvoiceListWhere(sp: URLSearchParams): Prisma.invoiceWhereI
       lte: endOfDayWIBtoUTC(new Date(Date.UTC(y, m, 0))),
     };
     if (status === 'PAID') where.paidAt = range;
-    else where.dueDate = range;
+    else if (!status || status === 'all') {
+      // The all tab is the union of the paid and unpaid date conventions.
+      and.push({ OR: [
+        { status: 'PAID', paidAt: range },
+        { status: { not: 'PAID' }, dueDate: range },
+      ] });
+    } else where.dueDate = range;
   }
 
   const startDate = sp.get('startDate');

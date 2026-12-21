@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'frontend/src/app/admin/invoices/**'
+      - 'frontend/src/app/admin/keuangan/page.tsx'
+      - 'frontend/src/app/admin/kepegawaian/gaji/page.tsx'
+      - 'frontend/scripts/ledger-browser.cjs'
       - 'frontend/src/components/ao/GlobalSearch.tsx'
       - 'frontend/src/app/admin/AdminClientLayout.tsx'
       - 'backend/src/app/api/admin/search/route.ts'
@@ -43,3 +46,5 @@ jobs:
           node "$tmp/test.mjs" "$GITHUB_WORKSPACE"
           cp frontend/scripts/invoice-navigation-browser.mjs "$tmp/navigation.mjs"
           node "$tmp/navigation.mjs" "$GITHUB_WORKSPACE"
+          cp frontend/scripts/ledger-browser.cjs "$tmp/ledger.cjs"
+          node "$tmp/ledger.cjs"

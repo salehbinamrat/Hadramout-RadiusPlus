@@ -11,7 +11,7 @@ import { prisma } from '@/server/db/client';
 import { z, parseBody } from '@/lib/parse-body';
 import type { Prisma } from '@prisma/client';
 import { buildTransactionFilters } from '@/server/services/billing/transaction-filter.service';
-import { linkTransactionCustomers, linkTransactionCustomersSafe } from '@/server/services/billing/transaction-customer.service';
+import { ledgerSummary, legacyIncomeLabels } from '@/server/finance/ledger-summary';
 import { pageAcrossGroups, summarizeTransactionsByInstaller, transactionGroupWhere } from '@/server/services/installer.service';
 
 const createTransactionSchema = z.object({
@@ -44,13 +44,12 @@ export async function GET(request: NextRequest) {
     // A–Z, then non-customer rows) with per-group totals.
     const groupByInstaller = searchParams.get("groupBy") === "installer";
 
-    // Resolve the customer of rows written since the last read, so the
-    // installer filter and grouping see them.
-    await linkTransactionCustomersSafe();
-
     const operatorScope = await resolveSessionOperatorScope(authCheck.session);
+    const customers = buildPppoeScopeWhere(operatorScope, searchParams.get('routerId'));
+    if (!customers.allowed) return NextResponse.json({ error: 'لا توجد صلاحية لهذه الشبكة' }, { status: 403 });
     const { list: rawWhere, stats: rawStatsWhere } = buildTransactionFilters(searchParams);
-    const scopeFilter = ledgerScope(operatorScope);
+    const scopeFilter: Prisma.transactionWhereInput = Object.keys(customers.where).length
+      ? { pppoeUser: customers.where } : {};
     const where: Prisma.transactionWhereInput = { AND: [rawWhere, scopeFilter] };
     const statsWhere: Prisma.transactionWhereInput = { AND: [rawStatsWhere, scopeFilter] };
     const include = {
@@ -81,27 +80,22 @@ export async function GET(request: NextRequest) {
           take: limit,
         });
 
-    // Totals cards: date range + installer (not type/category/search).
-    const sw = (extra: Prisma.transactionWhereInput) => ({ AND: [statsWhere, extra] });
-    const [pppoeCategory, hotspotCategory, installCategory] = await Promise.all([
-      prisma.transactionCategory.findFirst({ where: { name: "سداد الاشتراكات", type: "INCOME" } }),
-      prisma.transactionCategory.findFirst({ where: { name: "سداد كروت الإنترنت", type: "INCOME" } }),
-      prisma.transactionCategory.findFirst({ where: { name: "رسوم التركيب", type: "INCOME" } }),
+    // Keep the period summary for existing clients and expose the exact filtered
+    // result separately. Reduce each scope to one grouped read, not seven totals.
+    const totals = (filter: Prisma.transactionWhereInput) => prisma.transaction.groupBy({
+      by: ['type', 'categoryId'], where: filter, _sum: { amount: true }, _count: { _all: true },
+    }).then(groups => groups.map(g => ({
+      categoryId: g.categoryId, type: g.type, amount: g._sum.amount ?? 0, count: g._count._all,
+    })));
+    const [labels, period, filtered] = await Promise.all([
+      prisma.transactionCategory.findMany({
+        where: { type: 'INCOME', name: { in: legacyIncomeLabels } }, select: { id: true, name: true },
+      }),
+      totals(statsWhere),
+      searchParams.get('search') || searchParams.get('categoryId') || searchParams.get('type') ? totals(where) : null,
     ]);
-    const [incomeTotal, expenseTotal, incomeCount, expenseCount, pppoeIncome, hotspotIncome, installIncome] = await Promise.all([
-      prisma.transaction.aggregate({ where: sw({ type: "INCOME" }), _sum: { amount: true } }),
-      prisma.transaction.aggregate({ where: sw({ type: "EXPENSE" }), _sum: { amount: true } }),
-      prisma.transaction.count({ where: sw({ type: "INCOME" }) }),
-      prisma.transaction.count({ where: sw({ type: "EXPENSE" }) }),
-      prisma.transaction.aggregate({ where: sw({ type: "INCOME", categoryId: pppoeCategory?.id ?? '__none__' }), _sum: { amount: true }, _count: true }),
-      prisma.transaction.aggregate({ where: sw({ type: "INCOME", categoryId: hotspotCategory?.id ?? '__none__' }), _sum: { amount: true }, _count: true }),
-      prisma.transaction.aggregate({ where: sw({ type: "INCOME", categoryId: installCategory?.id ?? '__none__' }), _sum: { amount: true }, _count: true }),
-    ]);
-
-    const totalIncome = incomeTotal._sum.amount || 0;
-    const totalExpense = expenseTotal._sum.amount || 0;
-    const balance = Number(totalIncome) - Number(totalExpense);
-
+    const names = new Map(labels.map(row => [row.id, row.name]));
+    const stats = ledgerSummary(period, names);
     return NextResponse.json({
       success: true,
       transactions,
@@ -113,19 +107,8 @@ export async function GET(request: NextRequest) {
         totalPages: Math.ceil(total / limit),
       },
       ...(installerSummary ? { installerSummary } : {}),
-      stats: {
-        totalIncome: Number(totalIncome),
-        totalExpense: Number(totalExpense),
-        balance,
-        incomeCount,
-        expenseCount,
-        pppoeIncome: Number(pppoeIncome._sum.amount || 0),
-        pppoeCount: pppoeIncome._count,
-        hotspotIncome: Number(hotspotIncome._sum.amount || 0),
-        hotspotCount: hotspotIncome._count,
-        installIncome: Number(installIncome._sum.amount || 0),
-        installCount: installIncome._count,
-      },
+      stats,
+      resultStats: filtered ? ledgerSummary(filtered, names) : stats,
     });
   } catch (error) {
     console.error("Get transactions error:", error);
@@ -325,14 +308,13 @@ export async function DELETE(request: NextRequest) {
 
     // ── Delete by filter ─────────────────────────────────────────────────
     if (filterDelete) {
-      // Exactly the rows the list shows for these filters (installer
-      // included), so the count in the confirmation is what gets deleted.
-      // Strict here: if the links could not be refreshed, delete nothing
-      // rather than delete by stale links.
-      await linkTransactionCustomers();
+      const expected = searchParams.get('expectedCount');
+      if (expected !== null && (!/^\d+$/.test(expected) || !Number.isSafeInteger(Number(expected)) || Number(expected) < 1)) {
+        return NextResponse.json({ error: 'عدد الحركات غير صالح' }, { status: 400 });
+      }
       const { list: where } = buildTransactionFilters(searchParams);
-
-      const result = await deleteManualLedgerRows(prisma, { AND: [scope, where] });
+      const result = await deleteManualLedgerRows(prisma, { AND: [scope, where] },
+        expected === null ? undefined : Number(expected));
       return NextResponse.json({ success: true, message: `تم حذف ${result.count} معاملة`, count: result.count });
     }
 

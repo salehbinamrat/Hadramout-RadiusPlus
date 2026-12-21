@@ -64,13 +64,17 @@ export default function GajiPage() {
   const detail = openId ? detailData?.period : undefined;
   const profiles = profData?.profiles || [];
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: buildQueryKey('/api/admin/payroll') });
+  const refresh = () => Promise.all([
+    '/api/admin/payroll/periods',
+    '/api/admin/payroll/profiles',
+    ...(openId ? [`/api/admin/payroll/periods/${openId}`] : []),
+  ].map(path => queryClient.invalidateQueries({ queryKey: buildQueryKey(path) })));
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
     try {
       await fn();
       showSuccess(ok);
-      refresh();
+      await refresh();
     } catch (err: any) {
       showError(err?.message || 'فشل التنفيذ');
     } finally {

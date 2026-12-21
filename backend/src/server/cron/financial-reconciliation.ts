@@ -20,7 +20,7 @@ import { isReconciledReversal } from '@/server/finance/invoice-reversal';
 import { nowWIB } from '@/lib/timezone';
 import { recordInvoiceIncome, invoiceReference } from '@/server/services/billing/invoice-income.service';
 import { remindRegulatoryDeadline } from '@/server/services/billing/regulatory-report.service';
-import { linkTransactionCustomersSafe } from '@/server/services/billing/transaction-customer.service';
+import { linkTransactionCustomers } from '@/server/services/billing/transaction-customer.service';
 import { hasFlag, setFlag } from '@/server/services/app-flag.service';
 
 export interface ReconciliationIssue {
@@ -127,7 +127,7 @@ export async function runFinancialReconciliation(): Promise<ReconciliationResult
   const ledgerBackfilled = await backfillCollectorLedger(issues);
 
   // Link new Riwayat Transaksi rows to their customer (installer grouping)
-  await linkTransactionCustomersSafe();
+  await linkTransactionCustomers();
 
   const completedAt = nowWIB();
   const durationMs = completedAt.getTime() - startedAt.getTime();
@@ -186,6 +186,7 @@ async function backfillCollectorLedger(issues: ReconciliationIssue[]): Promise<n
       },
       select: {
         invoiceNumber: true,
+        userId: true,
         amount: true,
         paidAt: true,
         paidById: true,
@@ -216,6 +217,7 @@ async function backfillCollectorLedger(issues: ReconciliationIssue[]): Promise<n
         const method = !inv.paymentMethod || inv.paymentMethod === 'cash' ? 'نقدًا' : inv.paymentMethod;
         const added = await recordInvoiceIncome(prisma, {
           invoiceNumber: inv.invoiceNumber,
+          userId: inv.userId,
           amount: inv.amount,
           customerName: inv.user?.name || inv.customerName || inv.customerUsername || 'مشترك',
           profileName: inv.user?.profile?.name,

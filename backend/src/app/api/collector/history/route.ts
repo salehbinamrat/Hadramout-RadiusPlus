@@ -1,26 +1,50 @@
+import { ADEN_OFFSET_MS, getAdenMonthKey, parseAdenMonthRange } from '@/server/finance/aden-period';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { checkAuth } from '@/server/middleware/api-auth';
 import { verifyCollector } from '@/server/auth/collector-auth';
 
+type Receipt = { paidAt: Date | null; paymentMethod: string | null; amount: number };
+
+function monthlyReceipts(invoices: Receipt[]) {
+  const months = new Map<string, { total_count: number; total_amount: number; cash_amount: number; transfer_amount: number }>();
+  for (const invoice of invoices) {
+    if (!invoice.paidAt) continue;
+    const month = getAdenMonthKey(invoice.paidAt);
+    const totals = months.get(month) ?? { total_count: 0, total_amount: 0, cash_amount: 0, transfer_amount: 0 };
+    totals.total_count++;
+    totals.total_amount += invoice.amount;
+    if (!invoice.paymentMethod || invoice.paymentMethod === 'cash') totals.cash_amount += invoice.amount;
+    else totals.transfer_amount += invoice.amount;
+    months.set(month, totals);
+  }
+  return Array.from(months, ([month, data]) => ({ month, ...data }))
+    .sort((a, b) => b.month.localeCompare(a.month));
+}
+
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const months = Math.min(parseInt(searchParams.get('months') || '6'), 24);
+  const months = Number(searchParams.get('months') ?? '6');
+  if (!Number.isSafeInteger(months) || months < 1 || months > 24) {
+    return NextResponse.json({error:'حدّد فترة بين شهر و24 شهرًا.'}, {status:400});
+  }
+  const now = new Date();
+  const period = parseAdenMonthRange(null, now);
+  if (!period.valid) return NextResponse.json({error:period.error}, {status:400});
+  // The start of an Aden month is 21:00 UTC on the preceding calendar day.
+  const cutoff = new Date(Date.UTC(period.year, period.month - months, 1) - ADEN_OFFSET_MS);
 
   // Try collector auth first
   const collector = await verifyCollector(req);
   
   if (collector) {
     try {
-      const cutoff = new Date();
-      cutoff.setMonth(cutoff.getMonth() - months);
-
       const invoices = await prisma.invoice.findMany({
         where: {
           status: 'PAID',
           paidById: collector.id,
-          paidAt: { gte: cutoff },
-          paymentMethod: { not: 'discount' },
+          paidAt: { gte: cutoff, lte: now },
+          OR: [{ paymentMethod: null }, { paymentMethod: { not: 'discount' } }],
         },
         select: {
           amount: true,
@@ -29,26 +53,13 @@ export async function GET(req: NextRequest) {
         },
       });
 
-      const monthlyMap: Record<string, { total_count: number; total_amount: number; cash_amount: number; transfer_amount: number }> = {};
-
-      for (const inv of invoices) {
-        const m = inv.paidAt?.toISOString().slice(0, 7) || 'unknown';
-        if (!monthlyMap[m]) monthlyMap[m] = { total_count: 0, total_amount: 0, cash_amount: 0, transfer_amount: 0 };
-        monthlyMap[m].total_count++;
-        monthlyMap[m].total_amount += inv.amount;
-        if (!inv.paymentMethod || inv.paymentMethod === 'cash') monthlyMap[m].cash_amount += inv.amount;
-        else monthlyMap[m].transfer_amount += inv.amount;
-      }
-
       return NextResponse.json({
         collector_id: collector.id,
         collector_name: collector.name,
         collector_username: collector.username,
         total_count: invoices.length,
         total_amount: invoices.reduce((s, i) => s + i.amount, 0),
-        monthly: Object.entries(monthlyMap)
-          .map(([month, data]) => ({ month, ...data }))
-          .sort((a, b) => b.month.localeCompare(a.month)),
+        monthly: monthlyReceipts(invoices),
       });
     } catch (error) {
       console.error('Collector history error:', error);
@@ -74,15 +85,12 @@ export async function GET(req: NextRequest) {
 
     if (collectors.length === 0) return NextResponse.json([]);
 
-    const cutoff = new Date();
-    cutoff.setMonth(cutoff.getMonth() - months);
-
     const invoices = await prisma.invoice.findMany({
       where: {
         status: 'PAID',
         paidById: { in: collectors.map(c => c.id) },
-        paidAt: { gte: cutoff },
-        paymentMethod: { not: 'discount' },
+        paidAt: { gte: cutoff, lte: now },
+        OR: [{ paymentMethod: null }, { paymentMethod: { not: 'discount' } }],
       },
       select: {
         paidById: true,
@@ -92,28 +100,19 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    const result = collectors.map(c => {
-      const cInvoices = invoices.filter(i => i.paidById === c.id);
-      const monthlyMap: Record<string, { total_count: number; total_amount: number; cash_amount: number; transfer_amount: number }> = {};
-
-      for (const inv of cInvoices) {
-        const m = inv.paidAt?.toISOString().slice(0, 7) || 'unknown';
-        if (!monthlyMap[m]) monthlyMap[m] = { total_count: 0, total_amount: 0, cash_amount: 0, transfer_amount: 0 };
-        monthlyMap[m].total_count++;
-        monthlyMap[m].total_amount += inv.amount;
-        if (!inv.paymentMethod || inv.paymentMethod === 'cash') monthlyMap[m].cash_amount += inv.amount;
-        else monthlyMap[m].transfer_amount += inv.amount;
-      }
-
-      return {
-        collector_id: c.id,
-        collector_name: c.name,
-        collector_username: c.username,
-        monthly: Object.entries(monthlyMap)
-          .map(([month, data]) => ({ month, ...data }))
-          .sort((a, b) => b.month.localeCompare(a.month)),
-      };
-    });
+    const byCollector = new Map<string, typeof invoices>();
+    for (const invoice of invoices) {
+      if (!invoice.paidById) continue;
+      const rows = byCollector.get(invoice.paidById) ?? [];
+      rows.push(invoice);
+      byCollector.set(invoice.paidById, rows);
+    }
+    const result = collectors.map(c => ({
+      collector_id: c.id,
+      collector_name: c.name,
+      collector_username: c.username,
+      monthly: monthlyReceipts(byCollector.get(c.id) ?? []),
+    }));
 
     return NextResponse.json(result);
   } catch (error) {

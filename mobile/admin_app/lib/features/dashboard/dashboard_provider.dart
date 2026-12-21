@@ -81,7 +81,7 @@ class DashboardProvider extends ChangeNotifier with SessionNotifications {
         can('invoices.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/payment-activity', query: {...q, 'limit': 5})) : Future<dynamic>.value(null),
         can('customers.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/new-customers', query: q)) : Future<dynamic>.value(null),
         can('keuangan.view') ? _optional(() => ApiClient.instance.get('/api/dashboard/analytics', query: {...q, 'type': 'financial'})) : Future<dynamic>.value(null),
-        user?.canReviewTransfers == true ? _optional(() => ApiClient.instance.get('/api/manual-payments', query: {'status': 'PENDING'})) : Future<dynamic>.value(null),
+        user?.canReviewTransfers == true ? _optional(() => ApiClient.instance.get('/api/manual-payments', query: {'status': 'PENDING', 'limit': 1})) : Future<dynamic>.value(null),
       ]);
       if (generation != _generation) return;
       final res = results[0];
@@ -100,7 +100,7 @@ class DashboardProvider extends ChangeNotifier with SessionNotifications {
       final financial = data is Map ? data['financial'] : null;
       incomeExpense = matches(analytics, 'monthKey') ? _list(financial, 'incomeExpense') : const [];
       final manual = results[5];
-      pendingManualPayments = manual is Map && manual['data'] is List ? (manual['data'] as List).length : null;
+      pendingManualPayments = pendingReceiptTotal(manual);
     } on ApiException catch (e) {
       if (generation == _generation) error = e.message;
     } finally {
@@ -109,6 +109,14 @@ class DashboardProvider extends ChangeNotifier with SessionNotifications {
         notifyListeners();
       }
     }
+  }
+
+  // A page can be shorter than the total, even when there is only one result.
+  static int? pendingReceiptTotal(dynamic response) {
+    if (response is! Map || response['success'] != true) return null;
+    final paging = response['pagination'];
+    final total = paging is Map ? paging['total'] : null;
+    return total is int && total >= 0 ? total : null;
   }
 
   static List<Map<String, dynamic>> _list(dynamic res, String key) {

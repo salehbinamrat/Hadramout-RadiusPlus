@@ -53,5 +53,6 @@ export async function bookInvoiceReceipt(
     id: posting?.ledgerId ?? crypto.randomUUID(), categoryId: posting?.categoryId ?? 'cat-income-pppoe',
     type: 'INCOME', amount, description: (posting?.categoryId === 'cat-income-topup' ? 'شحن رصيد ' : 'سداد فاتورة ') + invoiceNumber,
     date: paidAt, reference, notes: posting?.notes, createdBy: posting?.actorId, pppoeUserId: posting?.userId,
+    ...(posting && { customerLinkedAt: paidAt }),
   } });
 }
