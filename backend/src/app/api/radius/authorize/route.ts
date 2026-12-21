@@ -28,7 +28,9 @@ export async function POST(request: NextRequest) {
   const blocked = rejectNonLocal(request);
   if (blocked) return blocked;
 
-  let username: string | undefined;
+  // FreeRADIUS records the final result once in post-auth, including
+  // rejections. This hook must not record a second row or use the password
+  // column to store a reason before the final authentication decision.
   try {
     const rawBody = await request.text();
     let body: any;
@@ -38,7 +40,7 @@ export async function POST(request: NextRequest) {
       const cleaned = rawBody.replace(/\\"/g, '"');
       body = JSON.parse(cleaned);
     }
-    username = typeof body?.username === 'string' ? body.username.trim() : undefined;
+    const username = typeof body?.username === 'string' ? body.username.trim() : undefined;
     const requestNasIp = typeof body?.nasIp === 'string' ? body.nasIp.trim() : undefined;
 
     // Fail-Closed: reject missing/empty username instead of falling back to SQL
@@ -69,7 +71,6 @@ export async function POST(request: NextRequest) {
         const now=nowWIB();
         if (pppoeUser.status === 'blocked' || pppoeUser.status === 'BLOCKED') {
           const message = 'تم حظر الحساب - يرجى التواصل مع الإدارة';
-          await logRejection(username, message);
           return NextResponse.json({
             "control:Auth-Type": "Reject",
             "reply:Reply-Message": message,
@@ -78,7 +79,6 @@ export async function POST(request: NextRequest) {
 
         if (pppoeUser.status === 'stop' || pppoeUser.status === 'suspended' || pppoeUser.status === 'SUSPENDED') {
           const message = 'تم إيقاف الاشتراك - يرجى التواصل مع الإدارة';
-          await logRejection(username, message);
           return NextResponse.json({
             "control:Auth-Type": "Reject",
             "reply:Reply-Message": message,
@@ -97,7 +97,6 @@ export async function POST(request: NextRequest) {
         return new NextResponse(null,{status:204});
       }
 
-      await logRejection(username, 'المستخدم غير مسجل في النظام');
       return NextResponse.json({
         "control:Auth-Type": "Reject",
         "reply:Reply-Message": "المستخدم غير مسجل في النظام",
@@ -180,8 +179,6 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      await logRejection(username, replyMessage);
-
       return NextResponse.json({
         "control:Auth-Type": "Reject",
         "reply:Reply-Message": replyMessage,
@@ -224,23 +221,5 @@ export async function POST(request: NextRequest) {
       "control:Auth-Type": "Reject",
       "reply:Reply-Message": "تعذر التحقق من صلاحية الحساب مؤقتاً - يرجى المحاولة لاحقاً",
     }, { status: 200 });
-  }
-}
-
-/**
- * Log authentication rejection to radpostauth table
- */
-async function logRejection(username: string, replyMessage: string) {
-  try {
-    await prisma.radpostauth.create({
-      data: {
-        username,
-        pass: replyMessage,
-        reply: 'Access-Reject',
-        authdate: nowWIB(),
-      },
-    });
-  } catch (error) {
-    console.error('[AUTHORIZE] تعذر تسجيل الرفض');
   }
 }

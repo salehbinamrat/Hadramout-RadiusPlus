@@ -4,6 +4,7 @@ import json
 import os
 import statistics
 import time
+from importlib.metadata import version
 from pathlib import Path
 
 from pyrad import packet
@@ -15,6 +16,9 @@ def main():
     if (not Path('/.dockerenv').exists() or set(os.listdir('/sys/class/net')) != {'lo'}
             or os.environ.get('ANTENNA_DISPOSABLE') != 'yes'):
         raise SystemExit('This probe requires an isolated lab container without a network adapter.')
+    # 2.4 may parse binary attributes as hex and fail before sending a request.
+    if version('pyrad') != '2.6.0':
+        raise SystemExit('Use the pinned pyrad 2.6.0 lab client.')
     attributes = Dictionary(io.StringIO(
         'ATTRIBUTE User-Name 1 string\nATTRIBUTE User-Password 2 string\n'
         'ATTRIBUTE NAS-IP-Address 4 ipaddr\nATTRIBUTE Message-Authenticator 80 octets\n'))
