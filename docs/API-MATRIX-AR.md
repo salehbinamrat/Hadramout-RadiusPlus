@@ -405,13 +405,14 @@
 | [`/api/hotspot/rekap-voucher/export`](../backend/src/app/api/hotspot/rekap-voucher/export/route.ts) | `GET` — |
 | [`/api/hotspot/voucher`](../backend/src/app/api/hotspot/voucher/route.ts) | `DELETE` ويب، إ<br>`GET` ويب، إ<br>`PATCH` ويب، إ<br>`POST` — |
 | [`/api/hotspot/voucher/[id]`](../backend/src/app/api/hotspot/voucher/%5Bid%5D/route.ts) | `DELETE` ويب<br>`POST` — |
-| [`/api/hotspot/voucher/bulk`](../backend/src/app/api/hotspot/voucher/bulk/route.ts) | `GET` —<br>`POST` ويب |
+| [`/api/hotspot/voucher/bulk`](../backend/src/app/api/hotspot/voucher/bulk/route.ts) | `GET` ويب، إ<br>`POST` توافق CSV |
 | [`/api/hotspot/voucher/bulk-delete`](../backend/src/app/api/hotspot/voucher/bulk-delete/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/cleanup-mikrotik`](../backend/src/app/api/hotspot/voucher/cleanup-mikrotik/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/delete-expired`](../backend/src/app/api/hotspot/voucher/delete-expired/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/delete-expired/scoped`](../backend/src/app/api/hotspot/voucher/delete-expired/scoped/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/delete-multiple`](../backend/src/app/api/hotspot/voucher/delete-multiple/route.ts) | `POST` ويب، إ |
 | [`/api/hotspot/voucher/export`](../backend/src/app/api/hotspot/voucher/export/route.ts) | `GET` — |
+| [`/api/hotspot/voucher/import`](../backend/src/app/api/hotspot/voucher/import/route.ts) | `GET` ويب، إ<br>`POST` ويب، إ |
 | [`/api/hotspot/voucher/issue/part`](../backend/src/app/api/hotspot/voucher/issue/part/route.ts) | `POST` ويب، إ |
 | [`/api/hotspot/voucher/print-html`](../backend/src/app/api/hotspot/voucher/print-html/route.ts) | `POST` إ |
 | [`/api/hotspot/voucher/print-jobs`](../backend/src/app/api/hotspot/voucher/print-jobs/route.ts) | `GET` —<br>`POST` — |

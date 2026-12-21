@@ -42,6 +42,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - database: phase_voucher_import
+            lab: import-stock
           - database: phase_login_scope
             lab: radius-login
           - database: phase_antenna_retention

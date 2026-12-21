@@ -16,7 +16,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Pagination } from "@/components/Pagination"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
-import { Plus, Loader2, Trash2, Ticket, Printer, Check, Download, Upload, FileSpreadsheet, MessageCircle, Wifi, Pencil, Search, X, Layers } from "lucide-react"
+import { Plus, Loader2, Trash2, Ticket, Printer, Check, Download, Upload, MessageCircle, Wifi, Pencil, Search, X, Layers } from "lucide-react"
 import { BatchPrintJobModal } from "./_components/BatchPrintJobModal"
 import { useAdminPermissions } from '@/app/admin/admin-context'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -27,6 +27,7 @@ import { apiAdmin, buildUrl } from '@/lib/api'
 import { ApiError } from '@/lib/api/client'
 import { useApiQuery, useQueryClient } from '@/lib/api/hooks'
 
+import { VoucherImport } from './_components/VoucherImport'
 import { VoucherAccess, type AccessCard } from './_components/VoucherAccess'
 type PdfDraft = Pick<VoucherIssueDraft,'operatorId'|'batchCode'|'pdfTemplateId'|'totalQuantity'> & { options: { profileId: string } }
 interface Voucher extends AccessCard {
@@ -59,10 +60,6 @@ interface VoucherDeleteMultipleResponse { deleted: number }
 interface VoucherWhatsAppResponse { success: boolean; error?: string }
 interface PdfExportResponse {
   pdfData: ReportTable & { generatedAt: string };
-}
-interface VoucherImportResponse {
-  batchCode: string;
-  results: { success: number; imported: number; reconciled: number; failed: number; errors: { line: number; error: string }[] };
 }
 interface VoucherEditResponse { updated: number }
 
@@ -130,17 +127,6 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
   const [editForm, setEditForm] = useState({ profileId: '', routerId: '', agentId: '', clearAgent: false, clearRouter: false })
   const [editSaving, setEditSaving] = useState(false)
   const [isImportDialogOpen, setIsImportDialogOpen] = useState(false)
-  const [importFile, setImportFile] = useState<File | null>(null)
-  const [importProfileId, setImportProfileId] = useState('')
-  const [importBatchCode, setImportBatchCode] = useState('')
-  const [importing, setImporting] = useState(false)
-  const [importRouterId, setImportRouterId] = useState('')
-  const [importResult, setImportResult] = useState<VoucherImportResponse['results'] | null>(null)
-  const closeImport = () => {
-    if (importing) return
-    setIsImportDialogOpen(false); setImportFile(null); setImportProfileId('')
-    setImportRouterId(''); setImportBatchCode(''); setImportResult(null)
-  }
   const [formData, setFormData] = useState({ quantity: "", profileId: "", routerId: "", agentId: "", codeLength: "6", prefix: "", voucherType: "same", codeType: "alpha-upper" })
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(100)
@@ -553,24 +539,6 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
     setIsBatchPrintModalOpen(true)
   }
 
-  const handleImport = async () => {
-    if (!importFile || !importProfileId) { await showError(t('pppoe.selectFileAndProfile')); return; }
-    setImporting(true); setImportResult(null);
-    try {
-      const fd = new FormData()
-      fd.append('file', importFile)
-      fd.append('profileId', importProfileId)
-      if (importRouterId) fd.append('routerId', importRouterId)
-      // Keep the same batch even if the first response is lost.
-      const batch = importBatchCode || 'IMPORT-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')
-      setImportBatchCode(batch)
-      fd.append('batchCode', batch)
-      const data = await apiAdmin<VoucherImportResponse>('/api/hotspot/voucher/bulk', { method: 'POST', body: fd });
-      setImportResult(data.results)
-      if (data.results.success) queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] })
-    } catch (e: unknown) { console.error(e); await showError((e instanceof Error ? e.message : String(e)) || t('common.failed')); } finally { setImporting(false); }
-  }
-
   const openEditSingle = (v: Voucher) => {
     const matchedProfile = profiles.find(p => p.name === v.profile.name)
     setEditTargetIds([v.id])
@@ -847,7 +815,7 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
           <Button variant="outline" size="sm" onClick={handleExportPDFList} disabled={listPending || !voucherSnapshot || !!exporting} aria-busy={exporting === 'pdf'} className="h-7 text-[11px] px-2 border-destructive text-destructive hover:bg-destructive/10">{exporting === 'pdf' ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <Download className="h-3 w-3 mr-1" />}PDF</Button>
           <Button variant="outline" size="sm" onClick={handleExportVoucherCards} disabled={listPending} className="h-7 text-[11px] px-2 border-primary text-primary hover:bg-primary/10"><Printer className="h-3 w-3 mr-1" />طباعة كروت الصفحة</Button>
           <Button variant="outline" size="sm" onClick={handlePrintBatch} disabled={filtersPending} className="h-7 text-[11px] px-2 border-[#800020] text-[#800020] hover:bg-[#800020]/10 dark:border-[#e5989b] dark:text-[#e5989b]"><Layers className="h-3 w-3 me-1" />طباعة دفعية (25,000)</Button>
-          {canIssue && <Button variant="outline" size="sm" onClick={() => setIsImportDialogOpen(true)} className="h-7 text-[11px] px-2"><Upload className="h-3 w-3 mr-1" />استيراد CSV</Button>}
+          {canIssue && <Button variant="outline" size="sm" title="استيراد CSV وExcel وPDF أو لصق الكروت" onClick={() => setIsImportDialogOpen(true)} className="h-7 text-[11px] px-2"><Upload className="h-3 w-3 mr-1" />استيراد الكروت</Button>}
           {canIssue ? <>
           <Button variant="outline" size="sm" onClick={() => { setFormData(prev => ({...prev, quantity: '1'})); setIsGenerateDialogOpen(true); }} className="h-7 text-[11px] px-2"><Plus className="h-3 w-3 me-1" />إضافة مستخدم واحد</Button>
           <Dialog open={isGenerateDialogOpen} onOpenChange={setIsGenerateDialogOpen} modal={false}>
@@ -1365,33 +1333,15 @@ function VoucherList({ canManage, canIssue, canReadProfiles }: { canManage: bool
         selection={printSelection}
       />
 
-      {/* Import Dialog */}
-      <Dialog open={isImportDialogOpen} onOpenChange={open => open ? setIsImportDialogOpen(true) : closeImport()} modal={false}>
-        <DialogContent className="max-w-sm max-h-[92dvh] overflow-y-auto">
-          <DialogHeader><DialogTitle className="text-sm">{t('common.import')} CSV</DialogTitle><DialogDescription className="text-xs">{t('common.upload')} {t('hotspot.code')}</DialogDescription></DialogHeader>
-          <div className="space-y-3">
-            <div><Label className="text-[11px]">{t('hotspot.csvFile')} *</Label><div className="flex items-center gap-2"><Input type="file" accept=".csv" disabled={importing} onChange={(e) => { setImportFile(e.target.files?.[0] || null); setImportResult(null) }} className="flex-1 h-8 text-xs" />{importFile && <FileSpreadsheet className="h-4 w-4 text-success" />}</div></div>
-            <div><Label className="text-[11px]">{t('hotspot.profile')} *</Label><Select disabled={importing} value={importProfileId} onValueChange={v => { setImportProfileId(v); setImportResult(null) }}><SelectTrigger className="h-8 text-xs"><SelectValue placeholder={t('common.select')} /></SelectTrigger><SelectContent>{profiles.filter(p => p.isActive !== false).map(p => <SelectItem key={p.id} value={p.id}>{p.name} - {formatCurrency(p.sellingPrice)}</SelectItem>)}</SelectContent></Select></div>
-            <div><Label className="text-[11px]">{t('hotspot.batchCode')}</Label><Input {...LTR_ENGLISH_INPUT_PROPS} disabled={importing} value={importBatchCode} onChange={(e) => { setImportBatchCode(sanitizeBatchCode(e.target.value)); setImportResult(null) }} className="h-8 text-xs" placeholder={t('hotspot.autoGenerate')} /></div>
-            <div><Label className="text-[11px]">الراوتر</Label>
-              <select className="w-full h-8 border bg-background rounded text-xs" value={importRouterId} disabled={importing}
-                onChange={e => { setImportRouterId(e.target.value); setImportResult(null) }}>
-                <option value="">حسب نطاق المشغّل</option>
-                {routers.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
-              </select>
-            </div>
-            <p className="text-xs text-muted-foreground">يُحفظ كل صف بعد مزامنته مع RADIUS. لإعادة المحاولة استخدم نفس الملف ورمز الدفعة.</p>
-            {importResult && <div role="status" className="p-3 border border-border rounded bg-muted text-xs space-y-1">
-              <div>كروت جديدة متزامنة <b>{importResult.imported}</b></div>
-              <div>أُعيدت مزامنتها دون إصدار جديد <b>{importResult.reconciled}</b></div>
-              <div className={importResult.failed ? 'text-destructive' : 'text-success'}>صفوف لم تكتمل <b>{importResult.failed}</b></div>
-              <ul className="max-h-32 overflow-y-auto">{importResult.errors.map(item =>
-                <li key={item.line}>الصف {item.line} — {item.error}</li>)}</ul>
-            </div>}
-          </div>
-          <DialogFooter className="gap-2"><Button variant="outline" size="sm" onClick={closeImport} disabled={importing} className="h-7 text-xs">{t('common.cancel')}</Button><Button size="sm" onClick={handleImport} disabled={!importFile || !importProfileId || importing} className="h-7 text-xs">{importing ? <><Loader2 className="h-3 w-3 mr-1 animate-spin" />{t('common.loading')}</> : <><Upload className="h-3 w-3 mr-1" />{t('common.import')}</>}</Button></DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {canIssue && isImportDialogOpen && <VoucherImport profiles={profiles} routers={routers}
+        onClose={() => setIsImportDialogOpen(false)}
+        onSaved={(batchCode, count) => {
+          setIsImportDialogOpen(false)
+          clearFilters()
+          setFilterBatch(batchCode)
+          void queryClient.invalidateQueries({ queryKey: ['/api/hotspot/voucher'] })
+          void showSuccess('تم استيراد ' + count + ' كرت. تعرض القائمة هذه الدفعة فقط.')
+        }} />}
 
       {/* Delete Batch Confirmation */}
       <AlertDialog open={!!deleteBatchCode} onOpenChange={() => setDeleteBatchCode(null)}>

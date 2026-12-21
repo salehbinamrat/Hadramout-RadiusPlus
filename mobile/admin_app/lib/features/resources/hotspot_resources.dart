@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -822,39 +823,88 @@ CrudConfig vouchersConfig() {
         await CrudListScreen.open(ctx, evoucherOrdersConfig());
         return false;
       }, anyPermission: const ['invoices.view']),
-      CrudAction('استيراد CSV', Icons.upload_file_rounded, (ctx, _) async {
-        Json? out;
+      CrudAction('استيراد الكروت', Icons.upload_file_rounded, (ctx, _) async {
+        var imported = 0;
         final ok = await openForm(
           ctx,
           title: 'استيراد الكروت',
-          submitLabel: 'اختر ملف CSV',
+          submitLabel: 'معاينة الكروت',
           fields: [
-            const FieldSpec.note('يحتوي ملف CSV على عمود "code" (كود واحد في كل سطر). يمكنك تنزيل النموذج من هذه القائمة.'),
-            FieldSpec('profileId', 'باقات Hotspot', type: FieldType.select, required: true, loadOptions: Lookups.hotspotProfiles),
-            FieldSpec('routerId', 'الراوتر', type: FieldType.select, loadOptions: Lookups.routers, helper: 'اختر الراوتر عند تقييد حسابك بأكثر من شبكة.'),
-            const FieldSpec('batchCode', 'رمز الدفعة', hint: 'اتركه فارغًا للإنشاء التلقائي'),
+            const FieldSpec.note('اختر باقة واحدة للكروت الجديدة والمستخدمة. تحصل كل إضافة على رصيد كامل عند أول دخول.'),
+            FieldSpec('profileId', 'الباقة', type: FieldType.select, required: true, loadOptions: Lookups.hotspotProfiles),
+            FieldSpec('routerId', 'راوتر RADIUS', type: FieldType.select, required: true, loadOptions: Lookups.routers),
+            const FieldSpec('voucherType', 'عند غياب كلمة المرور', type: FieldType.select, required: true, initial: 'same',
+              options: [('same', 'كلمة المرور هي رقم الكرت'), ('username_only', 'الدخول بالرقم فقط')]),
+            const FieldSpec('batchCode', 'رمز الدفعة (اختياري)', hint: 'تلقائي'),
+            const FieldSpec('source', 'المصدر', type: FieldType.select, initial: 'file', required: true,
+              options: [('file', 'ملف Excel أو PDF نصي أو CSV'), ('paste', 'لصق الكروت')]),
+            FieldSpec('text', 'رقم في كل سطر أو عمودان من Excel', type: FieldType.multiline, required: true,
+              preserveWhitespace: true, visibleIf: (v) => v['source'] == 'paste'),
+            const FieldSpec.note('حتى 2000 كرت و4 ميغابايت. استخدم XLSX واحفظ الأرقام كنص لحماية الأصفار الأولى.'),
           ],
           onSubmit: (v) async {
-            final res = await pickAndUpload(
+            PlatformFile? selected;
+            if (v['source'] == 'file') {
+              try {
+                final picked = await FilePicker.platform.pickFiles(
+                  type: FileType.custom, allowedExtensions: ['xlsx', 'pdf', 'csv', 'tsv', 'txt'],
+                );
+                selected = picked?.files.single;
+              } catch (_) {
+                throw ApiException('تعذّر فتح الملف. يمكنك لصق الأرقام مباشرة.');
+              }
+              if (selected == null || selected.path == null) throw ApiException('لم يتم اختيار ملف.');
+              if (selected.size > 4 * 1024 * 1024) throw ApiException('الحد الأقصى 4 ميغابايت.');
+            }
+            if (!ctx.mounted) return;
+            final file = selected;
+            Future<dynamic> send(String action, {String? batch, String? snapshot}) async {
+              if (file == null) {
+                return _api.post('/api/hotspot/voucher/import', data: {
+                  'action': action, 'text': v['text'], 'voucherType': v['voucherType'],
+                  'profileId': v['profileId'], 'routerId': v['routerId'],
+                  'batchCode': batch ?? v['batchCode'] ?? '',
+                  if (snapshot != null) 'snapshot': snapshot,
+                });
+              }
+              return _api.upload('/api/hotspot/voucher/import', file.path!, filename: file.name, fields: {
+                'action': action, 'profileId': v['profileId'], 'routerId': v['routerId'], 'voucherType': v['voucherType'],
+                'batchCode': batch ?? v['batchCode'] ?? '',
+                if (snapshot != null) 'snapshot': snapshot,
+              });
+            }
+
+            final review = await send('preview');
+            if (!ctx.mounted) return;
+            if (review is! Map || review['count'] is! int || review['batchCode'] is! String || review['snapshot'] is! String) {
+              throw ApiException('تعذّرت معاينة الدفعة. تحقق من إصدار الخادم.');
+            }
+            final count = review['count'] as int;
+            if (count == 0) throw ApiException('لا توجد أرقام جديدة. راجع الكروت المسجّلة.');
+            final confirm = await confirmAction(
               ctx,
-              '/api/hotspot/voucher/bulk',
-              extensions: ['csv'],
-              fields: {
-                'profileId': v['profileId'],
-                if ((v['routerId'] ?? '').toString().isNotEmpty) 'routerId': v['routerId'],
-                if ((v['batchCode'] ?? '').toString().isNotEmpty) 'batchCode': v['batchCode'],
-              },
+              title: 'استيراد $count كرت؟',
+              message: 'الباقة ${review['profile']} · ${review['router']}\n'
+                  'المكرر ${review['repeated']} · المحجوز ${review['occupied']}\n'
+                  'كلمة مرور مستقلة ${review['passwords']} · رقم فقط ${review['usernameOnly']}\n'
+                  'يبدأ كل كرت جديد برصيد الباقة كاملًا دون نقل الاستهلاك السابق. ستبقى الكروت الموجودة دون تغيير.',
+              confirmLabel: 'استيراد',
             );
-            if (res == null) throw ApiException('لم يتم اختيار ملف للاستيراد.');
-            out = res is Map ? mapOf(res.cast<String, dynamic>(), 'results') : null;
+            if (!confirm || !ctx.mounted) return;
+            final saved = await send('commit', batch: review['batchCode'] as String, snapshot: review['snapshot'] as String);
+            if (saved is! Map || saved['saved'] != true || saved['count'] != count || saved['batchCode'] != review['batchCode']) {
+              throw ApiException('تعذّر تأكيد الحفظ. راجع قائمة الكروت.');
+            }
+            imported = count;
           },
         );
-        if (ok && ctx.mounted) {
-          final failed = numOf(out, 'failed');
-          showToast(ctx, 'تم استيراد ${numOf(out, 'success')} كرت${failed > 0 ? '، تعذر استيراد $failed (كود مكرر أو سطر فارغ)' : ''}.');
-        }
-        return ok;
+        if (ok && imported > 0 && ctx.mounted) showToast(ctx, 'تم استيراد $imported كرت.');
+        return ok && imported > 0;
       }, anyPermission: const ['vouchers.generate']),
+      CrudAction('نموذج استيراد Excel', Icons.grid_on_rounded, (ctx, _) async {
+        await downloadAndShare(ctx, '/api/hotspot/voucher/import', 'Hadramout-vouchers.xlsx');
+        return false;
+      }),
       CrudAction('نموذج استيراد CSV', Icons.grid_on_rounded, (ctx, _) async {
         await downloadAndShare(ctx, '/api/hotspot/voucher/bulk', 'template-voucher.csv', query: {'type': 'template'});
         return false;

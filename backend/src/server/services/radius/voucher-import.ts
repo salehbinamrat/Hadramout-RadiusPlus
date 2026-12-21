@@ -12,6 +12,21 @@ type Sync = (id: string, tx: Prisma.TransactionClient) => Promise<{ success: boo
 const conflict = 'رمز الكرت موجود مسبقًا ولا يطابق صفًا قابلًا لإعادة المزامنة في هذه الدفعة.';
 const retry = 'لم تتأكد مزامنة الكرت. أعد المحاولة بنفس الملف ورمز الدفعة.';
 
+export function voucherCredentials(username: string, raw = '', mode = '', fallback = 'same') {
+  const code = normalizeVoucherUsername(username);
+  if (!code) throw new ImportFormatError('رمز الكرت مفقود.');
+  if (code.length > 64 || /[\p{Cc}\p{Cf}]/u.test(code + raw) || Buffer.byteLength(raw) > 128)
+    throw new ImportFormatError('تحقق من طول الرقم وكلمة المرور واكتبهما كنص دون محارف تحكم.');
+  const voucherType = mode.trim() ? normalizeVoucherCreationMode(mode)
+    : raw && raw !== code ? 'different' : normalizeVoucherCreationMode(fallback);
+  if (!voucherType) throw new ImportFormatError('نمط دخول الكرت غير صالح.');
+  if (voucherType === 'different' && (!raw.trim() || raw === code))
+    throw new ImportFormatError('أدخل كلمة مرور مستقلة تختلف عن رمز الكرت.');
+  if ((voucherType === 'same' && raw && raw !== code) || (voucherType === 'username_only' && raw))
+    throw new ImportFormatError('كلمة المرور لا تطابق نمط الدخول المحدد.');
+  return { code, voucherType, password: voucherType === 'different' ? raw : null };
+}
+
 export async function importVoucherCsv(
   db: Pick<PrismaClient, '$transaction'>, sync: Sync,
   csv: string, batch: Batch, defaultMode = 'same'
@@ -37,21 +52,11 @@ export async function importVoucherCsv(
       results.errors.push({ line: i + 2, error });
     }
     if (row.length !== headers.length) { reject('عدد الحقول لا يطابق الأعمدة.'); continue; }
-    const code = normalizeVoucherUsername(row[codeIndex]);
-    if (!code) { reject('رمز الكرت مفقود.'); continue; }
+    let card;
+    try { card = voucherCredentials(row[codeIndex], row[passIndex], row[modeIndex], fallback); }
+    catch (e) { if (e instanceof ImportFormatError) { reject(e.message); continue; } throw e; }
+    const { code, password, voucherType } = card;
     if (seen.has(code.toLowerCase())) { reject('رمز الكرت مكرر في الملف.'); continue; }
-    const raw = row[passIndex] ?? '';
-    const explicit = row[modeIndex]?.trim();
-    const voucherType = explicit ? normalizeVoucherCreationMode(explicit)
-      : raw && raw !== code ? 'different' : fallback;
-    if (!voucherType) { reject('نمط دخول الكرت غير صالح.'); continue; }
-    if (voucherType === 'different' && (!raw.trim() || raw === code)) {
-      reject('أدخل كلمة مرور مستقلة تختلف عن رمز الكرت.'); continue;
-    }
-    if ((voucherType === 'same' && raw && raw !== code) || (voucherType === 'username_only' && raw)) {
-      reject('كلمة المرور لا تطابق نمط الدخول المحدد.'); continue;
-    }
-    const password = voucherType === 'different' ? raw : null;
     seen.add(code.toLowerCase());
     try {
       // One commit per CSV row. RADIUS uses the same MariaDB transaction as the voucher.
@@ -63,7 +68,7 @@ export async function importVoucherCsv(
         const existing = await tx.hotspotVoucher.findUnique({ where: { code } });
         if (existing) {
           // Reconcile only an exact, unused import. Never reissue or reprice a sold card.
-          if (existing.pausedAt || existing.code !== code || existing.batchCode !== batch.batchCode ||
+          if (existing.soldAt || existing.cancelledAt || existing.pausedAt || existing.code !== code || existing.batchCode !== batch.batchCode ||
               existing.routerId !== batch.routerId || existing.profileId !== batch.profileId ||
               existing.status !== 'WAITING' || existing.firstLoginAt || existing.expiresAt ||
               existing.lastUsedBy || existing.agentId || existing.orderId ||

@@ -71,3 +71,14 @@ for (const asset of ['pwa/apple-touch-icon.png','pwa/icon-192.png','pwa/icon-512
   fs.mkdirSync(path.dirname(dest),{recursive:true});
   fs.copyFileSync(path.join('../frontend/public',asset),dest);
 }
+
+// The isolated file reader is started by Node, outside the Next.js module graph.
+const readerDir = path.join(standaloneDir, 'scripts/voucher-files');
+copyDir('scripts/voucher-files', readerDir);
+for (const dependency of ['unpdf', 'fflate']) {
+  copyDir('node_modules/' + dependency, path.join(readerDir, 'node_modules', dependency));
+}
+const excelDir = path.join(readerDir, 'node_modules/exceljs/dist');
+fs.mkdirSync(excelDir, { recursive: true });
+fs.copyFileSync('node_modules/exceljs/dist/exceljs.min.js', path.join(excelDir, 'exceljs.min.js'));
+fs.copyFileSync('node_modules/exceljs/LICENSE', path.join(excelDir, '../LICENSE'));

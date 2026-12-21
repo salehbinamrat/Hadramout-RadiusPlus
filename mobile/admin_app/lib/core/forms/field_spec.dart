@@ -56,6 +56,7 @@ class FieldSpec {
     this.max,
     this.nullWhenEmpty = false,
     this.omitWhenEmpty = false,
+    this.preserveWhitespace = false,
     this.transform,
     this.pairKey,
   });
@@ -103,6 +104,9 @@ class FieldSpec {
   /// Leave the key out of the payload entirely when blank (password fields
   /// on edit: blank means keep the current one).
   final bool omitWhenEmpty;
+
+  /// Keep tabs and spaces intact in pasted credential columns.
+  final bool preserveWhitespace;
 
   /// Final conversion of the serialized value before it goes into the
   /// payload (e.g. a select whose ids are numbers on the backend).

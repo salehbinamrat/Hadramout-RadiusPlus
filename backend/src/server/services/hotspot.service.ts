@@ -154,6 +154,60 @@ export interface GenerateVouchersInput {
   totalQuantity?: number;
 }
 
+export function voucherProfileSnapshot(profile: import('@prisma/client').hotspotProfile) {
+  const prices = snapshotVoucherPrices(profile);
+  return JSON.stringify({
+    ...prices, name: profile.name, group: profile.groupProfile, speed: profile.speed,
+    validity: [profile.validityValue, profile.validityUnit], sharedUsers: profile.sharedUsers,
+    usage: [profile.usageQuota?.toString(), profile.usageDuration, profile.usageDurationUnit],
+  });
+}
+
+// Imports and generated stock share the exact same RADIUS credential and policy writes.
+export async function insertVoucherStock(
+  tx: Prisma.TransactionClient,
+  profile: Pick<import('@prisma/client').hotspotProfile, 'name' | 'groupProfile' | 'speed' | 'validityUnit' | 'validityValue'>,
+  voucherData: Prisma.hotspotVoucherCreateManyInput[],
+) {
+  const profileName = profile.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const result = await tx.hotspotVoucher.createMany({ data: voucherData });
+  if (result.count !== voucherData.length) throw new Error('Incomplete voucher issuance');
+  const mikrotikProfile = profile.groupProfile || 'HADRAMOUT';
+
+  let sessionTimeout = 0;
+  switch (profile.validityUnit) {
+    case 'MINUTES': sessionTimeout = profile.validityValue * 60; break;
+    case 'HOURS':   sessionTimeout = profile.validityValue * 3600; break;
+    case 'DAYS':    sessionTimeout = profile.validityValue * 86400; break;
+    case 'MONTHS':  sessionTimeout = profile.validityValue * 30 * 86400; break;
+  }
+
+  const radcheckRows: { username: string; attribute: string; op: string; value: string }[] = [];
+  const radusergroupRows: { username: string; groupname: string; priority: number }[] = [];
+  const radgroupreplyRows: { groupname: string; attribute: string; op: string; value: string }[] = [];
+
+  for (const v of voucherData) {
+    const uniqueGroup = `hotspot-${profileName}-${v.code}`;
+    if (v.voucherType === 'username_only') {
+      radcheckRows.push({ username: v.code, attribute: 'Auth-Type', op: ':=', value: 'Accept' });
+    } else {
+      const pwd = v.password || v.code;
+      radcheckRows.push({ username: v.code, attribute: 'Cleartext-Password', op: ':=', value: pwd });
+    }
+    radusergroupRows.push({ username: v.code, groupname: uniqueGroup, priority: 1 });
+    radgroupreplyRows.push(
+      { groupname: uniqueGroup, attribute: 'Mikrotik-Group',      op: ':=', value: mikrotikProfile },
+      ...hotspotRateReply(uniqueGroup, profile.speed),
+      { groupname: uniqueGroup, attribute: 'Session-Timeout',     op: ':=', value: sessionTimeout.toString() },
+    );
+  }
+
+  await tx.radcheck.createMany({ data: radcheckRows });
+  await tx.radusergroup.createMany({ data: radusergroupRows });
+  await tx.radgroupreply.createMany({ data: radgroupreplyRows });
+  return result;
+}
+
 export async function generateVouchers(data: GenerateVouchersInput, session: Session | null) {
   const {
     quantity,
@@ -258,11 +312,7 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       throw voucherInputError('الراوتر غير موجود.', 'NOT_FOUND');
     }
     const prices = snapshotVoucherPrices(profile);
-    const profileSnapshot = JSON.stringify({
-      ...prices, name: profile.name, group: profile.groupProfile, speed: profile.speed,
-      validity: [profile.validityValue, profile.validityUnit], sharedUsers: profile.sharedUsers,
-      usage: [profile.usageQuota?.toString(), profile.usageDuration, profile.usageDurationUnit],
-    });
+    const profileSnapshot = voucherProfileSnapshot(profile);
     if (batch.issued && batch.profileSnapshot !== profileSnapshot) {
       throw voucherInputError('تغيّرت الباقة أو أسعارها. حُفظت الأجزاء السابقة. راجع الباقة قبل متابعة الإصدار.');
     }
@@ -276,41 +326,7 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       profileId, routerId: routerId || null, agentId: null, voucherType, codeType, batchCode,
       status: 'WAITING', ...prices,
     }));
-    const result = await tx.hotspotVoucher.createMany({ data: voucherData });
-    if (result.count !== quantity) throw new Error('Incomplete voucher issuance');
-    const mikrotikProfile = profile.groupProfile || 'HADRAMOUT';
-
-    let sessionTimeout = 0;
-    switch (profile.validityUnit) {
-      case 'MINUTES': sessionTimeout = profile.validityValue * 60; break;
-      case 'HOURS':   sessionTimeout = profile.validityValue * 3600; break;
-      case 'DAYS':    sessionTimeout = profile.validityValue * 86400; break;
-      case 'MONTHS':  sessionTimeout = profile.validityValue * 30 * 86400; break;
-    }
-
-    const radcheckRows: { username: string; attribute: string; op: string; value: string }[] = [];
-    const radusergroupRows: { username: string; groupname: string; priority: number }[] = [];
-    const radgroupreplyRows: { groupname: string; attribute: string; op: string; value: string }[] = [];
-
-    for (const v of voucherData) {
-      const uniqueGroup = `hotspot-${profileName}-${v.code}`;
-      if (v.voucherType === 'username_only') {
-        radcheckRows.push({ username: v.code, attribute: 'Auth-Type', op: ':=', value: 'Accept' });
-      } else {
-        const pwd = v.password || v.code;
-        radcheckRows.push({ username: v.code, attribute: 'Cleartext-Password', op: ':=', value: pwd });
-      }
-      radusergroupRows.push({ username: v.code, groupname: uniqueGroup, priority: 1 });
-      radgroupreplyRows.push(
-        { groupname: uniqueGroup, attribute: 'Mikrotik-Group',      op: ':=', value: mikrotikProfile },
-        ...hotspotRateReply(uniqueGroup, profile.speed),
-        { groupname: uniqueGroup, attribute: 'Session-Timeout',     op: ':=', value: sessionTimeout.toString() },
-      );
-    }
-
-    await tx.radcheck.createMany({ data: radcheckRows });
-    await tx.radusergroup.createMany({ data: radusergroupRows });
-    await tx.radgroupreply.createMany({ data: radgroupreplyRows });
+    const result = await insertVoucherStock(tx, profile, voucherData);
     const issued = batch.issued + result.count;
     await tx.voucherIssueBatch.update({
       where: { batchCode },

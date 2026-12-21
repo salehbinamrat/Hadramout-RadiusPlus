@@ -351,3 +351,7 @@ export function antennaRateLimit(userId: string, write: boolean) {
   return countRequests('antennas:' + (write ? 'write:' : 'read:') + userId,
     { max: write ? 20 : 100, windowMs: 60000 });
 }
+
+export function voucherImportRateLimit(userId: string) {
+  return countRequests('voucher-import:' + userId, { windowMs: 60000, max: 24 });
+}

@@ -122,6 +122,7 @@ export async function GET() {
         nasname: r.nasname,
         ipAddress: r.ipAddress,
         isActive: r.isActive,
+        authMode: r.authMode,
       }));
       return NextResponse.json({ routers: names, vpnClients: [] }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
