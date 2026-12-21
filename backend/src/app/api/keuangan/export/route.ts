@@ -1,4 +1,5 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { listWindow } from '@/server/services/billing/list-window';
+import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { formatCurrencyExport, formatDateExport } from "@/lib/utils/export";
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -21,7 +22,9 @@ export async function GET(request: NextRequest) {
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { searchParams } = new URL(request.url);
-    const format = searchParams.get("format") || "excel"; // excel or pdf
+    const window = listWindow(searchParams);
+    if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
+  const format = searchParams.get("format") || "excel"; // excel or pdf
     const startDate = searchParams.get("startDate");
     const endDate = searchParams.get("endDate");
     const groupByInstaller = searchParams.get("groupBy") === "installer";

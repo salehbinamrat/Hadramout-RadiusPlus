@@ -1,4 +1,5 @@
-﻿import { isExpenseCopyId } from '@/server/finance/expense-month';
+import { listWindow } from '@/server/services/billing/list-window';
+import { isExpenseCopyId } from '@/server/finance/expense-month';
 import { reservedCategory } from '@/server/finance/posted-ledger';
 import { NextRequest, NextResponse } from "next/server";
 import { nanoid } from "nanoid";
@@ -43,9 +44,9 @@ export async function GET(request: NextRequest) {
   if (!authCheck.authorized) return authCheck.response;
   try {
     const { searchParams } = new URL(request.url);
-    const page = Math.max(1, parseInt(searchParams.get("page") || "1") || 1);
-    const limit = Math.max(1, parseInt(searchParams.get("limit") || "50") || 50);
-    const skip = (page - 1) * limit;
+    const window = listWindow(searchParams);
+    if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
+    const { page, limit, skip } = window;
     // groupBy=installer: list group by group (Belum ditentukan, installers
     // A–Z, then non-customer rows) with per-group totals.
     const groupByInstaller = searchParams.get("groupBy") === "installer";
@@ -320,6 +321,9 @@ export async function DELETE(request: NextRequest) {
 
     // ── Delete by filter ─────────────────────────────────────────────────
     if (filterDelete) {
+      const window = listWindow(searchParams);
+      if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
+
       const expected = searchParams.get('expectedCount');
       if (expected !== null && (!/^\d+$/.test(expected) || !Number.isSafeInteger(Number(expected)) || Number(expected) < 1)) {
         return NextResponse.json({ error: 'عدد الحركات غير صالح' }, { status: 400 });

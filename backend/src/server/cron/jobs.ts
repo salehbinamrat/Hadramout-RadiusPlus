@@ -21,6 +21,7 @@ export interface CronJobDef {
 }
 
 export const CRON_JOB_DEFS: CronJobDef[] = [
+  { type: 'radius_usage', name: 'قياس استهلاك RADIUS', description: 'فروق العدادات المقاسة دون تقدير الفترات المفقودة', defaultEnabled: false, defaultSchedule: '*/5 * * * *', defaultScheduleLabel: 'كل خمس دقائق' },
   { type: 'hotspot_sync',          name: 'Hotspot Sync',           description: 'مزامنة كروت الهوتسبوت النشطة والمنتهية', defaultSchedule: '* * * * *',   defaultScheduleLabel: 'Every minute' },
   { type: 'pppoe_auto_isolir',     name: 'Auto Isolir PPPoE',      description: 'عزل مشتركي PPPoE منتهيي الصلاحية (مسبق الدفع)',  defaultSchedule: '0 * * * *',   defaultScheduleLabel: 'Every hour' },
   { type: 'agent_sales',           name: 'Agent Sales',            description: 'تسجيل مبيعات كروت الوكلاء',             defaultSchedule: '*/5 * * * *',  defaultScheduleLabel: 'Every 5 minutes' },

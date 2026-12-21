@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/server/middleware/api-auth";
 import { resolveSessionOperatorScope } from "@/server/auth/resolve-operator-scope";
 import { intersectRouterScope } from "@/server/auth/tenant-scope";
+import { sessionSource } from '@/server/services/radius/session-page';
+import { subscriberRouterEvidence, onlineRouterSelect } from '@/server/services/radius/access-policy';
 import { prisma } from "@/server/db/client";
 
 // Disable caching - always fetch fresh data
@@ -35,12 +37,7 @@ export async function GET(request: NextRequest) {
         isActive: true,
         ...(routerScope.where as Record<string, unknown>),
       },
-      select: {
-        id: true,
-        name: true,
-        nasname: true,
-        ipAddress: true,
-      },
+      select: { ...onlineRouterSelect, name: true },
     });
 
     if (routers.length === 0) {
@@ -51,59 +48,39 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const allowedNasIps = Array.from(
-      new Set(
-        routers
-          .flatMap((r) => [r.nasname, r.ipAddress])
-          .filter((ip): ip is string => Boolean(ip)),
-      ),
-    );
-
-    // Aggregate active session bytes per NAS IP from radacct (Central RADIUS — no RouterOS connection)
-    const sessionAggs =
-      allowedNasIps.length > 0
-        ? await prisma.radacct.groupBy({
-            by: ['nasipaddress'],
-            where: {
-              acctstoptime: null,
-              nasipaddress: { in: allowedNasIps },
-            },
-            _sum: {
-              acctinputoctets: true,
-              acctoutputoctets: true,
-            },
-            _count: { radacctid: true },
-          })
-        : [];
-
-    const aggByNas = new Map<string, { rxBytes: number; txBytes: number; sessions: number }>();
-    for (const agg of sessionAggs) {
-      aggByNas.set(agg.nasipaddress, {
-        rxBytes: Number(agg._sum.acctoutputoctets ?? 0), // user download
-        txBytes: Number(agg._sum.acctinputoctets ?? 0),  // user upload
-        sessions: agg._count.radacctid,
-      });
+    const evidence = await subscriberRouterEvidence(prisma,routers);
+    const aliases = new Map<string, string>();
+    for (const [id,r] of evidence) for (const ip of r.addresses) aliases.set(ip,id);
+    const source = sessionSource(operatorScope, requestedRouterId, [...aliases.keys()], null, null);
+    const totals = await prisma.$queryRaw<Array<{ip:string; rx:bigint; tx:bigint; qty:bigint}>>`
+      SELECT a.nasipaddress AS ip, SUM(a.acctoutputoctets) AS rx, SUM(a.acctinputoctets) AS tx,
+        COUNT(*) AS qty ${source} GROUP BY a.nasipaddress`;
+    const byRouter = new Map<string,{ rxBytes: number; txBytes: number; sessions: number }>();
+    for (const row of totals) {
+      const id = aliases.get(row.ip);
+      if (!id) continue;
+      const value = byRouter.get(id) ?? { rxBytes: 0, txBytes: 0, sessions: 0 };
+      value.rxBytes += Number(row.rx);
+      value.txBytes += Number(row.tx);
+      value.sessions += Number(row.qty);
+      byRouter.set(id,value);
     }
-
-    const routerTraffic = routers.map((router) => {
-      const stats =
-        aggByNas.get(router.nasname) ||
-        aggByNas.get(router.ipAddress) ||
-        { rxBytes: 0, txBytes: 0, sessions: 0 };
-
+    const routerTraffic = routers.map(router => {
+      const stats = byRouter.get(router.id) ?? { rxBytes: 0, txBytes: 0, sessions: 0 };
+      const measured = !!evidence.get(router.id)?.addresses.length;
       return {
         routerId: router.id,
         routerName: router.name,
         interfaces: [
           {
             name: 'active-sessions',
-            rxBytes: stats.rxBytes,
-            txBytes: stats.txBytes,
-            rxRate: 0,
-            txRate: 0,
-            rxPackets: 0,
-            txPackets: 0,
-            running: stats.sessions > 0,
+            rxBytes: measured ? stats.rxBytes : null,
+            txBytes: measured ? stats.txBytes : null,
+            rxRate: null,
+            txRate: null,
+            rxPackets: null,
+            txPackets: null,
+            running: measured ? stats.sessions > 0 : null,
           },
         ],
       };

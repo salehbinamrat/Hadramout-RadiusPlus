@@ -46,6 +46,7 @@ class DashboardStats {
     required this.isolatedCount,
     required this.suspendedCount,
     required this.newRegistrations,
+    this.dueTotal, this.pastTotal, this.dueSubscribers,
     required this.upcomingInvoices,
     required this.voucherRevenueFormatted,
     required this.voucherRevenueTodayFormatted,
@@ -86,6 +87,7 @@ class DashboardStats {
 
   /// PENDING/OVERDUE invoices due within 7 days (overdue included), oldest
   /// first, at most 20. The backend sends the list, not a count.
+  final int? dueTotal, pastTotal, dueSubscribers;
   final List<Map<String, dynamic>> upcomingInvoices;
   final String voucherRevenueFormatted;
   final String voucherRevenueTodayFormatted;
@@ -156,6 +158,9 @@ class DashboardStats {
       isolatedCount: _i(s['isolatedCount']),
       suspendedCount: _i(s['suspendedCount']),
       newRegistrations: _i(s['newRegistrations']),
+      dueTotal: s['dueSummary']?['invoices'] as int?,
+      pastTotal: s['dueSummary']?['past'] as int?,
+      dueSubscribers: s['dueSummary']?['customers'] as int?,
       upcomingInvoices: _maps(s['upcomingInvoices']),
       voucherRevenueFormatted: _s(s['voucherRevenueFormatted']),
       voucherRevenueTodayFormatted: _s(s['voucherRevenueTodayFormatted']),

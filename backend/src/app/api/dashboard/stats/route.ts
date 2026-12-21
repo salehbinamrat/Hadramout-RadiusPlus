@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/server/db/client";
+import { customerPredicate } from "@/server/finance/revenue-series";
 import { Prisma } from "@prisma/client";
 import { requirePermission } from "@/server/middleware/api-auth";
 import { resolveSessionOperatorScope } from "@/server/auth/resolve-operator-scope";
@@ -231,35 +232,34 @@ export async function GET(request: NextRequest) {
       daysUntilDue: number;
     };
     let upcomingInvoices: UpcomingInvoice[] = [];
+    let dueSummary: { invoices: number; customers: number; past: number } | null = null;
     try {
-      const sevenDaysFromNow = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-      const raw = await prisma.invoice.findMany({
-        where: {
-          ...(scopedInvoiceWhere as any),
-          status: { in: ['PENDING', 'OVERDUE'] },
-          dueDate: { lte: sevenDaysFromNow },
-        },
-        orderBy: { dueDate: 'asc' },
-        take: 20,
-        select: {
-          invoiceNumber: true,
-          customerName: true,
-          customerUsername: true,
-          amount: true,
-          dueDate: true,
-          status: true,
-        },
-      });
-      upcomingInvoices = raw.map((inv) => ({
-        invoiceNumber: inv.invoiceNumber,
-        customerName: inv.customerName || '-',
-        customerUsername: inv.customerUsername || '-',
-        amount: inv.amount,
+      const end = new Date(+startOfToday + 7 * 86400000);
+      const [raw, [counts]] = await Promise.all([
+        prisma.invoice.findMany({
+          where: {
+            ...scopedInvoiceWhere,
+            status: { in: ['PENDING', 'OVERDUE'] },
+            dueDate: { gte: startOfToday, lt: end },
+          },
+          orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
+          take: 20,
+          select: { invoiceNumber: true, customerName: true, customerUsername: true,
+            amount: true, dueDate: true, status: true },
+        }),
+        prisma.$queryRaw<Array<{qty: bigint; customers: bigint; past: bigint}>>`
+          SELECT COUNT(CASE WHEN i.dueDate >= ${startOfToday} THEN 1 END) AS qty,
+            COUNT(DISTINCT CASE WHEN i.dueDate >= ${startOfToday} THEN i.userId END) AS customers,
+            COUNT(CASE WHEN i.dueDate < ${startOfToday} THEN 1 END) AS past
+          FROM invoices i LEFT JOIN pppoe_users u ON u.id = i.userId
+          WHERE i.status IN ('PENDING','OVERDUE') AND i.dueDate < ${end}
+            AND ${customerPredicate(pppoeScopeResult)}`,
+      ]);
+      dueSummary = { invoices: Number(counts.qty), customers: Number(counts.customers), past: Number(counts.past) };
+      upcomingInvoices = raw.map(inv => ({
+        ...inv, customerName: inv.customerName || '-', customerUsername: inv.customerUsername || '-',
         dueDate: inv.dueDate.toISOString(),
-        status: inv.status,
-        daysUntilDue: Math.ceil(
-          (new Date(inv.dueDate).getTime() - now.getTime()) / (1000 * 60 * 60 * 24),
-        ),
+        daysUntilDue: Math.floor((+inv.dueDate - +startOfToday) / 86400000),
       }));
     } catch (e) {
       unavailable.push('upcoming');
@@ -476,6 +476,7 @@ export async function GET(request: NextRequest) {
         suspendedCount,
         newRegistrations,
         upcomingInvoices,
+        dueSummary,
         // Comprehensive Total Revenue (non-duplicated across services)
         totalRevenueMonth: revenueMonth.total,
         totalRevenueMonthFormatted: formatHadramoutCurrency(revenueMonth.total),

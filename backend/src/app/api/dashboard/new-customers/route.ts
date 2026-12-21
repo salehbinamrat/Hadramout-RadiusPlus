@@ -1,3 +1,4 @@
+import { listWindow } from '@/server/services/billing/list-window';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/server/db/client';
 import { requirePermission } from '@/server/middleware/api-auth';
@@ -35,37 +36,52 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const now = new Date();
+    const window = listWindow(searchParams, 20, 10);
+    if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
+    const { at: now, after, limit } = window;
     const range = parseAdenMonthRange(searchParams.get('month'), now);
     if (!range.valid) {
       return NextResponse.json({ success: false, error: range.error }, { status: 400 });
     }
 
-    const customers = await prisma.pppoeUser.findMany({
-      where: {
-        ...(pppoeScope.where as Record<string, unknown>),
-        createdAt: { gte: range.startUtc, lt: dashboardPeriodEnd(range, now) },
-      },
-      select: {
-        id: true,
-        name: true,
-        username: true,
-        phone: true,
-        status: true,
-        createdAt: true,
-        subscriptionType: true,
-        profile: { select: { name: true } },
-        area: { select: { name: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const where = {
+      ...(pppoeScope.where as Record<string, unknown>),
+      createdAt: { gte: range.startUtc, lt: dashboardPeriodEnd(range, now) },
+    };
+    const anchor = after ? await prisma.pppoeUser.findFirst({
+      where: { ...where, id: after }, select: { id: true, createdAt: true },
+    }) : null;
+    if (after && !anchor) return NextResponse.json({ error: 'أعد تحميل المشتركين.' }, { status: 409 });
+
+    const [count, customers] = await prisma.$transaction([
+      prisma.pppoeUser.count({ where }),
+      prisma.pppoeUser.findMany({
+        where: anchor ? { AND: [where, { OR: [
+          { createdAt: { lt: anchor.createdAt } },
+          { createdAt: anchor.createdAt, id: { gt: anchor.id } },
+        ] }] } : where,
+        take: limit + 1,
+        select: {
+          id: true,
+          name: true,
+          username: true,
+          status: true,
+          createdAt: true,
+          subscriptionType: true,
+          profile: { select: { name: true } },
+          area: { select: { name: true } },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      }),
+    ]);
 
     return NextResponse.json({
       success: true,
       month: range.monthKey,
       periodLabel: range.periodLabel,
-      count: customers.length,
-      customers,
+      count, snapshot: now.toISOString(),
+      nextCursor: customers.length > limit ? customers[limit - 1].id : null,
+      customers: customers.slice(0, limit),
     });
   } catch (error) {
     console.error('Error fetching new customers:', error);

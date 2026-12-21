@@ -46,7 +46,7 @@ export default function InvoicesPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const {
-    query, invoiceStatus, activeTab, routerId, invoiceMonth, currentPage, pageSize, filterInstaller,
+    query, due, invoiceStatus, activeTab, routerId, invoiceMonth, currentPage, pageSize, filterInstaller,
     searchQuery, debouncedSearch, setSearchQuery, setActiveTab, setInvoiceMonth, setFilterInstaller,
     setCurrentPage, setPageSize,
   } = useInvoiceFilters();
@@ -84,7 +84,13 @@ export default function InvoicesPage() {
   const [genResult, setGenResult] = useState<InvoiceGenerateResponse | null>(null);
 
   // ─── React Query: Invoice list (auto-refetches on tab/month/page/search change) ──────────
+  const [windowState, setWindowState] = useState<{ target: number; filters: string; snapshot: string; after?: string } | null>(null);
+  const filters = JSON.stringify([due, invoiceStatus, routerId, invoiceMonth, pageSize, debouncedSearch, filterInstaller, groupByInstaller]);
+  const traversal = currentPage > 1 && windowState?.target === currentPage && windowState.filters === filters ? windowState : null;
   const invoiceParams = {
+    due,
+    snapshot: traversal?.snapshot,
+    after: traversal?.after,
     status: invoiceStatus,
     routerId: routerId || undefined,
     month: invoiceMonth,
@@ -95,7 +101,7 @@ export default function InvoicesPage() {
     groupBy: groupByInstaller ? 'installer' : '',
   };
   const invoicesQueryKey = buildQueryKey('/api/invoices', invoiceParams);
-  const { data: invoicesData, isLoading: loading, isError, refetch } = useApiQuery<InvoiceListResponse & { installerSummary?: InstallerGroup[]; canReviewCashTopup?: boolean }>('/api/invoices', {
+  const { data: invoicesData, isLoading: loading, isError, refetch } = useApiQuery<InvoiceListResponse & { snapshot?: string; nextCursor?: string | null; installerSummary?: InstallerGroup[]; canReviewCashTopup?: boolean }>('/api/invoices', {
     params: invoiceParams,
   });
   const listFailed = !loading && (isError || !Array.isArray(invoicesData?.invoices) || !invoicesData?.stats);
@@ -275,6 +281,7 @@ export default function InvoicesPage() {
   // installer), plus the optional date range from the export dialog.
   const exportQuery = (format: 'excel' | 'pdf') => {
     const q = new URLSearchParams({ format, status: invoiceStatus });
+    if (due) q.set('due', due);
     if (routerId) q.set('routerId', routerId);
     if (invoiceMonth) q.set('month', invoiceMonth);
     if (debouncedSearch) q.set('search', debouncedSearch);
@@ -743,7 +750,7 @@ export default function InvoicesPage() {
     );
   };
 
-  if (listFailed) return <InvoiceLoadFailure onRetry={()=>void refetch()} />;
+  if (listFailed) return <InvoiceLoadFailure onRetry={() => { if (traversal) { setWindowState(null); setCurrentPage(1); } else void refetch(); }} />;
   if (loading && invoices.length === 0) {
     return (
       <div dir="rtl" className="space-y-6" aria-busy="true"><p role="status" className="sr-only">جارٍ تحميل الفواتير…</p>
@@ -824,6 +831,10 @@ export default function InvoicesPage() {
             </div>
           </div>
 
+          {due && <div className="flex flex-wrap items-center gap-3 px-4 pt-2 text-sm" role="status">
+            {due === 'next7' ? 'استحقاقات اليوم والأيام الستة التالية' : 'متأخرات قبل اليوم'}
+            <button className="ao-focus min-h-11 px-2 underline" onClick={() => setActiveTab('unpaid')}>مسح نافذة الاستحقاق</button>
+          </div>}
           {(routerId || invoiceStatus === 'CANCELLED' || invoiceStatus === 'OVERDUE') && (
             <p role="status" className="px-4 pt-3 text-xs text-muted-foreground sm:px-5">
               {[routerId && routerId !== 'all' && 'ضمن الشبكة المحددة', invoiceStatus === 'CANCELLED' && 'الفواتير الملغاة فقط',
@@ -1080,7 +1091,13 @@ export default function InvoicesPage() {
               totalPages={totalPages}
               total={totalCount}
               limit={pageSize}
-              onPageChange={setCurrentPage}
+              onPageChange={(target) => {
+                setWindowState(invoicesData?.snapshot && target !== 1 ? {
+                  target, filters, snapshot: invoicesData.snapshot,
+                  after: target === currentPage + 1 ? invoicesData.nextCursor ?? undefined : undefined,
+                } : null);
+                setCurrentPage(target);
+              }}
               disabled={loading}
               pageSizeOptions={[25, 50, 100]}
               onLimitChange={setPageSize}

@@ -10,6 +10,7 @@
  *   userId      one customer
  *   installerId '' | all | none | <id>
  */
+import { startOfAdenDayUtc } from '@/server/finance/aden-period';
 import type { Prisma, invoices_status } from '@prisma/client';
 import { startOfDayWIBtoUTC, endOfDayWIBtoUTC } from '@/lib/timezone';
 import { installerInvoiceWhere, parseInstallerFilter } from '@/server/services/installer.service';
@@ -21,6 +22,12 @@ export function buildInvoiceListWhere(sp: URLSearchParams): Prisma.invoiceWhereI
   const and: Prisma.invoiceWhereInput[] = [];
   const status = sp.get('status');
 
+  const due = sp.get('due');
+  if (due) {
+    const today = startOfAdenDayUtc();
+    and.push({ status: { in: ['PENDING', 'OVERDUE'] }, dueDate: due === 'past'
+      ? { lt: today } : { gte: today, lt: new Date(+today + 7 * 86400000) } });
+  }
   const month = sp.get('month');
   if (month && /^\d{4}-\d{2}$/.test(month)) {
     const [y, m] = month.split('-').map(Number);

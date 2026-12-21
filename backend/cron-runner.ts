@@ -91,6 +91,7 @@ interface CronJobDef {
 // This standalone PM2 entry runs outside Next.js. Keep the definitions in
 // sync with server/cron/jobs.ts (checked by phase01-census.test.mjs).
 const CRON_JOB_DEFS: CronJobDef[] = [
+  { type: 'radius_usage', name: 'قياس استهلاك RADIUS', description: 'فروق العدادات المقاسة دون تقدير الفترات المفقودة', defaultEnabled: false, defaultSchedule: '*/5 * * * *' },
   { type: 'hotspot_sync',          name: 'Hotspot Sync',           description: 'مزامنة كروت الهوتسبوت', defaultSchedule: '* * * * *' },
   { type: 'pppoe_auto_isolir',     name: 'Auto Isolir PPPoE',      description: 'عزل المشتركين المنتهية صلاحيتهم (دفع مسبق)', defaultSchedule: '0 * * * *' },
   { type: 'agent_sales',           name: 'Agent Sales',            description: 'تسجيل مبيعات كروت الوكلاء', defaultSchedule: '*/5 * * * *' },

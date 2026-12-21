@@ -1,5 +1,6 @@
 'use client';
 
+import PanelReadError from './PanelReadError';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
@@ -110,6 +111,7 @@ interface DashboardStats {
   suspendedCount: number;
   newRegistrations: number;
   upcomingInvoices: UpcomingInvoice[];
+  dueSummary?: { invoices: number; customers: number; past: number } | null;
   totalRevenueMonth?: number;
   totalRevenueMonthFormatted?: string;
   totalRevenueToday?: number;
@@ -148,6 +150,10 @@ interface RecentActivity {
 }
 
 interface AnalyticsData {
+  sessions?: { dailyUsage?: Array<{
+    day: string; uploadBytes: string | null; downloadBytes: string | null;
+    gaps: number; intervals: number; sources: number; expectedSources: number;
+  }> | null };
   users?: {
     byStatus: { name: string; value: number }[];
   };
@@ -185,6 +191,8 @@ interface NewCustomer {
 }
 
 interface NewCustomersResponse {
+  nextCursor?: string | null;
+  snapshot?: string;
   success: boolean;
   month: string;
   count: number;
@@ -345,10 +353,15 @@ export default function AdminDashboard() {
   });
 
   // ─── React Query: New customers for the selected month ────────────────────
+  const customerScope = JSON.stringify([dashboardMonth, selectedRouterId]);
+  const [position, setPosition] = useState<{scope: string; cursors: string[]; snapshot: string}>();
+  const current = position?.scope === customerScope ? position : undefined;
   const newCustomersQuery = useApiQuery<NewCustomersResponse>('/api/dashboard/new-customers', {
-    params: { month: dashboardMonth, ...routerFilter },
+    params: { month: dashboardMonth, ...routerFilter, limit: 10,
+      ...(current && { after: current.cursors.at(-1), snapshot: current.snapshot }) },
     staleTime: 0,
   });
+  const customerPage = newCustomersQuery.data;
 
   // ─── React Query: Recent payment activity (1min visibility-aware polling) ─
   const paymentActivityQuery = useApiQuery<PaymentActivityResponse>('/api/dashboard/payment-activity', {
@@ -360,7 +373,7 @@ export default function AdminDashboard() {
 
   // Derive state from queries
   const stats = dashboardQuery.data?.stats ?? null;
-  const statsError = dashboardQuery.isError && !stats;
+  const statsError = dashboardQuery.isError;
   const live = dashboardQuery.data?.sessionFreshness;
   const { dataUpdatedAt, refetch: refreshStats, isFetching: fetchingStats, isError: failedStats } = dashboardQuery;
   // A slow router can finish just after the dashboard returns. Pick up its
@@ -457,6 +470,9 @@ export default function AdminDashboard() {
     ? ((daily.totals.income - daily.totals.previousIncome) / daily.totals.previousIncome) * 100
     : null;
 
+  const due = stats?.dueSummary;
+  const dueUrl = (key: 'next7' | 'past') => '/admin/invoices?' +
+    new URLSearchParams({status: 'UNPAID', due: key, routerId: selectedRouterId}).toString();
   const period = periodLabel || t('dashboard.thisMonth');
   const network = selectedRouterId === 'all' ? 'جميع الشبكات المتاحة' : routers.find(r => r.id === selectedRouterId)?.name || 'الشبكة المحددة';
   const readAt = failedStats ? dashboardQuery.errorUpdatedAt : quality?.measuredAt ? Date.parse(quality.measuredAt) : dataUpdatedAt;
@@ -756,7 +772,9 @@ export default function AdminDashboard() {
             </div>
           }
         >
-          {trendPeriod === 'months' ? (
+          {trendPeriod === 'months' && analyticsQuery.isError ? <PanelReadError query={analyticsQuery} name="التقارير المالية" />
+            : trendPeriod !== 'months' && dailyTrendQuery.isError ? <PanelReadError query={dailyTrendQuery} name="الإيرادات" />
+            : trendPeriod === 'months' ? (
             <>
               {trend.length > 0 && <div className="mb-3 flex flex-wrap gap-5 text-xs text-muted-foreground">
                 <span>إيرادات الأشهر الستة <bdi className="text-base font-bold text-foreground">{fmtYER(trend.reduce((sum,row) => sum + row.income, 0))}</bdi></span>
@@ -794,7 +812,7 @@ export default function AdminDashboard() {
         </SectionCard>
 
         <SectionCard title={t('dashboard.customerStatus')} description={"الحالة الحالية للاشتراكات · " + network} icon={<PieChartIcon />} tone="violet">
-          <StatusDonut data={statusData} loading={analyticsLoading && statusData.length === 0} height={168} centerLabel="المشتركون" colors={statusColors} />
+          {analyticsQuery.isError ? <PanelReadError query={analyticsQuery} name="حالة المشتركين" /> : <StatusDonut data={statusData} loading={analyticsLoading && statusData.length === 0} height={168} centerLabel="المشتركون" colors={statusColors} />}
         </SectionCard>
       </div>
 
@@ -845,7 +863,8 @@ export default function AdminDashboard() {
           tone="emerald"
           bodyClassName="pt-2 sm:pt-2"
         >
-          {paymentActivityLoading && paymentActivities.length === 0 ? (
+          {paymentActivityQuery.isError || (!paymentActivityQuery.isPending && !Array.isArray(paymentActivityQuery.data?.activities)) ?
+            <PanelReadError query={paymentActivityQuery} name="نشاط المدفوعات" /> : paymentActivityLoading && paymentActivities.length === 0 ? (
             <SkeletonRows rows={4} />
           ) : paymentActivities.length === 0 ? (
             <EmptyState compact icon={<Wallet />} title={t('dashboard.noPaymentActivity')} />
@@ -872,21 +891,25 @@ export default function AdminDashboard() {
 
         <SectionCard
           className="lg:col-span-2 xl:col-span-1"
-          title="تحتاج إلى إجراء"
-          description={stats?.upcomingInvoices?.length ? `${stats.upcomingInvoices.length} مشتركًا (خلال 7 أيام حتى الاستحقاق)` : 'المشتركون الذين اقترب موعد استحقاق فواتيرهم'}
+          title="فواتير الأيام السبعة بدءًا من اليوم"
+          description={due && !statsError ? `${due.invoices} فاتورة · ${due.customers} مشتركين مختلفين` : 'وفق تقويم عدن'}
           icon={<CalendarClock />}
           tone="red"
-          action={can('invoices.view') && <Link href="/admin/invoices" className="ao-focus rounded text-xs font-semibold text-primary hover:underline dark:text-brand-300">عرض الكل</Link>}
+          action={can('invoices.view') && <Link href={dueUrl('next7')} className="ao-focus rounded text-xs font-semibold text-primary hover:underline">عرض الكل</Link>}
           bodyClassName="pt-2 sm:pt-2"
         >
-          {!stats && !statsError ? (
-            <SkeletonRows rows={4} />
-          ) : !stats || missing('upcoming') || stats.upcomingInvoices.length === 0 ? (
-            <EmptyState compact icon={<CheckCircle2 />} title={statsError || missing('upcoming') ? 'تعذر تحميل الفواتير المستحقة' : 'لا توجد فواتير قريبة الاستحقاق'} />
+          {due && !statsError && can('invoices.view') &&
+            <Link className="ao-focus mb-2 flex min-h-11 items-center justify-between rounded-lg bg-muted px-3 text-sm" href={dueUrl('past')}>
+              <span>متأخرات قبل اليوم</span><bdi>{due.past}</bdi>
+            </Link>}
+          {statsError || missing('upcoming') ? <PanelReadError query={dashboardQuery} name="الفواتير المستحقة" />
+          : !stats ? <SkeletonRows rows={4} />
+          : stats.upcomingInvoices.length === 0 ? (
+            <EmptyState compact icon={<CheckCircle2 />} title="لا توجد فواتير قريبة الاستحقاق" />
           ) : (
             <ul className="-mx-1 max-h-[296px] divide-y divide-border overflow-y-auto px-1">
               {stats.upcomingInvoices.map((inv) => {
-                const isOverdue = inv.status === 'OVERDUE';
+                const isOverdue = inv.daysUntilDue < 0;
                 const isUrgent = !isOverdue && inv.daysUntilDue <= 3;
                 const tone: Tone = isOverdue ? 'red' : isUrgent ? 'amber' : 'slate';
                 const labelText = isOverdue ? `متأخرة ${Math.abs(inv.daysUntilDue)} يومًا` : inv.daysUntilDue === 0 ? 'اليوم' : `متبقي ${inv.daysUntilDue} يومًا`;
@@ -930,8 +953,8 @@ export default function AdminDashboard() {
           bodyClassName="pt-2 sm:pt-2"
         >
           {statsError || missing('agents') ? (
-            <EmptyState compact icon={<Store />} title="تعذر تحميل مبيعات الوكلاء" />
-          ) : agentSales.length === 0 ? (
+            <PanelReadError query={dashboardQuery} name="مبيعات الوكلاء" />
+          ) : loading ? <SkeletonRows rows={3} /> : agentSales.length === 0 ? (
             <EmptyState compact icon={<Store />} title={t('dashboard.noAgentSales')} />
           ) : (
             <>
@@ -959,10 +982,11 @@ export default function AdminDashboard() {
           description={periodLabel}
           icon={<UserPlus />}
           tone="blue"
-          action={<StatusPill tone="blue" dot={false}>{numberFormat.format(newCustomers.length)} {t('dashboard.customers')}</StatusPill>}
+          action={!newCustomersQuery.isError && newCustomersQuery.data && <StatusPill tone="blue" dot={false}>{numberFormat.format(newCustomersQuery.data.count)} {t('dashboard.customers')}</StatusPill>}
           bodyClassName="px-0 pb-0 sm:px-0 sm:pb-0"
         >
-          {newCustomersLoading ? (
+          {newCustomersQuery.isError || (!newCustomersQuery.isPending && !Array.isArray(newCustomersQuery.data?.customers)) ?
+            <PanelReadError query={newCustomersQuery} name="المشتركين الجدد" /> : newCustomersLoading ? (
             <div className="px-4 pb-4 sm:px-5"><SkeletonRows rows={3} /></div>
           ) : newCustomers.length === 0 ? (
             <EmptyState compact icon={<UserPlus />} title={t('dashboard.noNewCustomers')} />
@@ -995,8 +1019,29 @@ export default function AdminDashboard() {
               </table>
             </div>
           )}
+          <div className="flex justify-end gap-3 px-4 text-sm">
+            {current && <button className="min-h-11" onClick={() => setPosition(undefined)}>العودة للبداية</button>}
+            {current && current.cursors.length > 1 && <button className="min-h-11" onClick={() =>
+              setPosition({ ...current, cursors: current.cursors.slice(0,-1) })}>السابق</button>}
+            {!newCustomersQuery.isError && customerPage?.nextCursor && customerPage.snapshot &&
+              <button className="min-h-11" disabled={newCustomersLoading} onClick={() =>
+                setPosition({ scope: customerScope, snapshot: customerPage.snapshot!,
+                  cursors: [...(current?.cursors ?? []), customerPage.nextCursor!] })}>التالي</button>}
+          </div>
         </SectionCard>
       </div>
+      {!analyticsQuery.isError && analyticsData?.sessions?.dailyUsage?.some(d => d.intervals || d.gaps) && (
+        <details className="rounded-xl border border-border bg-card p-4">
+          <summary className="cursor-pointer font-semibold">استهلاك جلسات RADIUS المقاس بتوقيت عدن</summary>
+          <p className="my-2 text-sm">الفترات المرصودة فقط. لا تشمل المجاميع الفجوات أو الفترات السابقة لأول عينة.</p>
+          {analyticsData.sessions.dailyUsage.map(d => <div key={d.day} className="flex flex-wrap gap-3 py-2 text-sm">
+            <bdi>{d.day}</bdi>
+            {d.uploadBytes == null || d.downloadBytes == null ? 'غير متاح' :
+              <span>رفع {numberFormat.format(Number(d.uploadBytes))} بايت · تنزيل {numberFormat.format(Number(d.downloadBytes))} بايت</span>}
+            <span>الشبكات {d.sources} من {d.expectedSources} · الفجوات {d.gaps}</span>
+          </div>)}
+        </details>
+      )}
     </div>
   );
 }

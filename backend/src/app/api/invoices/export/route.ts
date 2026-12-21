@@ -1,4 +1,5 @@
-﻿import { NextRequest, NextResponse } from 'next/server';
+import { listWindow } from '@/server/services/billing/list-window';
+import { NextRequest, NextResponse } from 'next/server';
 import { issuedPackageName, invoiceItemDescription } from '@/server/finance/invoice-profile';
 import { prisma } from '@/server/db/client';
 import { generateExcelBuffer, formatCurrencyExport, formatDateExport, generateInvoicePDF } from '@/lib/utils/export';
@@ -23,6 +24,8 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
+    const window = listWindow(searchParams);
+    if (!window.ok) return NextResponse.json({ error: window.error }, { status: 400 });
   const format = searchParams.get('format') || 'excel';
   const invoiceIds = searchParams.get('ids'); // comma-separated IDs for batch export
 

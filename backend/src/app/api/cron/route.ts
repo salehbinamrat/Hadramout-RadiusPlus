@@ -216,6 +216,11 @@ export async function POST(request: NextRequest) {
         case 'freeradius_health':
           result = await runFreeradiusHealth()
           break
+        case 'radius_usage': {
+          const { sampleRadiusUsage } = await import('@/server/services/radius/usage-sampler')
+          result = await sampleRadiusUsage()
+          break
+        }
         case 'hotspot_sync':
           result = await runHotspotSync()
           break
