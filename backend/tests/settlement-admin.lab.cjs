@@ -36,8 +36,7 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
     '@/server/services/notifications/push-templates.service':{}, '@/server/services/billing/invoice.service':{},
     '@/server/services/billing/regulatory-report.service':{remindRegulatoryDeadline:ok},
     '@/server/services/billing/transaction-customer.service':{linkTransactionCustomers:ok},
-    '@/server/services/billing/invoice-income.service':{},
-    '@/server/services/app-flag.service':{hasFlag:async()=>true},
+    '@/server/services/billing/collector-ledger-backfill.service':{backfillCollectorLedger:async()=>0},
     '@/server/services/installer.service':{parseInstallerFilter:()=>null,installerInvoiceWhere:()=>({})},
     '@/server/services/billing/invoice-filter.service':{buildInvoiceListWhere:()=>({userId:{startsWith:prefix}})},
     '@/lib/api-response':{ok:data=>Response.json(data),badRequest:error=>Response.json({error},{status:400}),
@@ -222,5 +221,8 @@ test('Phase 1 | admin cash, activation & automatic renewal', async t => {
     await db.installer.deleteMany({where:{id:{in:[prefix+'tech1',prefix+'tech2']}}});
     await db.pppoeProfile.deleteMany({where:{id:plan}});
     await db.$disconnect();
+    // Imported billing services can also open the shared pool in this worker.
+    const shared = require.cache[require.resolve('../src/server/db/client')]?.exports?.prisma;
+    if (shared && shared !== db) await shared.$disconnect();
   }
 });

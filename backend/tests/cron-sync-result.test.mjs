@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { timingSafeEqual } from 'node:crypto';
 
 // Isolate the HTTP contract. voucher-minute.lab.cjs exercises the actual
 // locks, service, SQL, rollback, accounting and multi-process paths.
-function post(path, overrides) {
+function post(path, overrides, env = {}) {
   const source = readFileSync(new URL('../src/app/api/' + path + '/route.ts', import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -27,7 +28,7 @@ function post(path, overrides) {
     '@/server/cron/jobs': { CRON_JOB_MAP: { get: name => ({ name }) } },
     ...overrides,
   };
-  new Function('exports', 'require', 'process', outputText)(handlers, key => dependencies[key] ?? {}, { env: {} });
+  new Function('exports', 'require', 'process', outputText)(handlers, key => dependencies[key] ?? {}, { env });
   return handlers.POST;
 }
 
@@ -110,4 +111,28 @@ test('manual queue runs keep counts and flag incomplete deliveries both in the r
   }
   assert.equal((await trigger('radius_sync_retry',{ dead:1 })).status,500);
   assert.equal((await trigger('radius_sync_retry',{ paused:true })).status,500);
+});
+
+
+test('reconciliation details stay out of both cron histories and the scheduler response', async () => {
+  let history;
+  const result = { success: true, issueCount: 1, issues: [{ entityLabel: 'fixture-private' }] };
+  const route = post('cron', {
+    'crypto': { timingSafeEqual }, 'node:crypto': { timingSafeEqual },
+    '@/server/db/client': { prisma: { cronHistory: {
+      updateMany: async () => {}, create: async () => {}, update: async ({ data }) => { history = data; },
+    } } },
+    '@/server/services/cron-lock.service': { acquireCronLock: async () => 'held', releaseCronLock: async () => {} },
+    '@/server/cron/financial-reconciliation': { runFinancialReconciliation: async () => result },
+  }, { CRON_SECRET: 'lab-scheduler' });
+  const request = headers => route({ headers: new Headers(headers), json: async () => ({ type: 'financial_reconciliation' }) });
+  const manual = await request({});
+  assert.equal(manual.status, 200);
+  assert.deepEqual((await manual.json()).result, result);
+  assert.deepEqual(JSON.parse(history.result), { success: true, issueCount: 1 });
+  history = undefined;
+  const scheduled = await request({ 'x-cron-secret': 'lab-scheduler' });
+  assert.equal(scheduled.status, 200);
+  assert.deepEqual((await scheduled.json()).result, { success: true, issueCount: 1 });
+  assert.equal(history, undefined);
 });
