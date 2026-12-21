@@ -118,3 +118,39 @@ test('former collector keeps their own total but no contact, bank note or identi
   assert.equal(result.summary.total_amount, 100);
   assert.doesNotMatch(JSON.stringify(result), /private-/);
 });
+
+test('D03 ledger writes retain the requested router for global and area-bound operators', async () => {
+  let scope = tenant.buildOperatorScope({ id: 'manager', role: 'SUPER_ADMIN' });
+  const reads = [], deletes = [];
+  const { GET, DELETE, PUT } = load('app/api/keuangan/transactions/route', {
+    'next/server': { NextResponse: Response },
+    '@/lib/parse-body': await import('zod'),
+    '@/server/middleware/api-auth': { requirePermission: async () => ({ authorized: true, session: {} }) },
+    '@/server/auth/tenant-scope': tenant,
+    '@/server/auth/resolve-operator-scope': { resolveSessionOperatorScope: async () => scope },
+    '@/server/db/client': { prisma: { transaction: { findFirst: async ({ where }) => { reads.push(where); return null; } } } },
+    '@/server/services/billing/transaction-filter.service': { buildTransactionFilters: () => ({ list: { type: 'INCOME' } }) },
+    '@/server/finance/invoice-ledger-guard': {
+      deleteManualLedgerRows: async (_, where, expected) => {
+        deletes.push([where.AND, expected]);
+        return { count: 1 };
+      },
+    },
+  });
+  for (const area of [false, true]) {
+    if (area) scope = tenant.buildOperatorScope({ id: 'staff', role: 'FINANCE', areaId: 'west', collectorRouterIds: ['A'] });
+    const target = { pppoeUser: area ? { routerId: 'A', areaId: 'west' } : { routerId: 'A' } };
+    assert.equal((await DELETE(request({}, 'routerId=A&filterDelete=true&type=INCOME'))).status, 200);
+    assert.equal((await DELETE(request({}, 'routerId=A&ids=one,two'))).status, 200);
+    assert.equal((await DELETE(request({}, 'routerId=A&id=one'))).status, 404);
+    assert.equal((await PUT(request({ id: 'one', amount: 2 }, 'routerId=A'))).status, 404);
+    assert.deepEqual(structuredClone(deletes.splice(0)), [
+      [[target, { type: 'INCOME' }], undefined], [[target, { id: { in: ['one', 'two'] } }], 2],
+    ]);
+    assert.deepEqual(structuredClone(reads.splice(0)), [{ id: 'one', ...target }, { id: 'one', ...target }]);
+  }
+  for (const action of [GET, PUT, DELETE]) {
+    assert.equal((await action(request({ id: 'one' }, 'routerId=B&filterDelete=true'))).status, 403);
+  }
+  assert.equal(reads.length + deletes.length, 0);
+});

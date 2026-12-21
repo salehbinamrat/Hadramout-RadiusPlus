@@ -25,10 +25,16 @@ const createTransactionSchema = z.object({
   notes: z.string().max(500).optional(),
 });
 
-function ledgerScope(scope: OperatorScope): Prisma.transactionWhereInput {
-  const restriction = buildPppoeScopeWhere(scope);
-  if (!restriction.allowed) return { OR: [] };
-  return scope.isGlobal ? {} : { pppoeUser: restriction.where };
+// A selected router narrows even global access. Apply the same constraint
+// to edits and every deletion mode, including clients without expectedCount.
+function ledgerScope(scope: OperatorScope, params: URLSearchParams): Prisma.transactionWhereInput | null {
+  const restriction = buildPppoeScopeWhere(scope, params.get('routerId'));
+  if (!restriction.allowed) return null;
+  return Object.keys(restriction.where).length ? { pppoeUser: restriction.where } : {};
+}
+
+function deniedNetwork() {
+  return NextResponse.json({ success: false, error: 'لا توجد صلاحية لهذه الشبكة' }, { status: 403 });
 }
 
 // GET - List transactions with filters & stats
@@ -44,12 +50,9 @@ export async function GET(request: NextRequest) {
     // A–Z, then non-customer rows) with per-group totals.
     const groupByInstaller = searchParams.get("groupBy") === "installer";
 
-    const operatorScope = await resolveSessionOperatorScope(authCheck.session);
-    const customers = buildPppoeScopeWhere(operatorScope, searchParams.get('routerId'));
-    if (!customers.allowed) return NextResponse.json({ error: 'لا توجد صلاحية لهذه الشبكة' }, { status: 403 });
+    const scopeFilter = ledgerScope(await resolveSessionOperatorScope(authCheck.session), searchParams);
+    if (!scopeFilter) return deniedNetwork();
     const { list: rawWhere, stats: rawStatsWhere } = buildTransactionFilters(searchParams);
-    const scopeFilter: Prisma.transactionWhereInput = Object.keys(customers.where).length
-      ? { pppoeUser: customers.where } : {};
     const where: Prisma.transactionWhereInput = { AND: [rawWhere, scopeFilter] };
     const statsWhere: Prisma.transactionWhereInput = { AND: [rawStatsWhere, scopeFilter] };
     const include = {
@@ -229,7 +232,8 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const scope = ledgerScope(await resolveSessionOperatorScope(authCheck.session));
+    const scope = ledgerScope(await resolveSessionOperatorScope(authCheck.session), new URL(request.url).searchParams);
+    if (!scope) return deniedNetwork();
     const current = await prisma.transaction.findFirst({
       where: { id, ...scope }, select: { type: true, categoryId: true, reference: true, updatedAt: true },
     });
@@ -295,7 +299,8 @@ export async function DELETE(request: NextRequest) {
     const idsParam = searchParams.get("ids");
     const filterDelete = searchParams.get("filterDelete") === "true";
 
-    const scope = ledgerScope(await resolveSessionOperatorScope(authCheck.session));
+    const scope = ledgerScope(await resolveSessionOperatorScope(authCheck.session), searchParams);
+    if (!scope) return deniedNetwork();
     // ── Bulk delete by IDs ────────────────────────────────────────────────
     if (idsParam) {
       const ids = [...new Set(idsParam.split(",").map(s => s.trim()).filter(Boolean))];
