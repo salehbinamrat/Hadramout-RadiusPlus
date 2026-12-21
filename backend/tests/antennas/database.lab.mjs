@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { execute, readPanel } from '../../src/server/antennas/service.ts'
+import { pollWindow } from '../../src/server/antennas/poll-window.ts'
 import { tick } from '../../src/server/antennas/worker.ts'
 import { status, identify } from '../../src/server/antennas/telemetry.ts'
 import { dispatch } from '../../src/server/antennas/notify.ts'
@@ -73,14 +74,20 @@ try {
     data: {
       id: routerId,
       ipAddress: '10.200.1.1',
-      nasname: '10.200.1.1',
+      nasname: '10.200.1.2',
       shortname: routerId,
       name: routerId,
       secret: password,
     },
   })
   await db.pppoeArea.create({ data: { id: areaId, name: areaId } })
-  await assert.rejects(send('discover', { ...form, host: '10.200.1.1' }))
+  // Both the IP and the separate NAS name must be denied, even if only one matches.
+  for (const host of ['10.200.1.1', '10.200.1.2']) {
+    await assert.rejects(send('discover', { ...form, host }), { status: 403 })
+  }
+  await db.pppoeArea.update({ where: { id: areaId }, data: { isActive: false } })
+  await assert.rejects(send('discover', form), { status: 403 })
+  await db.pppoeArea.update({ where: { id: areaId }, data: { isActive: true } })
   await assert.rejects(send('discover', form, { ...access, grants: ['view', 'create'] }))
   const { id } = await send('discover', form)
   await assert.rejects(send('discover', form))
@@ -95,6 +102,53 @@ try {
   assert.ok(initial.vault.startsWith('enc:v1:') && !initial.vault.includes(password))
   await Promise.all([tick(db, 2, fixture), tick(db, 2, fixture)])
   assert.equal(calls, 1)
+  // A duplicate observation is not a duplicate identity. Its entire write
+  // must roll back, including any alert recovery in the same transaction.
+  const first = await db.antennaSample.findFirstOrThrow({ where: { nodeId: id } })
+  const force = () =>
+    db.antennaNode.update({
+      where: { id },
+      data: { nextCheck: new Date(0), counters: { nextPoll: 0 } },
+    })
+  await force()
+  const duplicate = {
+    ...fixture,
+    async ssh() {
+      const data = await fixture.ssh()
+      return {
+        ...data,
+        radio: { ...data.radio, signal: -60 },
+        wireless: { at: +first.at, iface: 'ath0', rx: '1', tx: '1', uptime: 300 },
+      }
+    },
+  }
+  assert.equal(await tick(db, 1, duplicate, pollWindow(100)), 0)
+  assert.equal((await find()).state, 'ONLINE')
+  assert.equal((await find()).lease, null)
+  assert.equal((await find()).latest.signal, -82)
+  assert.equal(
+    await db.antennaEvent.count({ where: { nodeId: id, code: 'WEAK', resolved: null, kind: 'ALERT' } }),
+    1,
+  )
+  assert.equal(await db.antennaEvent.count({ where: { nodeId: id, kind: 'RECOVERY' } }), 0)
+  // Another owner took over while the timed-out worker was still reading.
+  const successor = randomUUID()
+  await force()
+  const late = {
+    ...fixture,
+    async ssh() {
+      const data = await fixture.ssh()
+      await db.antennaNode.update({
+        where: { id },
+        data: { lease: successor, leaseUntil: new Date(Date.now() + 60000) },
+      })
+      return data
+    },
+  }
+  assert.equal(await tick(db, 1, late, pollWindow(100)), 0)
+  assert.equal((await find()).lease, successor)
+  assert.equal(await db.antennaSample.count({ where: { nodeId: id } }), 1)
+  await db.antennaNode.update({ where: { id }, data: { lease: null, leaseUntil: null } })
   const step = async () => {
     await db.antennaNode.update({
       where: { id },
@@ -381,6 +435,32 @@ try {
       config: { ...path, trafficGroup: 'link-a' },
     }),
   )
+  // Same MAC, different record. Only this specific unique-key conflict
+  // must block the newcomer. Never move ownership to it.
+  const twin = await send('discover', {
+    ...form,
+    host: '10.200.1.8',
+    fingerprint: 'SHA256:' + 'c'.repeat(43),
+  })
+  const colliding = {
+    ...fixture,
+    async ssh() {
+      return { ...(await fixture.ssh()), identity: (await current()).identity }
+    },
+  }
+  await tick(db, 2, colliding, pollWindow(50))
+  const blocked = await db.antennaNode.findUniqueOrThrow({ where: { id: twin.id } })
+  assert.equal(blocked.state, 'BLOCKED')
+  assert.equal(blocked.latest.issue, 'DUPLICATE')
+  assert.equal(blocked.requestedBy, null)
+  assert.equal(
+    await db.antennaEvent.count({
+      where: { nodeId: twin.id, kind: 'AUDIT', code: 'DUPLICATE', actor: access.scope.userId },
+    }),
+    1,
+  )
+  assert.equal((await current()).mac, mac)
+  await send('archive', { id: twin.id, revision: blocked.revision })
   const beforeReport = await fleetSummary()
   await db.router.update({ where: { id: routerId }, data: { isActive: false } })
   const attempts = calls

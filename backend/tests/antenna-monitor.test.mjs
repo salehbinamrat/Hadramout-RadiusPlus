@@ -6,6 +6,7 @@ const { Server, utils } = ssh2
 import {
   config,
   authorizeAddress,
+  Denied,
   scopeFilter,
   validateCredentials,
   resolveHost,
@@ -20,6 +21,8 @@ const key = 'a'.repeat(12)
 test('network grant, explicit CIDR, allowed service ports and legacy opt-in are all required', async () => {
   const rules = JSON.stringify({ n: { cidrs: ['10.5.0.0/24'] } })
   authorizeAddress('n', '10.5.0.2', c, rules)
+  for (const malformed of ['{', 'null', '[]', '{"n":{"cidrs":[null]}}'])
+    assert.throws(() => authorizeAddress('n', '10.5.0.2', c, malformed), Denied)
   assert.throws(() =>
     authorizeAddress(
       'n',

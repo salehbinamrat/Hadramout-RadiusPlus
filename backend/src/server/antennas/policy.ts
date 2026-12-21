@@ -177,8 +177,13 @@ export function authorizeAddress(
         .some((i) => i?.address === address),
     denied,
   )
-  const rules = JSON.parse(raw || '{}')
-  ensure(Object.hasOwn(rules, network), denied)
+  let rules
+  try {
+    rules = JSON.parse(raw || '{}')
+  } catch {
+    throw new Denied(denied, 403)
+  }
+  ensure(rules && typeof rules === 'object' && !Array.isArray(rules) && Object.hasOwn(rules, network), denied)
   const policy = rules[network]
   ensure(policy && typeof policy === 'object' && !Array.isArray(policy), denied)
   for (const field of ['cidrs', 'ssh', 'https', 'snmp']) {
@@ -186,7 +191,7 @@ export function authorizeAddress(
     if (values !== undefined)
       ensure(Array.isArray(values) && values.length <= (field === 'cidrs' ? 1024 : 32), denied)
   }
-  const r = z
+  const parsed = z
     .strictObject({
       cidrs: z.array(z.string()).min(1),
       ssh: z.array(z.number()).default([22]),
@@ -194,7 +199,9 @@ export function authorizeAddress(
       snmp: z.array(z.number()).default([161]),
       isolatedV2: z.boolean().default(false),
     })
-    .parse(rules[network])
+    .safeParse(policy)
+  ensure(parsed.success, denied)
+  const r = parsed.data
   ensure(
     r.cidrs.some((c) => matches(address, c)) &&
       r.ssh.includes(cfg.port) &&

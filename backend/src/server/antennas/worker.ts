@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { maxBatch, pollWindow, type PollWindow } from './poll-window.ts'
 import type { antennaNode, Prisma } from '@prisma/client'
-import { storedConfig as config, enabled, type Settings } from './policy.ts'
+import { storedConfig as config, enabled, Denied, type Settings } from './policy.ts'
 import { rate, stationMeasurements, type Counter } from './telemetry.ts'
 import {
   continuity,
@@ -35,6 +36,13 @@ type Track = Continuity & {
   stationBaseline?: number
   backupDue?: number
 }
+class DuplicateRadio extends Error {
+  readonly actor: string
+  constructor(actor: string) {
+    super('DUPLICATE')
+    this.actor = actor
+  }
+}
 const fatal = ['AUTH', 'FINGERPRINT', 'IDENTITY', 'UNSUPPORTED', 'POLICY']
 const nowOrEarlier = (d: Date | null, at: Date) => d !== null && +d <= +at
 export function maintaining(n: Pick<antennaNode, 'maintenanceFrom' | 'maintenanceTo'>, at: Date) {
@@ -47,40 +55,41 @@ export async function events(
   at: Date,
   notify: boolean,
 ) {
+  if (Object.values(rules).every((value) => value === undefined)) return
   const open = await tx.antennaEvent.findMany({
     where: { nodeId: n.id, kind: 'ALERT', resolved: null },
     select: { code: true, id: true },
   })
   const active = new Map(open.map((v) => [v.code, v.id]))
+  const pending: Prisma.antennaEventCreateManyInput[] = []
   for (const [code, condition] of Object.entries(rules)) {
     if (condition === undefined || condition === active.has(code)) continue
     if (condition) {
-      await tx.antennaEvent.create({
-        data: {
-          nodeId: n.id,
-          code,
-          kind: 'ALERT',
-          activeKey: n.id + ':' + code,
-          at,
-          context: { due: 0 },
-        },
+      pending.push({
+        nodeId: n.id,
+        code,
+        kind: 'ALERT',
+        activeKey: n.id + ':' + code,
+        at,
+        context: { due: 0 },
       })
     } else {
-      await tx.antennaEvent.update({
-        where: { id: active.get(code)! },
+      const parent = active.get(code)!
+      const closed = await tx.antennaEvent.updateMany({
+        where: { id: parent, resolved: null },
         data: { resolved: at, activeKey: null },
       })
-      await tx.antennaEvent.create({
-        data: {
+      if (closed.count)
+        pending.push({
           nodeId: n.id,
           code,
           kind: 'RECOVERY',
           at,
-          context: { due: 0, parent: active.get(code)!, muted: !notify },
-        },
-      })
+          context: { due: 0, parent, muted: !notify },
+        })
     }
   }
+  if (pending.length) await tx.antennaEvent.createMany({ data: pending })
 }
 export function backupWanted(c: Settings, previous: Track, now: number, request: string | null) {
   return request === 'backup' || (c.backup !== 'off' && (previous.backupDue ?? 0) <= now)
@@ -106,42 +115,51 @@ export async function sample(
   let web: boolean | null = null,
     sn: Awaited<ReturnType<typeof snmp>> | null = null
   const backup = backupWanted(c, t, start, n.request)
+  // An unavailable database must defer this attempt before any I/O. Only
+  // an actual policy denial may persist a BLOCKED state.
   try {
     await guard(db, n, c)
-    const reach = c.ping ? transport.ping(n.address).catch(() => null) : Promise.resolve(null)
-    if (pull) {
-      const target = {
-        address: n.address,
-        fingerprint: n.fingerprint,
-        credentials: await readCredentials(n),
-        config: c,
-      }
-      try {
-        radio = await transport.ssh(target, backup, n.mac)
-      } catch (e) {
-        const code = (e as Error).message
-        issue = [...fatal, 'SSH', 'STATUS', 'TIMEOUT'].includes(code) ? code : 'SSH'
-      }
-      // A changed key or rejected identity must never trigger fallback authentication.
-      if (radio && !fast) {
-        const https = c.https
-          ? transport.httpsStatus(n.address, c.httpsPort).then(
-              () => true,
-              () => false,
-            )
-          : null
-        if (c.snmp !== 'off' && c.ifIndex > 255) indexMissing = true
-        else if (c.snmp !== 'off')
-          sn = await transport.snmp(target).catch((e) => {
-            indexMissing = e?.message === 'SNMP_INDEX'
-            return null
-          })
-        web = await https
-      }
-    }
-    probe = await reach
-  } catch {
+  } catch (err) {
+    if (!(err instanceof Denied)) throw err
     issue = 'POLICY'
+  }
+  if (!issue) {
+    try {
+      const reach = c.ping ? transport.ping(n.address).catch(() => null) : Promise.resolve(null)
+      if (pull) {
+        const target = {
+          address: n.address,
+          fingerprint: n.fingerprint,
+          credentials: await readCredentials(n),
+          config: c,
+        }
+        try {
+          radio = await transport.ssh(target, backup, n.mac)
+        } catch (e) {
+          const code = (e as Error).message
+          issue = [...fatal, 'SSH', 'STATUS', 'TIMEOUT'].includes(code) ? code : 'SSH'
+        }
+        // A changed key or rejected identity must never trigger fallback authentication.
+        if (radio && !fast) {
+          const https = c.https
+            ? transport.httpsStatus(n.address, c.httpsPort).then(
+                () => true,
+                () => false,
+              )
+            : null
+          if (c.snmp !== 'off' && c.ifIndex > 255) indexMissing = true
+          else if (c.snmp !== 'off')
+            sn = await transport.snmp(target).catch((e) => {
+              indexMissing = e?.message === 'SNMP_INDEX'
+              return null
+            })
+          web = await https
+        }
+      }
+      probe = await reach
+    } catch {
+      issue = 'POLICY'
+    }
   }
   const at = new Date(),
     ts = +at
@@ -198,14 +216,15 @@ export async function sample(
     ...(pull ? { wireless: radio?.wireless ?? null, lan: radio?.lan ?? null, lastPoll: ts } : {}),
   }
   const observed = radio
-  await db.$transaction(
+  return db.$transaction(
     async (tx) => {
-      // Fence the result against lease expiry, concurrent edits and deregistration.
-      const claimed = await tx.antennaNode.updateMany({
-        where: { id: n.id, revision: n.revision, lease: n.lease, leaseUntil: { gt: at } },
-        data: { lease: null, leaseUntil: null, nextCheck },
-      })
-      if (!claimed.count) return
+      // Backups need the lock before any snapshot/audit writes. All other
+      // samples acquire it once below, with the actual measurements.
+      const fence = { id: n.id, revision: n.revision, lease: n.lease, leaseUntil: { gt: new Date() } }
+      if (observed && backup) {
+        const locked = await tx.antennaNode.updateMany({ where: fence, data: { nextCheck } })
+        if (!locked.count) return false
+      }
       // An echo timeout cannot open an outage on its own, including during SSH backoff.
       const rules: Record<string, Condition> = {
         UNREACHABLE: d.unreachable === true && !pull ? undefined : d.unreachable,
@@ -258,14 +277,6 @@ export async function sample(
           if (!rules.STATIONS) delete tracking.stationBaseline
         }
       }
-      if (n.request)
-        await audit(
-          tx,
-          n.id,
-          n.requestedBy ?? 'worker',
-          issue ?? (m.backupFailed ? 'BACKUP_FAILED' : 'READ_OK'),
-          { request: n.request },
-        )
       const last = pull
         ? m
         : { ...previous, reach: m.reach, latency: m.latency, loss: m.loss, ...(issue ? { issue } : {}) }
@@ -284,84 +295,125 @@ export async function sample(
                   ? 'ONLINE'
                   : 'DEGRADED'
                 : n.state
-      await tx.antennaNode.update({
-        where: { id: n.id },
-        data: {
-          state,
-          counters: json(tracking),
-          latest: json(last),
-          request: null,
-          requestedBy: null,
-          ...(observed
-            ? { mac: observed.identity.mac, identity: json(observed.identity), lastSeen: at }
-            : {}),
-          ...(m.backupFailed === false ? { lastBackup: at } : {}),
-        },
-      })
+      const saved = await tx.antennaNode
+        .updateMany({
+          where: fence,
+          data: {
+            lease: null,
+            leaseUntil: null,
+            nextCheck,
+            state,
+            counters: json(tracking),
+            latest: json(last),
+            request: null,
+            requestedBy: null,
+            ...(observed
+              ? { mac: observed.identity.mac, identity: json(observed.identity), lastSeen: at }
+              : {}),
+            ...(m.backupFailed === false ? { lastBackup: at } : {}),
+          },
+        })
+        .catch((err: unknown) => {
+          // MAC is the only unique value changed by this update. A duplicate
+          // sample timestamp or alert must not block a healthy radio.
+          if (observed && (err as { code?: string })?.code === 'P2002')
+            throw new DuplicateRadio(n.requestedBy ?? 'worker')
+          throw err
+        })
+      if (!saved.count) {
+        if (observed && backup) throw Error('BACKUP_FENCE')
+        return false
+      }
+      if (n.request)
+        await audit(
+          tx,
+          n.id,
+          n.requestedBy ?? 'worker',
+          issue ?? (m.backupFailed ? 'BACKUP_FAILED' : 'READ_OK'),
+          { request: n.request },
+        )
       await events(tx, n, rules, at, c.alerts && !maintaining(n, at))
-      if (!pull) return
+      if (!pull) return true
       const { stations: unused, ...metrics } = m
-      await tx.antennaSample.create({
+      await tx.antennaSample.createMany({
         data: { nodeId: n.id, at: new Date(measurementAt), metrics: json(metrics) },
       })
       const key = { nodeId: n.id, at: new Date(measurementAt - (measurementAt % 3600000)) }
-      const prev = await tx.antennaHour.findUnique({ where: { nodeId_at: key } })
+      const prev = await tx.antennaHour.findUnique({
+        where: { nodeId_at: key },
+        select: { id: true, summary: true },
+      })
       const summary = json(
         addHour(prev?.summary as unknown as Hour | undefined, m, c.countTraffic ? c.trafficGroup : null),
       )
-      await tx.antennaHour.upsert({
-        where: { nodeId_at: key },
-        create: { ...key, summary },
-        update: { summary },
-      })
+      // The node write serialises collectors. We already know which hourly
+      // row exists, so no extra upsert lookup or readback is needed.
+      if (prev) {
+        const updated = await tx.antennaHour.updateMany({ where: { id: prev.id }, data: { summary } })
+        if (!updated.count) throw Error('HOUR_CHANGED')
+      } else await tx.antennaHour.createMany({ data: { ...key, summary } })
+      return true
     },
     { timeout: 10000 },
   )
 }
 
 const active: Prisma.antennaNodeWhereInput = { state: { notIn: ['ARCHIVED', 'BLOCKED'] } }
-export async function tick(db: Db, concurrency = 4, transport: Collector = io) {
+export async function tick(db: Db, concurrency = 4, transport: Collector = io, window?: PollWindow) {
   if (!enabled()) return 0
+  const limit = Number.isInteger(concurrency) ? Math.max(1, Math.min(concurrency, maxBatch)) : 1
   const at = new Date(),
     due = { ...active, nextCheck: { lte: at }, OR: [{ leaseUntil: null }, { leaseUntil: { lt: at } }] }
   const rows = await db.antennaNode.findMany({
     where: due,
     orderBy: [{ nextCheck: 'asc' }, { id: 'asc' }],
-    take: Math.max(1, Math.min(concurrency, 8)),
+    take: window ? maxBatch : limit,
     select: { id: true, revision: true },
   })
-  const results = await withWorkerCredentials((readCredentials) => {
-    return Promise.allSettled(
-      rows.map(async (row) => {
-        const lease = randomUUID()
-        const claim = await db.antennaNode.updateMany({
-          where: { ...due, ...row },
-          data: { lease, leaseUntil: new Date(+at + 60000) },
-        })
-        if (!claim.count) return false
+  if (!rows.length) return 0
+  const collect = window ?? pollWindow(0)
+  const result = await withWorkerCredentials((readCredentials) =>
+    collect(rows, limit, async (row) => {
+      if (!enabled()) return false
+      const lease = randomUUID()
+      const claim = await db.antennaNode.updateMany({
+        where: { ...due, ...row },
+        data: { lease, leaseUntil: new Date(Date.now() + 60000) },
+      })
+      if (!claim.count) return false
+      try {
         const n = await db.antennaNode.findFirstOrThrow({ where: { id: row.id, lease } })
-        try {
-          await sample(db, n, transport, readCredentials)
-        } catch (e) {
-          const duplicate = (e as { code?: string }).code === 'P2002'
-          await db.antennaNode.updateMany({
-            where: { id: row.id, lease },
-            data: {
-              lease: null,
-              leaseUntil: null,
-              nextCheck: new Date(Date.now() + 60000),
-              ...(duplicate ? { state: 'BLOCKED', request: null, latest: json({ issue: 'DUPLICATE' }) } : {}),
-            },
+        return await sample(db, n, transport, readCredentials)
+      } catch (e) {
+        const release = { lease: null, leaseUntil: null, nextCheck: new Date(Date.now() + 60000) }
+        if (e instanceof DuplicateRadio) {
+          // The sample transaction rolled back. Only the current owner may
+          // quarantine the conflicting record, together with its audit entry.
+          await db.$transaction(async (tx) => {
+            const blocked = await tx.antennaNode.updateMany({
+              where: { ...row, lease, leaseUntil: { gt: new Date() } },
+              data: {
+                ...release,
+                state: 'BLOCKED',
+                request: null,
+                requestedBy: null,
+                latest: json({ issue: 'DUPLICATE' }),
+              },
+            })
+            if (blocked.count) await audit(tx, row.id, e.actor, 'DUPLICATE')
           })
-          throw Error('COLLECT')
+        } else {
+          await db.antennaNode.updateMany({
+            where: { ...row, lease, leaseUntil: { gt: new Date() } },
+            data: release,
+          })
         }
-        return true
-      }),
-    )
-  })
-  if (results.some((r) => r.status === 'rejected'))
-    console.warn('[antennas] collection failed; retry is bounded')
-  return results.filter((r) => r.status === 'fulfilled' && r.value).length
+        throw Error('COLLECT')
+      }
+    }),
+  )
+  if (result.failed) console.warn('[antennas] collection failed; retry is bounded')
+  return result.completed
 }
 export async function prune(db: Db, now = Date.now()) {
   const before = (days: number) => ({ lt: new Date(now - days * 86400000) })

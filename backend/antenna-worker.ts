@@ -2,11 +2,13 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import { prisma } from './src/server/db/client'
 import { enabled } from './src/server/antennas/policy'
+import { pollWindow, startGap } from './src/server/antennas/poll-window'
 import { tick, prune } from './src/server/antennas/worker'
 import { dispatchCycle, receive } from './src/server/antennas/notify'
 
 async function run() {
   if (!enabled() || !process.env.ANTENNA_MANAGEMENT_NETWORKS) throw Error('DISABLED')
+  const gap = startGap(process.env.ANTENNA_START_GAP_MS)
   const socket = process.env.ANTENNA_SYSLOG_BIND ? receive(prisma, process.env.ANTENNA_SYSLOG_BIND) : null
   let end = false,
     heartbeat = 0,
@@ -15,6 +17,7 @@ async function run() {
     process.once(sig, () => {
       end = true
     })
+  const window = gap ? pollWindow(gap, () => end) : undefined
   let notifying: Promise<void> | undefined
   while (!end) {
     try {
@@ -46,7 +49,7 @@ async function run() {
       }
       const requested = Number(process.env.ANTENNA_CONCURRENCY)
       const limit = Number.isInteger(requested) && requested > 0 ? Math.min(8, requested) : 4
-      const work = await tick(prisma, limit)
+      const work = await tick(prisma, limit, undefined, window)
       // Drain a full backlog without an extra sleep per batch. A partial
       // batch retains a short pause and an idle worker backs off.
       if (work < limit) await wait(work ? 50 : 500)
