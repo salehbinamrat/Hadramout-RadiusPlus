@@ -1,3 +1,4 @@
+import { managementKey, managementRules } from './management.ts'
 import { createHash } from 'node:crypto'
 import type { Prisma, PrismaClient, antennaNode } from '@prisma/client'
 import { decryptSecret, encryptSecret, isEncryptedSecret, withVaultReader } from '../crypto/secret-vault.ts'
@@ -27,15 +28,15 @@ export function withWorkerCredentials<T>(run: (read: ReadCredentials) => Promise
   )
 }
 export async function guard(db: Tx, row: { address: string; routerId: string; areaId: string }, c: Settings) {
-  authorizeAddress(row.routerId, row.address, c)
   // Check the live policy in one snapshot. Never cache an allowed device,
   // or read router credentials into the worker.
-  const allowed = await db.$queryRaw<{ allowed: number }[]>`
-    SELECT 1 AS allowed
+  const allowed = await db.$queryRaw<{ allowed: number; policy: string | null }[]>`
+    SELECT 1 AS allowed, (SELECT value FROM app_flags WHERE \x60key\x60 = ${managementKey(row.routerId)}) AS policy
     WHERE EXISTS (SELECT 1 FROM nas WHERE id = ${row.routerId} AND isActive = 1)
       AND EXISTS (SELECT 1 FROM pppoe_areas WHERE id = ${row.areaId} AND isActive = 1)
       AND NOT EXISTS (SELECT 1 FROM nas WHERE ipAddress = ${row.address} OR nasname = ${row.address})`
   ensure(allowed.length === 1, 'مسار الإدارة غير متاح أو العنوان مسجل للراوتر')
+  authorizeAddress(row.routerId, row.address, c, managementRules(row.routerId, allowed[0].policy))
 }
 export function audit(
   tx: Tx,

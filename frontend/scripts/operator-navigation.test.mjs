@@ -14,7 +14,7 @@ const section = source.slice(source.indexOf('const dashboardMenuItem:'),source.i
   .replace(/icon: <[^>]+\/>/g, 'icon: null');
 const nav = ts.transpileModule(section,{compilerOptions:{target:ts.ScriptTarget.ESNext}}).outputText;
 const navigation = compileFunction(nav+';return { menuGroups, dashboardMenuItem, guideMenuItem }',['process']);
-const { menuGroups, dashboardMenuItem, guideMenuItem } = navigation({env:{NEXT_PUBLIC_ANTENNAS_ENABLED:'lab'}});
+const { menuGroups, dashboardMenuItem, guideMenuItem } = navigation({env:{}});
 const menu = [dashboardMenuItem, guideMenuItem, ...menuGroups.flatMap(group => group.items)];
 const all = menu.flatMap(item => [item, ...(item.children ?? [])]);
 const grants = [...new Set(all.map(entry => entry.requiredPermission).filter(Boolean).concat(
@@ -77,9 +77,9 @@ test('queue review binds eligible attempts to the version seen and does not impl
   for(const result of [null,{success:true},{queued:true}]) assert.match(queueMessage(result),/لم يتأكد إدراج/);
 });
 
-test('antenna route needs both the lab build and a live view grant', () => {
+test('antenna route is available by default, requires a live grant and honors explicit maintenance', () => {
   const path = '/admin/antennas';
-  const disabled = navigation({env:{}}).menuGroups.flatMap(g => g.items);
+  const disabled = navigation({env:{NEXT_PUBLIC_ANTENNAS_ENABLED:"off"}}).menuGroups.flatMap(g => g.items);
   assert.equal(allowAdminPage(path, disabled, grants, true),false);
   assert.equal(visibleMenu(disabled,grants,true).some(item => item.href===path),false);
   assert.equal(allowAdminPage(path,all,[],true),false);

@@ -4,9 +4,7 @@ import { lookup } from 'node:dns/promises'
 import { z } from 'zod'
 import type { OperatorScope } from '../auth/tenant-scope.ts'
 
-export function enabled() {
-  return process.env.ANTENNAS_ENABLED === 'lab'
-}
+export { enabled } from './runtime.ts'
 export const grants = [
   'view',
   'create',
@@ -210,7 +208,7 @@ export function authorizeAddress(
     denied,
   )
 }
-export async function resolveHost(host: string, routerId: string, cfg: Settings) {
+export async function resolveHost(host: string, routerId: string, cfg: Settings, rules = process.env.ANTENNA_MANAGEMENT_NETWORKS) {
   let address = host
   if (!isIPv4(host)) {
     ensure(
@@ -222,6 +220,6 @@ export async function resolveHost(host: string, routerId: string, cfg: Settings)
     ensure(rows.length === 1 && rows[0].family === 4, 'يلزم عنوان IPv4 وحيد وثابت', 400)
     address = rows[0].address
   }
-  authorizeAddress(routerId, address, cfg)
+  authorizeAddress(routerId, address, cfg, rules)
   return address
 }

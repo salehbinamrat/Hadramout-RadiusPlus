@@ -1,3 +1,6 @@
+import { subscribe, subscriptionPanel } from './subscriptions.ts'
+import { managementKey, managementRules, managementPanel, saveManagement } from './management.ts'
+import { alignmentAvailable } from './runtime.ts'
 import { fleetHistory } from './report.ts'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -94,6 +97,7 @@ const safe = {
 const baseQuery = z.strictObject({
   q: z.string().trim().max(100).default(''),
   id: id.optional(),
+  notifications: z.literal('1').optional(),
   days: z.enum(['1', '7', '30']).optional(),
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
@@ -102,7 +106,7 @@ const baseQuery = z.strictObject({
 })
 export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
   const where: Prisma.antennaNodeWhereInput = { ...allow(a), state: { not: 'ARCHIVED' } }
-  const { id: which, days, from, to, page, events, q } = baseQuery.parse(Object.fromEntries(params))
+  const { id: which, days, from, to, page, events, q, notifications } = baseQuery.parse(Object.fromEntries(params))
   const term = q.replace(/[\%_]/g, '\\$&')
   const matches = {
     ...where,
@@ -235,7 +239,10 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
   const common = {
     overview,
     limited: fleet.length > 1000,
-    fast: process.env.ANTENNA_FAST_LAB === 'yes',
+    fast: alignmentAvailable(),
+    subscriptions: !which && notifications
+      ? await subscriptionPanel(db, a.scope, networks) : undefined,
+    management: which ? undefined : await managementPanel(db, a, networks),
     nodes: nodes.map((n) => present(n)),
     total,
     networks,
@@ -324,6 +331,12 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
 }
 
 const pair = z.strictObject({ id, revision: z.number().int().positive() })
+const native = pair.extend({
+  operation: z.enum(['reboot', 'configure', 'firmware', 'restore']),
+  recoveryConfirmed: z.literal(true),
+  snapshot: id,
+  mac: id,
+})
 const incident = z.strictObject({ id, event: id, assign: id.optional() })
 const comparison = z.strictObject({ id, left: id, right: id })
 const schedule = pair.extend({ from: z.iso.datetime(), to: z.iso.datetime() })
@@ -331,6 +344,8 @@ const backupView = z.strictObject({ id, snapshot: id })
 export async function execute(db: Db, a: Access, action: string, data: unknown) {
   const actor = a.scope.userId,
     where = { ...allow(a), state: { not: 'ARCHIVED' } }
+  if (action === 'subscribe') return subscribe(db, a.scope, data)
+  if (action === 'management') return saveManagement(db, a, data)
   if (action === 'discover') {
     allow(a, 'create', 'manage_credentials', 'monitor')
     const v = registration.parse(data),
@@ -351,7 +366,9 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
     if (c.backup !== 'off') allow(a, 'backup', 'schedule')
     if (c.countTraffic) allow(a, 'configure')
     validateCredentials(c, v.credentials)
-    const address = await resolveHost(v.host, v.routerId, c)
+    const local = process.env.ANTENNA_MANAGEMENT_NETWORKS === undefined
+      ? await db.appFlag.findUnique({ where: { key: managementKey(v.routerId) } }) : null
+    const address = await resolveHost(v.host, v.routerId, c, managementRules(v.routerId, local?.value))
     return db.$transaction(async (tx) => {
       await guard(tx, { ...v, address }, c)
       if (!a.scope.isGlobal && !a.scope.allowedAreaId)
@@ -444,12 +461,13 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
       await audit(tx, n.id, actor, v.assign ? 'ASSIGN' : 'ACK', { event: v.event })
       return { id: n.id }
     }
-    if (action === 'compare' || action === 'verify' || action === 'download') {
+    if (action === 'compare' || action === 'verify' || action === 'compatible' || action === 'download') {
       allow(a, 'backup')
+      if (action === 'compatible') allow(a, 'restore')
       const load = async (key: string) => {
         const record = await tx.antennaSnapshot.findFirst({ where: { id: key, nodeId: n.id } })
         ensure(record && n.identity, 'النسخة غير متاحة', 404)
-        const body = snapshotBody(n.id, record, n.identity as unknown as Identity, 'archive')
+        const body = snapshotBody(n.id, record, n.identity as unknown as Identity, action === 'compatible' ? 'compatible' : 'archive')
         return { body, record }
       }
       if (action === 'download') {
@@ -463,10 +481,10 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
           archive: { format: 'hadramout-antenna-v1', id, nodeId, at, identity, digest, vault },
         }
       }
-      if (action === 'verify') {
+      if (action === 'verify' || action === 'compatible') {
         const v = backupView.parse(data)
         await load(v.snapshot)
-        await audit(tx, n.id, actor, 'VERIFY', { snapshot: v.snapshot })
+        await audit(tx, n.id, actor, action.toUpperCase(), { snapshot: v.snapshot })
         return { id: n.id, verified: true }
       }
       const v = comparison.parse(data)
@@ -478,6 +496,27 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
     const c = config.parse(n.config)
     let change: Prisma.antennaNodeUpdateManyMutationInput = {}
     const now = new Date()
+    if (action === 'native') {
+      // The server never logs into the web UI, supplies a secret, or sends a write.
+      const v = native.parse(data)
+      allow(a, 'monitor', 'backup', v.operation)
+      ensure(n.revision === revision && !n.request && n.state === 'ONLINE', 'حدّث حالة الجهاز أولًا', 409)
+      await guard(tx, n, c)
+      const last = n.latest as Last | null
+      const identity = n.identity as unknown as Identity | null
+      ensure(n.mac === v.mac && identity?.mac === n.mac && identity?.build && last?.ssh &&
+        n.lastSeen && +n.lastSeen <= +now && +now - +n.lastSeen <= Math.min(180000, c.poll * 3000),
+        'يلزم فحص SSH حديث يطابق الجهاز والإصدار ورقم البناء', 409)
+      ensure(c.https && last.verifiedWebPort === c.httpsPort, 'افحص شهادة HTTPS والمنفذ ثم أعد القراءة', 409)
+      const copy = await tx.antennaSnapshot.findFirst({
+        where: { nodeId: n.id }, orderBy: { at: 'desc' },
+      })
+      ensure(copy && copy.id === v.snapshot && +copy.at <= +now && +now - +copy.at <= 900000,
+        'أنشئ نسخة احتياطية حديثة خلال آخر 15 دقيقة', 409)
+      snapshotBody(n.id, copy, identity)
+      await audit(tx, n.id, actor, 'NATIVE_PREPARE', { operation: v.operation, revision, snapshot: copy.id })
+      return { id: n.id, url: new URL('https://' + n.address + ':' + c.httpsPort).href }
+    }
     if (action === 'edit') {
       allow(a, 'update')
       const v = edit.parse(data)
@@ -520,6 +559,10 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
         fingerprint: v.fingerprint,
         ...(secret ? { state: 'PENDING', nextCheck: now, request: 'probe', requestedBy: actor } : {}),
       }
+      if (n.state === 'BLOCKED' && (n.latest as Last | null)?.issue === 'POLICY' && !secret) {
+        allow(a, 'monitor')
+        change = { ...change, state: 'PENDING', nextCheck: now, request: 'probe', requestedBy: actor }
+      }
       if (secret) allow(a, 'monitor')
     } else if (action === 'schedule') {
       allow(a, 'schedule')
@@ -551,7 +594,7 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
         }
         if (action === 'align') {
           allow(a, 'diagnostics')
-          ensure(n.mac && process.env.ANTENNA_FAST_LAB === 'yes', 'لم يؤهّل الجمع السريع لهذا المختبر', 409)
+          ensure(n.mac && alignmentAvailable(), 'تحقّق من هوية الجهاز وسياسة المحاذاة أولًا', 409)
         }
         ensure(!n.request && (!n.lastSeen || +now - +n.lastSeen >= 2000), 'يوجد طلب أو قياس حديث', 409)
         change = {

@@ -169,8 +169,12 @@ test('compiled PM2 entry registers the effective schedules without starting a ti
   };
   const planned = [];
   let tick;
+  const optionalModules = [];
   const deps = {
     'dotenv/config': {}, http: {},
+    // Model a code rollback to a release without antenna supervision.
+    'node:fs': { existsSync(path) { optionalModules.push(path); return false; } },
+    'node:path': { join: (...parts) => parts.join('/') },
     'date-fns-tz': { formatInTimeZone: (_date, _tz, format) => format === 'xxx' ? '+03:00' : '2026-12-20 00:00' },
     'node-cron': { validate: () => true, schedule: (spec, cb) => {
       planned.push(spec);
@@ -187,6 +191,7 @@ test('compiled PM2 entry registers the effective schedules without starting a ti
   } });
   const errors = [];
   await runInNewContext(outputText, {
+    __dirname: '/fixture/backend',
     exports: {}, require: name => { assert.ok(Object.hasOwn(deps, name), name); return deps[name]; },
     setInterval: () => {}, console: { log() {}, error: line => errors.push(line) },
     process: { argv: [], on() {}, exit: () => assert.fail('Unexpected exit'),
@@ -199,6 +204,7 @@ test('compiled PM2 entry registers the effective schedules without starting a ti
     if (row ? row.enabled : def.enabled === 'true') expected.push(row?.schedule ?? def.schedule);
   }
   assert.deepEqual(planned, expected);
+  assert.deepEqual(optionalModules, ['/fixture/backend/src/server/antennas/supervisor.ts']);
   // A timer registered before the operator changed the schedule must not
   // acquire a lock or send a trigger using the old time.
   overrides.olt_poll.schedule = '30 * * * *';

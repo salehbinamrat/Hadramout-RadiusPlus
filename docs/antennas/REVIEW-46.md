@@ -1,6 +1,6 @@
 # متابعة مراجعة الأنتينات قبل الدمج
 
-تخص النتائج الفرع `feature/airmax-antennas` بدءًا من `5fe8e45`. تظل [المسودة 46](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/46) معلّقة حتى [القبول الميداني](FIELD.md). لم تُجرَ أي كتابة إلى جهاز حقيقي. أُبقيت رايات الوحدة مغلقة افتراضيًا.
+هذا سجلّ ما قبل الدمج للفرع `feature/airmax-antennas` بدءًا من `5fe8e45`. دُمج [الطلب 46](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/46) باعتماد المالك بعد إقراره بإتمام الاختبار الميداني. لحالة التشغيل الافتراضية الحالية راجع [دليل التشغيل](OPERATIONS.md).
 
 ## معالجة الملاحظات
 
