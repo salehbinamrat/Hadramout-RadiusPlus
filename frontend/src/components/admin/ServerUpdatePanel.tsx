@@ -140,6 +140,10 @@ export function ServerUpdatePanel() {
             </strong>
           </li>)}
       </ul>
+      {(!offer.checks.supervisor || !offer.checks.publisher) && <p className="text-sm">
+        للتثبيت القائم، جهّز مفتاح الناشر وإذن المشرف المطابق لبصمة النسخة الحالية دون إعادة التنصيب.
+        {' '}<a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/FIRST-PANEL-UPDATE-AR.md" target="_blank" rel="noopener noreferrer">خطوات أول تحديث</a>
+      </p>}
       {offer.storage && <div className="rounded-xl border border-border p-3 text-sm">
         <p>المساحة المتاحة للتطبيق {(offer.storage.appMiB/1024).toFixed(1)} GiB وللنسخ الاحتياطي {(offer.storage.backupMiB/1024).toFixed(1)} GiB. مجلدات الإصدارات السابقة {offer.storage.retained}.</p>
         {offer.storage.requiredMiB ? <>
