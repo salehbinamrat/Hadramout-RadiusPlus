@@ -45,7 +45,7 @@ test('import stock into one RADIUS profile', async t => {
     const form = new FormData();
     const obj = {profileId,routerId,action:'preview',...values};
     for (const [field,value] of Object.entries(obj)) form.set(field,value);
-    if (file) form.set('file',new Blob([data]),'cards.csv');
+    if (file) form.set('file',file === true ? new File([data],'cards.csv') : file);
     return POST(new Request('http://127.0.0.1/api/hotspot/voucher/import', {
       method:'POST',body:file ? form : JSON.stringify({text:data,...obj}),
       headers:file ? {} : {'content-type':'application/json'},
@@ -121,6 +121,30 @@ test('import stock into one RADIUS profile', async t => {
     assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
     assert.equal((await verify(make('other')))['control:Auth-Type'],'Accept');
     assert.equal((await stock()).length,3);
+  });
+
+  await t.test('real XLSX and PDF uploads reach the RADIUS authorization hook', async () => {
+    const ExcelJS = require('exceljs');
+    const PDFDocument = require('pdfkit');
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('كروت');
+    sheet.addRow(['رقم الكرت','كلمة المرور','الحالة']);
+    sheet.addRow([make('sheet'), 'x07', 'مستخدم']);
+    const doc = new PDFDocument();
+    const pdf = require('node:stream/consumers').buffer(doc);
+    doc.text('User: ' + make('pdf') + ' Password: y08');
+    doc.end();
+    for (const [file, suffix, expected] of [
+      [new File([await workbook.xlsx.writeBuffer()], 'cards.xlsx'), 'sheet', 'x07'],
+      [new File([await pdf], 'cards.pdf'), 'pdf', 'y08'],
+    ]) {
+      const review = await (await send({batchCode:make(suffix)}, file)).json();
+      assert.equal(review.count,1);
+      assert.equal(review.saved,false);
+      assert.equal(review.batchCode,make(suffix));
+      assert.equal((await (await send(seal(review),file)).json()).saved,true);
+      assert.equal((await verify(make(suffix)))['control:Cleartext-Password'],expected);
+    }
   });
 
   await t.test('bounded batch of 2000', async () => {

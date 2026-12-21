@@ -66,7 +66,7 @@ export function VoucherImport({ profiles, routers, onClose, onSaved }: {
 
   return <Dialog open onOpenChange={open => { if (!busy && !open) onClose() }}>
     <DialogContent dir="rtl" className="max-h-[92dvh] max-w-xl overflow-y-auto text-right text-sm">
-      <DialogHeader>
+      <DialogHeader className="sm:text-right sm:pr-14">
         <DialogTitle>{preview ? 'مراجعة الدفعة' : 'استيراد الكروت'}</DialogTitle>
         <DialogDescription>اجمع كروت الباقة الواحدة، سواء كانت جديدة أو مستخدمة في User Manager.</DialogDescription>
       </DialogHeader>
@@ -92,8 +92,11 @@ export function VoucherImport({ profiles, routers, onClose, onSaved }: {
             onClick={() => { if (id === mode) return; setMode(id); setError(''); setFile(null); setText('') }}><Icon className="h-4 w-4" />{label}</Button>)}
         </div>
         {mode === 'file' ? <div className="space-y-2 rounded-lg border border-dashed p-3">
-          <label>Excel ‏(XLSX) أو PDF نصي أو CSV
-            <input type="file" className={input} accept=".xlsx,.csv,.pdf,.tsv,.txt"
+          <label className="relative flex cursor-pointer flex-col items-center gap-1 rounded-lg bg-muted p-3 focus-within:ring-2 focus-within:ring-primary">
+            <Upload className="h-5 w-5 text-primary" />
+            <span className="font-semibold">{file ? 'تغيير الملف' : 'اختر ملف الكروت'}</span>
+            <span className="max-w-full break-all text-xs" dir="auto">{file?.name ?? 'Excel ‏(XLSX) أو PDF نصي أو CSV'}</span>
+            <input type="file" className="absolute inset-0 h-full w-full cursor-pointer opacity-0" accept=".xlsx,.csv,.pdf,.tsv,.txt"
               onChange={e => { setFile(e.target.files?.[0] ?? null); setError('') }} />
           </label>
           <a className="inline-flex items-center gap-1 text-primary underline" href={buildUrl(endpoint)} download="Hadramout-vouchers.xlsx">
@@ -105,15 +108,15 @@ export function VoucherImport({ profiles, routers, onClose, onSaved }: {
             value={text} onChange={e => setText(e.target.value)} />
         </label>}
         <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block">عند غياب كلمة المرور
-          <select className={input} value={voucherType} onChange={e => setType(e.target.value)}>
-            <option value="same">كلمة المرور هي رقم الكرت</option>
-            <option value="username_only">الدخول بالرقم فقط</option>
-          </select>
-        </label>
-        <label>رمز الدفعة (اختياري)
-          <input className={input} dir="ltr" placeholder="تلقائي" value={batch} maxLength={64} onChange={e => setBatch(e.target.value)} />
-        </label>
+          <label className="block">عند غياب كلمة المرور
+            <select className={input} value={voucherType} onChange={e => setType(e.target.value)}>
+              <option value="same">كلمة المرور هي رقم الكرت</option>
+              <option value="username_only">الدخول بالرقم فقط</option>
+            </select>
+          </label>
+          <label>رمز الدفعة (اختياري)
+            <input className={input} dir="ltr" placeholder="تلقائي" value={batch} maxLength={64} onChange={e => setBatch(e.target.value)} />
+          </label>
         </div>
         <p className="text-xs text-muted-foreground">حتى 2000 كرت. استخدم «رقم الكرت» أو username و«كلمة المرور» أو password عند وجود أعمدة أخرى. نعتمد الباقة المختارة لجميع الصفوف.</p>
       </fieldset>
@@ -128,7 +131,11 @@ export function VoucherImport({ profiles, routers, onClose, onSaved }: {
           <p dir="ltr" className="max-h-24 overflow-auto break-words">{preview.skippedLines.join(', ')}</p>
         </details>}
         {preview.count > 0 && <>
-          <p>كلمة مرور مستقلة {preview.passwords} · مطابقة للرقم {preview.count - preview.passwords - preview.usernameOnly} · رقم فقط {preview.usernameOnly}</p>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+            <span>كلمة مرور مستقلة ({preview.passwords})</span>
+            <span>مطابقة للرقم ({preview.count - preview.passwords - preview.usernameOnly})</span>
+            <span>رقم فقط ({preview.usernameOnly})</span>
+          </div>
           <div className="flex flex-wrap gap-2 text-xs">{preview.sample.map(s =>
             <span className="rounded border p-1" key={s.line}>صف {s.line} · <bdi dir="ltr">•••{s.suffix}</bdi> ({s.length} خانات)</span>)}</div>
         </>}
@@ -136,11 +143,11 @@ export function VoucherImport({ profiles, routers, onClose, onSaved }: {
         <p className="break-all text-xs text-muted-foreground" dir="ltr">{preview.batchCode}</p>
       </div>}
 
-      <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs leading-5">يبدأ كل كرت مضاف برصيد الباقة كاملًا من أول دخول هنا. لا تُنقل الجلسات أو تواريخ الاستخدام السابقة. استبعد أي كرت لا تريد إعادة صلاحيته.</p>
+      <p className="mx-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs leading-5">يبدأ كل كرت مضاف برصيد الباقة كاملًا من أول دخول هنا. لا تُنقل الجلسات أو تواريخ الاستخدام السابقة. استبعد أي كرت لا تريد إعادة صلاحيته.</p>
       {error && <p role="alert" className="text-destructive">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button variant="outline" disabled={busy} onClick={preview ? () => { setPreview(undefined); setError('') } : onClose}>{preview ? 'تعديل' : 'إلغاء'}</Button>
-        <Button disabled={busy || !ready || preview?.count === 0} onClick={send}>
+        <Button className="bg-primary text-primary-foreground" disabled={busy || !ready || preview?.count === 0} onClick={send}>
           {busy && <Loader2 className="h-4 w-4 animate-spin" />}
           {preview ? 'استيراد ' + preview.count + ' كرت' : 'معاينة الكروت'}
         </Button>
