@@ -14,6 +14,13 @@ const url = new URL(process.env.DATABASE_URL)
 assert.equal(url.hostname, '127.0.0.1')
 assert.equal(url.pathname, '/antenna_lab')
 assert.equal(process.env.ANTENNA_DISPOSABLE, 'yes')
+// Reproduce an individual cohort at a lower concurrency without changing
+// the production worker or the default full lab sweep.
+const sizes = [10, 50, 100, 500, 1000]
+const countOverride = process.env.ANTENNA_LAB_COUNT
+const parallelism = Number(process.env.ANTENNA_LAB_CONCURRENCY ?? 8)
+assert.ok(Number.isInteger(parallelism) && parallelism >= 1 && parallelism <= 8)
+assert.ok(countOverride === undefined || sizes.map(String).includes(countOverride))
 const db = globalThis.antennaFixtureDb ?? new PrismaClient()
 assert.equal(await db.antennaNode.count(), 0)
 const key = ssh2.utils.generateKeyPairSync('ed25519'),
@@ -97,7 +104,7 @@ try {
   const link = process.env.ANTENNA_LAB_LINK === 'PtP' ? 'PtP' : 'unknown'
   const options = config.parse({ site: 'lab', poll: 3600, link })
   const prepared = []
-  for (const count of [10, 50, 100, 500, 1000]) {
+  for (const count of countOverride ? [Number(countOverride)] : sizes) {
     while (prepared.length < count) {
       const i = prepared.length + 1,
         id = randomUUID()
@@ -120,7 +127,7 @@ try {
     times = []
     let rss = process.memoryUsage().rss
     const commits = []
-    while (await tick(db, 8, fixture)) {
+    while (await tick(db, parallelism, fixture)) {
       // Upper bound from completed SSH to batch settlement, including DB commit.
       // This does not measure an external Web Push delivery.
       const settled = performance.now()
