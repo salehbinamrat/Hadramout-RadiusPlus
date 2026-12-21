@@ -1,3 +1,4 @@
+import { FieldCheck } from './FieldCheck'
 import { Reports } from './Reports'
 import { useState, useRef, useEffect } from 'react'
 import { fmt, time, labels, type Metric, type Device, type Panel, type Send } from './data'
@@ -146,6 +147,14 @@ export function Trends({
         />
         <button onClick={() => window.print()}>طباعة / PDF</button>
       </div>
+      {!p.hourly && p.device && p.grants.includes('diagnostics') && (
+        <FieldCheck
+          key={JSON.stringify([p.device.id, p.device.latest.fieldSeries, metric, period])}
+          device={p.device}
+          history={history}
+          metric={metric}
+        />
+      )}
       {dateError && <p role="alert">{dateError}</p>}
       {p.hourWindow && (
         <p role="status">

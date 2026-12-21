@@ -62,8 +62,11 @@ const points = sites.map((site, i) => ({
   latitude: 14 + i,
   longitude: 49 + i,
 }))
+const binding = { fieldSeries: 'a'.repeat(32), fieldLink: 'PtP', mode: 'AP' }
 const history = Array.from({ length: 40 }, (_, i) => ({
+  ...binding,
   at: now - (39 - i) * 60000,
+  radioAt: now - (39 - i) * 60000 - 200,
   signal: -58 - Math.floor(Math.sin(i / 4) * 4),
   ssh: true,
 }))
@@ -79,11 +82,11 @@ const d = {
     chain0: -59,
     chain1: -62,
     chainDiff: 3,
-    mode: 'AP',
+    ...binding,
     stations: [{ name: 'العميل', mac: points[1].mac, signal: -62 }],
   },
-  identity: { model: 'LiteBeam 5AC', firmware: '8.7.22' },
-  config: { site: sites[0], limits: { weak: -75, recover: -70 }, poll: 60 },
+  identity: { model: 'LiteBeam 5AC', firmware: '8.7.22', build: 'fixture' },
+  config: { link: 'PtP', site: sites[0], limits: { weak: -75, recover: -70 }, poll: 60 },
   health: { score: 100, reasons: [] },
 }
 const grants = [
@@ -180,6 +183,45 @@ try {
     await button('محطة سيئون').waitFor()
     await click('الرسوم البيانية')
     await page.locator('.ant-chart svg').waitFor()
+    await page.locator('.ant-check summary').click()
+    await checkWidth()
+    const download = async (button) => {
+      const [file] = await Promise.all([page.waitForEvent('download'), click(button)])
+      return JSON.parse(readFileSync(await file.path(), 'utf8'))
+    }
+    const template = await download('تنزيل نموذج القياسات')
+    assert.equal(template.pairs.length, 30)
+    assert.equal(template.pairs[0].actual.at, history[10].radioAt)
+    assert.equal(template.pairs[0].reference.value, null)
+    if (shots && width > 400)
+      await page.locator('.ant-check').screenshot({ path: path.join(shots, 'field.png') })
+    const verify = async () => {
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        click('اختيار ملف المقارنة المكتمل'),
+      ])
+      await chooser.setFiles({
+        name: 'fixture.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify(template)),
+      })
+    }
+    for (const pair of template.pairs) pair.reference = { ...pair.actual }
+    template.pairs[1].actual.value += 1
+    await verify()
+    await page.locator('.ant-check [role=alert]').waitFor()
+    template.pairs[1].actual.value -= 1
+    template.pairs[0].reference.value -= 3
+    await verify()
+    await page.locator('.ant-check [role=status]').waitFor()
+    await page.locator('.ant-check [role=status] summary').click()
+    await page.locator('.ant-check [role=status] li').waitFor()
+    const report = await download('حفظ نتيجة المقارنة')
+    assert.equal(report.matches, 29)
+    assert.equal(report.outliers[0].index, 1)
+    assert.equal(report.approval, false)
+    assert.equal(sent.length, 0)
+    await checkWidth()
     await page.getByLabel('الفترة', { exact: true }).selectOption('0')
     await page.locator('[name=from]').fill('2026-02-17T16:00')
     await page.locator('[name=to]').fill('2026-02-16T16:00')
@@ -234,8 +276,13 @@ try {
       'المحطات المتصلة',
     ])
       assert.equal(await button(name).count(), 0)
+    await click('الرسوم البيانية')
+    await page.locator('.ant-chart svg').waitFor()
+    assert.equal(await page.locator('.ant-check').count(), 0)
     assert.deepEqual(errors, [])
-    console.log('PASS RTL, width, grants, stations, chart, discovery and alignment · ' + width)
+    console.log(
+      'PASS RTL, width, grants, stations, chart, field comparison, discovery and alignment · ' + width,
+    )
     await page.close()
   }
 } finally {

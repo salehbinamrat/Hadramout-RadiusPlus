@@ -305,3 +305,15 @@
 .ant-timeline i + i {
   background: #e1932f;
 }
+.ant-check {
+  background: var(--tint);
+  border-radius: 12px;
+  padding: 0 5px 5px;
+}
+.ant-check progress {
+  width: 100%;
+  display: block;
+  height: 12px;
+  margin-block: 6px;
+  accent-color: var(--main);
+}
