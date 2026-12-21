@@ -26,7 +26,9 @@ interface CronJob {
     result?: string;
     error?: string;
   };
-  nextRun: string;
+  nextRun: string | null;
+  lastSuccessAt?: string | null;
+  missedAt?: string | null;
   recentHistory?: CronHistory[];
 }
 
@@ -205,7 +207,7 @@ export default function CronSettingsPage() {
   const { t } = useTranslation();
   const { addToast } = useToast();
   const queryClient = useQueryClient();
-  const { data: statusData, isLoading: loading, refetch } = useApiQuery<CronStatusResponse>('/api/cron/status', { staleTime: 30000, refetchInterval: 10000 });
+  const { data: statusData, isLoading: loading, isError: statusFailed, refetch } = useApiQuery<CronStatusResponse>('/api/cron/status', { staleTime: 30000, refetchInterval: 10000 });
   const { data: schedulesData } = useApiQuery<CronSchedulesResponse>('/api/cron/schedules', { staleTime: 30000, refetchInterval: 10000 });
   const [triggering, setTriggering] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState<string>('all');
@@ -226,7 +228,7 @@ export default function CronSettingsPage() {
     );
     return allHistory.sort((a: CronHistory, b: CronHistory) =>
       new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-    ).slice(0, 50);
+    );
   }, [statusData]);
 
   const loadData = () => {
@@ -332,7 +334,7 @@ export default function CronSettingsPage() {
     );
   }
 
-  const filteredHistory = selectedType === 'all' ? history : history.filter(h => h.type === selectedType);
+  const filteredHistory = selectedType === 'all' ? history.slice(0, 50) : history.filter(h => h.type === selectedType);
 
   return (
     <div dir="rtl" className="bg-background relative">
@@ -352,6 +354,9 @@ export default function CronSettingsPage() {
           </button>
         </div>
 
+        {statusFailed && <p role="alert" className="rounded-xl border border-destructive p-3 text-sm text-destructive">
+          تعذّر تحديث حالة المهام. قد تكون الأوقات المعروضة قديمة. أعد التحقق قبل التشغيل.
+        </p>}
         {/* Tabs */}
         <div className="flex flex-wrap gap-1 bg-muted/50 p-1 rounded-lg w-fit max-w-full">
           {([
@@ -392,7 +397,9 @@ export default function CronSettingsPage() {
                     </div>
                     <div>
                       <span className="text-muted-foreground">{t('common.status')}:</span>
-                      <div className="mt-0.5">{getHealthBadge(job.health, job.enabled)}</div>
+                      <div className="mt-0.5">{job.enabled && job.lastRun?.status === 'running' ? getStatusBadge('running')
+                        : job.enabled && !job.lastRun ? 'لا يوجد سجل تشغيل'
+                        : getHealthBadge(job.health, job.enabled)}</div>
                     </div>
                   </div>
                   <div className="text-xs space-y-1 pt-2 border-t border-border">
@@ -401,10 +408,17 @@ export default function CronSettingsPage() {
                       <div className="font-medium text-foreground">{job.lastRun ? formatWIB(job.lastRun.startedAt) : t('settings.never')}</div>
                     </div>
                     <div>
-                      <span className="text-muted-foreground">{t('settings.nextRun')}:</span>
-                      <div className="font-medium text-primary dark:text-violet-200">{formatWIB(job.nextRun)}</div>
+                      <span className="text-muted-foreground">آخر اكتمال ناجح في السجل</span>
+                      <div className="font-medium text-foreground">{job.lastSuccessAt ? formatWIB(job.lastSuccessAt) : '—'}</div>
                     </div>
-                    {job.lastRun?.duration && (
+                    {job.enabled && job.missedAt && <div role="status" className="rounded-lg bg-warning/15 p-2 font-semibold">
+                      لم يُسجّل بدء المهمة منذ موعد {formatWIB(job.missedAt)}. راجع سجل المجدول قبل تشغيلها يدويًا.
+                    </div>}
+                    <div>
+                      <span className="text-muted-foreground">{t('settings.nextRun')}:</span>
+                      <div className="font-medium text-primary dark:text-violet-200">{job.enabled ? job.nextRun ? formatWIB(job.nextRun) : 'تعذّر تحديد الموعد' : '—'}</div>
+                    </div>
+                    {job.lastRun?.duration != null && (
                       <div>
                         <span className="text-muted-foreground">{t('settings.duration')}:</span>
                         <div className="font-medium text-foreground">{(job.lastRun.duration / 1000).toFixed(2)} ثانية</div>
@@ -413,8 +427,9 @@ export default function CronSettingsPage() {
                   </div>
                   <button
                     onClick={() => triggerManual(job.type)}
-                    disabled={triggering !== null}
-                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium ao-gradient-primary text-white hover:brightness-110 disabled:opacity-50 rounded-xl transition-colors"
+                    aria-label={t('settings.triggerNow') + ' · ' + cronJobName(job.type, job.name)}
+                    disabled={triggering !== null || statusFailed}
+                    className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium ao-gradient-primary text-white hover:brightness-110 disabled:opacity-50 rounded-xl transition-colors"
                   >
                     {triggering === job.type ? <><Loader2 className="w-3 h-3 animate-spin" />{t('settings.running')}...</> : <><Play className="w-3 h-3" />{t('settings.triggerNow')}</>}
                   </button>
@@ -574,7 +589,7 @@ export default function CronSettingsPage() {
                     <Activity className="w-5 h-5" />
                     {t('settings.executionHistory')}
                   </h2>
-                  <p className="text-xs text-muted-foreground mt-0.5">{t('settings.last50Executions')}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">يعرض سجل كل مهمة آخر خمس عمليات لها. يعرض خيار الكل أحدث 50 عملية من هذه السجلات.</p>
                 </div>
                 <div className="flex gap-2 flex-wrap">
                   <button onClick={() => setSelectedType('all')} className={`px-3 py-1 text-xs font-medium rounded-lg transition-colors ${selectedType === 'all' ? 'bg-primary text-white' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>
@@ -604,8 +619,8 @@ export default function CronSettingsPage() {
                     <div className="space-y-1 text-sm">
                       <div className="flex justify-between"><span className="text-muted-foreground">{t('settings.startedAt')}</span><span>{formatWIB(item.startedAt)}</span></div>
                       <div className="flex justify-between"><span className="text-muted-foreground">{t('settings.duration')}</span><span>{duration !== null ? `${duration} ثانية` : '-'}</span></div>
-                      {item.status === 'success' && item.result && <p className="text-xs text-muted-foreground pt-1 border-t border-border">{item.result}</p>}
-                      {item.status === 'error' && item.error && <p className="text-xs text-destructive pt-1 border-t border-border">{item.error}</p>}
+                      {item.status === 'success' && item.result && <p className="break-all text-xs text-muted-foreground pt-1 border-t border-border">{item.result}</p>}
+                      {item.status === 'error' && item.error && <p className="break-all text-xs text-destructive pt-1 border-t border-border">{item.error}</p>}
                     </div>
                   </div>
                 );

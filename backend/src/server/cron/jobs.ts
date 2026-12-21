@@ -8,7 +8,8 @@
  */
 import { prisma } from '@/server/db/client';
 import { CronExpressionParser } from 'cron-parser';
-import { nowWIB } from '@/lib/timezone';
+import { Prisma, type cronHistory } from '@prisma/client';
+import { nowWIB, WIB_TIMEZONE } from '@/lib/timezone';
 
 export interface CronJobDef {
   type: string;
@@ -94,64 +95,99 @@ export async function getAllScheduleConfigs() {
   });
 }
 
-/**
- * Get all cron job statuses (for UI).
- */
-export async function getAllCronStatuses() {
-  const lastRuns = await prisma.cronHistory.findMany({
-    where: { jobType: { in: CRON_JOB_DEFS.map(j => j.type) } },
-    orderBy: { startedAt: 'desc' },
-    take: 100,
+// Most high-frequency jobs fit in the recent index range. Fill only the
+// missing histories in one parameterized query, not a query per task.
+const HISTORY_PER_JOB = 5;
+async function recentRuns() {
+  const recent = await prisma.cronHistory.findMany({
+    select: { id: true, jobType: true },
+    orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+    take: 200,
   });
-
-  // Group by jobType — keep only the latest per type
-  const lastRunMap = new Map<string, any>();
-  const recentHistoryMap = new Map<string, any[]>();
-  for (const h of lastRuns) {
-    if (!lastRunMap.has(h.jobType)) {
-      lastRunMap.set(h.jobType, h);
-    }
-    if (!recentHistoryMap.has(h.jobType)) {
-      recentHistoryMap.set(h.jobType, []);
-    }
-    if (recentHistoryMap.get(h.jobType)!.length < 5) {
-      recentHistoryMap.get(h.jobType)!.push(h);
+  const ids: string[] = [];
+  const missing: Prisma.Sql[] = [];
+  for (const { type } of CRON_JOB_DEFS) {
+    const found = recent.filter(r => r.jobType === type);
+    if (found.length >= HISTORY_PER_JOB) {
+      ids.push(...found.slice(0, HISTORY_PER_JOB).map(r => r.id));
+    } else {
+      missing.push(Prisma.sql`(SELECT id FROM cron_history WHERE jobType = ${type}
+        ORDER BY startedAt DESC, id DESC LIMIT 5)`);
     }
   }
+  if (missing.length) {
+    const more = await prisma.$queryRaw<{id:string}[]>(Prisma.join(missing, ' UNION ALL '));
+    ids.push(...more.map(r => r.id));
+  }
+  const runs = await prisma.cronHistory.findMany({
+    where: { id: { in: ids } }, orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+  });
+  const history = new Map<string, cronHistory[]>();
+  const successes = new Map<string, Date>();
+  for (const run of runs) {
+    const rows = history.get(run.jobType) ?? [];
+    rows.push(run);
+    history.set(run.jobType, rows);
+    if (run.status === 'success' && run.completedAt && !successes.has(run.jobType)) {
+      successes.set(run.jobType, run.completedAt);
+    }
+  }
+  // A run of failures must not hide an older successful completion.
+  const missingSuccess = [...history].filter(([type, rows]) =>
+    rows.length === HISTORY_PER_JOB && !successes.has(type)).map(([type]) => type);
+  if (missingSuccess.length) {
+    const earlier = await prisma.cronHistory.groupBy({
+      by: ['jobType'], where: { jobType: { in: missingSuccess }, status: 'success' },
+      _max: { completedAt: true },
+    });
+    for (const row of earlier) if (row._max.completedAt) successes.set(row.jobType, row._max.completedAt);
+  }
+  return { history, successes };
+}
 
-  const schedules = await getAllScheduleConfigs();
+export async function getAllCronStatuses(now = nowWIB()) {
+  const [{ history, successes }, schedules, company] = await Promise.all([
+    recentRuns(), getAllScheduleConfigs(), prisma.company.findFirst({ select: { timezone: true } }),
+  ]);
+  const timezone = company?.timezone || process.env.TZ || WIB_TIMEZONE;
   const scheduleMap = new Map(schedules.map(s => [s.jobType, s]));
 
-  const now = nowWIB();
   return CRON_JOB_DEFS.map(def => {
-    const lastRun = lastRunMap.get(def.type);
+    const recentHistory = history.get(def.type) ?? [];
+    const lastRun = recentHistory[0];
     const sched = scheduleMap.get(def.type);
     const enabled = sched?.enabled ?? def.defaultEnabled ?? true;
     const schedule = sched?.schedule || def.defaultSchedule;
-
-    // Calculate next run using cron-parser (accurate, not heuristic).
-    // Uses WIB-as-UTC time (consistent with database storage).
-    let nextRunISO: string | null = null;
-    try {
-      const interval = CronExpressionParser.parse(schedule, { tz: 'UTC', currentDate: now });
-      const next = interval.next().toDate();
-      nextRunISO = next.toISOString();
-    } catch {
-      // Invalid schedule — leave nextRun as null
+    let nextRun: string | null = null;
+    let missedAt: string | null = null;
+    if (enabled) {
+      try {
+        // Match cron-runner's timezone. Database timestamps are true UTC.
+        const next = CronExpressionParser.parse(schedule, { tz: timezone, currentDate: now });
+        nextRun = next.next().toISOString();
+        // Allow one minute for dispatch and ignore slots before a schedule
+        // change or before we have any evidence that the job has run.
+        const since = lastRun?.startedAt ?? sched?.updatedAt;
+        if (since) {
+          const due = CronExpressionParser.parse(schedule, {
+            tz: timezone, currentDate: new Date(now.getTime() - 60000),
+          }).prev().toDate();
+          if (since < due && (!sched?.updatedAt || sched.updatedAt < due)) missedAt = due.toISOString();
+        }
+      } catch {
+        nextRun = null;
+      }
     }
-
-    // Health: healthy if last run was success, error if failed, degraded if never ran
-    let health: 'healthy' | 'degraded' | 'error' = 'degraded';
-    if (lastRun?.status === 'success') health = 'healthy';
-    else if (lastRun?.status === 'error') health = 'error';
-
+    const health = lastRun?.status === 'error' ? 'error'
+      : lastRun?.status === 'success' && nextRun && !missedAt ? 'healthy' : 'degraded';
     return {
       type: def.type,
       name: def.name,
       description: def.description,
-      scheduleLabel: sched?.defaultScheduleLabel || def.defaultScheduleLabel,
+      scheduleLabel: schedule === def.defaultSchedule ? def.defaultScheduleLabel : schedule,
       enabled,
       health,
+      lastSuccessAt: successes.get(def.type) ?? null,
       lastRun: lastRun ? {
         startedAt: lastRun.startedAt,
         completedAt: lastRun.completedAt,
@@ -160,8 +196,7 @@ export async function getAllCronStatuses() {
         result: lastRun.result,
         error: lastRun.error,
       } : undefined,
-      nextRun: nextRunISO,
-      recentHistory: recentHistoryMap.get(def.type) || [],
+      nextRun, missedAt, recentHistory,
     };
   });
 }

@@ -66,6 +66,97 @@ test('customer deposit receipt and reconciliation',async t=>{
    assert.equal((await send()).status,404)
    assert.equal((await GET(null,ctx)).status,404)
   })
+  await t.test('collector repair survives a write failure, worker exit and overlapping retries',async()=>{
+   const {fork}=require('node:child_process')
+   const {once}=require('node:events')
+   const flag={key:'collector_ledger_backfill_done'}
+   const marker=()=>db.appFlag.findUnique({where:flag})
+   assert.equal(await marker(),null,'use a fresh disposable database')
+   const when=new Date('2026-11-01T00:30:00Z')
+   const numbers=['01','02','03','04','05'].map(s=>id+'-'+s)
+   // Push the last missing entry beyond a complete page of historical rows.
+   const old=Array.from({length:500},(_,i)=>id+'-02x-'+i)
+   numbers.push(...old)
+   const invoices=numbers.map((number,i)=>({
+    id:number,invoiceNumber:number,userId:id,amount:1000,paidById:actor,
+    paymentMethod:i===4?'discount':'cash',status:'PAID',paidAt:when,dueDate:when,
+   }))
+   const row=await db.transaction.findFirstOrThrow({where:{pppoeUserId:id}})
+   await db.invoice.createMany({data:invoices})
+   await db.payment.createMany({data:numbers.map(n=>({id:n,invoiceId:n,status:'completed',method:'cash',amount:1000}))})
+   await db.transaction.createMany({data:[numbers[3],...old].map(reference=>({
+    id:randomUUID(),categoryId:row.categoryId,amount:1000,type:'INCOME',
+    description:'legacy',reference,pppoeUserId:id,date:when,
+   }))})
+   const rows=()=>db.transaction.findMany({
+    where:{reference:{in:numbers.map(n=>'INV-'+n)}},orderBy:{reference:'asc'},
+    select:{reference:true,date:true,amount:true,pppoeUserId:true},
+   })
+   const stop=async mode=>{
+    const worker=fork(require.resolve('./fixtures/collector-stop.cjs'),[mode,numbers[1]],{
+     stdio:['ignore','ignore','ignore','ipc'],timeout:30000,
+    })
+    return (await once(worker,'exit'))[0]
+   }
+   try{
+    assert.equal(await stop('fail'),74)
+    assert.equal(await marker(),null)
+    assert.equal((await rows()).length,1)
+    assert.equal(await stop('exit'),75)
+    assert.equal(await marker(),null)
+    assert.equal((await rows()).length,1)
+    const runs=await Promise.all([runFinancialReconciliation(),runFinancialReconciliation()])
+    assert.equal(runs[0].ledgerBackfilled+runs[1].ledgerBackfilled,2)
+    assert.ok(await marker())
+    assert.equal((await runFinancialReconciliation()).ledgerBackfilled,0)
+    assert.deepEqual(await rows(),numbers.slice(0,3).map(n=>({
+     reference:'INV-'+n,date:when,amount:1000,pppoeUserId:id,
+    })))
+    assert.equal(await db.transaction.count({where:{reference:{in:[numbers[3],...old]}}}),501)
+    assert.equal((await db.pppoeUser.findUniqueOrThrow({where:{id}})).balance,2000)
+   } finally {
+    await db.payment.deleteMany({where:{invoiceId:{in:numbers}}})
+    await db.invoice.deleteMany({where:{id:{in:numbers}}})
+    await db.appFlag.deleteMany({where:flag})
+   }
+  })
+  await t.test('daily cron history, last success and late schedule survive frequent jobs',async()=>{
+   const {getAllCronStatuses}=require('../src/server/cron/jobs')
+   const zone=process.env.TZ
+   process.env.TZ='Asia/Aden'
+   const jobType='financial_reconciliation'
+   const base=new Date('2026-11-01T02:00:00Z')
+   const first=new Date(+base-7*86400000)
+   const success={status:'success',duration:10,startedAt:first,completedAt:new Date(+first+10)}
+   const rows=[{...success,id:id+'old',jobType}]
+   for(let i=1;i<=6;i++){
+    const at=new Date(+first+i*86400000)
+    rows.push({id:id+'fail'+i,jobType,startedAt:at,completedAt:at,status:'error'})
+   }
+   rows.push({...success,id:id+'daily',jobType:'invoice_generate'})
+   for(let i=0;i<150;i++)rows.push({...success,id:id+'fast'+i,jobType:'hotspot_sync',
+    startedAt:new Date(+base-i*60000),completedAt:new Date(+base-i*60000+10)})
+   try{
+    await db.cronHistory.createMany({data:rows})
+    const jobs=await getAllCronStatuses(new Date(+base+61000))
+    const job=jobs.find(j=>j.type===jobType)
+    assert.equal(job.lastRun?.status,'error')
+    assert.equal(job.lastSuccessAt?.toISOString(),success.completedAt.toISOString())
+    assert.equal(job.recentHistory.length,5)
+    assert.equal(job.recentHistory[0].id,id+'fail6')
+    assert.equal(job.nextRun,'2026-11-02T02:00:00.000Z')
+    assert.equal(job.missedAt,base.toISOString())
+    assert.equal(jobs.find(j=>j.type==='invoice_generate').health,'degraded')
+    assert.equal(jobs.find(j=>j.type==='hotspot_sync').missedAt,null)
+    assert.equal(jobs.find(j=>j.type==='auto_stop').nextRun,null)
+    const early=await getAllCronStatuses(new Date(+base+30000))
+    assert.equal(early.find(j=>j.type===jobType).missedAt,null)
+   }finally{
+    if(zone===undefined)delete process.env.TZ
+    else process.env.TZ=zone
+    await db.cronHistory.deleteMany({where:{id:{startsWith:id}}})
+   }
+  })
   await t.test('scans beyond 5,000 and returns real receipt counts',async()=>{
    const before=await db.invoice.count()
    const paid=await db.invoice.count({where:{status:'PAID'}})
