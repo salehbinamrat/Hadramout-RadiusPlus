@@ -94,6 +94,10 @@ export function decryptSecret(stored: string, masterSecret?: string): string {
   if (!isEncryptedSecret(stored)) {
     return stored;
   }
+  return decryptEnvelope(stored, () => deriveKey(masterSecret ?? resolveVaultMasterKey()));
+}
+
+function decryptEnvelope(stored: string, getKey: () => Buffer): string {
   const payload = stored.slice(ENVELOPE_PREFIX.length);
   const parts = payload.split(':');
   if (parts.length !== 3) {
@@ -108,11 +112,43 @@ export function decryptSecret(stored: string, masterSecret?: string): string {
     throw new Error('Invalid AES-256-GCM IV or authentication tag length');
   }
 
-  const key = deriveKey(masterSecret ?? resolveVaultMasterKey());
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', getKey(), iv);
   decipher.setAuthTag(authTag);
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   return plaintext.toString('utf8');
+}
+
+/**
+ * Scope one asynchronous derivation to a single collection batch. Each
+ * envelope is still authenticated independently. Never cache any plaintext,
+ * keep a process-wide key, or allow a reader to outlive its batch.
+ */
+export async function withVaultReader<T>(
+  run: (read: (stored: string) => Promise<string>) => Promise<T>,
+): Promise<T> {
+  let active = true;
+  let source: string | undefined;
+  let pending: Promise<Buffer> | undefined;
+  async function read(stored: string) {
+    if (!active || !isEncryptedSecret(stored)) throw new Error('Encrypted batch input required');
+    if (!pending) {
+      source = resolveVaultMasterKey();
+      const master = source;
+      pending = new Promise<Buffer>((resolve, reject) => {
+        crypto.scrypt(master, KEY_SALT, KEY_BYTES, (err, key) => err ? reject(err) : resolve(key));
+      });
+    }
+    const key = await pending;
+    if (!active || source !== resolveVaultMasterKey()) throw new Error('Vault batch expired');
+    return decryptEnvelope(stored, () => key);
+  }
+  try {
+    return await run(read);
+  } finally {
+    active = false;
+    source = undefined;
+    if (pending) await pending.then(key => key.fill(0), () => undefined);
+  }
 }
 
 /**

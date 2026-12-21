@@ -11,7 +11,18 @@ import {
   type Hour,
   type Condition,
 } from './analysis.ts'
-import { type Db, type Tx, json, audit, guard, keys, saveSnapshot } from './store.ts'
+import {
+  type Db,
+  type Tx,
+  type ReadCredentials,
+  json,
+  audit,
+  digest,
+  guard,
+  keys,
+  saveSnapshot,
+  withWorkerCredentials,
+} from './store.ts'
 import { ssh, snmp, ping, httpsStatus } from './transport.ts'
 
 export type Raw = Awaited<ReturnType<typeof ssh>>
@@ -75,7 +86,12 @@ export function backupWanted(c: Settings, previous: Track, now: number, request:
   return request === 'backup' || (c.backup !== 'off' && (previous.backupDue ?? 0) <= now)
 }
 const io = { ssh, snmp, ping, httpsStatus }
-export async function sample(db: Db, n: antennaNode, transport: Collector = io) {
+export async function sample(
+  db: Db,
+  n: antennaNode,
+  transport: Collector = io,
+  readCredentials: ReadCredentials = keys,
+) {
   const c = config.parse(n.config),
     previous = (n.latest ?? {}) as Last,
     t = (n.counters ?? {}) as Track
@@ -94,7 +110,12 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
     await guard(db, n, c)
     const reach = c.ping ? transport.ping(n.address).catch(() => null) : Promise.resolve(null)
     if (pull) {
-      const target = { address: n.address, fingerprint: n.fingerprint, credentials: keys(n), config: c }
+      const target = {
+        address: n.address,
+        fingerprint: n.fingerprint,
+        credentials: await readCredentials(n),
+        config: c,
+      }
       try {
         radio = await transport.ssh(target, backup, n.mac)
       } catch (e) {
@@ -134,6 +155,13 @@ export async function sample(db: Db, n: antennaNode, transport: Collector = io) 
     latency: probe?.latency ?? null,
   }
   if (pull) {
+    // Keep raw observations tied to the exact device, build, operating mode
+    // and link. Older samples without this evidence cannot enter a field run.
+    if (radio?.identity.build && radio.radio.mode && c.link !== 'unknown') {
+      m.fieldSeries = digest(JSON.stringify([n.id, radio.identity, radio.radio.mode, c.link])).slice(0, 32)
+      m.fieldLink = c.link
+      m.radioAt = radio.radioAt
+    }
     Object.assign(m, radio?.radio ?? {}, rate(t.wireless, radio?.wireless, c.poll * 3), {
       ssh: !!radio,
       issue,
@@ -302,33 +330,35 @@ export async function tick(db: Db, concurrency = 4, transport: Collector = io) {
     take: Math.max(1, Math.min(concurrency, 8)),
     select: { id: true, revision: true },
   })
-  const results = await Promise.allSettled(
-    rows.map(async (row) => {
-      const lease = randomUUID()
-      const claim = await db.antennaNode.updateMany({
-        where: { ...due, ...row },
-        data: { lease, leaseUntil: new Date(+at + 60000) },
-      })
-      if (!claim.count) return false
-      const n = await db.antennaNode.findFirstOrThrow({ where: { id: row.id, lease } })
-      try {
-        await sample(db, n, transport)
-      } catch (e) {
-        const duplicate = (e as { code?: string }).code === 'P2002'
-        await db.antennaNode.updateMany({
-          where: { id: row.id, lease },
-          data: {
-            lease: null,
-            leaseUntil: null,
-            nextCheck: new Date(Date.now() + 60000),
-            ...(duplicate ? { state: 'BLOCKED', request: null, latest: json({ issue: 'DUPLICATE' }) } : {}),
-          },
+  const results = await withWorkerCredentials((readCredentials) => {
+    return Promise.allSettled(
+      rows.map(async (row) => {
+        const lease = randomUUID()
+        const claim = await db.antennaNode.updateMany({
+          where: { ...due, ...row },
+          data: { lease, leaseUntil: new Date(+at + 60000) },
         })
-        throw Error('COLLECT')
-      }
-      return true
-    }),
-  )
+        if (!claim.count) return false
+        const n = await db.antennaNode.findFirstOrThrow({ where: { id: row.id, lease } })
+        try {
+          await sample(db, n, transport, readCredentials)
+        } catch (e) {
+          const duplicate = (e as { code?: string }).code === 'P2002'
+          await db.antennaNode.updateMany({
+            where: { id: row.id, lease },
+            data: {
+              lease: null,
+              leaseUntil: null,
+              nextCheck: new Date(Date.now() + 60000),
+              ...(duplicate ? { state: 'BLOCKED', request: null, latest: json({ issue: 'DUPLICATE' }) } : {}),
+            },
+          })
+          throw Error('COLLECT')
+        }
+        return true
+      }),
+    )
+  })
   if (results.some((r) => r.status === 'rejected'))
     console.warn('[antennas] collection failed; retry is bounded')
   return results.filter((r) => r.status === 'fulfilled' && r.value).length

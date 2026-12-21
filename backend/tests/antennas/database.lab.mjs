@@ -41,7 +41,7 @@ const form = {
   host: '10.200.1.6',
   fingerprint: 'SHA256:' + 'a'.repeat(43),
   credentials: { username: 'test', password },
-  config: { site: 'تجربة', ping: true },
+  config: { site: 'تجربة', link: 'PtP', ping: true },
 }
 const panel = (id, a = access) => readPanel(db, a, new URLSearchParams(id ? { id } : {}))
 const mac = 'EA:00:00:00:01:01'
@@ -58,6 +58,7 @@ const fixture = {
     if (fail) throw Error(fail)
     return {
       identity: identify('board.name=PowerBeam 5AC\nboard.hwaddr=' + mac, 'WA.v8.7.22.123'),
+      radioAt: Date.now(),
       radio: status('signal=' + signal + ',noise=-94,mode=ap,uptime=300'),
       clients: [{ mac }],
       snapshot: 'ssid=test\npassword=' + password,
@@ -105,6 +106,14 @@ try {
   let data = await panel(id)
   assert.equal(data.device.state, 'ONLINE')
   assert.equal(data.device.latest.signal, -82)
+  assert.ok(data.history.length > 0)
+  assert.match(data.device.latest.fieldSeries, /^[0-9a-f]{32}$/)
+  assert.ok(
+    data.history.every((row) => row.fieldSeries === data.device.latest.fieldSeries && row.radioAt > 0),
+  )
+  const viewOnly = await panel(id, { ...access, grants: ['view'] })
+  assert.equal(viewOnly.device.latest.fieldSeries, undefined)
+  assert.ok(viewOnly.history.every((row) => row.fieldSeries === undefined))
   const summary = await panel()
   assert.equal(summary.overview[0].signal, -82)
   assert.equal(summary.overview[0].stations, undefined)

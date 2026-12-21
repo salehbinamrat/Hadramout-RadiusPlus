@@ -5,6 +5,9 @@ export type Metrics = Partial<
     ReturnType<typeof rate> & {
       at: number
       collectedAt: number
+      radioAt: number
+      fieldSeries: string
+      fieldLink: string
       counterAt: number
       counterStart: number
       counterInterface: string

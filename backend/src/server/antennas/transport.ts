@@ -82,7 +82,9 @@ async function inspect(client: Client, backup: boolean, expectedMac?: string | n
   const [board, firmware] = await pair('board', 'firmware')
   if (!board || !firmware) throw Error('STATUS')
   const identity = identify(board, firmware)
-  const radio = status(await read(client, 'status'))
+  const rawStatus = await read(client, 'status')
+  const radioAt = Date.now()
+  const radio = status(rawStatus)
   const mac = identity.mac ?? radio.mac
   if (expectedMac && expectedMac !== mac) throw Error('IDENTITY')
   if (!mac) throw Error('IDENTITY')
@@ -100,6 +102,7 @@ async function inspect(client: Client, backup: boolean, expectedMac?: string | n
     lan = traffic ? counters(traffic, at, uptime, 'eth0') : null
   return {
     identity: { ...identity, mac },
+    radioAt,
     radio: { ...radio, uptime, count: clients?.length ?? radio.count },
     clients,
     wireless,

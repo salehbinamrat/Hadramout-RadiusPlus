@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Prisma, PrismaClient, antennaNode } from '@prisma/client'
-import { decryptSecret, encryptSecret, isEncryptedSecret } from '../crypto/secret-vault.ts'
+import { decryptSecret, encryptSecret, isEncryptedSecret, withVaultReader } from '../crypto/secret-vault.ts'
 import { ensure, credentials, authorizeAddress, type Credentials, type Settings } from './policy.ts'
 import type { Identity } from './telemetry.ts'
 export type Db = PrismaClient
@@ -10,12 +10,21 @@ export const digest = (v: string) => createHash('sha256').update(v).digest('hex'
 export const bind = (id: string, value: unknown) => encryptSecret(JSON.stringify({ id, value }))
 export function open(id: string, vault: string) {
   ensure(isEncryptedSecret(vault), 'بيانات مشفرة مطلوبة')
-  const data = JSON.parse(decryptSecret(vault))
+  return unpack(id, decryptSecret(vault))
+}
+function unpack(id: string, plaintext: string) {
+  const data = JSON.parse(plaintext)
   ensure(data.id === id, 'تعارض هوية السجل')
   return data.value as unknown
 }
 export function keys(row: antennaNode): Credentials {
   return credentials.parse(open(row.id, row.vault))
+}
+export type ReadCredentials = (row: antennaNode) => Credentials | Promise<Credentials>
+export function withWorkerCredentials<T>(run: (read: ReadCredentials) => Promise<T>) {
+  return withVaultReader((decrypt) =>
+    run(async (row) => credentials.parse(unpack(row.id, await decrypt(row.vault)))),
+  )
 }
 export async function guard(db: Tx, row: { address: string; routerId: string; areaId: string }, c: Settings) {
   authorizeAddress(row.routerId, row.address, c)

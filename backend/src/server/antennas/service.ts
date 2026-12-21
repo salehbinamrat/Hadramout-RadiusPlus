@@ -216,7 +216,7 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
   ])
   function present(n: (typeof nodes)[number], detail = false) {
     const settings = config.parse(n.config)
-    const { stations, ...metrics } = (n.latest ?? {}) as Last
+    const { stations, fieldSeries, ...metrics } = (n.latest ?? {}) as Last
     const stale = !metrics.at || Date.now() - metrics.at > settings.poll * 3000
     return {
       ...n,
@@ -224,6 +224,7 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
       config: settings,
       latest: {
         ...metrics,
+        ...(detail && a.grants.includes('diagnostics') ? { fieldSeries } : {}),
         ...(detail && a.grants.includes('view_stations')
           ? { stations: stations?.map(({ counter, ...station }) => station) ?? null }
           : {}),
@@ -290,7 +291,10 @@ export async function readPanel(db: Db, a: Access, params: URLSearchParams) {
       }))
     : (await db.antennaSample.findMany({ where: range, orderBy: { at: 'desc' }, take: 2400 }))
         .reverse()
-        .map((s) => ({ ...(s.metrics as Metrics), at: +s.at, interval }))
+        .map((s) => {
+          const { fieldSeries, ...metrics } = s.metrics as Metrics
+          return { ...metrics, at: +s.at, interval, ...(a.grants.includes('diagnostics') ? { fieldSeries } : {}) }
+        })
   const snapshots = a.grants.includes('backup')
     ? await db.antennaSnapshot.findMany({
         where: { nodeId: node.id },

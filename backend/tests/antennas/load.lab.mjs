@@ -94,7 +94,8 @@ try {
     },
   })
   await db.pppoeArea.create({ data: { id: areaId, name: areaId } })
-  const options = config.parse({ site: 'lab', poll: 3600 })
+  const link = process.env.ANTENNA_LAB_LINK === 'PtP' ? 'PtP' : 'unknown'
+  const options = config.parse({ site: 'lab', poll: 3600, link })
   const prepared = []
   for (const count of [10, 50, 100, 500, 1000]) {
     while (prepared.length < count) {
@@ -149,6 +150,19 @@ try {
     )
     assert.equal(samples, count)
     assert.equal(alerts, count)
+    if (link === 'PtP') {
+      const tagged = await db.antennaSample.findMany({
+        where: { node: { routerId } },
+        select: { metrics: true },
+      })
+      assert.equal(new Set(tagged.map(({ metrics }) => metrics.fieldSeries)).size, count)
+      assert.ok(
+        tagged.every(
+          ({ metrics }) =>
+            metrics.fieldLink === link && metrics.radioAt > 0 && /^[0-9a-f]{32}$/.test(metrics.fieldSeries),
+        ),
+      )
+    }
     for (const table of ['antennaEvent', 'antennaSample', 'antennaHour'])
       await db[table].deleteMany({ where: { node: { routerId } } })
     await db.antennaNode.deleteMany({ where: { routerId } })
