@@ -9,7 +9,8 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useSession, signOut, SessionProvider } from 'next-auth/react';
 import { useQueryClient } from '@tanstack/react-query';
 import Image from 'next/image';
-import { LayoutDashboard, BookOpen, Users, Wrench, Wifi, Receipt, CreditCard, Wallet, Clock, Settings, Menu, X, ChevronDown, ChevronLeft, Shield, LogOut, Router, AlertTriangle, Timer, Server, Bell, UserCheck, Gift, Globe, BarChart3, FileText, Activity, SatelliteDish, GitBranch, Mail, MessageCircle, Send, Inbox, TrendingDown, Landmark, Heart, Search, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import support from '@/lib/hadramout-support.json';
+import { LayoutDashboard, BookOpen, Users, Wrench, Wifi, Receipt, CreditCard, Wallet, Clock, Settings, Menu, X, ChevronDown, ChevronLeft, Shield, LogOut, Router, AlertTriangle, Timer, Server, Bell, UserCheck, Gift, Globe, BarChart3, FileText, Activity, SatelliteDish, GitBranch, Mail, MessageCircle, Send, Inbox, TrendingDown, Landmark, Search, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { apiAdmin, onUnauthorized } from '@/lib/api';
 import { useAppStore } from '@/lib/store';
@@ -1303,20 +1304,22 @@ function AdminLayoutContent({
   );
 }
 
-// ── Version badge in sidebar footer ───────────────────────
-// Accounts without settings.view get the version from the public health
-// endpoint, as plain text: the System page and its update check are not theirs.
 function SupportLinks() {
-  const cls = 'ao-focus flex min-h-10 flex-1 items-center gap-2 rounded-xl border border-sidebar-border bg-card px-2.5 py-2 text-xs font-semibold text-foreground transition-colors hover:border-primary/40';
+  const cls = 'ao-focus flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-sidebar-border bg-card px-1.5 py-2 text-xs font-semibold text-foreground transition-colors hover:border-primary/40';
   return (
     <div className="mt-2 flex gap-2">
-      <a href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/issues" target="_blank" rel="noopener noreferrer" className={cls}>
-        <span className="ao-tone-red ao-tone-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"><Heart className="h-4 w-4" aria-hidden /></span>
-        <span className="leading-tight">بلاغات حضرموت</span>
+      <a href={`https://wa.me/${support.whatsapp.slice(1)}`} target="_blank" rel="noopener noreferrer" className={cls}>
+        <span className="ao-tone-emerald ao-tone-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg">
+          <svg viewBox="0 0 24 24" fill="currentColor" className="h-5 w-5" aria-hidden="true">
+            <path fillRule="evenodd" d="M12 1a11 11 0 0 0-9.54 16.48L1 23l5.66-1.48A11 11 0 1 0 12 1Zm0 2a9 9 0 1 1-4.59 16.74l-.36-.21-3.24.85.87-3.16-.24-.39A9 9 0 0 1 12 3Z" />
+            <path d="M8.5 6.2c-.3 0-.6.1-.9.4-.4.4-1.2 1.2-1.2 2.7s1.2 3.1 1.4 3.3c.2.3 2.4 3.6 5.9 4.7 2.6.9 3.2.4 3.9-.1.5-.4 1-1.4.9-2.2 0-.2-.1-.3-.4-.4l-2.7-1.3c-.3-.1-.5-.2-.7.2l-1.1 1.3c-.2.2-.4.2-.7.1a9.2 9.2 0 0 1-4-3.5c-.2-.3 0-.5.1-.6l.8-1c.1-.2.2-.4.1-.7L8.8 6.6c-.1-.3-.2-.4-.3-.4Z" />
+          </svg>
+        </span>
+        <span className="leading-tight">واتساب<bdi dir="ltr" className="block text-[11px] font-normal">{support.whatsapp.slice(-9)}</bdi></span>
       </a>
-      <a href="https://t.me/+WLSqwbXk59UxM2I1" target="_blank" rel="noopener noreferrer" className={cls}>
+      <a href={`https://t.me/${support.telegram}`} target="_blank" rel="noopener noreferrer" className={cls}>
         <span className="ao-tone-sky ao-tone-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"><Send className="h-4 w-4" aria-hidden /></span>
-        <span className="leading-tight">تيليجرام</span>
+        <span className="leading-tight">تيليجرام<bdi dir="ltr" className="block text-[10px] font-normal">@{support.telegram}</bdi></span>
       </a>
     </div>
   );
