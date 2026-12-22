@@ -1,5 +1,19 @@
 # صفحات الويب وخيارات القوائم وطلبات البيانات
 
+## جرد 22 ديسمبر 2026 · 9039326
+
+وُجد 161 ملف صفحة تحت `frontend/src/app` بما فيها الصفحة الجذرية. [النطاق ومالك كل قدرة](../MASTER-DEVELOPMENT-PLAN.md) · [سجل القبول](../TEST-RESULTS.md#capability-acceptance). هذه نقاط بدء للقراءة، ولا تعني توافر خيارات جديدة.
+
+| القدرات | المسار الحالي | الفرق المراد قياسه |
+|---|---|---|
+| C01 وC03 وC05 | `/admin/antennas` و`/admin/network/health` و`/admin/tickets` | فصل العطل عن فقد المراقبة، وتتبع المشتركين المصرّح بهم من التنبيه إلى تعافي الخدمة. |
+| C02 وC07 | `/admin/network/unified-map` و`/admin/network/inventory` و`/admin/network/starlink` | إعادة اتصال وخريطة مقيّدة ومقارنة تاريخية مع حفظ الهوية. |
+| C04 وC06 | `/admin/laporan` و`/admin/keuangan/pengeluaran` | فصل مصدر البيع عن التحصيل، ومطابقة التوزيع مع ميزان الفترات المغلقة. |
+| C08 وC09 | `/admin/network/health` و`/admin/system` | شاشة قراءة منقّحة تحتاج هوية مستقلة. إظهار الحالة الفعلية لكل مكوّن عند تعذر المشرف. |
+| C10 | `/admin/hotspot/voucher` و`/admin/hotspot/template` و`/admin/pppoe/users` | قياس زمن الإصدار والطباعة والبحث ومقارنة المرشحات والتركيز قبل التعديل وبعده. |
+
+## فهرس التدقيق السابق
+
 20 ديسمبر 2026 · [النسخة المفحوصة 970f453](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/970f4535297cb9b0158792abeb4bdf4e58328e89) · [خطة التطوير](DEVELOPMENT-ROADMAP-AR.md)
 
 ### جلسات الموزع · 21 ديسمبر 2026
