@@ -13,8 +13,8 @@ const prisma=new PrismaClient();
 const ids=['ci-update-admin','ci-update-viewer','ci-update-inactive'];
 const endpoint=origin+'/api/admin/system/changelog';
 const token=async(id,role)=>encode({secret:process.env.NEXTAUTH_SECRET,maxAge:300,token:{id,username:id,name:id,sub:id,role}});
-async function call(jwt,method='GET',body,headers={}){
- const result=await fetch(endpoint+(method==='GET'?'?action=status':''),{method,redirect:'error',signal:AbortSignal.timeout(20000),headers:{'sec-fetch-site':'same-origin',cookie:'next-auth.session-token='+jwt,...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
+async function call(jwt,method='GET',body,headers={},action='status'){
+ const result=await fetch(endpoint+(method==='GET'?'?action='+action:''),{method,redirect:'error',signal:AbortSignal.timeout(20000),headers:{'sec-fetch-site':'same-origin',cookie:'next-auth.session-token='+jwt,...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
  return {status:result.status,body:await result.text()};
 }
 const expect=async(jwt,status,method,body,headers)=>{
@@ -41,6 +41,16 @@ try{
  await expect(active,403,'POST',request,{'sec-fetch-site':'cross-site'});
  await expect(active,415,'POST',request,{'content-type':'text/plain'});
  await expect(active,400,'POST',{action:'update'});
+ const repair={action:'repair-voucher-categories',ids:['cat-income-hotspot','cat-expense-komisi'],confirmed:true};
+ for(const jwt of [viewer,stalePrivileged,inactive,missing]){
+  assert.equal((await call(jwt,'GET',undefined,{},'diagnostics')).status,403);
+  await expect(jwt,403,'POST',repair);
+ }
+ await expect(active,403,'POST',repair,{'sec-fetch-site':'cross-site'});
+ await expect(active,400,'POST',{...repair,confirmed:false});
+ const probe=await call(active,'GET',undefined,{},'diagnostics');
+ assert.equal(probe.status,200);
+ assert.equal(JSON.parse(probe.body).diagnostics.categories.length,2);
  // No supervisor or approved release is installed in this disposable runtime.
  await expect(active,503,'POST',request);
  await prisma.adminUser.update({where:{id:ids[0]},data:{isActive:false}});

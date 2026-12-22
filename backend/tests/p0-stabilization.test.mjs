@@ -103,6 +103,7 @@ test('admin and agent print rendering use independent profile templates and loca
   const calls = [];
   let scope;
   const service = load('backend/src/server/services/voucher-print.service.ts', {
+    '../../lib/print-sheet': load('backend/src/lib/print-sheet.ts',{'node:crypto':require('node:crypto')}),
     'node:path':path, 'node:fs/promises':fs.promises,
     'next/server': { NextResponse: reply }, '@/lib/voucher-print-policy': print, '@/lib/radius-quota': quota,
     'qrcode': { toDataURL: async value => { calls.push(value); return 'data:image/png;base64,AA=='; } },

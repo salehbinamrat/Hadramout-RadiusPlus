@@ -72,8 +72,6 @@ export async function POST(req:NextRequest) {
     const previous=readServerUpdateStatus();
     if('recoveryRequired' in previous && previous.recoveryRequired)return json({error:'يلزم إكمال الاستعادة أولًا.'},409);
     if(previous.phase==='running')return json({error:'يوجد تحديث قيد التنفيذ.'},409);
-    if((await voucherCategoryHealth()).some(c=>c.state!=='ready'))
-      return json({error:'راجع فئات محاسبة الكروت في أدوات التحديث قبل بدء الصيانة.'},409);
     const update=await panelOffer(true);
     if(update.checks?.space===false)return json({error:'راجع المساحة المتاحة للتحديث والنسخ الاحتياطي.'},503);
     if(!update.ready)return json({error:'مشرف التحديث غير مجهز. راجع دليل الترقية الأولى.'},503);
@@ -82,6 +80,8 @@ export async function POST(req:NextRequest) {
     const action=restored?'restore-code':update.approval?.schemaPolicy==='airmax-24-to-25'?'expand-antennas':'update';
     if(body.action!==action || (action!=='update' && (body.baseCommit!==update.localCommit ||
         (body.restoreSource??null)!==restored))) return json({error:'تغيّر نوع العملية أو مصدرها. راجع العرض من جديد.'},409);
+    if(action!=='restore-code' && (await voucherCategoryHealth()).some(c=>c.state!=='ready'))
+      return json({error:'راجع فئات محاسبة الكروت في أدوات التحديث قبل بدء الصيانة.'},409);
     try {
       // Recheck the live account after network I/O. Only a pseudonymous, fixed-length actor enters the journal.
       let actor='';

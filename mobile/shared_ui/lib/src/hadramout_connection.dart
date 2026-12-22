@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart' show sha256;
-import 'package:dio/dio.dart' show Dio;
+import 'package:dio/dio.dart' show Dio, DioException, InterceptorsWrapper;
 import 'package:dio/io.dart' show IOHttpClientAdapter;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
