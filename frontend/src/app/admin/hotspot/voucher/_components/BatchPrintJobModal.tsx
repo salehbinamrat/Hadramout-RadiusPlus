@@ -99,6 +99,7 @@ interface BatchPrintJobModalProps {
   defaultAgent?: string
   selection?: Array<{ id: string; code: string }> | null
   defaultSearch?: string
+  createdOn?: string
 }
 
 const STATUS_META: Record<
@@ -178,6 +179,7 @@ export function BatchPrintJobModal({
   defaultAgent = "",
   selection,
   defaultSearch = "",
+  createdOn,
 }: BatchPrintJobModalProps) {
   const [batchCode, setBatchCode] = useState<string>("all")
   const [profileId, setProfileId] = useState<string>("all")
@@ -270,6 +272,7 @@ export function BatchPrintJobModal({
     defaultAgent,
     selection,
     defaultSearch,
+    createdOn,
     fetchRecentJobs,
     resetIdempotencyKey,
   ])
@@ -294,6 +297,7 @@ export function BatchPrintJobModal({
           codes: selection?.map(card => card.code),
           voucherIds: selection?.map(card => card.id),
           search: search.trim() || undefined,
+          createdOn,
           templateId: (format === "html" || format === "pdf") && templateId !== "__profile__" ? templateId : null,
           paper,
           groupByTemplate: format==="pdf" && paper==="a4" && templateId==="__profile__" && groupByTemplate,
@@ -510,6 +514,7 @@ export function BatchPrintJobModal({
           <div className="space-y-4 pt-2">
             <div className="rounded-lg bg-muted p-3 text-xs leading-6">
               <strong>{selection ? `المحدد من الصفحة الحالية · ${selection.length} كرت` : "الكروت المطابقة للمرشحات في كل الصفحات"}</strong>
+              {createdOn && <p>تاريخ الإنشاء بتوقيت عدن <bdi>{createdOn}</bdi></p>}
               <p>تقتصر المهمة على الكروت المتاحة للبيع. سيظهر العدد الفعلي قبل بدء الطباعة.</p>
             </div>
             {!selection && <>

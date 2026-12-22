@@ -21,12 +21,13 @@ export async function GET(req: NextRequest) {
   const profileId = searchParams.get('profileId');
   const routerId = searchParams.get('routerId');
   const agentId = searchParams.get('agentId');
+  const createdOn = searchParams.get('createdOn') ?? undefined;
   const batchCode = searchParams.get('batchCode');
   const status = ['1', 'true'].includes(searchParams.get('disabled') || '') ? 'DISABLED' : searchParams.get('status');
   const search = searchParams.get('search')?.trim();
   const expectedTotal = searchParams.get('expectedTotal');
   const snapshot = searchParams.get('snapshot');
-  if (!['excel', 'pdf', 'voucher-cards'].includes(format) ||
+  if (searchParams.getAll('createdOn').length > 1 || !['excel', 'pdf', 'voucher-cards'].includes(format) ||
       (status && !['all', ...voucherStatuses, 'DISABLED', 'PAUSED'].includes(status)) ||
       (expectedTotal !== null && !/^\d+$/.test(expectedTotal))) {
     return NextResponse.json({ error: 'صيغة التصدير أو مرشّحات التقرير غير صالحة' }, { status: 400 });
@@ -35,7 +36,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const operatorScope = await resolveSessionOperatorScope(auth.session);
-    const selection = resolveVoucherFilters({ operatorScope, routerId, profileId, agentId, batchCode, search, status });
+    const selection = resolveVoucherFilters({ operatorScope, routerId, profileId, agentId, batchCode, search, status, createdOn });
     if (!selection) {
       return NextResponse.json({ error: 'ليس لديك صلاحية تصدير كروت هذه الشبكة' }, { status: 403 });
     }
@@ -83,6 +84,7 @@ export async function GET(req: NextRequest) {
       { label: 'الوكيل', value: selected(agentId, vouchers[0]?.agent?.name) },
       { label: 'الباقة', value: selected(profileId, vouchers[0]?.profile.name) },
       { label: 'الدفعة', value: selected(batchCode) },
+      ...(createdOn ? [{ label: 'تاريخ الإنشاء بتوقيت عدن', value: createdOn }] : []),
       { label: 'الحالة', value: selected(status, statuses[status || '']) },
       { label: 'البحث', value: search || 'بدون بحث' },
       { label: 'إجمالي الكروت', value: stats.total },
@@ -198,6 +200,9 @@ export async function GET(req: NextRequest) {
     });
 
   } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'VALIDATION') {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     if (error instanceof Error && 'code' in error && error.code === 'CONFLICT') {
       return NextResponse.json({ error: error.message }, { status: 409 });
     }

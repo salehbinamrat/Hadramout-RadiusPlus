@@ -74,6 +74,7 @@ class CrudConfig {
     this.searchable = true,
     this.searchHint,
     this.searchParam,
+    this.createdOnFilter = false,
     this.searchTextOf,
     this.emptyIcon,
     this.emptyMessage,
@@ -150,6 +151,7 @@ class CrudConfig {
   /// Server-side search parameter; when null, search filters locally over
   /// [searchTextOf] (or title + subtitle + meta).
   final String? searchParam;
+  final bool createdOnFilter;
   final String Function(Json item)? searchTextOf;
 
   final IconData? emptyIcon;
@@ -222,6 +224,9 @@ class _CrudListScreenState extends State<CrudListScreen> {
   String? _error;
   String _search = '';
   String? _filter;
+  DateTime? _createdOn;
+  String? get _creationDay => _createdOn?.toIso8601String().split('T').first;
+  int _revision = 0;
   Timer? _debounce;
   final Set<String> _selected = {};
 
@@ -288,7 +293,32 @@ class _CrudListScreenState extends State<CrudListScreen> {
     super.dispose();
   }
 
+  Future<void> _chooseDay() async {
+    final now = DateTime.now().toUtc().add(const Duration(hours: 3));
+    final picked = await showDatePicker(
+      context: context,
+      helpText: 'تاريخ الإنشاء بتوقيت عدن',
+      initialDate: _createdOn ?? DateTime(now.year, now.month, now.day),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100, 12, 31),
+    );
+    if (!mounted || picked == null || picked == _createdOn) return;
+    _changeDay(picked);
+  }
+
+  void _changeDay(DateTime? value) {
+    _createdOn = value;
+    _items = [];
+    _selected.clear();
+    _load();
+  }
+
   Future<void> _load() async {
+    // A response for a previous filter, including a later page, must not
+    // replace or append rows after a change of day, status or search.
+    final revision = ++_revision;
+    _loadingMore = false;
+    _hasMore = false;
     setState(() {
       _loading = _items.isEmpty;
       _error = null;
@@ -296,12 +326,14 @@ class _CrudListScreenState extends State<CrudListScreen> {
     try {
       _page = 1;
       final res = await c.fetch(_query(1));
+      if (!mounted || revision != _revision) return;
       _items = _parse(res);
       _afterPage(res, _items.length);
     } on ApiException catch (e) {
+      if (revision != _revision) return;
       _error = e.message;
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _revision) setState(() => _loading = false);
     }
     _fillViewport();
   }
@@ -309,6 +341,7 @@ class _CrudListScreenState extends State<CrudListScreen> {
   Json _query(int page) {
     final size = c.pageSize;
     return {
+      if (c.createdOnFilter && _createdOn != null) 'createdOn': _creationDay,
       if (c.searchParam != null && _search.isNotEmpty) c.searchParam!: _search,
       if (c.filterOf == null && _filter != null && _filter != 'all' && _filter!.isNotEmpty) c.filterParam: _filter,
       if (size != null) 'limit': size,
@@ -326,18 +359,21 @@ class _CrudListScreenState extends State<CrudListScreen> {
 
   Future<void> _loadMore() async {
     if (!_hasMore || _loadingMore || _loading) return;
+    final revision = _revision;
     setState(() => _loadingMore = true);
     try {
       _page++;
       final res = await c.fetch(_query(_page));
+      if (!mounted || revision != _revision) return;
       final got = _parse(res);
       _items = [..._items, ...got];
       _afterPage(res, got.length);
     } on ApiException catch (e) {
+      if (revision != _revision) return;
       _page--;
       if (mounted) showToast(context, e.message);
     } finally {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && revision == _revision) setState(() => _loadingMore = false);
     }
     _fillViewport();
   }
@@ -520,6 +556,14 @@ class _CrudListScreenState extends State<CrudListScreen> {
                     c.searchParam == null ? setState(() {}) : _load();
                   });
                 },
+              ),
+            if (c.createdOnFilter)
+              InputChip(
+                avatar: const Icon(Icons.calendar_today_outlined, size: 16),
+                label: Text(_createdOn == null ? 'تاريخ الإنشاء' : 'تاريخ الإنشاء بتوقيت عدن  $_creationDay'),
+                onPressed: _chooseDay,
+                onDeleted: _createdOn == null ? null : () => _changeDay(null),
+                deleteButtonTooltipMessage: 'مسح تاريخ الإنشاء',
               ),
             if (c.filters != null)
               FilterChipRow(

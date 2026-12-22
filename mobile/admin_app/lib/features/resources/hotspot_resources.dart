@@ -585,6 +585,7 @@ CrudConfig vouchersConfig() {
     if (query == null) throw ApiException('تعذر تحديد نطاق الكروت. حدّث القائمة.');
     return {
       if (query['search'] != null) 'search': query['search'],
+      if (query['createdOn'] != null) 'createdOn': query['createdOn'],
       if (query['status'] != null) 'status': query['status'],
     };
   }
@@ -600,10 +601,11 @@ CrudConfig vouchersConfig() {
     pageSize: 100,
     searchParam: 'search',
     searchHint: 'البحث برقم الكرت',
+    createdOnFilter: true,
     filters: const [('all', 'الكل'), ('WAITING', 'غير مستخدم'), ('ACTIVE', 'نشط'), ('PAUSED', 'موقوف من الإدارة'), ('EXPIRED', 'منتهي الصلاحية')],
     fetchLimitNote: 'استخدم البحث للوصول إلى الكروت المطلوبة.',
     titleOf: (v) => str(v, 'code') ?? '-',
-    subtitleOf: (v) => [str(profileOf(v), 'name'), str(v, 'batchCode')].whereType<String>().join(' · '),
+    subtitleOf: (v) => str(profileOf(v), 'name'),
     metaOf: (v) => [
       str(mapOf(v, 'agent'), 'name'),
       str(mapOf(v, 'router'), 'name'),
@@ -949,7 +951,7 @@ CrudConfig vouchersConfig() {
         final ok = await confirmAction(
           ctx,
           title: 'حذف $count كرت منتهٍ؟',
-          message: 'يشمل الحذف كل الشبكات المصرح بها وجميع الصفحات المطابقة ${filters['search'] == null ? 'دون بحث' : 'للبحث ${filters['search']}'}. سيُحتفظ بـ $retained كرت مرتبط بالاستخدام أو السجلات المالية.',
+          message: 'يشمل الحذف كل الشبكات المصرح بها وجميع الصفحات المطابقة ${filters['search'] == null ? 'دون بحث' : 'للبحث ${filters['search']}'}${filters['createdOn'] == null ? '' : ' بتاريخ إنشاء ${filters['createdOn']} بتوقيت عدن'}. سيُحتفظ بـ $retained كرت مرتبط بالاستخدام أو السجلات المالية.',
           confirmLabel: 'حذف نهائي',
           destructive: true,
         );

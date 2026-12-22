@@ -106,6 +106,14 @@
   background: var(--main);
   color: #fff;
 }
+/* Touch targets have a global 44px minimum. Keep the full Arabic label
+   inside each button, even in a single horizontally scrolling row. */
+.antennas nav > button {
+  flex: none;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
 .antennas button:disabled {
   opacity: 0.55;
   cursor: default;
@@ -248,9 +256,9 @@
     gap: 12px;
   }
   .antennas nav {
+    min-width: 0;
     flex-wrap: nowrap;
-    overflow: auto;
-    white-space: nowrap;
+    overflow-x: auto;
     padding-bottom: 5px;
   }
   .ant-grid {
@@ -275,10 +283,6 @@
   .ant-grid,
   .antennas .ant-bar {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .antennas nav button {
-    flex: none;
-    white-space: normal;
   }
 }
 @media print {

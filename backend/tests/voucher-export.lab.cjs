@@ -32,7 +32,7 @@ const fixture = {
 };
 const handler = {};
 new Function('exports', 'require', code)(handler, k => fixture[k] ?? fromBackend(k));
-const filters = { routerId, agentId, profileId, batchCode, search: 'SE_%', status: 'WAITING' };
+const filters = { routerId, agentId, profileId, batchCode, search: 'SE_%', status: 'WAITING', createdOn: '2028-02-29' };
 const request = (params, format = 'pdf') => handler.GET({ url: 'http://localhost/?'+new URLSearchParams({format,...params}) });
 const ids = Array.from({length: 7}, (_,i)=>key+i);
 const codes = ids.map((k,i)=>k+(i===1?'SE998':'SE_%'));
@@ -47,6 +47,8 @@ async function test() {
     id, code:codes[i], profileId, voucherType:'username_only', batchCode:i===4?batchCode+'2':batchCode,
     routerId:i===2?foreign:routerId, agentId:i===3?other:agentId, status:i===5?'EXPIRED':'WAITING',
     snapshotSellingPrice:i===6?null:200,
+    // First and last milliseconds of leap day in Aden. Two other cards sit just outside.
+    createdAt:new Date(Date.parse('2028-02-28T21:00:00Z') + [0,-1,0,0,86400000,1,86399999][i]),
   }))});
   await db.radcheck.create({data:{username:codes[6],attribute:'Auth-Type',value:'Reject'}});
   const initial = await request(filters);
@@ -79,6 +81,21 @@ async function test() {
   const {listVouchers} = fromBackend('./src/server/services/hotspot.service.ts');
   const list = await listVouchers({...filters,operatorScope:scope});
   assert.equal(list.total,2);
+  assert.equal(list.vouchers[0].router.name, 'Site-'+routerId);
+  assert.equal(list.vouchers[0].createdAt, '2028-02-29T23:59:59.999');
+  assert.equal(list.vouchers[1].createdAt, '2028-02-29T00:00:00.000');
+  const byDay = {routerId, agentId, profileId, operatorScope:scope};
+  const daily = await listVouchers({...byDay, createdOn:filters.createdOn});
+  assert.equal(daily.stats.expired,1);
+  assert.equal(daily.stats.waiting,2);
+  assert.equal(daily.total,3);
+  assert.equal((await listVouchers({...byDay,createdOn:'2028-02-28'})).vouchers[0].code,codes[1]);
+  assert.equal((await listVouchers({...byDay,createdOn:'2028-03-01'})).vouchers[0].code,codes[4]);
+  assert.equal((await listVouchers(byDay)).total,5);
+  for (const createdOn of ['2027-02-29','2028-04-31','2028-13-01','2028-02-29T00:00:00Z','']) {
+    assert.equal((await request({...filters,createdOn})).status,400);
+  }
+  assert.equal((await handler.GET({url:'http://localhost/?createdOn=2028-02-29&createdOn=2028-03-01'})).status,400);
   const snapshot = list.snapshot;
   assert.match(snapshot,/^[a-f0-9]{64}$/);
   const page2 = await listVouchers({...filters,operatorScope:scope,limit:1,page:2});

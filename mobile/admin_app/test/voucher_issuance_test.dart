@@ -32,6 +32,18 @@ class _Receipts implements HttpClientAdapter {
 }
 
 void main() {
+  test('Voucher list shows the router name and supports filtering by creation day', () {
+    final config = vouchersConfig();
+    final card = <String, dynamic>{
+      'batchCode': 'BATCH-hidden',
+      'profile': {'name': 'يومية'},
+      'router': {'name': 'نجم نت', 'shortname': 'abc-123'},
+    };
+    expect(config.createdOnFilter, isTrue);
+    expect(config.subtitleOf!(card), 'يومية');
+    expect(config.metaOf!(card), 'نجم نت');
+  });
+
   test('Admin issues numbered parts and resumes a lost response under one batch key', () async {
     final receipts = _Receipts();
     ApiClient.instance.initForTest(receipts);

@@ -181,7 +181,7 @@ function Console() {
   const can = (k: string) => (k !== 'management' || !!p?.management) && (permissions[k] ?? []).every((g) => p?.grants.includes(g))
   function nav(items: Record<string, string>, key = '') {
     return (
-      <nav>
+      <nav aria-label={key ? 'أقسام الأنتينا المحددة' : 'أقسام إدارة الأنتينات'}>
         {Object.entries(items)
           .filter(([k]) => can(k) && (k !== 'clients' || d?.latest.mode === 'AP'))
           .map(([k, v]) => (

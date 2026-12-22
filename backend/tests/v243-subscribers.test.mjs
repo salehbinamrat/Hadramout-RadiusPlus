@@ -51,7 +51,14 @@ test('No default phone or formatted example survives in executable application s
     const dir = new URL('../../'+root+'/', import.meta.url);
     for (const file of fs.readdirSync(dir, {recursive:true, withFileTypes:true})) {
       if (!file.isFile() || !/\.(?:tsx?|js|json|dart|html)$/.test(file.name)) continue;
-      const text = fs.readFileSync(file.parentPath+'/'+file.name,'utf8');
+      const path = file.parentPath+'/'+file.name;
+      const text = fs.readFileSync(path,'utf8');
+      // The public sidebar contact is a single, explicit destination. Do not
+      // allow other numbers here or use it as a customer or form default.
+      if (path === new URL('../../frontend/src/lib/hadramout-support.json', import.meta.url).pathname) {
+        assert.deepEqual(JSON.parse(text), {whatsapp: '+967774660770', telegram: 'Salehbinzain'});
+        continue;
+      }
       assert.doesNotMatch(text, /(?:\+?967[ -]?|\b0?)7[0-9]{2}[ -]?[0-9]{3}[ -]?[0-9]{3}\b|\b(?:628|08)[0-9]{7,}\b|defaultPhone\s*[:=]\s*['"][0-9]+|(?:customerId|phone|adminPhone)['"]?\s*:\s*['"][A-Z-]*[0-9]{5}/,file.name);
     }
   }

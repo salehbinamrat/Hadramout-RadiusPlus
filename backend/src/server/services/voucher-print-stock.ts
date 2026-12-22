@@ -5,7 +5,7 @@ import { agentInventory } from '@/server/auth/agent-inventory';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/server/db/client';
 import { intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
-import { escapeVoucherSearch, voucherInputError } from './voucher-deletion';
+import { escapeVoucherSearch, voucherCreationRange, voucherInputError } from './voucher-deletion';
 import { MAX_PRINT_JOB_VOUCHERS, voucherPrintJobManager } from './voucher-print-job.service';
 
 // The issuance price is stored on the voucher. A later tariff change must not
@@ -77,6 +77,7 @@ export async function preparePrintStock(body: Record<string, unknown>, scope: Op
 
 export async function readPrintStock(body: Record<string, unknown>, scope: OperatorScope, routerId: string | null) {
   const where = scopedWhere(scope, routerId);
+  if (body.createdOn !== undefined) where.createdAt = voucherCreationRange(body.createdOn);
   if (body.status && body.status !== 'all' && body.status !== 'WAITING') {
     throw voucherInputError('تُطبع فقط الكروت المتاحة للبيع. استخدم التقارير لعرض الحالات الأخرى.');
   }

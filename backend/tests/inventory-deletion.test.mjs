@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { expiredVoucherAction, deleteVoucherSelection, escapeVoucherSearch } from '../src/server/services/voucher-deletion.ts';
+import { expiredVoucherAction, deleteVoucherSelection, escapeVoucherSearch, voucherCreationRange } from '../src/server/services/voucher-deletion.ts';
 const scope = { isGlobal: false, isDenied: false, userId: 'operator', allowedRouterIds: ['r1', 'r2'] };
 const filters = { routerId: 'r1', profileId: 'p', batchCode: 'b', agentId: 'a', status: 'EXPIRED', search: 'Q' };
 const row = (id, extra = {}) => ({
@@ -65,6 +65,27 @@ function fixture(rows = [row('1')]) {
   const confirm = snapshot => expiredVoucherAction(db, scope, { action: 'delete', filters, snapshot });
   return { db, rows, history, committed, preview, confirm };
 }
+
+test('a creation day uses exclusive next midnight in Aden and cannot widen expired cleanup', async () => {
+  assert.equal(voucherCreationRange(undefined), undefined);
+  const day = voucherCreationRange('2028-02-29');
+  assert.deepEqual(day, { gte: new Date('2028-02-28T21:00:00Z'), lt: new Date('2028-02-29T21:00:00Z') });
+  for (const invalid of [null, '', 'all', '2027-02-29', '2028-04-31', '2028-02-29Z', '2028-02-29 00:00', ['2028-02-29']]) {
+    assert.throws(() => voucherCreationRange(invalid), {code: 'VALIDATION'});
+  }
+  const { db, committed } = fixture();
+  db.hotspotVoucher.findMany = async ({where}) => {
+    assert.equal(where.routerId, 'r1');
+    assert.equal(where.status, 'EXPIRED');
+    assert.deepEqual(where.createdAt, day);
+    return [row('1')];
+  };
+  const dated = { ...filters, createdOn: '2028-02-29' };
+  const {snapshot} = await expiredVoucherAction(db, scope, {action:'preview', filters:dated});
+  db.hotspotVoucher.findMany = async () => [row('1')];
+  await assert.rejects(expiredVoucherAction(db, scope, {action:'delete', filters, snapshot}), {code: 'CONFLICT'});
+  assert.deepEqual(committed, []);
+});
 
 test('expired action refuses old bodyless requests, unknown filters, missing snapshots and broad/out-of-scope inputs', async () => {
   const { db, committed } = fixture();
