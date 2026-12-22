@@ -651,30 +651,6 @@ restart_nginx() {
     wait_for_service "nginx" 10
 }
 
-configure_firewall_nginx() {
-    if [ "${SKIP_UFW:-false}" = "true" ]; then
-        # Jika UFW ternyata sudah aktif di container ini (base image, dsb), tetap
-        # tambahkan rules — kalau tidak, Nginx bisa listen normal tapi tidak bisa
-        # diakses dari luar sama sekali (port 80/443 terkunci UFW default-deny).
-        if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-            print_warning "يعمل UFW في بيئة ${DEPLOY_ENV_LABEL:-LXC/Container}. إضافة قواعد HTTP وHTTPS"
-            ufw allow 80/tcp comment 'HTTP' 2>/dev/null || true
-            ufw allow 443/tcp comment 'HTTPS' 2>/dev/null || true
-            ufw allow 8080/tcp comment 'HTTP Alt (Nginx)' 2>/dev/null || true
-        else
-            print_info "UFW firewall dilewati (${DEPLOY_ENV_LABEL:-LXC/Container})"
-            print_info "راجع المنافذ 80 و443 و8080 في جدار حماية Proxmox"
-        fi
-        return 0
-    fi
-
-    print_info "Configuring firewall for Nginx..."
-    ufw allow 80/tcp comment 'HTTP' 2>/dev/null || true
-    ufw allow 443/tcp comment 'HTTPS' 2>/dev/null || true
-    ufw allow 8080/tcp comment 'HTTP Alt (Nginx)' 2>/dev/null || true
-    print_success "Firewall configured (ports 80, 443, 8080)"
-}
-
 verify_external_web_access() {
     print_info "Running web access diagnostics..."
 
@@ -760,7 +736,6 @@ install_nginx() {
     enable_nginx_site
     test_nginx_config
     restart_nginx
-    configure_firewall_nginx
 
     # Setup SSL jika domain disediakan (setelah nginx running)
     setup_ssl_domain

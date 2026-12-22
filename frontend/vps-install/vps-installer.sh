@@ -52,7 +52,7 @@ select_environment() {
     echo ""
     echo -e "  ${WHITE}1)${NC} Public VPS / Cloud Server"
     echo -e "     ${YELLOW}DigitalOcean, Vultr, Hetzner, Google Cloud, AWS وغيرها${NC}"
-    echo -e "عنوان عام مع UFW نشط وإتاحة الوصول من الإنترنت"
+    echo -e "عنوان عام يتطلب قواعد UFW مقيّدة للمصادر المصرّح بها"
     echo ""
     echo -e "  ${WHITE}2)${NC} Proxmox LXC Container"
     echo -e "     ${YELLOW}حاوية محلية على Proxmox بعنوان خاص أو شبكة VLAN${NC}"
@@ -96,7 +96,7 @@ select_environment() {
         print_info "اكتُشفت حاوية LXC"
         print_info "تم تجاوز UFW ويُضبط الجدار الناري على مضيف Proxmox"
         print_info "  - أضف القواعد إلى جدار الحماية الخاص بمركز البيانات في Proxmox"
-        print_info "المنافذ المطلوبة 80 و443 و1812/udp و1813/udp و3799/udp"
+        print_info "قيّد الإدارة ومنافذ الويب بمصدر الإدارة، و1812 و1813 بمصادر NAS المصرح بها."
     fi
     echo ""
 }
@@ -222,7 +222,7 @@ confirm_installation() {
     echo -e "  App Dir     : ${GREEN}${APP_DIR}${NC}"
     echo -e "  App User    : ${GREEN}${APP_USER}${NC}"
     echo -e "  Database    : ${GREEN}${DB_NAME}${NC}"
-    echo -e "  UFW         : ${GREEN}$([ "${SKIP_UFW}" = "true" ] && echo "تم تجاوزها في LXC" || echo "نشط")${NC}"
+    echo -e "  UFW         : ${GREEN}$([ "${SKIP_UFW}" = "true" ] && echo "تم تجاوزها في LXC" || echo "يتطلب التحقق")${NC}"
     echo -e "${WHITE}=====================================================${NC}"
     echo ""
     read -t 30 -p "هل تريد بدء التثبيت؟ [Y/n] " CONFIRM_START </dev/tty || CONFIRM_START="y"
@@ -306,12 +306,8 @@ run_installation() {
         exit 1
     }
 
-    # Step 8: Security (fail2ban + UFW + cleanup cron)
-    print_info "Running Step 8: Security Setup (fail2ban, UFW, cleanup cron)..."
-    source "$SCRIPT_DIR/install-security.sh"
-    install_security || {
-        print_warning "اكتمل جزء من إعدادات الحماية. لإكمالها يدويًا شغّل bash frontend/vps-install/install-security.sh"
-    }
+    source "$SCRIPT_DIR/install-security.sh" || return 1
+    install_security || return 1
 
     # Step 9: Auth Self-Heal (legacy-safe; ensures active SUPER_ADMIN exists)
     print_info "Running Step 9: Auth Self-Heal..."
@@ -324,7 +320,7 @@ run_installation() {
     export APK_BUILT="false"
     export VPN_CLIENT_INSTALLED="false"
 
-    print_success "All installation steps completed successfully!"
+    verify_application_health mysql || { print_error "RP-01 راجع الخدمات ونقطتَي صحة التطبيق."; return 1; }
 }
 
 # ============================================================================
@@ -362,6 +358,7 @@ show_final_summary() {
 # ============================================================================
 
 main() {
+    local result
     # Pre-checks
     check_root
     check_directory
@@ -382,15 +379,17 @@ main() {
     # Konfirmasi sebelum mulai
     confirm_installation
 
+    # Validate the operator's live rules before provisioning network services.
+    source "$SCRIPT_DIR/install-security.sh" || exit 1
+    configure_ufw || { print_error "RP-01 راجع سياسة الحماية قبل بدء التثبيت."; exit 1; }
     prepare_initial_admin || exit 1
     # Run installation
     run_installation
 
-    # Ensure firewall is active (except environments where UFW is skipped)
-    if ! ensure_ufw_enabled; then
-        print_warning "تعذّر تفعيل UFW تلقائيًا. تحقق بالأمر ufw status verbose"
-    fi
-    
+    # Also propagate failures when main itself is called in a conditional.
+    result=$?
+    if (( result != 0 )); then return "$result"; fi
+
     # Finalize
     create_installation_info || exit 1
     show_final_summary
