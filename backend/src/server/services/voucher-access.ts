@@ -93,7 +93,7 @@ export async function disconnectExpiredVoucherSessions(send: Send = sendDisconne
           if (!expired.count) { byCode.delete(v.code); continue; }
           v.status = 'EXPIRED';
         }
-        disconnected += await disconnectSessions({ username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => {
+        disconnected += await disconnectSessions({ voucherId: v.id, username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => {
           if (await collision()) return false;
           const current = await prisma.hotspotVoucher.findFirst({
             where: { ...identity, status: 'EXPIRED', expiresAt: v.expiresAt }, select: { code: true },
@@ -113,7 +113,7 @@ async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
   const token = v.pauseAttempt;
   if (!token) throw conflict();
   const live = openSessions(v.code);
-  const confirmed = await disconnectSessions({ username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => Boolean(await prisma.hotspotVoucher.findFirst({
+  const confirmed = await disconnectSessions({ voucherId: v.id, username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => Boolean(await prisma.hotspotVoucher.findFirst({
     where: { id: v.id, pauseAttempt: token, pausedAt: { not: null }, pauseLeaseUntil: { gt: new Date(Date.now() + 25000) } },
     select: { id: true },
   })));

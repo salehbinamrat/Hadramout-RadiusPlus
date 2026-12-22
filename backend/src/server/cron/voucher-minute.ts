@@ -110,6 +110,9 @@ export async function runHotspotSync() {
   const result = await withVoucherSync(async owner => {
     const { mikrotik, radius } = await syncStatus();
     const errors = [...radius.errors, ...mikrotik.results.flatMap(r => r.errors)];
+    try {
+      await prisma.$executeRaw`DELETE FROM radius_attempts WHERE created_at < UTC_TIMESTAMP(3) - INTERVAL 24 HOUR ORDER BY created_at LIMIT 5000`;
+    } catch { errors.push('تعذّر تنظيف سجل محاولات المصادقة المنتهي'); }
     const timeoutStart = Date.now();
     try {
       // A finite upper bound keeps inserts during a run for the next tick.

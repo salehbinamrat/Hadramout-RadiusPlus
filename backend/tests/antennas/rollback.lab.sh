@@ -12,7 +12,7 @@ done
 docker exec "$name" mariadb --protocol socket -e 'CREATE DATABASE rehearsal CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
 sql() { docker exec -i "$name" mariadb --protocol socket -BN rehearsal "$@"; }
 files=(backend/prisma/migrations/*/migration.sql)
-[[ ${#files[@]} == 25 && ${files[24]} == *20261220013000_airmax_monitoring* ]]
+[[ ${#files[@]} == 26 && ${files[25]} == *20261222000100_radius_evidence* && ${files[24]} == *20261220013000_airmax_monitoring* ]]
 for file in "${files[@]:0:24}"; do sql < "$file"; done
 sql -e "INSERT INTO radreply (username,attribute,value) VALUES ('lab','Session-Timeout','1800')"
 before=$(sql -e 'SHOW TABLES')
@@ -36,3 +36,14 @@ verify 0
 sql < "${files[24]}"
 verify 5
 echo 'PASS isolated SQL 24 → 25 → 24 → 25 and original radreply fixture'
+
+# Roll back the new empty overlay only, without dropping existing service data.
+before26=$(sql -e 'SHOW TABLES')
+sql < "${files[25]}"
+verify 5
+[[ $(sql -e 'SHOW TABLES' | grep -Ec '^(radius_attempts|voucher_radius_grants)$') == 2 ]]
+sql -e 'DROP TABLE radius_attempts, voucher_radius_grants; DROP INDEX radius_ip_alias ON nas; DROP INDEX radius_acct_recent ON radacct'
+[[ $(sql -e 'SHOW TABLES') == "$before26" ]]
+sql < "${files[25]}"
+verify 5
+echo 'PASS isolated SQL 25 → 26 → 25 → 26 and original fixtures'

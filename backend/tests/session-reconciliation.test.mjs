@@ -155,6 +155,7 @@ test('hotspot preserves completed batches if a later batch and the final count f
   let batches = 0;
   const cards = Array.from({length: 500}, (_, id) => ({id: String(id), code: 'v'+id, expiresAt: new Date(Date.now()+600000)}));
   const db = {
+    $executeRaw: async sql => { assert.match(sql[0],/DELETE FROM radius_attempts/); return 0; },
     hotspotVoucher: {
       findFirst: async () => ({id:'501'}),
       count: async () => { throw Error('private database error'); },

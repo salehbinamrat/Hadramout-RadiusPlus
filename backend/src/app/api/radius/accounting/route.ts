@@ -26,6 +26,11 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
+    if (body?.traceVersion === '1' && typeof body.username === 'string') {
+      body.username = decodeURIComponent(body.username);
+      const { linkAccounting } = await import('@/server/services/radius/attempts');
+      await linkAccounting(prisma,body);
+    }
     const {
       username,
       statusType,
@@ -56,7 +61,7 @@ export async function POST(request: NextRequest) {
         where: { code: username },
         select: {
           id: true,
-          code: true,
+          code: true, routerId:true, createdAt:true,
           status: true, pausedAt: true,
           updatedAt: true,
           profile: {
@@ -105,7 +110,7 @@ export async function POST(request: NextRequest) {
             durationLimit !== null && durationLimit > 0 && cumulativeDuration >= durationLimit;
 
           if (quotaExhausted || durationExhausted) {
-            const reason = quotaExhausted ? 'DATA_QUOTA_EXCEEDED' : 'USAGE_DURATION_EXCEEDED';
+
             // Compare the card and profile versions used by the usage decision.
             // A concurrent renewal must not be overwritten by stale accounting.
             const expiryWhere = { id: voucher.id, status: voucher.status, updatedAt: voucher.updatedAt,
@@ -126,17 +131,24 @@ export async function POST(request: NextRequest) {
             if (normalizedStatus === "interim-update" || normalizedStatus === "alive") {
               const sessions = await prisma.radacct.findMany({
                 where: { username: voucher.code, acctstoptime: null },
-                select: { nasipaddress: true, acctsessionid: true, framedipaddress: true },
+                select: { nasipaddress: true, acctsessionid: true, framedipaddress: true,acctuniqueid:true,acctstarttime:true },
               });
+              const addresses = { in: [...new Set(sessions.map(s=>s.nasipaddress))] };
               const routers = await prisma.router.findMany({
-                where: { nasname: { in: [...new Set(sessions.map(s => s.nasipaddress))] }, isActive: true, authMode: 'radius' },
-                select: { nasname: true, secret: true },
+                where:{OR:[{nasname:addresses},{ipAddress:addresses}]},
+                select:{id:true,nasname:true,ipAddress:true,authMode:true,isActive:true,secret:true},
               });
               // Never use default secrets, ambiguous NAS identities or unvalidated RADIUS attributes.
               let unconfirmed = 0;
               for (const session of sessions) {
-                const matching = routers.filter(r => r.nasname === session.nasipaddress);
-                if (matching.length !== 1 || !matching[0].secret || !isIP(session.nasipaddress) ||
+                const matching = routers.filter(r => r.nasname === session.nasipaddress || r.ipAddress === session.nasipaddress);
+                const target=matching[0];
+                if (matching.length !== 1 || !target.secret || !target.isActive || target.authMode!=='radius' ||
+                    (session.acctstarttime && session.acctstarttime < voucher.createdAt) ||
+                    /^(hs-sync-|mt-sync-)/.test(session.acctsessionid) ||
+                    (voucher.routerId && target.id!==voucher.routerId && !await prisma.voucherRadiusGrant.findFirst({
+                      where:{voucherId:voucher.id,ownerId:voucher.routerId,routerId:target.id},select:{voucherId:true}})) ||
+                    !isIP(session.nasipaddress) ||
                     !/^[a-zA-Z0-9_.@+-]{1,64}$/.test(voucher.code) ||
                     !/^[a-zA-Z0-9_.:+-]{1,64}$/.test(session.acctsessionid)) {
                   unconfirmed++;
@@ -148,6 +160,12 @@ export async function POST(request: NextRequest) {
                   framedIpAddress: isIP(session.framedipaddress) ? session.framedipaddress : undefined,
                   nasSecret: decryptSecret(matching[0].secret),
                 });
+                if (body.traceVersion==='1') {
+                  // ACK alone does not close the accounting row.
+                  await prisma.$executeRaw`UPDATE radius_attempts SET disconnect_ack=${result.success}
+                    WHERE voucher_id=${voucher.id} AND router_id=${target.id}
+                    AND session_key=${session.acctuniqueid} AND stopped_at IS NULL`;
+                }
                 if (!result.success) unconfirmed++;
               }
               if (unconfirmed) {

@@ -9,7 +9,7 @@ export const sessionFields = {
   acctsessionid: true, framedipaddress: true, acctstarttime: true,
 } as const;
 type SessionRow = Prisma.radacctGetPayload<{ select: typeof sessionFields }>;
-type DisconnectTarget = { username: string; routerId: string | null; createdAt: Date };
+type DisconnectTarget = { voucherId?: string; username: string; routerId: string | null; createdAt: Date };
 
 export async function disconnectSessions(target: DisconnectTarget, send: typeof sendDisconnectRequest, current: () => Promise<boolean>, selected?: SessionRow[]) {
   const live = openSessions(target.username);
@@ -26,8 +26,13 @@ export async function disconnectSessions(target: DisconnectTarget, send: typeof 
       select: { id: true, authMode: true, isActive: true, secret: true },
     });
     const router = routers[0];
-    if (routers.length !== 1 || !router?.secret || !router.isActive || router.authMode !== 'radius' ||
-        (target.routerId && target.routerId !== router.id)) continue;
+    if (routers.length !== 1 || !router?.secret || !router.isActive || router.authMode !== 'radius') continue;
+    if (target.routerId && target.routerId !== router.id) {
+      if (!target.voucherId || !await prisma.voucherRadiusGrant.findFirst({
+        where: { voucherId: target.voucherId, ownerId: target.routerId, routerId: router.id },
+        select: { voucherId: true },
+      })) continue;
+    }
     const identity = { ...live, acctsessionid: row.acctsessionid, nasipaddress: ip };
     // One fresh read proves both uniqueness and ownership, including case-sensitive identifiers.
     const matches = await prisma.radacct.findMany({ where: identity, take: 2, select: sessionFields });

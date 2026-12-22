@@ -25,7 +25,7 @@ rest {
 		uri = "${..connect_uri}/api/radius/authorize"
 		method = "post"
 		body = "json"
-		data = "{ \"username\": \"%{User-Name}\", \"nasIp\": \"%{Packet-Src-IP-Address}\", \"nasPort\": \"%{NAS-Port}\", \"calledStationId\": \"%{Called-Station-Id}\" }"
+		data = "{\"username\": \"%{urlquote:%{User-Name}}\", \"nasIp\": \"%{Packet-Src-IP-Address}\", \"traceVersion\": \"1\", \"declared\": \"%{NAS-IP-Address}\"}"
 		timeout = 5
 
 		tls = ${..tls}
@@ -38,7 +38,7 @@ rest {
 		uri = "${..connect_uri}/api/radius/post-auth"
 		method = "post"
 		body = "json"
-		data = "{ \"username\": \"%{User-Name}\", \"reply\": \"Access-Accept\", \"nasIp\": \"%{Packet-Src-IP-Address}\" }"
+		data = "{\"username\": \"%{urlquote:%{User-Name}}\", \"nasIp\": \"%{Packet-Src-IP-Address}\", \"traceVersion\": \"1\", \"declared\": \"%{NAS-IP-Address}\", \"reply\": \"%{control:Tmp-String-8}\", \"reason\": \"%{control:Tmp-String-7}\", \"started\": \"%{control:Tmp-String-9}\", \"classFree\": \"%{control:Tmp-String-5}\"}"
 		timeout = 5
 
 		tls = ${..tls}
@@ -51,7 +51,7 @@ rest {
 		uri = "${..connect_uri}/api/radius/accounting"
 		method = "post"
 		body = "json"
-		data = "{ \"username\": \"%{User-Name}\", \"statusType\": \"%{Acct-Status-Type}\", \"sessionId\": \"%{Acct-Session-Id}\", \"uniqueSessionId\": \"%{Acct-Unique-Session-Id}\", \"nasIp\": \"%{NAS-IP-Address}\", \"framedIp\": \"%{Framed-IP-Address}\", \"callingStationId\": \"%{Calling-Station-Id}\", \"sessionTime\": \"%{Acct-Session-Time}\", \"inputOctets\": \"%{Acct-Input-Octets}\", \"outputOctets\": \"%{Acct-Output-Octets}\", \"inputGigawords\": \"%{Acct-Input-Gigawords}\", \"outputGigawords\": \"%{Acct-Output-Gigawords}\" }"
+		data = "{\"username\": \"%{urlquote:%{User-Name}}\", \"nasIp\": \"%{Packet-Src-IP-Address}\", \"traceVersion\": \"1\", \"declared\": \"%{control:Tmp-String-4}\", \"statusType\": \"%{Acct-Status-Type}\", \"uniqueSessionId\": \"%{Acct-Unique-Session-Id}\", \"tag\": \"%{hex:&Class}\", \"inputGigawords\": \"%{Acct-Input-Gigawords}\", \"outputGigawords\": \"%{Acct-Output-Gigawords}\"}"
 		timeout = 4
 
 		tls = ${..tls}
@@ -63,7 +63,8 @@ rest {
 	pool {
 		start = 0
 		min = 0
-		max = 24
+		# Match Debian 12 worker ceiling. A smaller pool drops concurrent decisions.
+		max = 32
 		spare = 4
 		uses = 0
 		retry_delay = 10

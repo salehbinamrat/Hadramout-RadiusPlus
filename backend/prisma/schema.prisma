@@ -256,6 +256,7 @@ model voucherCodeHistory {
 }
 
 model hotspotVoucher {
+  grants voucherRadiusGrant[]
   settlementPoint String? @db.VarChar(16)
   fundingSource String? @db.VarChar(12)
   settledAt DateTime?
@@ -451,6 +452,8 @@ model vpnClient {
 }
 
 model router {
+  grants voucherRadiusGrant[]
+  @@index([ipAddress], map: "radius_ip_alias")
   id             String             @id
   name           String
   nasname        String // NAS IP Address (can be same for multiple NAS with different ports)
@@ -766,6 +769,7 @@ enum ConnectionType {
 }
 
 model radacct {
+  @@index([nasipaddress, acctupdatetime], map: "radius_acct_recent")
   radacctid           BigInt    @id @default(autoincrement())
   acctsessionid       String    @db.VarChar(64)
   acctuniqueid        String    @unique @db.VarChar(32)
@@ -3884,4 +3888,34 @@ model antennaSnapshot {
   node antennaNode @relation(fields: [nodeId], references: [id], onDelete: Restrict)
   @@index([nodeId, at])
   @@map("antenna_snapshots")
+}
+
+model radiusAttempt {
+  id String @id @db.Char(32)
+  routerId String @map("router_id")
+  sourceIp String @map("source_ip") @db.VarChar(45)
+  declaredIp String? @map("declared_ip") @db.VarChar(45)
+  voucherId String? @map("voucher_id")
+  outcome String @db.VarChar(32)
+  elapsedMs Int? @map("elapsed_ms") @db.UnsignedInt
+  createdAt DateTime @map("created_at")
+  sessionKey String? @map("session_key") @db.VarChar(32)
+  accountedAt DateTime? @map("accounted_at")
+  stoppedAt DateTime? @map("stopped_at")
+  disconnectAck Boolean? @map("disconnect_ack")
+  @@index([routerId,createdAt], map: "radius_recent")
+  @@index([voucherId,createdAt], map: "radius_admission")
+  @@index([createdAt], map: "radius_cleanup")
+  @@map("radius_attempts")
+}
+
+model voucherRadiusGrant {
+  voucherId String @map("voucher_id")
+  ownerId String @map("owner_id")
+  routerId String @map("router_id")
+  voucher hotspotVoucher @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  router router @relation(fields: [routerId], references: [id], onDelete: Cascade)
+  @@id([voucherId, routerId])
+  @@index([routerId], map: "grant_router")
+  @@map("voucher_radius_grants")
 }

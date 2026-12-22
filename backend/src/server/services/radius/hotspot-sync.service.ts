@@ -294,7 +294,10 @@ export async function syncVoucherStatusFromRadius(): Promise<{
       FROM radacct a JOIN hotspot_vouchers v ON v.code = a.username
       JOIN nas n ON n.isActive = 1 AND n.authMode = 'radius'
         AND (n.nasname = a.nasipaddress OR n.ipAddress = a.nasipaddress)
-        AND (v.routerId IS NULL OR v.routerId = n.id)
+        AND (v.routerId IS NULL OR v.routerId = n.id OR EXISTS (
+          SELECT 1 FROM voucher_radius_grants g WHERE g.voucher_id=v.id AND g.owner_id=v.routerId AND g.router_id=n.id))
+        AND NOT EXISTS (SELECT 1 FROM nas other WHERE other.id<>n.id
+          AND (other.nasname=a.nasipaddress OR other.ipAddress=a.nasipaddress))
       WHERE a.acctstoptime IS NULL AND a.acctstarttime IS NOT NULL
         AND a.acctstarttime <= ${now} AND a.acctstarttime >= v.createdAt
         AND a.acctsessionid NOT LIKE 'hs-sync-%' AND a.acctsessionid NOT LIKE 'mt-sync-%'

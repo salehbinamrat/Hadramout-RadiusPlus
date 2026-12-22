@@ -76,6 +76,7 @@ function fixture(rows) {
       },
     },
     router:{findMany:async ()=>[router]},
+    voucherRadiusGrant:{findFirst:async ()=>null},
     pppoeUser:{findUnique:async ()=>null},
     hotspotVoucher:{
       findMany:async ({where})=>{
@@ -122,6 +123,18 @@ test('overlapping scans cannot send twice, and errors release the lease for a re
   let concurrent;
   await scan(async args=>{concurrent = await scan(send); return send(args);});
   assert.equal(concurrent.disconnected,0);
+  assert.deepEqual(attempts,['s1']);
+});
+
+test('secondary disconnect requires a grant for this exact voucher, owner and NAS', async ()=>{
+  const {db, send, attempts} = fixture([row(1)]);
+  db.router.findMany = async ()=>[{...router,id:'extra'}];
+  assert.equal((await scan(send)).disconnected,0);
+  db.voucherRadiusGrant.findFirst = async ({where})=>{
+    assert.deepEqual(where,{voucherId:'v',ownerId:'r',routerId:'extra'});
+    return {voucherId:'v'};
+  };
+  assert.equal((await scan(send)).disconnected,1);
   assert.deepEqual(attempts,['s1']);
 });
 

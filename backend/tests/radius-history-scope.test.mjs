@@ -17,7 +17,7 @@ export const getTimezoneOffsetMs = () => 0;
 export const todayWIBStr = () => '2026-12-20';
 const staff = { id: 'staff', role: 'COLLECTOR', collectorRouterIds: ['west'] };
 const superAdmin = { id: 'admin', role: 'SUPER_ADMIN' };
-let operator, grant, logReads, accounting, routerReads, sockets, conflict;
+let operator, grant, logReads, accounting, routerReads, sockets, conflict, stale, evidence;
 export const resolveSessionOperatorScope = async () => buildOperatorScope(operator);
 export const requirePermission = async key => grant === key
   ? { authorized: true, session: { user: superAdmin } } // stale role in session
@@ -29,6 +29,10 @@ const west = { id: 'west', name: 'West', nasname: '192.0.2.1', ipAddress: '192.0
 const east = { ...west, id: 'east', name: 'East', nasname: '192.0.2.2', ipAddress: '192.0.2.22' };
 const authdate = new Date('2026-12-19T10:00Z');
 export const prisma = {
+  $queryRaw: async (sql,routerId) => {
+    assert.match(sql.join('?'),/FROM radius_attempts WHERE router_id=/);
+    return evidence.filter(row=>row.routerId===routerId);
+  },
   radpostauth: {
     findFirst: async () => { logReads++; return { authdate, reply: 'Access-Accept' }; },
     findMany: async ({select, where, take, skip}) => {
@@ -49,7 +53,11 @@ export const prisma = {
     return routers.filter(r => (!where.isActive || r.isActive) && (!where.id || where.id.in.includes(r.id)));
   } },
   radacct: {
-    count: async ({where}) => { accounting.push(where.nasipaddress.in); return 1; },
+    count: async ({where}) => {
+      accounting.push(where.nasipaddress.in);
+      assert.equal(where.acctstoptime,null);
+      return where.OR ? stale : 1;
+    },
     findFirst: async ({where}) => { accounting.push(where.nasipaddress.in); return { acctupdatetime: new Date() }; },
   },
 };
@@ -69,6 +77,8 @@ before(async () => {
 });
 const request = { url: 'http://localhost/?reply=reject&search=fixture&limit=999', nextUrl: new URL('http://localhost/?probe=false') };
 beforeEach(() => {
+  stale = 0;
+  evidence = [];
   operator = staff;
   grant = 'settings.view';
   logReads = routerReads = sockets = 0;
@@ -121,6 +131,24 @@ test('connection status cannot infer a NAS authentication from the global log, e
   }
 });
 
+test('an explicit decision only proves admission while stale accounting and CoA await confirmation', async () => {
+  grant = 'network.view';
+  stale = 1;
+  evidence.push({routerId:'west',source:west.nasname,declared:east.nasname,outcome:'ACCEPT',
+    id:'0123456789abcdef0123456789abcdef',time:new Date(),elapsed:7,card:1n,disconnectAck:1n,stopped:null});
+  const [r] = (await (await status(request)).json()).routers;
+  assert.equal(r.planes.radiusAuth.status,'online');
+  assert.equal(r.planes.radiusAccounting.labelAr,'قراءة متأخرة');
+  assert.equal(r.planes.coaDisconnect.status,'degraded');
+  assert.equal(r.attempts[0].ref,'89abcdef');
+  assert.equal(r.attempts[0].source,west.nasname);
+  assert.equal(logReads,0);
+  conflict = 'both';
+  const [ambiguous] = (await (await status(request)).json()).routers;
+  assert.deepEqual(ambiguous.attempts,[]);
+  assert.equal(ambiguous.planes.radiusAuth.status,'unverified');
+});
+
 test('a reused NAS address gives no accounting evidence, even when the other router is out of scope', async () => {
   grant = 'network.view';
   const withProbe = { nextUrl: new URL('http://localhost/') };
@@ -131,7 +159,7 @@ test('a reused NAS address gives no accounting evidence, even when the other rou
   conflict = 'host';
   const partial = await (await status(withProbe)).json();
   assert.equal(partial.routers[0].planes.radiusAccounting.status, 'online');
-  assert.deepEqual(accounting, [[west.nasname], [west.nasname]]);
+  assert.deepEqual(accounting, [[west.nasname], [west.nasname], [west.nasname]]);
   assert.equal(logReads, 0);
   assert.equal(sockets, 0);
 });

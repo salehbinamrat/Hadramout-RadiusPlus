@@ -10,6 +10,7 @@ type LoginRow = {
   authMode: string;
   voucherId: string | null;
   voucherRouter: string | null;
+  granted?: string | null;
   userId: string | null;
   userRouter: string | null;
   status: string | null;
@@ -35,23 +36,31 @@ const denied = (message = 'تعذر إثبات صلاحية الحساب على 
 /** One fresh snapshot per hook. Both login names are unique in their own table.
  * Do not filter inactive NAS rows, or disambiguate a shared address by owner.
  * Do not fetch any passwords, NAS secrets or billing data for this lookup. */
-export async function loginPolicy(db: LoginStore, username: string, source?: string): Promise<Decision> {
+export async function loginPolicy(db: LoginStore, username: string, source?: string, evidence?: { nasId?:string; reason?:string; secondary?:boolean }): Promise<Decision> {
   if (!username || !source || !isIP(source)) return denied();
   const rows = await db.$queryRaw<LoginRow[]>`
     SELECT n.id AS nasId, n.isActive, n.authMode,
            u.id AS userId, u.routerId AS userRouter, u.status, u.expiredAt, u.autoIsolationEnabled,
-           v.id AS voucherId, v.routerId AS voucherRouter
+           v.id AS voucherId, v.routerId AS voucherRouter, g.router_id AS granted
       FROM nas n
       LEFT JOIN pppoe_users u ON u.username = ${username}
       LEFT JOIN hotspot_vouchers v ON v.code = ${username}
+      LEFT JOIN voucher_radius_grants g ON g.voucher_id=v.id AND g.owner_id=v.routerId AND g.router_id=n.id
      WHERE n.nasname = ${source} OR n.ipAddress = ${source}
      LIMIT 2`;
   if (rows.length !== 1) return denied();
   const row = rows[0];
+  if (evidence) evidence.nasId=row.nasId;
   if (row.voucherId !== null && row.userId !== null) return denied();
   const owner = row.voucherId !== null ? row.voucherRouter : row.userRouter;
+  const secondary = row.voucherId !== null && row.granted === row.nasId && owner!==null;
+  if (evidence) {
+    evidence.secondary=secondary;
+    if (!row.voucherId && !row.userId) evidence.reason='UNKNOWN';
+    else if (owner && owner!==row.nasId && !secondary) evidence.reason='ROUTER_SCOPE_DENIED';
+  }
   if (
-    !matchesNasOwner({ id: row.nasId, isActive: flag(row.isActive) === true, authMode: row.authMode }, owner)
+    !matchesNasOwner({ id: row.nasId, isActive: flag(row.isActive) === true, authMode: row.authMode }, secondary ? row.nasId : owner)
   )
     return denied();
   if (row.voucherId !== null) return { kind: 'voucher', voucher: { id: row.voucherId, routerId: owner } };

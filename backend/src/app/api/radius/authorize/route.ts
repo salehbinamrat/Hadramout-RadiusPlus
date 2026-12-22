@@ -40,6 +40,12 @@ export async function POST(request: NextRequest) {
       const cleaned = rawBody.replace(/\\"/g, '"');
       body = JSON.parse(cleaned);
     }
+    const traced = body?.traceVersion === '1';
+    const started = String(Date.now());
+    function metadata(reason:string) {
+      return traced ? { 'control:Tmp-String-6':'hr1', 'control:Tmp-String-7':reason, 'control:Tmp-String-9':started } : {};
+    }
+    if (traced) body.username = decodeURIComponent(body.username);
     const username = typeof body?.username === 'string' ? body.username.trim() : undefined;
     const requestNasIp = typeof body?.nasIp === 'string' ? body.nasIp.trim() : undefined;
 
@@ -51,9 +57,10 @@ export async function POST(request: NextRequest) {
       }, { status: 200 });
     }
 
-    const login = await loginPolicy(prisma, username, requestNasIp);
+    const evidence:{reason?:string; secondary?:boolean}={};
+    const login = await loginPolicy(prisma, username, requestNasIp,evidence);
     if (login.kind === 'deny') return NextResponse.json({
-      'control:Auth-Type': 'Reject', 'reply:Reply-Message': login.message,
+      'control:Auth-Type': 'Reject', 'reply:Reply-Message': login.message, ...metadata(evidence.reason || 'POLICY'),
     });
     if (login.kind === 'subscriber') return new NextResponse(null, { status: 204 });
 
@@ -72,10 +79,10 @@ export async function POST(request: NextRequest) {
       },
     });
     if (!voucher || voucher.pausedAt || voucher.id !== login.voucher.id || voucher.routerId !== login.voucher.routerId)
-      return NextResponse.json({ 'control:Auth-Type': 'Reject' });
+      return NextResponse.json({ 'control:Auth-Type': 'Reject', ...metadata(voucher?.pausedAt?'ADMIN_DISABLED':'CHANGED') });
 
     if (voucher.voucherType === 'different' && !voucher.password) {
-      return NextResponse.json({ "control:Auth-Type": "Reject", "reply:Reply-Message": "بيانات الكرت غير مكتملة" }, { status: 200 });
+      return NextResponse.json({ "control:Auth-Type": "Reject", "reply:Reply-Message": "بيانات الكرت غير مكتملة", ...metadata("INVALID_CREDENTIAL_CONFIG") }, { status: 200 });
     }
     const now = nowWIB();
 
@@ -96,7 +103,7 @@ export async function POST(request: NextRequest) {
       voucher.profile.usageDurationUnit,
     );
 
-    const assignedRouterNasIps = voucher.router
+    const assignedRouterNasIps = evidence.secondary && requestNasIp ? [requestNasIp] : voucher.router
       ? [voucher.router.nasname, voucher.router.ipAddress].filter((ip): ip is string => Boolean(ip && ip.trim()))
       : null;
 
@@ -152,7 +159,7 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json({
         "control:Auth-Type": "Reject",
-        "reply:Reply-Message": replyMessage,
+        "reply:Reply-Message": replyMessage, ...metadata(decision.reason || "POLICY"),
       }, { status: 200 });
     }
 
@@ -166,6 +173,7 @@ export async function POST(request: NextRequest) {
     } else {
       // Same or Different mode: enforce exact Cleartext-Password verification
       response["control:Cleartext-Password"] = decision.password;
+      if (traced) response["control:Tmp-String-3"] = "password";
     }
 
     if (decision.effectiveSessionTimeoutSeconds !== null && decision.effectiveSessionTimeoutSeconds > 0) {
@@ -184,7 +192,7 @@ export async function POST(request: NextRequest) {
       response["reply:Mikrotik-Rate-Limit"] = voucher.profile.speed.trim();
     }
 
-    return NextResponse.json(response);
+    return NextResponse.json({ ...response, ...metadata("AUTH") });
   } catch (error: any) {
     console.error('[AUTHORIZE] FAIL-CLOSED');
     // P0 Fail-Closed: NEVER return HTTP 204 on error (which would bypass quota/expiry via SQL fallback)

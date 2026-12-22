@@ -28,6 +28,14 @@ server default {
         if (&control:Auth-Type == Reject) {
             reject
         }
+        # A stale SQL rule must not skip the credential check requested
+        # by the current voucher mode. Leave unrelated logins untouched.
+        if (&control:Tmp-String-3 == "password" && &control:Auth-Type == Accept) {
+            update control {
+                Tmp-String-7 := "INVALID_CREDENTIAL_CONFIG"
+            }
+            reject
+        }
         expiration
         pap
     }
@@ -48,6 +56,15 @@ server default {
 
     preacct {
         preprocess
+        # Direct IPv4 NAS only. Normalize before session identity and SQL.
+        if ("%{Packet-Src-IP-Address}" != "") {
+            update control {
+                Tmp-String-4 := "%{NAS-IP-Address}"
+            }
+            update request {
+                NAS-IP-Address := "%{Packet-Src-IP-Address}"
+            }
+        }
         acct_unique
     }
 
@@ -61,6 +78,14 @@ server default {
         update reply {
             # تحديث محاسبة الجلسة كل 5 دقائق.
             Acct-Interim-Interval = 300
+        }
+        update control {
+            Tmp-String-8 := "Access-Accept"
+        }
+        if (!&reply:Class) {
+            update control {
+                Tmp-String-5 := "yes"
+            }
         }
         # ثبّت الاستخدام الأول قبل إتمام قبول الدخول.
         rest {
@@ -86,6 +111,13 @@ server default {
             update request {
                 &User-Password !* ANY
                 &CHAP-Password !* ANY
+            }
+            # Only a paired trace-aware authorization may invoke this hook.
+            if (&control:Tmp-String-6 == "hr1") {
+                update control {
+                    Tmp-String-8 := "Access-Reject"
+                }
+                -rest
             }
             sql
             attr_filter.access_reject

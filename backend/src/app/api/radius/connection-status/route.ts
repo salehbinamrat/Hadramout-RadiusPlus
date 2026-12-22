@@ -11,7 +11,7 @@ import net from 'net';
  *
  * Returns independent, decoupled status for each of the 4 NAS connection planes:
  * 1. mikrotikApi       — Management API connectivity (TCP check; NOT required for RADIUS auth)
- * 2. radiusAuth        — FreeRADIUS configuration (no router identifier in radpostauth)
+ * 2. radiusAuth        — Direct NAS decisions in radius_attempts
  * 3. radiusAccounting  — FreeRADIUS accounting plane (recent radacct Start/Interim/Stop activity)
  * 4. coaDisconnect     — CoA / Disconnect-Request plane (UDP port 3799 / configured CoA port)
  */
@@ -80,10 +80,13 @@ export async function GET(request: NextRequest) {
 
     const routers = allRouters.filter((r) => canAccessRouter(operatorScope, r.id));
     const evidence = await subscriberRouterEvidence(prisma, routers);
+    // Three missed default interim intervals warrant inspection, not a Stop.
+    const staleBefore = new Date(Date.now() - 3 * 300 * 1000);
     const recentThreshold = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-    const results = await Promise.all(
-      routers.map(async (router) => {
+    const { recentAttempts } = await import('@/server/services/radius/attempts');
+    // Limit simultaneous probes and per-router database reads.
+    const readRouter = async (router: (typeof routers)[number]) => {
         const host = router.ipAddress || router.nasname;
         const { addresses = [], liveHost } = evidence.get(router.id) ?? {};
         const apiPort = router.port || 8728;
@@ -119,35 +122,50 @@ export async function GET(request: NextRequest) {
 
         // 2. The configured secret does not prove a successful authentication.
         // radpostauth has no NAS identity, even when the viewer is a global admin.
+        const attempts = await recentAttempts(prisma,router.id,addresses).catch(()=>null);
+        const latest=attempts?.[0];
         const radiusAuth: PlaneStatus = !resolvedSecret
           ? { status: 'unconfigured', labelAr: 'غير مهيأ', detail: 'مفتاح RADIUS Secret غير محدد' }
-          : {
-              status: 'unverified',
-              labelAr: 'غير مؤكدة',
-              detail: 'لا يحدد سجل المصادقة الراوتر الذي عالج الطلب.',
-              lastActivityAt: null,
+          : latest ? {
+              status: latest.accepted?'online':latest.pending?'unverified':'degraded',
+              labelAr: latest.accepted?'آخر محاولة مقبولة':latest.pending?'قيد التحقق':'آخر محاولة مرفوضة',
+              detail: latest.label, lastActivityAt:latest.time.toISOString(),
+            } : {
+              status:'unverified',labelAr:'غير مؤكدة',
+              detail: !addresses.length ? 'تحقق من تفرّد عنوان المصدر ووضع RADIUS.' :
+                attempts ? 'لا تتوفر محاولة موثقة خلال 24 ساعة. تحقق من إعداد التتبع ثم جرّب كرتًا.' : 'تعذرت قراءة سجل المحاولات.',
+              lastActivityAt:null,
             };
 
         // 3. Count only addresses owned by this NAS, including outside-scope conflict checks.
-        const [activeSessions, lastAcct] = addresses.length ? await Promise.all([
+        const [activeSessions, staleSessions, lastAcct] = addresses.length ? await Promise.all([
           prisma.radacct.count({
             where: { nasipaddress: { in: addresses }, acctstoptime: null },
+          }),
+          prisma.radacct.count({
+            where: {
+              nasipaddress: { in: addresses }, acctstoptime: null,
+              OR: [
+                { acctupdatetime: { lt: staleBefore } },
+                { acctupdatetime: null, acctstarttime: { lt: staleBefore } },
+              ],
+            },
           }),
           prisma.radacct.findFirst({
             where: { nasipaddress: { in: addresses } },
             orderBy: { acctupdatetime: 'desc' },
             select: { acctupdatetime: true, acctstarttime: true },
           }),
-        ]) : [0, null] as const;
+        ]) : [0, 0, null] as const;
 
         const lastAcctDate = lastAcct?.acctupdatetime || lastAcct?.acctstarttime || null;
         const radiusAccounting: PlaneStatus = !addresses.length
           ? { status: 'unverified', labelAr: 'غير مؤكدة', detail: 'لا يوجد عنوان محاسبة يمكن نسبته إلى هذا الراوتر وحده.', lastActivityAt: null }
           : lastAcctDate
           ? {
-              status: lastAcctDate >= recentThreshold ? 'online' : 'degraded',
-              labelAr: lastAcctDate >= recentThreshold ? 'نشط' : 'خامل',
-              detail: `جلسات نشطة: ${activeSessions}`,
+              status: !staleSessions && lastAcctDate >= recentThreshold ? 'online' : 'degraded',
+              labelAr: staleSessions ? 'قراءة متأخرة' : lastAcctDate >= recentThreshold ? 'نشط' : 'خامل',
+              detail: `جلسات مفتوحة ${activeSessions} · بلا تحديث منذ 15 دقيقة ${staleSessions}`,
               lastActivityAt: lastAcctDate.toISOString(),
             }
           : {
@@ -159,12 +177,16 @@ export async function GET(request: NextRequest) {
 
         // 4. CoA / Disconnect plane
         const coaPort = Number(process.env.RADIUS_COA_PORT || 3799);
+        const disconnect=attempts?.find(a=>a.disconnectAck!==null);
         const coaDisconnect: PlaneStatus = !resolvedSecret || !host
           ? { status: 'unconfigured', labelAr: 'غير مهيأ', detail: 'يتطلب عنوان NAS ومفتاح Secret' }
-          : {
-              status: 'unverified',
-              labelAr: 'لم يُختبر',
-              detail: `UDP ${host}:${coaPort}`,
+          : disconnect ? {
+              status:disconnect.disconnectAck && disconnect.stopped?'online':'degraded',
+              labelAr:disconnect.disconnectAck?(disconnect.stopped?'تأكد انتهاء الجلسة':'استُلم الرد وبانتظار النهاية'):'فصل غير مؤكد',
+              detail:`UDP ${disconnect.source}:${coaPort}`,
+            } : {
+              status: 'unverified',labelAr:'لم يُختبر',
+              detail:`UDP ${router.nasname}:${coaPort}`,
             };
 
         return {
@@ -173,6 +195,7 @@ export async function GET(request: NextRequest) {
           nasname: router.nasname,
           ipAddress: router.ipAddress,
           authMode: router.authMode || 'radius',
+          attempts:attempts ?? [],
           planes: {
             mikrotikApi,
             radiusAuth,
@@ -180,8 +203,10 @@ export async function GET(request: NextRequest) {
             coaDisconnect,
           },
         };
-      }),
-    );
+      };
+    const results: Awaited<ReturnType<typeof readRouter>>[]=[];
+    for(let offset=0;offset<routers.length;offset+=6)
+      results.push(...await Promise.all(routers.slice(offset,offset+6).map(readRouter)));
 
     return NextResponse.json({
       success: true,
