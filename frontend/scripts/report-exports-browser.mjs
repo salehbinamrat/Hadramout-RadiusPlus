@@ -301,6 +301,11 @@ async function testFixtures(page,width){
   console.log('PASS M09 '+width+'px RTL: late Jan result ignored, February frozen, pagination and export cancellation, 1001 invoice rows in parsed XLSX and PDF, stale/partial/truncated/empty blocked.');
   if(!stock) return;
   await page.goto(base+'/vouchers');
+  const createdOn=page.getByLabel('تاريخ الإنشاء', {exact:true});
+  await createdOn.fill('2028-02-28');
+  await page.getByRole('button',{name:'مسح تاريخ الإنشاء'}).click();
+  assert.equal(await createdOn.inputValue(),'');
+  await createdOn.fill(stock.filters.createdOn);
   for(const key of ['routerId','agentId','profileId','batchCode','status']){
     const value=stock.filters[key];
     await page.locator('select:has(option[value="'+value+'"])').first().selectOption(value);
@@ -345,5 +350,5 @@ async function testFixtures(page,width){
   }
   assert.equal(await page.evaluate(()=>window.refreshes),previous+2);
   mode='';
-  console.log('PASS M09 '+width+'px RTL: same-count 409 prevented both downloads, six voucher filters, debouncing and cancellation, real MariaDB outputs from both formats verified after download.');
+  console.log('PASS M09 '+width+'px RTL: same-count 409 prevented both downloads, seven voucher filters, debouncing and cancellation, real MariaDB outputs from both formats verified after download.');
 }

@@ -1,12 +1,25 @@
 import { createHash } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
+import { startOfAdenDayUtc } from '../finance/aden-period.ts';
 import { intersectRouterScope, type OperatorScope } from '../auth/tenant-scope.ts';
 
-const voucherFilterKeys = ['routerId', 'agentId', 'profileId', 'batchCode', 'status', 'search'] as const;
+const voucherFilterKeys = ['routerId', 'agentId', 'profileId', 'batchCode', 'status', 'search', 'createdOn'] as const;
 type VoucherFilters = Partial<Record<typeof voucherFilterKeys[number], string>>;
 
 export function voucherInputError(message: string, code = 'VALIDATION') {
   return Object.assign(new Error(message), { code });
+}
+
+// Calendar days in Aden are UTC+03 year-round. Apply the same half-open
+// interval to SQL, print stock and both phases of expired voucher cleanup.
+export function voucherCreationRange(value: unknown) {
+  if (value === undefined) return undefined;
+  const invalid = () => voucherInputError('تاريخ إنشاء الكروت غير صالح.');
+  if (typeof value !== 'string' || !/^(?:20[0-9]{2}|2100)-[0-9]{2}-[0-9]{2}$/.test(value)) throw invalid();
+  const day = new Date(value + 'T00:00:00Z');
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value) throw invalid();
+  const gte = startOfAdenDayUtc(day);
+  return { gte, lt: new Date(gte.getTime() + 86_400_000) };
 }
 
 // The list, its counters and the preview all perform the same literal search.
@@ -29,6 +42,7 @@ function voucherSelection(scope: OperatorScope, input: VoucherFilters) {
   for (const key of ['profileId', 'agentId', 'batchCode'] as const) {
     if (filters[key]) where[key] = filters[key];
   }
+  if (filters.createdOn) where.createdAt = voucherCreationRange(filters.createdOn);
   if (filters.search) where.code = { contains: escapeVoucherSearch(filters.search) };
   return { filters, where };
 }

@@ -25,6 +25,7 @@ export async function GET(request: NextRequest) {
     if (operatorScope.isDenied) {
       return NextResponse.json({ success: false, error: 'ليس لديك صلاحية الوصول إلى الكروت.' }, { status: 403 });
     }
+    if (searchParams.getAll('createdOn').length > 1) return badRequest('اختر تاريخ إنشاء واحدًا.');
     const requestedRouterId = searchParams.get('routerId');
     if (requestedRouterId && requestedRouterId !== 'all' && !canAccessRouter(operatorScope, requestedRouterId)) {
       return NextResponse.json({ success: false, error: 'ليس لديك صلاحية الوصول إلى هذه الشبكة.' }, { status: 403 });
@@ -36,12 +37,14 @@ export async function GET(request: NextRequest) {
       routerId: requestedRouterId,
       agentId: searchParams.get('agentId'),
       search: searchParams.get('search'),
+      createdOn: searchParams.get('createdOn') ?? undefined,
       page: Math.max(1, Number.parseInt(searchParams.get('page') || '1', 10) || 1),
       limit: Math.min(500, Math.max(1, Number.parseInt(searchParams.get('limit') || '100', 10) || 100)),
       operatorScope,
     });
     return NextResponse.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'VALIDATION') return badRequest(error.message);
     console.error('Get vouchers error:', error);
     return serverError();
   }

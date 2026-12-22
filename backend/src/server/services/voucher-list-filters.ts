@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { intersectRouterScope, type OperatorScope } from '@/server/auth/tenant-scope';
 import { mapVoucherListRow } from '@/lib/voucher-list-row';
-import { escapeVoucherSearch } from './voucher-deletion';
+import { escapeVoucherSearch, voucherCreationRange } from './voucher-deletion';
 
 export const voucherStatuses = ['ACTIVE', 'EXPIRED', 'WAITING', 'SOLD'];
 
@@ -13,6 +13,7 @@ export interface ListVouchersParams {
   routerId?: string | null;
   agentId?: string | null;
   search?: string | null;
+  createdOn?: string;
   page?: number;
   limit?: number;
   operatorScope?: OperatorScope | null;
@@ -27,6 +28,7 @@ const joins = Prisma.sql`
 // Compile the same bound SQL for the list, its counters and both exports.
 // "Disabled" is a RADIUS condition, separate from the voucher's lifecycle.
 export function resolveVoucherFilters(params: ListVouchersParams) {
+  const creation = voucherCreationRange(params.createdOn);
   const scope = params.operatorScope;
   const selected = (value?: string | null) => value && value !== 'all' ? value : null;
   const routerId = selected(params.routerId)?.trim() || null;
@@ -50,6 +52,7 @@ export function resolveVoucherFilters(params: ListVouchersParams) {
   if (profileId) conditions.push(Prisma.sql`v.profileId = ${profileId}`);
   if (batchCode) conditions.push(Prisma.sql`v.batchCode = ${batchCode}`);
   if (agentId) conditions.push(Prisma.sql`v.agentId = ${agentId}`);
+  if (creation) conditions.push(Prisma.sql`v.createdAt >= ${creation.gte} AND v.createdAt < ${creation.lt}`);
   if (search) conditions.push(Prisma.sql`v.code LIKE ${'%' + escapeVoucherSearch(search) + '%'}`);
   if (params.status === 'PAUSED') conditions.push(Prisma.sql`v.pausedAt IS NOT NULL`);
   if (isDisabledFilter) conditions.push(Prisma.sql`(v.pausedAt IS NOT NULL OR EXISTS (
@@ -60,7 +63,7 @@ export function resolveVoucherFilters(params: ListVouchersParams) {
   const rows = status ? Prisma.sql`${base} AND v.status = ${status}` : base;
   return {
     scopedRouterIds, status, isDisabledFilter, base, rows,
-    identity: [scope?.userId, scope?.isGlobal, params.status === 'PAUSED', scopedRouterIds, routerId, agentId, profileId, batchCode, status, isDisabledFilter, search],
+    identity: [scope?.userId, scope?.isGlobal, params.status === 'PAUSED', scopedRouterIds, routerId, agentId, profileId, batchCode, status, isDisabledFilter, search, params.createdOn],
   };
 }
 

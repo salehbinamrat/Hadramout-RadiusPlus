@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { formatInTimeZone } from 'date-fns-tz'
+import { parseDateAsWIB } from '@/lib/timezone'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -106,9 +107,10 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
   const [filterBatch, setFilterBatch] = useState("")
   const [filterStatus, setFilterStatus] = useState("")
   const [filterRouter, setFilterRouter] = useState("")
+  const [filterCreatedOn, setFilterCreatedOn] = useState("")
   const [filterAgent, setFilterAgent] = useState("")
 
-  // Hydrate initial filters from URL query parameters (?status=, ?routerId=, ?batchCode=, ?profileId=, ?agentId=, ?disabled=1)
+  // Hydrate initial filters from URL query parameters (?status=, ?routerId=, ?batchCode=, ?profileId=, ?agentId=, ?createdOn=, ?disabled=1)
   useEffect(() => {
     if (typeof window === 'undefined') return
     const params = new URLSearchParams(window.location.search)
@@ -118,12 +120,14 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
     const qRouter = params.get('routerId')
     const qBatch = params.get('batchCode')
     const qProfile = params.get('profileId')
+    const qCreatedOn = params.get('createdOn')
     const qAgent = params.get('agentId')
     const qSearch = params.get('search')
     if (qStatus && qStatus !== 'all') setFilterStatus(qStatus.toUpperCase())
     if (qRouter && qRouter !== 'all') setFilterRouter(qRouter)
     if (qBatch && qBatch !== 'all') setFilterBatch(qBatch)
     if (qProfile && qProfile !== 'all') setFilterProfile(qProfile)
+    if (qCreatedOn && /^\d{4}-\d{2}-\d{2}$/.test(qCreatedOn)) setFilterCreatedOn(qCreatedOn)
     if (qAgent && qAgent !== 'all') setFilterAgent(qAgent)
     if (qSearch) {
       setSearchQuery(qSearch)
@@ -154,6 +158,7 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
     status: filterStatus && filterStatus !== 'all' ? filterStatus : undefined,
     routerId: filterRouter && filterRouter !== 'all' ? filterRouter : undefined,
     agentId: filterAgent && filterAgent !== 'all' ? filterAgent : undefined,
+    createdOn: filterCreatedOn || undefined,
     search: debouncedSearch.trim() || undefined,
   }
   const filtersPending = searchQuery.trim() !== debouncedSearch.trim()
@@ -183,8 +188,8 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
   const totalPages = voucherData?.totalPages || 1
   const totalVouchers = voucherData?.total || 0
   const stats = voucherData?.stats ?? { total: 0, waiting: 0, active: 0, expired: 0, sold: 0, matchedValue: 0, matchedUnknown: 0, totalValue: 0 }
-  const hasFilters = Boolean(debouncedSearch.trim() || searchQuery.trim() || [filterProfile,filterBatch,filterStatus,filterRouter,filterAgent].some(v=>v && v!=='all'))
-  const clearFilters = () => { setFilterProfile(''); setFilterBatch(''); setFilterStatus(''); setFilterRouter(''); setFilterAgent(''); setSearchQuery(''); setDebouncedSearch(''); setCurrentPage(1); setSelectedVouchers([]); }
+  const hasFilters = Boolean(filterCreatedOn || debouncedSearch.trim() || searchQuery.trim() || [filterProfile,filterBatch,filterStatus,filterRouter,filterAgent].some(v=>v && v!=='all'))
+  const clearFilters = () => { setFilterProfile(''); setFilterBatch(''); setFilterStatus(''); setFilterRouter(''); setFilterAgent(''); setFilterCreatedOn(''); setSearchQuery(''); setDebouncedSearch(''); setCurrentPage(1); setSelectedVouchers([]); }
 
   const picker = { cacheScope, params: { view: 'picker' }, staleTime: 5 * 60 * 1000 }
   // ─── React Query: Profiles (rarely change - 5min stale) ──────────────────────
@@ -232,7 +237,8 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
   const formatLocal = (date: Date | string | null, formatStr: string) => {
     if (!date) return '-'
     try {
-      return formatInTimeZone(date, 'Asia/Aden', formatStr)
+      // Voucher timestamps without an offset already represent local time in Aden.
+      return formatInTimeZone(typeof date === 'string' ? parseDateAsWIB(date) : date, 'Asia/Aden', formatStr)
     } catch {
       return '-'
     }
@@ -241,7 +247,7 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
   const timeLeft = (expiresAt: Date | string | null) => {
     if (!expiresAt) return '-'
     try {
-      const d = typeof expiresAt === 'string' ? new Date(expiresAt) : expiresAt
+      const d = typeof expiresAt === 'string' ? parseDateAsWIB(expiresAt) : expiresAt
       const now = new Date()
       const diff = Math.max(0, Math.floor((d.getTime() - now.getTime()) / 1000))
       if (diff === 0) return t('hotspot.expired')
@@ -268,9 +274,9 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
   }, [searchQuery])
 
   // Reset selection for every list scope, preventing actions on hidden cards.
-  useEffect(() => { setSelectedVouchers([]); }, [filterProfile, filterBatch, filterStatus, filterRouter, filterAgent, debouncedSearch, currentPage, pageSize])
+  useEffect(() => { setSelectedVouchers([]); }, [filterProfile, filterBatch, filterStatus, filterRouter, filterAgent, filterCreatedOn, debouncedSearch, currentPage, pageSize])
   // Reset to page 1 when filters change (React Query auto-refetches on param change)
-  useEffect(() => { setCurrentPage(1); }, [filterProfile, filterBatch, filterStatus, filterRouter, filterAgent])
+  useEffect(() => { setCurrentPage(1); }, [filterProfile, filterBatch, filterStatus, filterRouter, filterAgent, filterCreatedOn])
 
   const issuing = useRef(false);
   const [drafts, setDrafts] = useState<VoucherIssueDraft[]>([]);
@@ -459,6 +465,7 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
         filters.agentId && 'الوكيل ' + (agents.find(a => a.id === filters.agentId)?.name ?? filters.agentId),
         filters.profileId && 'الباقة ' + (profiles.find(p => p.id === filters.profileId)?.name ?? filters.profileId),
         filters.batchCode && 'الدفعة ' + filters.batchCode,
+        filters.createdOn && 'تاريخ الإنشاء بتوقيت عدن ' + filters.createdOn,
         filters.search && 'البحث ' + filters.search,
       ].filter(Boolean).join('، ');
       const label = 'حذف ' + preview.count + ' كرت منتهٍ في جميع الصفحات ضمن ' + scope;
@@ -1101,21 +1108,35 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
 
       {/* Filters */}
       <div className="ao-card p-3">
-        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
-          <div className="relative col-span-2 sm:col-span-1">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-[repeat(6,minmax(0,1fr))_minmax(150px,1.3fr)] [&_select]:min-w-0 [&_select]:w-full">
+          <div className="relative col-span-2 xl:col-span-1">
             <Search className="absolute start-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
-            <input type="text" placeholder={t('common.search')} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full ps-7 pe-6 py-1.5 text-xs bg-card border border-border rounded focus:outline-none focus:ring-4 focus:ring-primary/15 hover:border-primary/40" />
+            <input type="text" placeholder={t('common.search')} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="h-full w-full ps-7 pe-6 py-1.5 text-xs bg-card border border-border rounded focus:outline-none focus:ring-4 focus:ring-primary/15 hover:border-primary/40" />
             {searchQuery && <button onClick={() => setSearchQuery('')} className="absolute end-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="إغلاق"><X className="h-3 w-3" /></button>}
           </div>
-          <select value={filterProfile} onChange={(e) => setFilterProfile(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('nav.profiles')}</option><option value="all">{t('common.all')} {t('nav.profiles')}</option>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-          <select value={filterRouter} onChange={(e) => setFilterRouter(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('nav.routers')}</option><option value="all">{t('common.all')} {t('nav.routers')}</option>{routers.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
-          <select value={filterAgent} onChange={(e) => setFilterAgent(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('nav.agent')}</option><option value="all">{t('common.all')} {t('nav.agent')}</option>{agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
-          <select value={filterBatch} onChange={(e) => setFilterBatch(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">جميع الدفعات</option><option value="all">جميع الدفعات</option>{batches.map(b => <option key={b} value={b}>{b}</option>)}</select>
-          <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="">{t('common.all')} {t('common.status')}</option><option value="all">{t('common.all')} {t('common.status')}</option><option value="ACTIVE">{t('hotspot.active')}</option><option value="EXPIRED">{t('hotspot.expired')}</option><option value="WAITING">{t('hotspot.waiting')}</option><option value="SOLD">مباعة</option><option value="PAUSED">الموقوفة من إدارة الكروت</option><option value="DISABLED">موقوفة (معطلة)</option></select>
+          <select value={filterProfile || 'all'} onChange={(e) => setFilterProfile(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="all">{t('common.all')} {t('nav.profiles')}</option>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+          <select value={filterRouter || 'all'} onChange={(e) => setFilterRouter(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="all">{t('common.all')} {t('nav.routers')}</option>{routers.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
+          <select value={filterAgent || 'all'} onChange={(e) => setFilterAgent(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="all">{t('common.all')} {t('nav.agent')}</option>{agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+          <select value={filterBatch || 'all'} onChange={(e) => setFilterBatch(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="all">جميع الدفعات</option>{batches.map(b => <option key={b} value={b}>{b}</option>)}</select>
+          <select value={filterStatus || 'all'} onChange={(e) => setFilterStatus(e.target.value)} className="px-2 py-1.5 text-xs bg-muted border border-border rounded"><option value="all">{t('common.all')} {t('common.status')}</option><option value="ACTIVE">{t('hotspot.active')}</option><option value="EXPIRED">{t('hotspot.expired')}</option><option value="WAITING">{t('hotspot.waiting')}</option><option value="SOLD">مباعة</option><option value="PAUSED">الموقوفة من إدارة الكروت</option><option value="DISABLED">موقوفة (معطلة)</option></select>
+          <div className="flex min-w-0 items-center rounded border border-border bg-muted focus-within:ring-2 focus-within:ring-primary/40">
+            <label className="relative flex min-w-0 flex-1 items-center focus-within:[&_span]:sr-only">
+              <span className={filterCreatedOn ? "sr-only" : "pointer-events-none absolute inset-x-5 text-center text-xs"}>تاريخ الإنشاء</span>
+              <input type="date" dir="ltr" min="2000-01-01" max="2100-12-31"
+                value={filterCreatedOn}
+                onChange={e => { if (e.target.validity.valid) setFilterCreatedOn(e.target.value) }}
+                title="تاريخ الإنشاء بتوقيت عدن"
+                className={`min-h-9 w-full min-w-0 bg-transparent px-1 text-xs outline-none ${filterCreatedOn ? 'text-foreground' : 'text-transparent focus:text-foreground'}`}
+              />
+            </label>
+            {filterCreatedOn && <button type="button" aria-label="مسح تاريخ الإنشاء"
+              className="flex h-9 w-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+              onClick={() => setFilterCreatedOn('')}><X className="h-4 w-4" aria-hidden /></button>}
+          </div>
         </div>
       </div>
 
-      {hasFilters&&<div className="ao-card p-3 flex items-center justify-between gap-2 flex-wrap"><span className="text-sm">النتائج مطابقة للفلاتر الحالية: {totalVouchers} · سعر غير مثبت {stats.matchedUnknown}</span><Button variant="outline" size="sm" onClick={clearFilters}>عرض جميع الكروت</Button></div>}
+      {hasFilters&&<div className="ao-card p-3 flex items-center justify-between gap-2 flex-wrap"><span className="text-sm">النتائج مطابقة للفلاتر الحالية: {totalVouchers} · سعر غير مثبت {stats.matchedUnknown}{filterCreatedOn && <> · تاريخ الإنشاء بتوقيت عدن <bdi>{filterCreatedOn}</bdi></>}</span><Button variant="outline" size="sm" onClick={clearFilters}>عرض جميع الكروت</Button></div>}
       {/* Vouchers Table */}
       <div className="ao-card overflow-hidden">
         <div className="px-3 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2">
@@ -1136,7 +1157,7 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
                 <Trash2 className="h-2.5 w-2.5" />معاينة حذف المنتهية ({stats.expired})
               </button>
             )}
-            {canDelete && voucherFilters.batchCode && !voucherFilters.search && !filtersPending && !voucherFilters.status && !voucherFilters.routerId && !voucherFilters.agentId && !voucherFilters.profileId && <button onClick={() => setDeleteBatchCode(filterBatch)} className="px-2 py-1 text-[11px] bg-destructive text-destructive-foreground rounded flex items-center gap-0.5"><Trash2 className="h-2.5 w-2.5" />حذف الدفعة كاملة</button>}
+            {canDelete && voucherFilters.batchCode && !voucherFilters.createdOn && !voucherFilters.search && !filtersPending && !voucherFilters.status && !voucherFilters.routerId && !voucherFilters.agentId && !voucherFilters.profileId && <button onClick={() => setDeleteBatchCode(filterBatch)} className="px-2 py-1 text-[11px] bg-destructive text-destructive-foreground rounded flex items-center gap-0.5"><Trash2 className="h-2.5 w-2.5" />حذف الدفعة كاملة</button>}
           </div>
         </div>
 
@@ -1185,18 +1206,12 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
                   </div>
                   <div className="flex flex-col">
                     <span className="text-[11px] text-muted-foreground">{t('nav.router')}</span>
-                    <span>{v.router ? <Badge variant="outline" className="text-[11px] px-1 mt-0.5">{v.router.shortname || v.router.name}</Badge> : <span className="text-xs text-muted-foreground">عام</span>}</span>
+                    <span>{v.router ? <Badge variant="outline" className="text-[11px] px-1 mt-0.5"><bdi className="whitespace-normal break-words">{v.router.name?.trim() || '—'}</bdi></Badge> : <span className="text-xs text-muted-foreground">عام</span>}</span>
                   </div>
                   <div className="flex flex-col">
                     <span className="text-[11px] text-muted-foreground">{t('nav.agent')}</span>
                     <span>{v.agent ? <Badge variant="secondary" className="text-[11px] px-1 mt-0.5">{v.agent.name}</Badge> : <span className="text-xs text-muted-foreground">-</span>}</span>
                   </div>
-                  {v.batchCode && (
-                    <div className="flex flex-col">
-                      <span className="text-[11px] text-muted-foreground">Batch</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">{v.batchCode}</span>
-                    </div>
-                  )}
                   <div className="flex flex-col">
                     <span className="text-[11px] text-muted-foreground">{t('hotspot.generated')}</span>
                     <span className="text-[11px]">{formatLocal(v.createdAt, 'dd/MM/yy HH:mm')}</span>
@@ -1224,7 +1239,7 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
 
         {/* Desktop Table View */}
         <div hidden={view!=='table'} className="min-w-0">
-          <Table dir="rtl" className="min-w-[1080px] [&_th]:border-e [&_td]:border-e [&_th]:border-border [&_td]:border-border [&_th]:text-start">
+          <Table dir="rtl" className="min-w-[950px] [&_th]:border-e [&_td]:border-e [&_th]:border-border [&_td]:border-border [&_th]:text-start">
             <TableHeader className="hr-sticky">
               <TableRow>
                 <TableHead className="w-8 py-2"><input type="checkbox" checked={allSelected} onChange={handleSelectAll} className="rounded border-border w-3 h-3" /></TableHead>
@@ -1234,7 +1249,6 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
                 <TableHead className="text-[11px] py-2">الباقة</TableHead>
                 <TableHead className="text-[11px] py-2">{t('nav.router')}</TableHead>
                 <TableHead className="text-[11px] py-2">{t('nav.agent')}</TableHead>
-                <TableHead className="text-[11px] py-2">{t('hotspot.batch')}</TableHead>
                 <TableHead className="text-[11px] py-2">{t('hotspot.price')}</TableHead>
                 <TableHead className="text-[11px] py-2">{t('common.status')}</TableHead>
                 <TableHead className="text-[11px] py-2">{t('hotspot.generated')}</TableHead>
@@ -1245,7 +1259,7 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
             </TableHeader>
             <TableBody>
               {vouchers.length === 0 ? (
-                <TableRow><TableCell colSpan={14} className="text-center py-8 text-muted-foreground text-xs">{t('table.noResults')}</TableCell></TableRow>
+                <TableRow><TableCell colSpan={13} className="text-center py-8 text-muted-foreground text-xs">{t('table.noResults')}</TableCell></TableRow>
               ) : (
                 vouchers.map((v,index) => (
                   <TableRow key={v.id}>
@@ -1254,9 +1268,8 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
                     <TableCell className="py-1.5 font-mono font-bold text-xs"><bdi>{v.code}</bdi></TableCell>
                     <TableCell className="py-1.5 font-mono text-xs"><bdi>{v.password && v.voucherType === 'different' ? v.password : '—'}</bdi></TableCell>
                     <TableCell className="py-1.5 text-xs">{v.profile.name}</TableCell>
-                    <TableCell className="py-1.5">{v.router ? <Badge variant="outline" className="text-[11px] px-1">{v.router.shortname || v.router.name}</Badge> : <span className="text-[11px] text-muted-foreground">عام</span>}</TableCell>
+                    <TableCell className="py-1.5">{v.router ? <Badge variant="outline" className="text-[11px] px-1"><bdi className="whitespace-normal break-words">{v.router.name?.trim() || '—'}</bdi></Badge> : <span className="text-[11px] text-muted-foreground">عام</span>}</TableCell>
                     <TableCell className="py-1.5">{v.agent ? <Badge variant="secondary" className="text-[11px] px-1">{v.agent.name}</Badge> : <span className="text-[11px] text-muted-foreground">-</span>}</TableCell>
-                    <TableCell className="py-1.5"><span className="text-[11px] font-mono text-muted-foreground">{v.batchCode || 'N/A'}</span></TableCell>
                     <TableCell className="py-1.5 text-xs font-medium">{v.profile.sellingPrice == null ? 'غير مثبت' : formatCurrency(v.profile.sellingPrice)}</TableCell>
                     <TableCell className="py-1.5">
                       {access(v)}
@@ -1401,6 +1414,7 @@ function VoucherList({ cacheScope, operatorId, canManage, canIssue, canReadProfi
         defaultRouter={filterRouter}
         defaultAgent={filterAgent}
         defaultSearch={searchQuery.trim()}
+        createdOn={voucherFilters.createdOn}
         selection={printSelection}
       />
 
