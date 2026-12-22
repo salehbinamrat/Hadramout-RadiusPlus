@@ -99,3 +99,26 @@ test('a modified RADIUS site cannot select a routine or an older maintenance reh
     assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
   }
 });
+
+test('RP-01 rejects a different installer blob, wrong mode, missing file or an additional gateway change', () => {
+  const path = 'frontend/vps-install/install-nginx.sh';
+  const pinned = '9dd22920f1f6a64d70058d56ec5b310bbc915045';
+  const site = 'backend/freeradius-config/sites-enabled/default';
+  for (const [entry, extra] of [
+    ['', ''], ['100644 blob ' + pinned, ''], ['100755 blob ' + target, ''],
+    ['100755 blob ' + pinned, 'deploy/nginx/uploads.inc\0'],
+  ]) {
+    let reads = 0;
+    const git = args => {
+      if (args[0] === 'ls-tree') {
+        assert.deepEqual(args, ['ls-tree', '-z', target, '--', path]);
+        reads++;
+        return entry ? entry + '\t' + path + '\0' : '';
+      }
+      assert.equal(args[0], 'diff');
+      return args[4] === base ? site + '\0' : extra + path + '\0';
+    };
+    assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
+    assert.equal(reads, extra ? 0 : 1);
+  }
+});

@@ -20,6 +20,14 @@ console.log(switchPlan(git,process.env.PLUS_BASE,process.env.GITHUB_SHA));
 NODE
 )
 echo "RadiusPlus switch baseline=$baseline candidate=$GITHUB_SHA"
+if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius-rp01 ]]; then
+  echo 'Testing the pinned RP-01 installer before the full gateway and RADIUS rehearsals.'
+  if ! command -v python3 >/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3
+  fi
+  node --test scripts/rp01-security.test.mjs
+  switch_plan=maintenance-9-to-25-uploads-radius
+fi
 if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius ]]; then
   echo 'Routine upgrade denied. Qualifying the pinned FreeRADIUS site before all prior rehearsals.'
   DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends freeradius-mysql freeradius-rest

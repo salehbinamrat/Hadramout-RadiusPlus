@@ -100,18 +100,26 @@ const radiusInputs = [
   'backend/freeradius-config/sites-enabled/default',
 ];
 
+// Lab-only RP-01 rehearsal. Bind the removal of automatic UFW grants to the
+// exact executable blob, independent of whether the branch is squash-merged.
+const nginxInstaller = 'frontend/vps-install/install-nginx.sh';
+const installerEntry = '100755 blob 9dd22920f1f6a64d70058d56ec5b310bbc915045\t' + nginxInstaller + '\0';
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
   const protectedAndGateway=[...protectedPaths,...gatewayInputs];
   if (changed.split('\0').some(path => path.startsWith('backend/freeradius-config/'))) {
     const diff = (a,b) => git(['diff','--name-only','--no-renames','-z',a,b,'--',...protectedAndGateway]);
-    if (git(['merge-base',maintenanceSupervisor,radiusRevision]).trim() === maintenanceSupervisor &&
+    const later = diff(radiusRevision, target);
+    const rp01 = later === nginxInstaller + '\0' &&
+      git(['ls-tree', '-z', target, '--', nginxInstaller]) === installerEntry;
+    if ((later === '' || rp01) &&
+        git(['merge-base',maintenanceSupervisor,radiusRevision]).trim() === maintenanceSupervisor &&
         git(['merge-base',radiusRevision,target]).trim() === radiusRevision &&
         diff(maintenanceSupervisor,radiusRevision) === radiusInputs.join('\0')+'\0' &&
-        diff(radiusRevision,target) === '' &&
         switchPlan(git,baseline,maintenanceSupervisor) === 'maintenance-9-to-25-uploads') {
-      return 'maintenance-9-to-25-uploads-radius';
+      return rp01 ? 'maintenance-9-to-25-uploads-radius-rp01' : 'maintenance-9-to-25-uploads-radius';
     }
     throw new Error('Requires separate maintenance qualification');
   }
