@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { RadiusFieldCheck } from './RadiusFieldCheck';
 import { useSession } from 'next-auth/react';
 
 interface PlaneStatus {
@@ -58,18 +59,19 @@ function ConnectionStatus() {
   async function loadStatus() {
     setLoading(true);
     setError('');
-    setRouters([]);
     setCheckedAt(null);
     try {
       const res = await fetch('/api/radius/connection-status', { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok || !data?.success) {
+        setRouters([]);
         setError(data?.error || 'تعذر فحص حالات الاتصال.');
         return;
       }
       setRouters(Array.isArray(data.routers) ? data.routers : []);
       setCheckedAt(data.checkedAt || null);
     } catch {
+      setRouters([]);
       setError('تعذر الاتصال بالخادم لفحص مستويات RADIUS.');
     } finally {
       setLoading(false);
@@ -108,7 +110,7 @@ function ConnectionStatus() {
       {routers.length > 0 && (
         <div className="grid gap-3 md:grid-cols-2">
           {routers.map((r) => (
-            <div key={r.routerId} className="rounded-lg border border-border bg-background/60 p-3 space-y-2">
+            <div key={r.routerId} className="min-w-0 rounded-lg border border-border bg-background/60 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="font-semibold text-sm text-foreground">{r.routerName}</div>
                 <span dir="ltr" className="text-xs font-mono text-muted-foreground">
@@ -152,6 +154,7 @@ function ConnectionStatus() {
                   <div className="text-muted-foreground">مرجع <bdi>{t.ref}</bdi>{t.elapsed!==null && ' · '+t.elapsed+' ملّي ثانية'}</div>
                 </div>)}
               </details>
+              {r.authMode === 'radius' && <RadiusFieldCheck key={JSON.stringify([r.routerId, r.nasname, r.ipAddress])} routerId={r.routerId}/>}
             </div>
           ))}
         </div>

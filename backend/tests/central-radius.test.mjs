@@ -79,7 +79,7 @@ test('session linkage requires both opaque Class and a valid SQL session key', a
   assert.equal(statements.length, 0);
   await linkAccounting(db, data);
   assert.equal(statements.length, 1);
-  assert.match(statements[0].sql, /r.username=v.code AND r.nasipaddress=t.source_ip/);
+  assert.match(statements[0].sql, /BINARY r.username=BINARY v.code AND r.nasipaddress=t.source_ip/);
   assert.ok(statements[0].params.includes(a.id));
 });
 

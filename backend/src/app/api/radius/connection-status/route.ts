@@ -138,13 +138,17 @@ export async function GET(request: NextRequest) {
             };
 
         // 3. Count only addresses owned by this NAS, including outside-scope conflict checks.
-        const [activeSessions, staleSessions, lastAcct] = addresses.length ? await Promise.all([
+        const measured = {
+          nasipaddress: { in: addresses },
+          NOT: [{ acctsessionid: { startsWith: 'mt-sync-' } }, { acctsessionid: { startsWith: 'hs-sync-' } }],
+        };
+        const [activeSessions, staleSessions, lastAcct, newestStart] = addresses.length ? await Promise.all([
           prisma.radacct.count({
-            where: { nasipaddress: { in: addresses }, acctstoptime: null },
+            where: { ...measured, acctstoptime: null },
           }),
           prisma.radacct.count({
             where: {
-              nasipaddress: { in: addresses }, acctstoptime: null,
+              ...measured, acctstoptime: null,
               OR: [
                 { acctupdatetime: { lt: staleBefore } },
                 { acctupdatetime: null, acctstarttime: { lt: staleBefore } },
@@ -152,13 +156,21 @@ export async function GET(request: NextRequest) {
             },
           }),
           prisma.radacct.findFirst({
-            where: { nasipaddress: { in: addresses } },
+            where: { ...measured, acctupdatetime: { not: null } },
             orderBy: { acctupdatetime: 'desc' },
-            select: { acctupdatetime: true, acctstarttime: true },
+            select: { acctupdatetime: true },
           }),
-        ]) : [0, 0, null] as const;
+          // A new Start without Interim may be fresher than every updated row.
+          prisma.radacct.findFirst({
+            where: { ...measured, acctupdatetime: null, acctstarttime: { not: null } },
+            orderBy: { acctstarttime: 'desc' },
+            select: { acctstarttime: true },
+          }),
+        ]) : [0, 0, null, null] as const;
 
-        const lastAcctDate = lastAcct?.acctupdatetime || lastAcct?.acctstarttime || null;
+        const latestActivity = Math.max(lastAcct?.acctupdatetime?.getTime() ?? 0,
+          newestStart?.acctstarttime?.getTime() ?? 0);
+        const lastAcctDate = latestActivity ? new Date(latestActivity) : null;
         const radiusAccounting: PlaneStatus = !addresses.length
           ? { status: 'unverified', labelAr: 'غير مؤكدة', detail: 'لا يوجد عنوان محاسبة يمكن نسبته إلى هذا الراوتر وحده.', lastActivityAt: null }
           : lastAcctDate
@@ -216,8 +228,8 @@ export async function GET(request: NextRequest) {
       checkedAt: new Date().toISOString(),
       routers: results,
     }, { headers: { 'Cache-Control': 'private, no-store' } });
-  } catch (error: any) {
-    console.error('[RADIUS_CONNECTION_STATUS] Error:', error);
+  } catch {
+    console.error('[RADIUS_CONNECTION_STATUS] تعذرت قراءة الحالة');
     return NextResponse.json(
       { success: false, error: 'تعذر فحص حالة اتصالات RADIUS' },
       { status: 500 },

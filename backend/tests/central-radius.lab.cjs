@@ -129,6 +129,9 @@ module.exports = async function centralLab(db) {
     });
   const auth = (code, password = code) =>
     call('auth', 'User-Name = "' + code + '"\nUser-Password = "' + password + '"');
+  const { fieldCheck } = require('@/server/services/radius/field-check');
+  const reviewField = (start = null) => fieldCheck(db, owner, ['127.0.0.1'], start);
+  const round = await reviewField();
   const wrongMode = await db.radcheck.create({
     data: { username: first.code, attribute: 'Auth-Type', op: ':=', value: 'Accept' },
   });
@@ -183,6 +186,19 @@ module.exports = async function centralLab(db) {
   const evidence = await recentAttempts(db, owner, ['127.0.0.1']);
   assert.equal(evidence.filter((x) => x.accounted && x.stopped && x.declared === '192.0.2.7').length, 1);
   assert.doesNotMatch(JSON.stringify(evidence), /001234|fixture-only/);
+  const sample = await reviewField(+round.start);
+  assert.equal(sample.truncated, false);
+  assert.equal(sample.samples.length, 4);
+  assert.equal(sample.samples.filter(s => s.status === 'rejected').length, 1);
+  const ended = sample.samples.find(s=>s.status==='ended');
+  assert.ok(ended);
+  assert.equal(ended.inputBytes, '4294967436');
+  assert.equal(ended.outputBytes, '280');
+  assert.equal(ended.differentAddress, true);
+  assert.ok(!JSON.stringify(sample).includes(row.acctuniqueid));
+  assert.ok(!JSON.stringify(sample).includes(opened[0].tag.slice(6)));
+  assert.equal((await fieldCheck(db, 'extra', ['192.0.2.7'], +round.start)).samples.length, 0);
+  console.log('Field window: isolated source, rejected attempt, full 64-bit counters, opaque references passed');
   const race = await Promise.all([auth(first.code), auth(first.code)]);
   assert.deepEqual(race.map((a) => a.kind).sort(), ['Access-Accept', 'Access-Reject']);
   assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-' + first.code } }), 1);
@@ -275,6 +291,7 @@ module.exports = async function centralLab(db) {
         take: 160,
         select: { code: true },
       });
+      const window = await reviewField();
       const burst = spawn('python3', ['-B', __dirname + '/central-radius-burst.lab.py'], {
         timeout: 60000,
         stdio: ['pipe', 'inherit', 'inherit'],
@@ -293,6 +310,10 @@ module.exports = async function centralLab(db) {
         }),
         161,
       );
+      const field = await reviewField(+window.start);
+      assert.equal(field.truncated, true);
+      assert.equal(field.samples.length, 30);
+      assert.equal(field.samples.filter(s=>s.status==='ended').length, 30);
       console.log('160 admissions with 160 persisted Start/Stop pairs and matching Class');
     }
 

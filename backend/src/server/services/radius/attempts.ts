@@ -123,7 +123,7 @@ export async function linkAccounting(db: PrismaClient, body: Record<string, unkn
   try {
     await db.$executeRaw`
       UPDATE radius_attempts t JOIN hotspot_vouchers v ON v.id=t.voucher_id
-      JOIN radacct r ON r.acctuniqueid=${key} AND r.username=v.code AND r.nasipaddress=t.source_ip
+      JOIN radacct r ON r.acctuniqueid=${key} AND BINARY r.username=BINARY v.code AND r.nasipaddress=t.source_ip
       SET t.session_key=r.acctuniqueid, t.accounted_at=COALESCE(t.accounted_at,UTC_TIMESTAMP(3)),
           t.stopped_at=CASE WHEN ${status}='stop' THEN COALESCE(t.stopped_at,r.acctstoptime) ELSE t.stopped_at END
       WHERE t.id=${tag.slice(4)} AND t.source_ip=${source} AND t.outcome='ACCEPT'

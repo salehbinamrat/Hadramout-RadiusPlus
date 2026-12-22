@@ -44,6 +44,7 @@ try {
   for (const width of [360, 1280]) {
     const p = await browser.newPage({ viewport: { width, height: 900 } });
     const errors = [];
+    p.setDefaultTimeout(6000);
     p.on('pageerror', (e) => errors.push(e.message));
     await p.setContent('<!doctype html><main id="root" lang="ar" dir="rtl"></main>');
     await p.evaluate(() => {
@@ -94,6 +95,36 @@ try {
               },
             ],
           });
+        if (url.startsWith('/api/radius/field-check?')) {
+          const params = new URL(url, 'https://example.invalid').searchParams;
+          if (params.get('routerId') !== 'n' || options.cache !== 'no-store') throw Error();
+          const start = '2026-12-21T10:00:00.000Z';
+          const since = params.get('since');
+          if (since !== null && Number(since) !== Date.parse(start)) throw Error();
+          return Response.json({
+            start,
+            checkedAt: start,
+            truncated: false,
+            samples: since
+              ? [
+                  {
+                    ref: 'feed1234',
+                    source: '192.0.2.10',
+                    status: 'active',
+                    decision: 'قُبل الدخول',
+                    label: 'جلسة مفتوحة بقراءة حديثة',
+                    differentAddress: true,
+                    ack: null,
+                    inputBytes: '9007199254740993',
+                    outputBytes: '0',
+                    lastReading: start,
+                    time: start,
+                    privateField: 'excluded',
+                  },
+                ]
+              : [],
+          });
+        }
         const body = JSON.parse(options.body);
         window.calls.push({ url, ...body });
         return Response.json({
@@ -114,9 +145,18 @@ try {
     await p.locator('summary').filter({ hasText: 'تتبّع الدخول' }).click();
     await p.getByText(/لم تتأكد محاسبة/).waitFor();
     await p.getByText(/العنوانان مختلفان/).waitFor();
-    await p.locator('details').getByText(/بانتظار المحاسبة النهائية/).waitFor();
-    await p.locator('details').getByText(/انتهت الجلسة دون تأكيد طلب الفصل/).waitFor();
-    await p.locator('#paused').getByText(/بانتظار المحاسبة النهائية/).waitFor();
+    await p
+      .locator('details')
+      .getByText(/بانتظار المحاسبة النهائية/)
+      .waitFor();
+    await p
+      .locator('details')
+      .getByText(/انتهت الجلسة دون تأكيد طلب الفصل/)
+      .waitFor();
+    await p
+      .locator('#paused')
+      .getByText(/بانتظار المحاسبة النهائية/)
+      .waitFor();
     assert.equal(await p.locator('#paused button').count(), 0);
     await p.locator('summary').filter({ hasText: 'مطابقة الكروت' }).click();
     assert.equal(await p.locator('option[value="*"]').count(), 0);
@@ -136,9 +176,29 @@ try {
         ['preview', 'next', undefined],
       ],
     );
+    const field = p.locator('details').filter({ hasText: 'تجربة الربط الميدانية' });
+    await field.locator('summary').click();
+    await field.getByText('بدء جولة').click();
+    await field.locator('select').selectOption('2');
+    await p.getByText('تحديث الحالة').click();
+    await field.getByText('قراءة نتائج الجولة').click();
+    await field.getByText(/غياب المحاولة عن السجل/).waitFor();
+    await field.getByText('9007199254740993').waitFor();
+    const pending = p.waitForEvent('download');
+    await field.getByText(/حفظ تقرير/).click();
+    const raw = await (await import('node:fs/promises')).readFile(await (await pending).path(), 'utf8');
+    assert.doesNotMatch(raw, /192\.0|excluded|privateField/);
+    const downloaded = JSON.parse(raw);
+    assert.equal(downloaded.manualCount, 2);
+    assert.equal(downloaded.samples[0].inputBytes, '9007199254740993');
+    await field.getByRole('button', { name: 'إنهاء الجولة' }).click();
+    assert.equal(await field.getByText('feed1234').count(), 0);
     assert.deepEqual(errors, []);
     await p.close();
-    console.log('Diagnostics, disconnect evidence, scoped preview, repair and next page passed at', width);
+    console.log(
+      'Diagnostics, disconnect evidence, private field export, scoped preview, repair and next page passed at',
+      width,
+    );
   }
 } finally {
   await browser.close();
