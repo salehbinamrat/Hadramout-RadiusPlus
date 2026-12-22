@@ -364,7 +364,15 @@ seed_database() {
         print_error "فشلت تهيئة قاعدة البيانات. توقّف التثبيت قبل تشغيل الخدمات."
         return 1
     }
-    verify_admin_user
+    verify_admin_user || return 1
+    local categories
+    categories=$(MYSQL_PWD="$DB_PASSWORD" mysql -h 127.0.0.1 -u "$DB_USER" -BN "$DB_NAME" \
+        -e "SELECT COUNT(*) FROM transaction_categories WHERE isActive=1 AND
+            ((id='cat-income-hotspot' AND type='INCOME') OR (id='cat-expense-komisi' AND type='EXPENSE'));") || return 1
+    if [[ "$categories" != 2 ]]; then
+        print_error "فئات إيرادات الكروت وعمولات الوكلاء غير مكتملة. راجع التهيئة قبل تشغيل الخدمات."
+        return 1
+    fi
 }
 
 verify_admin_user() {
@@ -502,7 +510,7 @@ prepare_radiusplus_storage() {
         (( (8#$(stat -c %a "$parent") & 022) == 0 )) || return 1
     # Never adopt or change ownership of previous installations.
     mkdir -m 755 -- "$base" || return 1
-    for store in uploads baileys_auth backups apk firebase gradle-cache; do
+    for store in uploads baileys_auth backups apk firebase gradle-cache print-jobs; do
         install -d -m 700 -o "$APP_USER" -g "$APP_GROUP" "$base/$store" || return 1
     done
 }

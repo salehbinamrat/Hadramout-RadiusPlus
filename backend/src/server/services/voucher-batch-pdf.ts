@@ -1,3 +1,4 @@
+import { pdfGrid } from '../../lib/print-sheet';
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import PDFDocument from 'pdfkit';
@@ -128,12 +129,10 @@ async function prepareLayout(doc: PDFKit.PDFDocument, template: PdfCard['templat
   const pageWidth = roll ? Number(paper) : 210;
   const scale = roll ? Math.min(1, (pageWidth - 4) / width) : 1;
   const pageHeight = roll ? height * scale + 4 : 297;
-  const gap = roll ? 0 : a4.gapMm ?? 3;
-  const margin = roll ? 2 / scale : a4.marginMm ?? 6;
-  const cols = roll ? 1 : Math.min(a4.columns ?? 3, Math.floor((210 - 2 * margin + gap) / (width + gap)));
-  const rows = roll ? 1 : Math.min(a4.rows ?? 7, Math.floor((297 - 2 * margin + gap) / (height + gap)));
-  if (![cols, rows].every(n => Number.isInteger(n) && n > 0) ||
-      ![gap, margin].every(n => Number.isFinite(n) && n >= 0)) throw voucherInputError('راجع أبعاد الكرت وهوامش A4.');
+  const grid = pdfGrid(width,height,a4,roll);
+  if (!grid) throw voucherInputError('راجع أبعاد الكرت وهوامش A4.');
+  const {gap,cols,rows}=grid;
+  const margin = roll ? 2 / scale : grid.margin;
   const image = design.background && await sharp(Buffer.from(design.background.base64, 'base64'), { limitInputPixels: 16000000 })
     .rotate().resize(Math.round(width * 12), Math.round(height * 12), { fit: design.fit, background: '#fff' })
     .flatten({ background: '#fff' }).png().toBuffer();

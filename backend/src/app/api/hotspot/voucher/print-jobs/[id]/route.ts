@@ -101,7 +101,7 @@ export async function GET(
         codes, paper: job.paper, templateId: job.templateId || undefined,
       }, undefined, operatorScope, {
         routerId: job.routerId, jobId: id, part: index + 1, totalParts: job.totalChunks,
-        startOffset: chunk.startOffset, copy: (chunk.copy ?? 0) + 1,
+        designVersion:chunk.designVersion, startOffset: chunk.startOffset, copy: (chunk.copy ?? 0) + 1,
         ...(job.format === 'pdf' && { pdf: true }),
       });
       if (!res.ok) {

@@ -217,3 +217,5 @@ mobile/*/.dart_tool/
 mobile/*/.flutter-plugins-dependencies
 mobile/*/test/failures/
 mobile/shared_ui/pubspec.lock
+
+.runtime-data/print-jobs/

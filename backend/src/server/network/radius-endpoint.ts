@@ -14,8 +14,11 @@ export function radiusServerAddress(env: Record<string, string | undefined> = pr
   const addresses = Object.entries(interfaces)
     .filter(([name]) => !/^(docker|br-|veth|virbr|wg\d|tun\d|tailscale|ppp\d)/.test(name))
     .flatMap(([, values]) => (values ?? []).filter(i => !i.internal && usableRadiusIPv4(i.address)).map(i => i.address));
-  return addresses.find(ip => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip))
-    ?? (env.VPS_IP && usableRadiusIPv4(env.VPS_IP) ? env.VPS_IP : addresses[0] || '');
+  const pinned = env.VPS_IP?.trim();
+  if (pinned && addresses.includes(pinned)) return pinned;
+  const privateHosts = [...new Set(addresses.filter(ip => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)))];
+  if (privateHosts.length>1) return ''; // An ambiguous host needs RADIUS_SERVER_IP.
+  return privateHosts[0] ?? (pinned && usableRadiusIPv4(pinned) ? pinned : addresses.length===1 ? addresses[0] : '');
 }
 
 export function routerOsSecret(secret: string) {

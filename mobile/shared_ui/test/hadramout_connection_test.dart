@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:salfanet_shared_ui/salfanet_shared_ui.dart';
 void main() {
@@ -15,6 +16,20 @@ void main() {
     expect(HadramoutEndpoint.parse(endpoint.stored)!.verifies('65d505aa92e0837b'), isTrue);
     expect(HadramoutEndpoint.parse(payload('https://10.0.3.40'))!.verifies('65d505aa92e0837b'), isFalse);
     endpoint.newClient().close(force: true);
+    final api = Dio()..options.headers['Authorization'] = 'test-session';
+    HadramoutEndpoint.restore(api, endpoint.stored);
+    expect(HadramoutEndpoint.savedFor(api)?.stored, endpoint.stored);
+    final download = HadramoutEndpoint.downloadClient(api, '$address/app.apk');
+    expect(download.options.headers.containsKey('Authorization'), isFalse);
+    expect(download.options.followRedirects, isFalse);
+    download.close(force: true);
+    expect(() => HadramoutEndpoint.downloadClient(api, 'http://10.0.3.39/app.apk'), throwsFormatException);
+    final external = HadramoutEndpoint.downloadClient(api, 'https://example.org/app.apk');
+    expect(external.options.headers.containsKey('Authorization'), isFalse);
+    external.close(force: true);
+    HadramoutEndpoint.restore(api, 'https://example.org');
+    expect(HadramoutEndpoint.savedFor(api), isNull);
+    api.close(force: true);
     for (final bad in ['https://public.example', 'http://10.0.3.39', 'https://10.0.3.39:8443',
         'https://172.32.0.1', 'https://127.0.0.1', 'https://169.254.1.1']) {
       expect(HadramoutEndpoint.parse(payload(bad)), isNull);

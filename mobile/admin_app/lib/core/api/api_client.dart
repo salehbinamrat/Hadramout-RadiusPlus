@@ -50,6 +50,8 @@ class ApiClient {
   void Function()? onUnauthorized;
 
   String get baseUrl => _dio.options.baseUrl;
+  HadramoutEndpoint? get pairedEndpoint => HadramoutEndpoint.savedFor(_dio);
+  Dio downloadClient(String target) => HadramoutEndpoint.downloadClient(_dio, target);
 
   Future<void> init() async {
     if (_ready) return;

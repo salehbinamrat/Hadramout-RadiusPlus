@@ -42,6 +42,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - database: phase_radsql
+            lab: panel-repair
+          - database: phase_radsql
+            lab: admin-assignment
           - database: phase_voucher_import
             lab: import-stock
           - database: phase_login_scope

@@ -179,15 +179,20 @@ class _UpdateDialogState extends State<_UpdateDialog> with WidgetsBindingObserve
       if (!(file.existsSync() && expected != null && file.lengthSync() == expected)) {
         _cancel = CancelToken();
         final part = File('${file.path}.part');
-        await Dio().download(
-          _fullUrl,
-          part.path,
-          cancelToken: _cancel,
-          onReceiveProgress: (got, total) {
-            final t = total > 0 ? total : (expected ?? 0);
-            if (mounted && t > 0) setState(() => _progress = got / t);
-          },
-        );
+        final downloader = ApiClient.instance.downloadClient(_fullUrl);
+        try {
+          await downloader.download(
+            _fullUrl,
+            part.path,
+            cancelToken: _cancel,
+            onReceiveProgress: (got, total) {
+              final t = total > 0 ? total : (expected ?? 0);
+              if (mounted && t > 0) setState(() => _progress = got / t);
+            },
+          );
+        } finally {
+          downloader.close(force: true);
+        }
         if (expected != null && part.lengthSync() != expected) {
           part.deleteSync();
           throw const FileSystemException('التنزيل غير مكتمل');

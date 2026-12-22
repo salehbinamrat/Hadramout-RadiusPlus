@@ -223,7 +223,9 @@ test('preparing a script on an assigned router cannot create global RADIUS defau
   f.deps['@/server/network/radius-endpoint'] = { ...endpoint, radiusServerAddress: () => '10.0.3.39' };
   f.deps['@/server/crypto/secret-vault'].decryptSecret = () => 'synthetic';
   const run = f.route('network/routers/[id]/setup-radius').POST;
-  const response = await run(f.request,target('west'));
+  const preview = (body)=>run({json:async()=>body},target('west'));
+  const hotspot={service:'hotspot',server:'hs-vlan24 home',profile:'hsprof2'};
+  const response = await run({json:async()=>hotspot},target('west'));
   assert.equal(response.status,200);
   assert.equal(response.headers.get('cache-control'),'private, no-store');
   const prepared = await response.json();
@@ -234,8 +236,16 @@ test('preparing a script on an assigned router cannot create global RADIUS defau
   }
   assert.deepEqual(f.events,[]);
   f.actor.role = f.session.user.role = 'SUPER_ADMIN';
-  assert.equal((await run(f.request,target('west'))).status,200);
-  assert.deepEqual(f.events,['read','write']);
+  const scoped=(await (await preview(hotspot)).json()).script;
+  assert.match(scoped,/service=hotspot called-id="hs-vlan24 home"/);
+  assert.doesNotMatch(scoped,/\/ppp|\/ip firewall|remove|profile set \[find\]/);
+  assert.match(scoped,/Shared HotSpot profile/);
+  for(const payload of [{},{...hotspot,server:'x"\n/quit'},{service:'ppp'}])
+    assert.equal((await preview(payload)).status,400);
+  const ppp=(await (await preview({service:'ppp',confirmPpp:true})).json()).script;
+  assert.match(ppp,/service=ppp /);
+  assert.doesNotMatch(ppp,/hotspot|remove/);
+  assert.deepEqual(f.events,[]);
 });
 
 test('scoped area counts never read or populate the shared global cache', async () => {
