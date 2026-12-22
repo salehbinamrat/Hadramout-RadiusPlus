@@ -43,6 +43,12 @@ export function validUpdateOffer(value: unknown): boolean {
           storage.enough !== checks.space || checks.space !== (Math.min(Number(storage.appMiB),Number(storage.backupMiB)) >= required)) return false;
     }
     if (Object.hasOwn(checks, 'recovery')) fields.push('recovery');
+    const extra = ['measurement','request','accounting','sameOrigin'];
+    if (extra.some(key => Object.hasOwn(checks,key))) {
+      fields.push(...extra,'recovery','space');
+      const storage = v.storage as Record<string,unknown> | null;
+      if (checks.measurement !== (storage?.requiredMiB != null)) return false;
+    }
     if (!fields.every(name => typeof checks[name] === 'boolean') || v.ready !== fields.every(name => checks[name])) return false;
   }
   if (typeof v.ready !== 'boolean' || typeof v.hasUpdate !== 'boolean' || !Array.isArray(v.commits)) return false;
@@ -52,6 +58,8 @@ export function validUpdateOffer(value: unknown): boolean {
     if (typeof s !== 'string' || (s !== 'unknown' && !sha.test(s))) return false;
   }
   if (!v.commits.every(c => c && typeof c === 'object' && typeof c.hash === 'string' && typeof c.subject === 'string')) return false;
+  if (v.tagPresent !== undefined && v.tagPresent !== null && typeof v.tagPresent !== 'boolean') return false;
+  if (v.hasUpdate && v.tagPresent !== undefined && v.tagPresent !== true) return false;
   if (!v.hasUpdate) return v.approval === null && v.restored==null;
   if (typeof v.localCommit !== 'string' || !sha.test(v.localCommit) || typeof v.mainCommit !== 'string' || !sha.test(v.mainCommit)) return false;
   if (!v.approval || typeof v.approval !== 'object') return false;

@@ -1,73 +1,113 @@
 # أول تحديث من لوحة حضرموت لتثبيت قائم
 
-ينطبق هذا المسار على النسخة 24.0.4 ذات البصمة الكاملة
-`b1bcfcf23168a390ccb68dda8ad1a0102798dabc`.
-تحقق من البصمة الكاملة قبل المتابعة. لا يُعاد تنصيب التطبيق، ولا تُحدَّث ملفات التطبيق العاملة بواسطة Git. بعد دمج أدوات 24.0.6 يمكن الحصول عليها من main في مجلدين منفصلين للمراجعة.
+استخدم هذه الخطوات إذا كانت اللوحة تعرض «يلزم التحقق» أمام المشرف أو مفتاح الناشر أو فحص الإقلاع. تتوفر أداة التجهيز في نسخة المراجعة من 24.0.9 حتى إن كانت نسخة الخادم أقدم. لا تحتاج إلى إعادة التنصيب. لا تشغّل git pull داخل التطبيق العامل. احفظ نسخة احتياطية خارجية واختبر استرجاعها قبل الصيانة.
 
-## 1. فحص الجهاز المخصص للخادم
+## 1. فحص جهاز Debian
 
-نفّذ على Debian بحساب الإدارة. لا تتضمن المخرجات كلمة مرور أو مفتاح RADIUS.
+نفّذ بحساب الإدارة على جهاز حضرموت. استخدم مسار مراجعة جديدًا داخل /root. إذا كان المجلد موجودًا فلا تستبدله. اختر اسمًا جديدًا وعدّل أوامر المراجعة التالية وفقه. راجع البصمة مع المستودع الرسمي عبر اتصال موثوق قبل تشغيل أي أداة بصلاحية المسؤول.
 
 ```bash
-sudo -u salfanet git -C /var/www/salfanet-radius rev-parse HEAD
+sudo git clone --branch main --single-branch --no-tags https://github.com/salehbinamrat/Hadramout-RadiusPlus.git /root/radiusplus-review
+sudo git -C /root/radiusplus-review rev-parse HEAD
+```
+
+بعد المطابقة شغّل فحص القراءة فقط.
+
+```bash
+sudo bash /root/radiusplus-review/scripts/panel-setup.sh inspect
+```
+
+للتثبيت 24.0.4 ذي البصمة المختصرة b1bcfcf يجب أن ترى `BASE_SHA=b1bcfcf23168a390ccb68dda8ad1a0102798dabc`. إن اختلفت النتيجة استخدم البصمة التي تحققت منها على الجهاز.
+
+يعرض BASE_SHA تلقائيًا من تثبيت /var/www/salfanet-radius بحساب salfanet. احتفظ بالخانات الأربعين كاملة. REVIEW_SHA يخص نسخة المراجعة. لا تفترض أن النسخة التي تظهر في صورة قديمة هي النسخة المشغّلة الآن.
+
+| نتيجة الفحص | الإجراء |
+| --- | --- |
+| REMOTE_MAIN=HOLD | تحقّق من DNS والساعة وشهادات النظام ومن السماح لحساب الخدمة بالاتصال عبر HTTPS على المنفذ 443. |
+| SERVER_APPROVED=UNKNOWN | تعذّر التحقق من حالة الوسم. عالج الاتصال أولًا. |
+| SERVER_APPROVED=ABSENT | نجح الوصول ولم ينشر المالك الوسم بعد. يمكن تجهيز المشرف قبل النشر. |
+| SERVER_APPROVED=PRESENT_UNVERIFIED | تحقق من توقيع البيان وصلاحيته وتوافقه في اللوحة. |
+| PUBLISHER=HOLD أو SUPERVISOR=HOLD | اتبع الخطوتين 2 و3 لأول تجهيز. ينتهي الفحص برمز غير صفري عند نقص التجهيز. |
+| DISK_SPACE=HOLD | راجع REQUIRED_KB والمساحة المتاحة لكل مسار وحرّر مساحة بأرشفة آمنة. لا تحذف آخر نقطتي استرداد. |
+| POSTBOOT=HOLD | راجع PM2 ووحدات الاستعادة ومطابقة البناء وصلاحية sudo المحددة للمشرف. |
+| RECOVERY_BOOT=PASS | ثبت فحص الإقلاع لهذا المفتاح. انتقل إلى الخطوة 4 إن كانت بقية المتطلبات جاهزة. |
+
+لفحص الاتصال عند الحاجة شغّل التالي على الخادم. لا تعطّل التحقق من شهادة GitHub.
+
+```bash
 timedatectl status
 getent hosts github.com
 sudo -u salfanet env GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 timeout 20 git -C /var/www/salfanet-radius -c http.followRedirects=false ls-remote --exit-code https://github.com/salehbinamrat/Hadramout-RadiusPlus.git refs/heads/main
 df -h /var/www /var/lib
 ```
 
-يجب أن يعرض الأمر الرابع بصمة main. عند فشله عالج حل الأسماء والوقت وشهادات HTTPS ووصول حساب الخدمة إلى GitHub عبر 443. لا تعطل التحقق من الشهادة. راجع المساحة اللازمة للنسخ على الجهاز. من الطبيعي تعذّر قراءتها قبل إنشاء مسار المشرف.
+## 2. إنشاء إذن المشرف
 
-## 2. تجهيز الناشر مرة واحدة
+استخدم حسابًا عاديًا في بيئة Linux موثوقة منفصلة عن الخدمة مع OpenSSL 3 وGit. يمكن استخدام الجهاز نفسه بإقلاع مستقل في موعد صيانة. احفظ مجلد المنزل على وسيط خاص مشفّر ومستمر، خصوصًا عند استخدام إقلاع USB. في حال كان لديك مفتاح ناشر سابق، أعد استخدامه وتجنّب إنشاء هوية جديدة.
 
-على جهاز Linux موثوق منفصل عن الخدمة أو بيئة إقلاع معزولة على الجهاز نفسه، استخدم حسابًا عاديًا مع OpenSSL 3 وGit وNode 22.6 أو أحدث. احتفظ بالمفتاح الخاص المشفر على وسيط منفصل عن نظام التشغيل الخادم. لا ترفع المفتاح أو عبارته إلى GitHub أو لوحة الإدارة. احفظ نسخة احتياطية آمنة منه. شغّل init مرة واحدة فقط.
+على بيئة الناشر استنسخ نسخة مراجعة نظيفة وطابق بصمتها بالمستودع. أدخل BASE_SHA المنقولة من الخطوة الأولى.
 
 ```bash
 git clone --branch main --single-branch --no-tags https://github.com/salehbinamrat/Hadramout-RadiusPlus.git "$HOME/radiusplus-publisher"
 cd "$HOME/radiusplus-publisher"
-BASE=b1bcfcf23168a390ccb68dda8ad1a0102798dabc
-KEYS="$HOME/radiusplus-keys"
-OUT="$HOME/radiusplus-install-permit"
-bash scripts/radiusplus-publisher.sh init "$KEYS"
-bash scripts/first-panel-update.sh authorize "$BASE" "$KEYS" "$OUT"
+git rev-parse HEAD
+read -r -p 'BASE_SHA  ' BASE
 ```
 
-سجّل بصمة SHA256 للمفتاح العام عبر قناة منفصلة. انسخ إلى الخادم مجلد الإذن فقط، بمحتوياته الثلاثة publisher.pem وinstall.sig وexpires. الإذن صالح سبعة أيام لبصمة التثبيت المحددة. عند انتهاء صلاحيته أعد authorize بالمفتاح نفسه إلى مجلد جديد. لا يجيز هذا الإذن تحديثًا أو إعادة تشغيل.
-
-## 3. تثبيت المشرف وأداة المزامنة
-
-ضع مجلد الإذن تحت /root/radiusplus-install-permit. على الخادم استنسخ نسخة مراجعة جديدة بصلاحية المسؤول، وراجع مصدرها وبصمتها قبل التنفيذ.
+لإنشاء أول مفتاح فقط شغّل الأمر التالي. أدخل عبارة مرور قوية عند الطلب. يحفظ المفتاح الخاص المشفّر في $HOME/radiusplus-keys. احفظ نسخة احتياطية مشفّرة منفصلة ولا تنقل هذا المجلد إلى الخادم أو GitHub أو اللوحة.
 
 ```bash
-sudo install -d -m 0700 -o root -g root /root/radiusplus-review
-sudo git clone --branch main --single-branch --no-tags https://github.com/salehbinamrat/Hadramout-RadiusPlus.git /root/radiusplus-review
-sudo git -C /root/radiusplus-review rev-parse HEAD
-sudo bash /root/radiusplus-review/scripts/first-panel-update.sh diagnose
+bash scripts/panel-setup.sh permit "$BASE" --first-key
 ```
 
-في أول فحص يُتوقع خروج غير صفري مع `SUPERVISOR=HOLD` و`PUBLISHER=HOLD` إذا لم يُثبَّتا بعد. عند `REMOTE_MAIN=HOLD` عالج الاتصال أولًا. راجع `DISK_SPACE` والمساحة المطلوبة `REQUIRED_KB` وأي متطلب آخر لم يجتز الفحص قبل التجهيز. يمكن إجراء هذا الفحص قبل إنشاء المفتاح. `ABSENT` يعني غياب الوسم و`UNKNOWN` تعني فشل الوصول. وجود الوسم وحده لا يثبت التوقيع.
+إذا كان المفتاح جاهزًا أو انتهت صلاحية الإذن، استخدم المفتاح الأصلي عبر الأمر التالي بدل أمر الإنشاء.
 
 ```bash
-BASE=b1bcfcf23168a390ccb68dda8ad1a0102798dabc
+bash scripts/panel-setup.sh permit "$BASE"
+```
+
+سجّل بصمة SHA256 للمفتاح العام عبر قناة مستقلة. انقل مجلد TRANSFER_DIR فقط بمحتوياته الثلاثة publisher.pem وinstall.sig وexpires. الإذن صالح سبعة أيام لبصمة التثبيت المحددة ولا يجيز تشغيل التحديث.
+
+## 3. تجهيز الخادم والتحقق بعد الإقلاع
+
+أكمل مهام الطباعة المعلّقة أولًا. ضع الملفات العامة الثلاثة في مجلد جديد /root/radiusplus-install-permit بملكية root وصلاحية 700 على الخادم. مثلًا عند توصيل وسيط النقل أدخل مسار مجلد الإذن عليه في السطر الأول. لا تنقل وسيط المفتاح الخاص.
+
+```bash
+read -r -p 'Permit directory  ' TRANSFER
+sudo mkdir -m 700 /root/radiusplus-install-permit && sudo install -m 600 -o root -g root -- "$TRANSFER/publisher.pem" "$TRANSFER/install.sig" "$TRANSFER/expires" /root/radiusplus-install-permit/
+```
+
+أدخل بصمة المفتاح العام من شاشة الناشر، وهي 64 خانة. تتوقف الأداة عند اختلاف الإذن أو المفتاح أو التثبيت.
+
+```bash
 read -r -p 'Publisher SHA256  ' PIN
-sudo bash /root/radiusplus-review/scripts/first-panel-update.sh enroll "$BASE" /root/radiusplus-install-permit "$PIN"
+sudo bash /root/radiusplus-review/scripts/panel-setup.sh enroll /root/radiusplus-install-permit "$PIN"
 ```
 
-يفحص الأمر Git بحساب الخدمة، ويتحقق من إذن البصمة القديمة في نسخة مرحلية ومن تطابق المشرف مع التطبيق المثبّت. يثبت أداتي NAS وإدارة النفق من نسخة المراجعة الحالية. لا يشغّل التحديث. عند نجاحه اختر موعد صيانة لإعادة إقلاع الجهاز. لا تعِد الإقلاع أثناء الخدمة. بعد الإقلاع افحص النتيجة.
+يجهّز الأمر مخزن الطباعة والمشرف ووحدات الاستعادة وصلاحية الطلب المحددة وأداتي NAS والنفق. لا يعيد تشغيل الجهاز ولا يطبّق الإصدار. بعد نجاحه أعد إقلاع Debian مرة واحدة في موعد صيانة مع توفر وصول مباشر. ثم تأكد من RECOVERY_BOOT=PASS ومطابقة PUBLISHER_SHA256.
 
 ```bash
-sudo bash /root/radiusplus-review/frontend/vps-install/install-radiusplus-debian.sh --check-updates
+sudo bash /root/radiusplus-review/scripts/panel-setup.sh inspect
 ```
 
-إذا كان المشرف مجهزًا سابقًا فلا تنشئ مفتاحًا جديدًا. يثبت المسؤول أداة NAS وحدها من نسخة المراجعة الموثوقة باستخدام
+إذا كان المشرف مجهّزًا ومطابقًا مسبقًا فتجاوز التجهيز. يمكن تثبيت أداة NAS وحدها عند الحاجة بواسطة
 `sudo bash /root/radiusplus-review/frontend/vps-install/install-nas-sync.sh salfanet`.
-لا يمنح حساب التطبيق حق كتابة مجلد FreeRADIUS.
 
 ## 4. اعتماد الإصدار وتثبيته
 
-اتبع [دليل التوقيع والنشر](RADIUSPLUS-APPROVAL-AR.md) من جهاز الناشر بعد اجتياز فحوص main واختبار الترقية والاسترجاع على نسخة Debian معزولة وقبول المالك لنتيجة المختبر. يجب أن يطابق أساس التوقيع بصمة جهازك، والهدف بصمة الدمج المختبرة. ينشر الناشر البيان الموقّع باسم hadramout-server-update.json مع وسم server-approved. وسم بلا بيان موقّع لن يتيح التحديث.
+اتبع [دليل التوقيع والنشر](https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/RADIUSPLUS-APPROVAL-AR.md) من بيئة الناشر بعد اجتياز فحوص main واختبار الترقية والاستعادة على نسخة Debian معزولة وقبول المالك لنتيجة المختبر. يجب أن يطابق أساس التوقيع بصمة جهازك، والهدف بصمة الدمج المختبرة. ينشر الناشر البيان الموقّع باسم hadramout-server-update.json مع وسم server-approved. لا يكفي ظهور الوسم وحده.
 
-من لوحة الإدارة، افتح «تحديث حضرموت راديوس» ثم «التحقق من التحديثات». احفظ نسخة خارجية قبل بدء الصيانة. راجع [دليل الاسترجاع](../ROLLBACK_GUIDE.md) عند الحاجة. لا تتغير قاعدة البيانات أو ملفات المشرف المحمية في هذا الإصدار.
+ادخل بحساب المدير العام النشط عبر عنوان HTTPS موثوق في المتصفح من نفس أصل اللوحة. قد يحجب المتصفح على HTTP المحلي ترويسة Sec-Fetch-Site المطلوبة لتأكيد الطلب. ثقة التطبيق ببصمة هاتف لا تمنح المتصفح الثقة تلقائيًا. افتح «تحديث حضرموت راديوس» ثم «التحقق من التحديثات». عند وجود مشكلة بمحاسبة الكروت افتح «فحص محلي للخادم»، وراجع الفئات الناقصة قبل تأكيد إصلاحها. لا تغيّر الفئات المتعارضة تلقائيًا.
+
+عند استخدام 24.0.4 محليًا دون نطاق، وإذا كان اتصال SSH الإداري متاحًا أصلًا، يمكنك تجربة نفق محلي مشفّر من حاسوب الإدارة. استبدل ADMIN بحساب Debian المخوّل وتحقق من بصمة الخادم قبل تسجيل الدخول.
+
+```bash
+ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18080:127.0.0.1:80 ADMIN@10.0.3.39
+```
+
+مع بقاء النفق مفتوحًا افتح `http://127.0.0.1:18080/admin/system` في متصفح حديث على حاسوب الإدارة نفسه. تأكد من بقاء العنوان على 127.0.0.1 بعد تسجيل الدخول. إذا أعاد المتصفح توجيهك إلى عنوان الشبكة أو تعذّر الدخول فاستخدم HTTPS موثوقًا. لا تعطل حماية المصدر ولا تفتح المنفذ على الشبكة. أغلق النفق بعد الانتهاء.
+
+راجع النسخة ومدة اعتمادها والمساحة وسجل العمليات. بعد حفظ نسخة خارجية، اختر «تحديث الآن» وأكّد خلال الصيانة. لا تكرر الطلب عند انقطاع المتصفح. افتح الحالة والسجل وتحقق من معرّف العملية والإصدار بعد العودة. عند طلب إكمال الاستعادة اتبع [دليل الاسترجاع](https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/ROLLBACK_GUIDE.md). في التحديثات اللاحقة لا تحتاج إلى إنشاء مفتاح جديد أو إعادة تجهيز المشرف ما دامت الهوية والملفات المحمية مطابقة.
 
 ## 5. التحقق من دخول الكروت بعد التحديث
 

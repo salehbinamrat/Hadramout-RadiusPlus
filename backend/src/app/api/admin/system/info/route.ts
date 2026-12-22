@@ -4,7 +4,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { discoveryGitEnv } from '@/server/update-readiness';
 import { getAppDir, getAppVersion, getReleaseMetadata } from '@/server/app-version';
-import { readApprovedUpdate, readServerUpdateStatus } from '@/server/server-update';
+import { panelOffer } from '@/server/panel-offer';
+import { readServerUpdateStatus } from '@/server/server-update';
 import { isSuperAdmin } from '@/server/auth/permissions';
 
 export const dynamic = 'force-dynamic';
@@ -18,7 +19,7 @@ async function git(args: string[], appDir: string) {
   }
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   const authCheck = await requirePermission('settings.view');
   if (!authCheck.authorized) return authCheck.response;
   const session = authCheck.session;
@@ -35,7 +36,7 @@ export async function GET() {
     git(['log','-1','--format=%H%x00%ci%x00%s'],appDir),
     git(['rev-parse','--abbrev-ref','HEAD'],appDir),
     git(['rev-list','--count','HEAD'],appDir),
-    readApprovedUpdate(),
+    panelOffer(req),
   ]);
   const [localCommit,commitDate='unknown',commitMsg='unknown'] = log.split('\0');
   const shortCommit = localCommit !== 'unknown' ? localCommit.slice(0,7) : 'unknown';

@@ -1,4 +1,5 @@
 'use client';
+import { ServerUpdateSetup } from './ServerUpdateSetup';
 import { ServerUpdateTools } from './ServerUpdateTools';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiAdmin } from '@/lib/api';
@@ -12,7 +13,11 @@ const checkLabels = {
   supervisor: 'ملفات مشرف التحديث والاستعادة',
   publisher: 'مفتاح التحقق العام للناشر',
   recovery: 'فحص الاستعادة بعد الإقلاع',
+  request: 'صلاحية حساب الخدمة لطلب التحديث',
+  measurement: 'قياس حجم التطبيق والملفات وقاعدة البيانات',
   space: 'مساحة التحديث والنسخ الاحتياطي',
+  accounting: 'جاهزية فئات محاسبة الكروت',
+  sameOrigin: 'إمكانية التأكيد من متصفح الإدارة',
 };
 type Changelog = { storage?:{appMiB:number;backupMiB:number;retained:number;requiredMiB?:number|null;enough:boolean}|null; restored?:string|null; tagPresent?:boolean|null; checks?:Record<keyof typeof checkLabels,boolean>; installedVersion?:string; hasUpdate:boolean; ready:boolean; reason?:string; localCommit:string; remoteCommit:string; mainCommit:string; approval:Approval|null; commits:{hash:string;date:string;author:string;subject:string}[] };
 const short=(value?:string)=>value&&value!=='unknown'?value.slice(0,7):'—';
@@ -131,33 +136,47 @@ export function ServerUpdatePanel() {
       <button type="button" className={button} disabled={checking||busy} onClick={check}>{checking?'جارٍ التحقق…':'التحقق من التحديثات'}</button></div>
     <p className="text-sm text-muted-foreground">مصدر التحديث <a className="underline break-all" dir="ltr" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main" target="_blank" rel="noopener noreferrer">salehbinamrat/Hadramout-RadiusPlus · main</a>. تظهر الترقية بعد اعتماد إصدار موقّع متوافق مع نسختك.</p>
     <ServerUpdateTools version={version} installed={offer?.localCommit} latest={offer?.mainCommit} signed={offer?.approval?.commit}
-      tagPresent={offer?.tagPresent} status={status} locked={pending||status?.phase==='running'||!!status?.recoveryRequired||!!confirmed} onRefresh={check}/>
+      tagPresent={offer?.tagPresent} checks={offer?.checks} status={status} locked={pending||status?.phase==='running'||!!status?.recoveryRequired||!!confirmed} onRefresh={check}/>
     {offer?.checks && <div className="space-y-2">
       <h3 className="font-semibold text-sm">متطلبات التحديث من اللوحة</h3>
       <ul className="grid gap-2 sm:grid-cols-2 text-sm" aria-live="polite">
         {(Object.keys(checkLabels) as (keyof typeof checkLabels)[]).filter(key => offer.checks?.[key] !== undefined).map(key =>
-          <li key={key} className="flex justify-between gap-2 rounded-lg bg-muted p-2">
-            <span>{checkLabels[key]}</span>
+          <li key={key} className="flex flex-wrap justify-between gap-2 rounded-lg bg-muted p-2">
+            <span>{key==='accounting' && offer.restored ? 'فئات المحاسبة غير مطلوبة لاستعادة الكود' : checkLabels[key]}</span>
             <strong className={offer.checks?.[key] ? 'text-success' : 'text-destructive'}>
               {offer.checks?.[key] ? 'متحقّق' : 'يلزم التحقق'}
             </strong>
           </li>)}
+        {offer.tagPresent!==undefined && <>
+          <li className="flex flex-wrap justify-between gap-2 rounded-lg bg-muted p-2">
+            <span>قراءة الفرع الرئيسي من GitHub</span><strong>{offer.mainCommit!=='unknown'?'متحقّق':'تعذّر التحقق'}</strong>
+          </li>
+          <li className="flex flex-wrap justify-between gap-2 rounded-lg bg-muted p-2">
+            <span>وسم <bdi dir="ltr">server-approved</bdi></span>
+            <strong>{offer.tagPresent===true?'منشور':offer.tagPresent===false?'غير منشور':'تعذّر التحقق'}</strong>
+          </li>
+          <li className="flex flex-wrap justify-between gap-2 rounded-lg bg-muted p-2">
+            <span>التوقيع وتوافق مسار التحديث</span>
+            <strong>{expired?'انتهت الصلاحية':offer.hasUpdate?'متحقّق':
+              offer.remoteCommit!=='unknown' && offer.remoteCommit===offer.localCommit?'مثبّت بالفعل':'بانتظار اعتماد متوافق'}</strong>
+          </li>
+          <li className="flex flex-wrap justify-between gap-2 rounded-lg bg-muted p-2">
+            <span>حالة الصيانة والاستعادة</span>
+            <strong>{!fresh?'تعذّر التحقق':status?.recoveryRequired?'يلزم إكمال الاستعادة':busy?'قيد التنفيذ':'لا توجد عملية معلقة'}</strong>
+          </li>
+        </>}
       </ul>
-      {(offer.tagPresent === null || !offer.ready) && <div className="space-y-2 rounded-xl border border-border p-3 text-sm">
-        <h4 className="font-semibold">فحص الجهاز قبل التحديث</h4>
-        <ol className="list-decimal space-y-1 ps-5">
-          {offer.tagPresent === null && <li>افحص اتصال حساب الخدمة بالمستودع على المنفذ 443. حالة وسم الاعتماد مجهولة حتى ينجح الاتصال.</li>}
-          {(!offer.checks.supervisor || !offer.checks.publisher) && <li>جهّز إذن التثبيت لبصمة هذا الخادم. انقل المفتاح العام فقط مع الإذن.</li>}
-          {!offer.checks.recovery && <li>بعد تجهيز المشرف أعد الإقلاع في موعد صيانة، ثم تأكد من ظهور <bdi>RECOVERY_BOOT=PASS</bdi>.</li>}
-          {!offer.checks.space && <li>تحقق من مساحة التطبيق ومجلد النسخ على الجهاز. يظهر مقدار المساحة المطلوبة في فحص القرص.</li>}
-        </ol>
-        <p>من نسخة المراجعة الموثوقة على الخادم شغّل الفحص التالي. لا يغيّر الإعدادات أو يعيد تشغيل الخدمات.</p>
-        <code dir="ltr" className="block break-all rounded-lg bg-muted p-2 text-left" translate="no">sudo bash /root/radiusplus-review/scripts/first-panel-update.sh diagnose</code>
-      </div>}
-      {(!offer.checks.supervisor || !offer.checks.publisher) && <p className="text-sm">
-        للتثبيت القائم، جهّز مفتاح الناشر وإذن المشرف المطابق لبصمة النسخة الحالية دون إعادة التنصيب.
-        {' '}<a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/FIRST-PANEL-UPDATE-AR.md" target="_blank" rel="noopener noreferrer">خطوات أول تحديث</a>
-      </p>}
+      {(!offer.ready || offer.tagPresent === null) && <ul className="list-disc space-y-1 ps-5 text-sm">
+        {offer.tagPresent === null && <li>تحقق من اتصال حساب الخدمة بالمستودع عبر المنفذ 443 ومن ساعة الخادم وشهادات الاتصال.</li>}
+        {!offer.checks.source && <li>تحقّق من أن التثبيت نسخة Git كاملة من المستودع الرسمي.</li>}
+        {(!offer.checks.supervisor || !offer.checks.publisher) && <li>جهّز المشرف ومفتاح الناشر العام بإذن يطابق النسخة المثبّتة.</li>}
+        {offer.checks.request===false && offer.checks.supervisor && <li>افحص صلاحية تشغيل أداة الطلب المحددة عبر sudo بحساب الخدمة باستخدام فحص الجهاز.</li>}
+        {offer.checks.sameOrigin===false && <li>تعذّر إثبات مصدر الطلب. افتح اللوحة من عنوان HTTPS موثوق في متصفح حديث وتحقق من تمرير ترويسة <bdi>Sec-Fetch-Site</bdi>.</li>}
+        {offer.checks.accounting===false && <li>شغّل «فحص محلي للخادم» في أدوات التحديث وراجع فئات محاسبة الكروت قبل الصيانة.</li>}
+        {offer.checks.measurement===false && offer.checks.supervisor && <li>لم يكتمل قياس النسخ. راجع صلاحيات قراءة مسارات التطبيق والبيانات وحجم قاعدة البيانات ثم أعد الفحص.</li>}
+      </ul>}
+      <ServerUpdateSetup base={offer.localCommit} latest={offer.mainCommit} source={offer.checks.source}
+        supervisor={offer.checks.supervisor} publisher={offer.checks.publisher}/>
       {offer.storage && <div className="rounded-xl border border-border p-3 text-sm">
         <p>المساحة المتاحة للتطبيق {(offer.storage.appMiB/1024).toFixed(1)} GiB وللنسخ الاحتياطي {(offer.storage.backupMiB/1024).toFixed(1)} GiB. مجلدات الإصدارات السابقة {offer.storage.retained}.</p>
         {offer.storage.requiredMiB ? <>
@@ -242,6 +261,6 @@ export function ServerUpdatePanel() {
       </li>)}</ol></details>}
     {confirmed&&<div className="rounded-xl border border-border p-3 space-y-2 text-sm"><p>تأكيد الإصدار <bdi dir="ltr">{short(confirmed.commit)}</bdi> فقط. سيجري فحص الحزمة والنسخ والاستعادة قبل التبديل؛ قد تتوقف الخدمات مؤقتًا.</p><div className="flex flex-wrap gap-2"><button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={start}>{restored?'تأكيد التراجع الموقّع':expanding?'تأكيد الصيانة والنسخ الاحتياطي':'نعم، حدّث الآن'}</button><button type="button" className={button} disabled={busy} onClick={()=>setConfirmed(null)}>إلغاء</button></div></div>}
     {!confirmed&&<button type="button" className={button+' ao-gradient-primary text-white'} disabled={busy||!allowed} onClick={()=>setConfirmed(offer?.approval||null)}>{restored?'التراجع إلى الشيفرة المعتمدة':expanding?'مراجعة صيانة الأنتينات':'تحديث الآن'}</button>}
-    {offer&&!offer.ready&&<p className="text-xs text-muted-foreground">يلزم تجهيز مشرف التحديث ومفتاح الناشر مرة واحدة بعد التأهيل. <a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/SAFE-UPDATE-HOST-READINESS.md" target="_blank" rel="noreferrer">دليل فحص جاهزية الخادم</a>.</p>}
+    {offer&&!offer.ready&&<p className="text-xs text-muted-foreground">راجع الشروط التي لم تتحقق ثم أعد الفحص. <a className="underline" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/SAFE-UPDATE-HOST-READINESS.md" target="_blank" rel="noreferrer">دليل فحص جاهزية الخادم</a>.</p>}
   </section>;
 }

@@ -51,6 +51,14 @@ try{
  const probe=await call(active,'GET',undefined,{},'diagnostics');
  assert.equal(probe.status,200);
  assert.equal(JSON.parse(probe.body).diagnostics.categories.length,2);
+ assert.equal(JSON.parse(probe.body).diagnostics.sameOrigin,true);
+ const external=await call(active,'GET',undefined,{'sec-fetch-site':'cross-site'},'diagnostics');
+ assert.equal(JSON.parse(external.body).diagnostics.sameOrigin,false);
+ const offer=JSON.parse((await call(active,'GET',undefined,{},'')).body);
+ assert.equal(offer.ready,false);
+ assert.equal(offer.checks.measurement,false);
+ assert.equal(offer.checks.request,false);
+ assert.equal(offer.checks.sameOrigin,true);
  // No supervisor or approved release is installed in this disposable runtime.
  await expect(active,503,'POST',request);
  await prisma.adminUser.update({where:{id:ids[0]},data:{isActive:false}});
