@@ -87,14 +87,38 @@ class HadramoutEndpoint {
   }
 
   // Also support existing plain URL storage and the loopback-only debug fixtures.
-  static final _localConnections = Expando<bool>();
+  static final _localConnections = Expando<HadramoutEndpoint>();
+  static HadramoutEndpoint? savedFor(Dio dio) => _localConnections[dio];
+
+  // A separate client avoids forwarding the API session to a release host.
+  static Dio downloadClient(Dio api, String target) {
+    final uri = Uri.parse(target);
+    if (uri.host.isEmpty || uri.userInfo.isNotEmpty || !hadramoutTransportAllowed(uri)) {
+      throw const FormatException('عنوان تنزيل غير آمن');
+    }
+    final paired = savedFor(api);
+    final client = Dio();
+    if (paired != null && uri.origin == paired.origin) {
+      client.options.followRedirects = false;
+      client.httpClientAdapter = IOHttpClientAdapter(createHttpClient: paired.newClient);
+      client.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        if (options.uri.origin != paired.origin) {
+          handler.reject(DioException(requestOptions: options));
+          return;
+        }
+        handler.next(options);
+      }));
+    }
+    return client;
+  }
+
   static void restore(Dio dio, String saved) {
     final endpoint = saved.startsWith('{') ? parse(saved) : HadramoutEndpoint._(saved, null);
     if (endpoint == null) throw const FormatException('بيانات الخادم المحلي غير صالحة');
-    if (endpoint.local || _localConnections[dio] == true) {
+    if (endpoint.local || _localConnections[dio] != null) {
       dio.httpClientAdapter.close(force: true);
       dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: endpoint.newClient);
-      _localConnections[dio] = endpoint.local;
+      _localConnections[dio] = endpoint.local ? endpoint : null;
     }
     dio.options.baseUrl = endpoint.origin;
   }
@@ -183,9 +207,10 @@ Future<HadramoutConnectionInfo> probeHadramoutConnection(String origin, String r
 
 /// The five apps use the same tested connection wizard; no credentials are sent.
 class HadramoutServerSetup extends StatefulWidget {
-  const HadramoutServerSetup({super.key, required this.role, required this.currentOrigin, required this.onSave});
+  const HadramoutServerSetup({super.key, required this.role, required this.currentOrigin, this.pairedEndpoint, required this.onSave});
   final String role;
   final String currentOrigin;
+  final HadramoutEndpoint? pairedEndpoint;
   final Future<void> Function(String) onSave;
   @override
   State<HadramoutServerSetup> createState() => _HadramoutServerSetupState();
@@ -239,9 +264,11 @@ class _HadramoutServerSetupState extends State<HadramoutServerSetup> {
   }
   Future<void> _test() async {
     if (!mounted || _busy) return;
-    final endpoint = _pending ?? HadramoutEndpoint.parse(_origin.text);
+    final stored = widget.pairedEndpoint;
+    final endpoint = _pending ?? (stored?.origin == _origin.text.trim()
+        ? stored : HadramoutEndpoint.parse(_origin.text));
     if (endpoint == null) { setState(() => _message = 'أدخل عنوان HTTPS صالحًا دون مسار API أو بيانات اعتماد.'); return; }
-    if (!endpoint.verifies(_code.text)) {
+    if (!identical(endpoint, stored) && !endpoint.verifies(_code.text)) {
       if (_pending == null) _select(endpoint);
       setState(() => _message = 'أدخل بصمة الربط المكوّنة من 16 خانة من شاشة الخادم أو من مسؤول الشبكة عبر قناة موثوقة.');
       return;

@@ -55,3 +55,10 @@ jobs:
           if [ -d test ]; then
             flutter test
           fi
+
+      - name: Check shared local certificate and pairing logic
+        if: matrix.app == 'agent_app'
+        working-directory: mobile/shared_ui
+        run: |
+          flutter pub get
+          flutter test test/hadramout_connection_test.dart
