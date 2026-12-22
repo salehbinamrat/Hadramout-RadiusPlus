@@ -1,5 +1,9 @@
 # تقدّم التطوير
 
+## 22 ديسمبر 2026 · RP-01
+
+أُعيد إنتاج النجاح الخاطئ للمثبّت على أساس 24.0.9. [إصلاح محدود واختبارات الحماية](TEST-RESULTS.md) في فرع `fix/rp01-installer-readiness` مستقل عن عمل الكروت في الطلب 53. لا قرار دمج أو اعتماد. [الاستئناف](NEXT-TASK.md).
+
 [الخطة](MASTER-DEVELOPMENT-PLAN.md) · [المشكلات](ISSUES-REGISTER.md) · [الاختبارات](TEST-RESULTS.md) · [القياسات](PERFORMANCE-REPORT.md) · [الاستئناف](NEXT-TASK.md)
 
 ## 21 ديسمبر 2026 · استيراد كروت User Manager حسب الباقة
