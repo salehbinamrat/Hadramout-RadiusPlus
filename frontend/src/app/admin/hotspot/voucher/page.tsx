@@ -30,6 +30,7 @@ import { ApiError } from '@/lib/api/client'
 import { useApiQuery, useQueryClient } from '@/lib/api/hooks'
 
 import { VoucherImport } from './_components/VoucherImport'
+import { VoucherBalance } from './_components/VoucherBalance'
 import { VoucherAccess, type AccessCard } from './_components/VoucherAccess'
 type PdfDraft = Pick<VoucherIssueDraft,'operatorId'|'batchCode'|'pdfTemplateId'|'totalQuantity'> & { options: { profileId: string } }
 interface Voucher extends AccessCard {
@@ -680,10 +681,12 @@ function VoucherList({ globalAdmin, cacheScope, operatorId, canManage, canIssue,
   const chars = formData.codeType === 'numeric' ? 9 : formData.codeType === 'clear' ? 23 : formData.codeType.startsWith('alphanumeric') ? 33 : 24
   const capacity = Number(formData.codeLength) <= formData.prefix.length ? 0 : chars ** (Number(formData.codeLength)-formData.prefix.length)
   const batchPdf = voucherData?.batchPdf
-  const access = (v: Voucher) => <VoucherAccess card={v} canManage={canManage} refresh={()=>{
+  const access = (v: Voucher) => <div className="flex flex-wrap items-center gap-x-3">
+    <VoucherBalance key={v.id} id={v.id} profile={v.profile.name} />
+    <VoucherAccess card={v} canManage={canManage} refresh={()=>{
     setSelectedVouchers(prev => prev.filter(id=>id!==v.id))
     void refetchVouchers()
-  }}/>
+  }}/></div>
   if (voucherError || (!loading && !voucherData)) { return <section dir="rtl" role="alert" className="ao-card p-5 space-y-3"><h2 className="font-bold text-destructive">تعذر تحميل قائمة الكروت</h2><p className="text-sm">لم يؤكد الخادم نتيجة الاستعلام. هذا لا يعني عدم وجود كروت.</p><div className="flex flex-wrap gap-2"><Button onClick={()=>void refetchVouchers()}>إعادة المحاولة</Button>{hasFilters&&<Button variant="outline" onClick={clearFilters}>إلغاء جميع الفلاتر</Button>}</div></section>; }
   if (loading) { return <div className="flex items-center justify-center min-h-[60vh]"><Loader2 className="w-12 h-12 animate-spin text-brand-500 dark:text-brand-500 dark:drop- relative z-10" /></div>; }
   // Stats are now loaded from API

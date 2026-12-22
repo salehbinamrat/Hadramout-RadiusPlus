@@ -424,3 +424,52 @@ test('agent splits conserve the package fee or configured percentage in integer 
   }
   assert.throws(()=>allocateCommission({...pos,parentShareBps:10001},50));
 });
+
+test('only a scoped voucher viewer can read a balance, never cached or inferred from a missing row', async () => {
+  let allowed = false, denied = false, lookups = 0;
+  const operator = { isGlobal: false, allowedRouterIds: ['west'] };
+  const adapters = {
+    'next/server': { NextResponse: reply },
+    '@/server/middleware/api-auth': { requirePermission: async permission => {
+      assert.equal(permission, 'vouchers.view');
+      return allowed ? { authorized: true, session: {} } : { authorized: false, response: { status: 401 } };
+    } },
+    '@/server/auth/resolve-operator-scope': { resolveSessionOperatorScope: async () => denied ? { isDenied: true } : operator },
+    '@/server/auth/tenant-scope': { intersectRouterScope: s => ({ allowed: s === operator }) },
+    '@/server/db/client': { prisma: {} }, '../send-whatsapp/route': {},
+    '@/server/services/voucher-deletion': {}, '@/server/services/agent-notification.service': {},
+    '@/server/services/radius/voucher-balance': { readVoucherBalance: async (_, scope, id) => {
+      lookups++;
+      assert.equal(scope, operator);
+      if (id === 'other') return null;
+      if (id === 'broken') throw new Error('private data');
+      return { remainingBytes: '9007199254740993' };
+    } },
+  };
+  const route = load('backend/src/app/api/hotspot/voucher/[id]/route.ts', adapters);
+  const get = id => route.GET({}, { params: Promise.resolve({ id }) });
+  assert.equal((await get('card')).status, 401);
+  allowed = true;
+  denied = true;
+  assert.equal((await get('card')).status, 403);
+  denied = false;
+  assert.equal((await get('a/b')).status, 400);
+  assert.equal(lookups, 0);
+  assert.equal((await get('other')).status, 404);
+  const failed = await get('broken');
+  assert.equal(failed.status, 503);
+  assert.doesNotMatch(JSON.stringify(failed.body), /private data/);
+  const ok = await get('card');
+  assert.equal(ok.status, 200);
+  assert.match(ok.headers['Cache-Control'], /no-store/);
+  assert.equal(ok.body.balance.remainingBytes, '9007199254740993');
+  assert.equal(lookups, 3);
+});
+
+test('central stock deletion routes never enqueue or invoke RouterOS account cleanup', () => {
+  for (const subpath of ['[id]', 'delete-multiple']) {
+    const source = fs.readFileSync(path.join(root, 'backend/src/app/api/hotspot/voucher', subpath, 'route.ts'), 'utf8');
+    assert.match(source, /await deleteVoucherSelection\(/);
+    assert.doesNotMatch(source, /services\/mikrotik|remove\w*Voucher\w*From\w*Mikrotik/);
+  }
+});

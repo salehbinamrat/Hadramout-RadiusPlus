@@ -16,6 +16,7 @@ module.exports = async function centralLab(db) {
   const { auditStock } = require('@/server/services/radius/stock-audit');
   const { loginPolicy } = require('@/server/services/radius/login-policy');
   const { recentAttempts } = require('@/server/services/radius/attempts');
+  const { readVoucherBalance } = require('@/server/services/radius/voucher-balance');
   const owner = 'loopback-lab',
     scope = { userId: 'test', username: 'user', role: 'SUPER_ADMIN', isGlobal: true, isDenied: false };
   const session = { user: { id: 'test', username: 'user', role: scope.role } };
@@ -69,6 +70,14 @@ module.exports = async function centralLab(db) {
       patchVouchers([first.id], { ...fields, preview: true }, session, { ...scope, role: 'STAFF' }),
     );
   }
+  const staff = (routerId) => ({ ...scope, isGlobal: false, role: 'STAFF', allowedRouterIds: [routerId] });
+  const inspect = (id, who = staff(owner)) => readVoucherBalance(db, who, id);
+  assert.equal(await inspect(first.id, staff('extra')), null);
+  assert.equal(await inspect(first.id, { ...scope, isDenied: true }), null);
+  const unused = await inspect(first.id);
+  assert.equal(unused.usedBytes, null);
+  assert.equal(unused.remainingBytes, '8589934592');
+  assert.ok(!JSON.stringify(unused).includes(first.code));
   const source = {
     ignored: 0,
     repeated: [4],
@@ -191,6 +200,13 @@ module.exports = async function centralLab(db) {
   assert.equal(row.acctinputoctets, 4294967436n);
   assert.equal(row.acctoutputoctets, 280n);
   assert.ok(row.acctstoptime);
+  const tested = await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } });
+  const measured = await inspect(tested.id);
+  assert.equal(measured.uploadBytes, '4294967436');
+  assert.equal(measured.downloadBytes, '280');
+  assert.equal(measured.remainingBytes, '4294966876');
+  assert.equal(measured.activeSessionCount, 0);
+  assert.doesNotMatch(JSON.stringify(measured), /001234|127\.0|fixture-only|test-alpha/);
   const { readVoucherUsageSnapshot } = require('@/server/services/radius/radacct-retention');
   const archived = 'archive-only-fixture';
   const archivedInputBytes = 9007199254740993n;
@@ -213,6 +229,10 @@ module.exports = async function centralLab(db) {
         assert.equal(usage.activeSessionCount, 0);
       }
     }
+    const archivedBalance = await inspect(tested.id);
+    assert.equal(archivedBalance.hasArchive, true);
+    assert.equal(archivedBalance.usedBytes, String(archivedInputBytes + 2n + 4294967716n));
+    assert.equal(archivedBalance.remainingBytes, '0');
     await db.radacctUsageArchive.update({ where: { username: archived }, data: { archivedTotalBytes: 1n } });
     await assert.rejects(readVoucherUsageSnapshot(archived), /do not reconcile/);
   } finally {
@@ -257,7 +277,7 @@ module.exports = async function centralLab(db) {
     const rejoin = await call('auth', 'User-Name = "001234"\nUser-Password = "001234"', '127.0.0.1:2812');
     assert.equal(rejoin.kind, 'Access-Accept');
     reopened = rejoin.tag;
-    assert.deepEqual(rejoin.limits, ['4294966876']);
+    assert.deepEqual(rejoin.limits, [measured.remainingBytes]);
     assert.deepEqual(
       (await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).expiresAt,
       expiry,
@@ -446,6 +466,10 @@ module.exports = async function centralLab(db) {
         const state = ack ? 'awaiting_stop' : 'pending';
         assert.equal((await act('pause', 0)).disconnectState, state);
         assert.equal((await act('retry', 1)).disconnectState, state);
+        const heldBalance = await inspect(id);
+        assert.equal(heldBalance.status, 'FROZEN');
+        assert.equal(heldBalance.activeSessionCount, 1);
+        assert.ok(heldBalance.frozenSeconds > 0);
         assert.equal((await receipt()).disconnectAck, ack);
         assert.equal((await receipt()).stoppedAt, null);
         assert.equal((await rows())[0].acctstoptime, null);
@@ -509,6 +533,10 @@ module.exports = async function centralLab(db) {
       assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-001234' } }), 1);
       console.log('Reused NAS session ID, late Stop and changed port: 2 rows, 8589935112 bytes, one sale');
       assert.equal((await auth('001234')).kind, 'Access-Reject');
+      const expired = await inspect(tested.id);
+      assert.equal(expired.status, 'EXPIRED');
+      assert.equal(expired.remainingBytes, '0');
+      assert.equal(expired.usedBytes, '8589935112');
       assert.equal((await done)[0], 0);
       console.log('UDP ACK/NAK, concurrent manual requests, pause, quota, delayed + duplicate Stops and resume passed');
     } finally {
@@ -592,5 +620,62 @@ module.exports = async function centralLab(db) {
   assert.equal(long.length, 1);
   assert.ok(long[0].acctstoptime);
   assert.equal(long[0].acctinputoctets, 180n);
+  const timeline = await inspect(first.id);
+  assert.equal(timeline.uploadBytes, '635');
+  assert.equal(timeline.activeSessionCount, 0);
+  console.log('Balance matches RADIUS limit, archive, paused and expired states, 100/150/150/180/120 and operator scope');
   console.log('Already linked native session + tagged long session after trace deletion passed');
+  // Measure truly missing counters separately from a measured zero, and fail
+  // closed if a negative row would otherwise be masked by a positive SUM.
+  const probe = {
+    username: 'probe-lab', nasipaddress: '127.0.0.1', calledstationid: '', callingstationid: '',
+    acctterminatecause: '', framedipaddress: '', acctsessionid: 'probe', acctuniqueid: 'probe-a',
+  };
+  const probeRead = () => readVoucherUsageSnapshot(probe.username);
+  await db.radacct.create({ data: { ...probe, acctoutputoctets: 0n } });
+  const nullStart = await probeRead();
+  assert.equal(nullStart.inputCount, 0);
+  assert.equal(nullStart.outputCount, 1);
+  const huge = 9223372036854775807n;
+  await db.radacct.update({ where: { acctuniqueid: probe.acctuniqueid }, data: { acctinputoctets: huge } });
+  await db.radacct.create({ data: { ...probe, acctuniqueid: 'probe-b', acctinputoctets: -1n } });
+  await assert.rejects(probeRead, /Invalid accounting/);
+  await db.radacct.update({ where: { acctuniqueid: 'probe-b' }, data: { acctinputoctets: huge } });
+  await db.radacct.create({ data: { ...probe, acctuniqueid: 'probe-c', acctinputoctets: huge } });
+  assert.equal((await probeRead()).liveUsage.totalBytes, huge * 3n);
+  await db.radacct.create({ data: { ...probe, acctuniqueid: ' invalid ' } });
+  await assert.rejects(probeRead, /Invalid accounting/);
+  await db.radacct.deleteMany({ where: { username: probe.username } });
+  console.log('SQL: missing vs zero, negative masked by positive, >64-bit SUM, invalid key passed');
+
+  // Isolated clock. No waiting for two hours and no host or database clock changes.
+  const { changeVoucherAccess: transition } = require('@/server/services/voucher-access');
+  const RealDate = Date;
+  const paused = RealDate.now();
+  let instant = paused;
+  const perform = (action, revision) => transition(scope, { id: first.id, action, revision, reason: 'lab' });
+  const readCard = () => db.hotspotVoucher.findUniqueOrThrow({ where: { id: first.id } });
+  const revision = (await readCard()).pauseRevision;
+  const remaining = 90 * 60000;
+  await db.hotspotVoucher.update({ where: { id: first.id }, data: { expiresAt: new Date(paused + remaining) } });
+  try {
+    globalThis.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [instant])); }
+      static now() { return instant; }
+    };
+    await perform('pause', revision);
+    instant += 2 * 3600_000;
+    const frozen = await inspect(first.id);
+    assert.equal(frozen.frozenSeconds, 5400);
+    assert.equal(frozen.remainingBytes, timeline.remainingBytes);
+    assert.equal((await auth(first.code)).kind, 'Access-Reject');
+    await perform('resume', revision + 1);
+    await assert.rejects(perform('resume', revision + 1), { code: 'CONFLICT' });
+    assert.equal(+(await readCard()).expiresAt - instant, remaining);
+    assert.equal((await inspect(first.id)).remainingBytes, timeline.remainingBytes);
+    assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-' + first.code } }), 1);
+  } finally {
+    globalThis.Date = RealDate;
+  }
+  console.log('Two-hour pause: rejected admission, 90 min retained, no duplicate extension or sale');
 };
