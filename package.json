@@ -1,6 +1,6 @@
 {
   "name": "salfanet-radius",
-  "version": "24.0.7",
+  "version": "24.0.8",
   "license": "MIT",
   "private": true,
   "description": "Hadramout RADIUS — ISP/RADIUS management system (monorepo)",
