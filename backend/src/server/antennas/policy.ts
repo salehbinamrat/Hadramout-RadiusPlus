@@ -1,4 +1,4 @@
-import { isIPv4 } from 'node:net'
+import { isIPv4, isIPv6 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { lookup } from 'node:dns/promises'
 import { z } from 'zod'
@@ -160,6 +160,37 @@ function matches(address: string, cidr: string) {
   const size = 2 ** (32 - Number(bits))
   return ipv4(net) % size === 0 && Math.floor(ipv4(address) / size) === ipv4(net) / size
 }
+// A failed local inspection is temporary, not a Denied decision. In particular,
+// the collector must not quarantine a radio or record an outage in this case.
+export class InterfaceInspectionUnavailable extends Error {
+  readonly status = 503
+  constructor() {
+    super('تعذّر فحص واجهات الشبكة على الخادم. تحقّق من صلاحيات الخدمة ثم أعد المحاولة.')
+  }
+}
+
+function isLocalAddress(address: string) {
+  let snapshot: ReturnType<typeof networkInterfaces>
+  try {
+    snapshot = networkInterfaces()
+  } catch {
+    // Never attach the native error, interface names or addresses to a response or log.
+    throw new InterfaceInspectionUnavailable()
+  }
+  let hasIPv4 = false
+  for (const entries of Object.values(snapshot ?? {})) {
+    if (!Array.isArray(entries) || !entries.length) throw new InterfaceInspectionUnavailable()
+    for (const entry of entries) {
+      if (entry?.family === 'IPv6' && isIPv6(entry.address)) continue
+      if (entry?.family !== 'IPv4' || !isIPv4(entry.address)) throw new InterfaceInspectionUnavailable()
+      if (entry.address === address) return true
+      hasIPv4 = true
+    }
+  }
+  if (!hasIPv4) throw new InterfaceInspectionUnavailable()
+  return false
+}
+
 export function authorizeAddress(
   network: string,
   address: string,
@@ -169,10 +200,7 @@ export function authorizeAddress(
   const denied = 'العنوان أو المنفذ خارج شبكة الإدارة المعتمدة'
   ensure(
     isIPv4(address) &&
-      ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'].some((c) => matches(address, c)) &&
-      !Object.values(networkInterfaces())
-        .flat()
-        .some((i) => i?.address === address),
+      ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'].some((c) => matches(address, c)),
     denied,
   )
   let rules
@@ -207,6 +235,7 @@ export function authorizeAddress(
       (cfg.snmp === 'off' || (r.snmp.includes(cfg.snmpPort) && (cfg.snmp !== 'v2c' || r.isolatedV2))),
     denied,
   )
+  ensure(!isLocalAddress(address), denied)
 }
 export async function resolveHost(host: string, routerId: string, cfg: Settings, rules = process.env.ANTENNA_MANAGEMENT_NETWORKS) {
   let address = host

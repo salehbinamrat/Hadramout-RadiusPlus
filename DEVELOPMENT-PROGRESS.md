@@ -102,3 +102,7 @@
 1. [نموذج الويب](frontend/src/app/customer/topup-request/page.tsx) يمرّ من `handleSubmit` إلى [حفظ المحاولة](frontend/src/lib/manual-topup.ts) ثم [customerApi.topupRequest](frontend/src/lib/api/customer.ts). [تطبيق المشترك](mobile/customer_app/lib/features/topup/topup_screen.dart) يمرّ من `_submit` إلى [topupManual](mobile/customer_app/lib/features/topup/topup_provider.dart).
 2. يتحقق [POST](backend/src/app/api/customer/topup-request/route.ts) من جلسة المشترك ومحتوى النموذج عبر [topupRequestId وparseTopupForm](backend/src/server/finance/topup-request.ts). تُسلسل طلبات الحساب نفسه بقفل صفّه. يجمع مفتاح الطلب بين هوية الحساب ومعرّف المحاولة، وتربط بصمة ثانية المبلغ والطريقة والملاحظة ومحتوى الصورة. لا يُنشأ ملف إثبات أو إشعار جديد في الإعادة المطابقة.
 3. يعرض [مسار الإدارة](backend/src/app/api/admin/topup-requests/route.ts) طلبات النطاق. تُراجع صلاحية `invoices.approve` عند القرار، ويفحص [decideTopup](backend/src/server/finance/review-topup.ts) المشترك والقيد السابق. عند الاعتماد وحده ينشئ الفاتورة ويستدعي [settleInvoice](backend/src/server/finance/settle-invoice.ts) لتحديث الدفع والرصيد ودفتر الدخل معًا. تبقى الفاتورة السابقة وحالة الرفض كما هما عند الإعادة.
+
+## 22 ديسمبر 2026 · RP-02 · مراجعة مستقلة
+
+أصبح فشل فحص واجهات الأنتينات حالة مؤقتة تمنع الاتصال، مع استمرار رفض العناوين والمنافذ غير المخوّلة. راجع [نتائج RP-02](TEST-RESULTS.md) و[تعليمات التشغيل](docs/antennas/OPERATIONS.md) و[نقطة الاستئناف](NEXT-TASK.md). تبقى مراجعة التشغيل واعتماد المالك معلّقين.

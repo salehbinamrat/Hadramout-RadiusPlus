@@ -5,7 +5,7 @@ import { requirePermission } from '@/server/middleware/api-auth'
 import { antennaRateLimit } from '@/server/middleware/rate-limit'
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope'
 import { getUserPermissions } from '@/server/auth/permissions'
-import { enabled, Denied, ensure, grants } from '@/server/antennas/policy'
+import { enabled, Denied, ensure, grants, InterfaceInspectionUnavailable } from '@/server/antennas/policy'
 import { execute, readPanel } from '@/server/antennas/service'
 
 export const dynamic = 'force-dynamic'
@@ -34,7 +34,7 @@ async function handle(req: NextRequest) {
     ensure(typeof input?.action === 'string', 'طلب غير صالح', 400)
     return reply({ success: true, ...(await execute(prisma, access, input.action, input.data)) })
   } catch (e) {
-    if (e instanceof Denied) return reply({ error: e.message }, e.status)
+    if (e instanceof Denied || e instanceof InterfaceInspectionUnavailable) return reply({ error: e.message }, e.status)
     if (e instanceof ZodError) return reply({ error: 'راجع الحقول والحدود وبصمة SSH' }, 400)
     if ((e as { code?: string })?.code === 'P2002')
       return reply({ error: 'هوية أو عنوان مسجّل ضمن الشبكة' }, 409)

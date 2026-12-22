@@ -544,8 +544,8 @@ export async function execute(db: Db, a: Access, action: string, data: unknown) 
         'أعد إدخال الاعتماد عند تغيير بصمة الثقة',
         400,
       )
-      validateCredentials(v.config, v.credentials ?? keys(n))
       await guard(tx, n, v.config)
+      validateCredentials(v.config, v.credentials ?? keys(n))
       change = {
         config: json(v.config),
         ...(pathChanged
