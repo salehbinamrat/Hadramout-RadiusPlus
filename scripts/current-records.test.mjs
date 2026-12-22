@@ -52,3 +52,22 @@ test('RP-03 historical PR 22 is retained but cannot replace current instructions
   assert.throws(() => checkResume(current + '[عودة](/pull/22/checks)'), /historical/)
   assert.throws(() => checkResume(current + 'راجع الطلب 22'), /historical/)
 })
+
+function checkResumeLayout(text) {
+  checkResume(text)
+  assert.match(text, /^# [^\n]+\n\s*## الاستئناف المعتمد(?:\s|$)/u, 'Competing instructions before the current resume section')
+  assert.doesNotMatch(text, /^## [^\n]+\n\s*## /mu, 'Empty resume section')
+}
+
+test('RP-03 a clean text merge must not introduce a second set of instructions before the resume section', () => {
+  const title = '# نقطة الاستئناف\n\n'
+  const current = '## الاستئناف المعتمد\n[الخطة](MASTER-DEVELOPMENT-PLAN.md)\n'
+  const stale = 'تأتي RP-02 في فرع مستقل.\n\n## سجل سابق\n\n'
+  assert.throws(() => checkResumeLayout(title + stale + current), /Competing/)
+  assert.throws(() => checkResumeLayout(title + current + '## سجل سابق\n\n## نتائج\n...'), /Empty/)
+  checkResumeLayout(read('NEXT-TASK.md'))
+})
+
+test('RP-03 the historical snapshot retains its own body after installer notes are integrated', () => {
+  assert.match(read(progress), /^## لقطة تاريخية للنسخة 24\.0\.3\n\s*الإصدار \*\*24\.0\.3\*\*/mu)
+})
