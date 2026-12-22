@@ -16,6 +16,7 @@ const privateText = 'guest-only-do-not-publish';
 function fixture(debian = '12') {
   return {
     commit, debian, firstBoot, secondBoot, interfaces: ['lo'], uptimeMs: 24801, pm2: [...names],
+    pm2Installer: { ok: true, saved:true, retryBlocked:true, unitRestored:true },
     nginx: true, mariadb: true, freeradius: true, health: true, outage503: true, recoveryMs: 1640,
     login: { ok: true, loopbackOnly:true, rebooted:true, nginx:true, loginRecorded:true, scopedDashboard:true, signedOut:true, fixtureDisabled:true },
     rollback: { ok: true, restoredCommit:commit, prePm2:true, healthVerified:true,
@@ -60,7 +61,7 @@ test('every top-level field, check and restore measurement is mandatory', () => 
   for (const field of ['nginx', 'mariadb', 'freeradius', 'health', 'outage503']) {
     for (const value of [false, 1, 'true']) assert.throws(() => verify({ ...fixture(), [field]: value }), field);
   }
-  for (const field of ['login', 'database', 'files', 'rollback']) {
+  for (const field of ['login', 'database', 'files', 'rollback', 'pm2Installer']) {
     for (const invalid of [null, [], {}, { ok: false, restoreMs: 12 }, { ok: 'true', restoreMs: 12 }]) {
       assert.throws(() => verify({ ...fixture(), [field]: invalid }), field);
     }
@@ -77,6 +78,16 @@ test('a positive section flag cannot conceal a contradictory fixture result', ()
     assert.throws(() => verify(raw));
     raw[part][flag] = true;
     assert.deepEqual(verify(raw), fixture());
+  }
+});
+
+test('a manual PM2 unit or partial installer evidence cannot qualify boot recovery', () => {
+  for (const field of Object.keys(fixture().pm2Installer)) {
+    for (const invalid of [undefined, false, 'true', 1]) {
+      const raw = fixture();
+      raw.pm2Installer[field] = invalid;
+      assert.throws(() => verify(raw), field);
+    }
   }
 });
 
@@ -127,7 +138,7 @@ function run(t, contents, { args = [commit, '12', firstBoot], summary = true } =
 test('CLI emits only the allowlisted JSON and appends an Arabic job summary', t => {
   const raw = fixture();
   raw.notes = privateText;
-  for (const part of ['login', 'database', 'files', 'rollback']) {
+  for (const part of ['login', 'database', 'files', 'rollback', 'pm2Installer']) {
     raw[part].private = { text: privateText };
     raw[part].details = [privateText];
   }

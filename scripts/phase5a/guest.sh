@@ -54,8 +54,17 @@ check_services() {
     systemctl is-enabled --quiet "$svc"
     systemctl is-active --quiet "$svc"
   done
+  mark pm2_unit
+  source frontend/vps-install/pm2-readiness.sh
+  rp_pm2_boot_unit "$account"
+  local pid
+  pid=$(systemctl show --property=MainPID --value pm2-salfanet.service)
+  [[ $pid =~ ^[1-9][0-9]*$ && $pid == "$(cat /home/salfanet/.pm2/pm2.pid)" ]]
+  [[ $(ps -o user= -p "$pid" | xargs) == "$account" ]]
   mark health
   wait_healthy
+  rp_pm2_processes "$account" "$app" live
+  rp_pm2_processes "$account" "$app" saved
   mark radius
   # Only local FreeRADIUS PAP and a synthetic account, no live NAS.
   local response
@@ -74,7 +83,11 @@ install_guest() {
   useradd -m --shell /usr/sbin/nologin "$account"
   install -d -o "$account" -g "$account" logs /var/data/salfanet/baileys_auth /var/data/salfanet/uploads
   install -m755 tools/node /usr/local/bin/node
-  ln -s "$app/tools/node_modules/pm2/bin/pm2" /usr/local/bin/pm2
+  # Keep the privileged startup CLI outside the writable app and the swap.
+  install -d -m755 /opt/phase5a
+  mv tools/node_modules /opt/phase5a/
+  chown -R root:root /opt/phase5a
+  ln -s /opt/phase5a/node_modules/pm2/bin/pm2 /usr/local/bin/pm2
   as_app node --version
   chown "$account:$account" "$app"
   as_app test -x /usr/local/bin/pm2
@@ -138,28 +151,36 @@ NGINX
   printf '\nphase5a Cleartext-Password := "lab-only-5a"\n' >>/etc/freeradius/3.0/mods-config/files/authorize
   freeradius -XC >/dev/null
   systemctl restart freeradius
-  mark processes
-  as_app bash -ec 'pm2 start ecosystem.config.js; pm2 save; pm2 kill' >/dev/null
-  cat >/etc/systemd/system/pm2-salfanet.service <<'UNIT'
+  # Use the shipping PM2 step with the prebuilt payload, never download in the guest.
+  mark pm2_installer
+  (
+    export APP_DIR="$app" APP_USER="$account" APP_GROUP="$account"
+    source frontend/vps-install/install-pm2.sh
+    install_pm2
+    mark pm2_start
+    start_pm2_app
+    mark pm2_retry
+    before=$(cat /home/salfanet/.pm2/pm2.pid)
+    sha256sum /home/salfanet/.pm2/dump.pm2 /etc/systemd/system/pm2-salfanet.service >"$state/pm2.sha256"
+    if install_pm2 >/dev/null 2>&1; then exit 1; fi
+    [[ $before == "$(cat /home/salfanet/.pm2/pm2.pid)" ]]
+    sha256sum --status -c "$state/pm2.sha256"
+    rp_pm2_processes "$account" "$app" live
+    printf '%s\n' "$boot" >"$state/pm2-checked"
+  )
+  # Start a fresh daemon from the generated unit, retaining guest-only restrictions.
+  as_app pm2 kill >/dev/null
+  install -d -m755 /etc/systemd/system/pm2-salfanet.service.d
+  cat >/etc/systemd/system/pm2-salfanet.service.d/phase5a.conf <<'UNIT'
 [Unit]
-Description=RadiusPlus isolated PM2 recovery
-After=mariadb.service network.target
+After=mariadb.service
 [Service]
-Type=forking
-User=salfanet
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
-Environment=PM2_HOME=/home/salfanet/.pm2
-PIDFile=/home/salfanet/.pm2/pm2.pid
-ExecStart=/usr/local/bin/pm2 resurrect
-ExecStop=/usr/local/bin/pm2 kill
 IPAddressDeny=any
 IPAddressAllow=localhost
-[Install]
-WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
   mark resurrection
-  systemctl enable --now pm2-salfanet.service
+  systemctl start pm2-salfanet.service
   check_services
   mark interrupted_switch
   bash scripts/phase5a/rollback.sh interrupt "$commit"
@@ -173,6 +194,7 @@ offline() {
   install -m600 /dev/null /run/phase5a-lab
   set -a; source .env; set +a
   check_services
+  [[ $(cat "$state/pm2-checked") == "$(cat "$state/first")" ]]
   mark verify_rollback
   bash scripts/phase5a/rollback.sh verify "$commit"
   mark diagnostics
@@ -210,6 +232,7 @@ print(json.dumps(dict(
     secondBoot=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
     interfaces=[entry.name for entry in Path('/sys/class/net').iterdir()],
     uptimeMs=int(float(Path('/proc/uptime').read_text().split()[0])*1000),
+    pm2Installer=dict(ok=True, saved=True, retryBlocked=True, unitRestored=True),
     pm2=json.loads((state/'processes.json').read_text()), nginx=True, mariadb=True,
     freeradius=True, health=True, outage503=True, recoveryMs=int(sys.argv[3]), **evidence)))
 PY
