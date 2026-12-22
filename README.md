@@ -2,7 +2,9 @@
 
 نظام متكامل لإدارة شبكات الإنترنت والهوتسبوت وPPPoE والمحاسبة وFreeRADIUS وMikroTik وStarlink، مبني على بنية `pnpm` Monorepo (واجهة Next.js + خادم API مستقل + FreeRADIUS + خدمة واتساب + تطبيقات Flutter).
 
-> الإصدار المحلي **24.0.5**، مرشّح اختبار لم يحصل على اعتماد النشر. الواجهة عربية باتجاه RTL، والتوقيت `Asia/Aden`، والعملة ر.ي.
+> إصدار المصدر **24.0.9**، مرشّح اختبار لم يحصل على اعتماد النشر. الواجهة عربية باتجاه RTL، والتوقيت `Asia/Aden`، والعملة ر.ي.
+>
+> [الاستئناف المعتمد](NEXT-TASK.md) · [الخطة الموحدة](MASTER-DEVELOPMENT-PLAN.md) · [نتائج الاختبار](TEST-RESULTS.md)
 >
 > **[سجل تطوير النظام ونتائج المراحل](docs/GITHUB-INTEGRATION-AR.md)** · [المرحلة الرابعة بالصور](docs/PHASE-04-AR.md) · [إقلاع الخادم وتشخيص الفلاش والاستعادة](docs/PHASE-05A-AR.md) · [سلامة الحسابات والشحن](docs/PHASE-05B1-AR.md) · [المشتركون وقياس الأداء](docs/PHASE-05B2-AR.md) · [الشبكات والجرد](docs/PHASE-05C1-AR.md) · [ستارلينك والخرائط](docs/PHASE-05C2-AR.md) · [خطة التطوير](docs/DEVELOPMENT-ROADMAP-AR.md) · [المرجعيات](docs/DEVELOPMENT-REFERENCES-AR.md)
 >
@@ -52,6 +54,12 @@ bash frontend/vps-install/install-radiusplus-debian.sh --check
 
 ## الاختبارات السريعة
 
+عند رفع رقم المصدر راجع سطر «إصدار المصدر» هنا وفي [سجل التقدم](docs/RADIUSPLUS-PROGRESS-AR.md). يحافظ الفحص على أرقام النسخ التاريخية. لا يثبت رقم المصدر النسخة المثبتة أو المعتمدة.
+
+```bash
+node --test scripts/current-records.test.mjs
+```
+
 يُشغّل `pnpm test` المجموعات المحلية بعد تجهيز الحزم وعميل Prisma. يمكن أيضًا تشغيل فحوص محددة.
 
 ```bash
@@ -60,7 +68,7 @@ node --test mobile/scripts/*.test.mjs
 node frontend/scripts/check-hadramout-branding.mjs
 ```
 
-## سجل تغييرات Radius2
+## سجل تغييرات حضرموت راديوس بلس
 
 يقتصر الملخص على إصدارات المشروع المستقل. محفوظات المشروع السابق تبقى في [CHANGELOG.md](CHANGELOG.md)، ولا تمثل اعتمادًا للإنتاج.
 
