@@ -147,6 +147,10 @@ test('The router list and RouterOS scripts use the UDP endpoint independently of
   assert.equal(radiusServerAddress({NEXTAUTH_URL:'https://isp.example'},networks),'10.0.3.39');
   assert.equal(radiusServerAddress({RADIUS_SERVER_IP:'10.0.3.40'},networks),'10.0.3.40');
   assert.equal(radiusServerAddress({RADIUS_SERVER_IP:'isp.example'},networks),'');
+  const multiple = {...networks,eth1:[{address:'10.0.4.16'}]};
+  assert.equal(radiusServerAddress({},multiple),'');
+  assert.equal(radiusServerAddress({VPS_IP:'10.0.4.16'},multiple),'10.0.4.16');
+  assert.equal(radiusServerAddress({VPS_IP:'10.0.5.15'},multiple),'');
   assert.equal(radiusServerAddress({},{}),'');
   assert.equal(usableRadiusIPv4('192.168.220.1'),true);
   for (const value of ['127.0.0.1','0.0.0.0','192.168.3.1\n','239.1.1.1']) assert.equal(usableRadiusIPv4(value),false);

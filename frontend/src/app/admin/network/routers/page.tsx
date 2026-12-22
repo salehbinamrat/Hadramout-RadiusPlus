@@ -98,6 +98,10 @@ export default function RouterPage() {
   const [settingUpRadius, setSettingUpRadius] = useState<string | null>(null)
   const [migratingRouter, setMigratingRouter] = useState<string | null>(null)
   const [syncingRadius, setSyncingRadius] = useState<string | null>(null)
+  const [scopeRouter,setScopeRouter]=useState<string|null>(null)
+  const [service,setService]=useState('hotspot')
+  const [server,setServer]=useState('')
+  const [profile,setProfile]=useState('')
   const [showScriptModal, setShowScriptModal] = useState(false)
   const [showTutorial, setShowTutorial] = useState(true)
   const [scriptModalData, setScriptModalData] = useState<{ script: string; scriptRos6?: string; scriptRos7?: string; config: ScriptConfig } | null>(null)
@@ -256,7 +260,11 @@ export default function RouterPage() {
     setSettingUpRadius(routerId)
 
     try {
-      const result = await apiAdmin<RadiusSetupResponse>(`/api/network/routers/${routerId}/setup-radius`, { method: 'POST' })
+      const result = await apiAdmin<RadiusSetupResponse>(`/api/network/routers/${routerId}/setup-radius`, {
+        method: 'POST',body:JSON.stringify(service==='hotspot'
+          ? {service,server:server.trim(),profile:profile.trim()} : {service,confirmPpp:true})
+      })
+      setScopeRouter(null)
 
       setScriptModalData({ script: result.script, scriptRos6: result.scriptRos6, scriptRos7: result.scriptRos7, config: result.config })
       setScriptRosTab(7)
@@ -339,6 +347,23 @@ export default function RouterPage() {
 
   return (
     <>
+      {scopeRouter && createPortal(
+        <div className="fixed inset-0 z-[9999] grid place-items-center bg-slate-950/50 p-4">
+          <form role="dialog" aria-modal="true" aria-label="تحديد نطاق RADIUS" dir="rtl" className="max-h-[90vh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl bg-card p-5 text-sm text-foreground" onSubmit={e=>{e.preventDefault();void handleSetupRadius(scopeRouter)}}>
+            <h2 className="text-lg font-bold">نطاق إعداد RADIUS</h2>
+            <label className="block">الخدمة<select className="mt-1 w-full rounded-lg border bg-background p-3" value={service} onChange={e=>setService(e.target.value)}>
+              <option value="hotspot">Hotspot لخادم واحد</option><option value="ppp">PPP على الراوتر</option>
+            </select></label>
+            {service==='hotspot'?<>
+              <label className="block">اسم خادم Hotspot من Servers لحقل Called ID<input dir="ltr" className="mt-1 w-full rounded-lg border bg-background p-3" required maxLength={64} value={server} onChange={e=>setServer(e.target.value)}/></label>
+              <label className="block">ملف التعريف من Server Profiles<input dir="ltr" className="mt-1 w-full rounded-lg border bg-background p-3" required maxLength={64} value={profile} onChange={e=>setProfile(e.target.value)}/></label>
+              <p>تتوقف الأوامر إذا كان الملف مشتركًا بين خادمين. تبقى إعدادات PPP دون تغيير.</p>
+            </>:<label className="block"><input type="checkbox" required/> أفهم أن إعداد PPP يؤثر على جميع اتصالات PPP في هذا الراوتر.</label>}
+            <p>توليد المعاينة لا يغيّر الراوتر. عند وجود الوجهة مسبقًا راجع السجل القائم وترتيبه في WinBox.</p>
+            <div className="flex gap-3"><button disabled={!!settingUpRadius} className="rounded-lg bg-primary px-4 py-3 text-primary-foreground">معاينة الأوامر</button>
+            <button disabled={!!settingUpRadius} type="button" onClick={()=>setScopeRouter(null)}>إلغاء</button></div>
+          </form>
+        </div>,document.body)}
       {showScriptModal && scriptModalData && createPortal(
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/45 dark:bg-black/60 backdrop-blur-sm" onClick={() => setShowScriptModal(false)}>
           <div className="bg-card border border-border rounded-xl w-full max-w-2xl mx-4 max-h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
@@ -376,7 +401,7 @@ export default function RouterPage() {
                   <div>{t('network.authAcct')}: <b className="text-foreground">{scriptModalData.config.authPort}/{scriptModalData.config.acctPort}</b></div>
                   <div>{t('network.coa')}: <b className="text-foreground">{scriptModalData.config.coaPort}</b></div>
                   <div>مصدر NAS في MikroTik ‏(Src. Address) <b dir="ltr" className="text-foreground">{scriptModalData.config.nasSrcAddress}</b></div>
-                  <p className="text-foreground">راجع اسم خادم Hotspot عند تقييد Called ID. السكربت الكامل يضبط جميع ملفات Hotspot وPPP ويحتوي مفتاحًا سريًا. لا تشاركه.</p>
+                  <p className="text-foreground">احفظ إعدادات الخدمة السابقة وراجع ترتيب خوادم RADIUS قبل التنفيذ. لا تغيّر المعاينة الجدار الناري أو CoA. تحتوي على مفتاح سري فلا تشاركها.</p>
                 </div>
               </div>
             </div>
@@ -530,13 +555,14 @@ export default function RouterPage() {
                               )}
                             </div>
                             <p className="text-muted-foreground text-sm mt-0.5">{routerData.type} • {routerData.nasname}</p>
+                            {/^(127\.|::1$)/.test(routerData.nasname)&&<p role="alert" className="text-destructive">عنوان محلي محجوز. صحّح عنوان مصدر NAS لهذا الراوتر قبل المزامنة.</p>}
                           </div>
                         </div>
 
                         {/* Quick Actions */}
                         <div className="flex items-center gap-2">
                           {canManage && <button
-                            onClick={() => handleSetupRadius(routerData.id)}
+                            onClick={() => {setServer('');setProfile('');setService('hotspot');setScopeRouter(routerData.id)}}
                             disabled={settingUpRadius === routerData.id}
                             className="p-2.5 bg-brand-500/10 border border-brand-500/30 text-brand-500 rounded-xl hover:bg-brand-500/20 transition disabled:opacity-50"
                             title="Setup RADIUS Client"

@@ -1,12 +1,17 @@
 import 'server-only';
+import { isIP } from 'node:net';
 import { spawn } from 'node:child_process';
 import { prisma } from '@/server/db/client';
 import { decryptSecret } from '@/server/crypto/secret-vault';
 import { resolveBlastRadiusPolicy } from '@/lib/radius-security-policy';
 
+function isReservedSource(value:string) {
+  return isIP(value)===4 ? value.startsWith('127.') : value==='::1';
+}
+
 // Read only fields needed for RADIUS. Legacy NAS rows may lack API credentials.
 async function snapshot(force: boolean) {
-  const rows = await prisma.$queryRaw<Array<{
+  const all = await prisma.$queryRaw<Array<{
     nasname: string; secret: string; subnet: string | null; isRadiusServer: boolean | null;
   }>>`
     SELECT r.nasname, r.secret, vs.subnet, vc.isRadiusServer
@@ -16,6 +21,11 @@ async function snapshot(force: boolean) {
     WHERE r.isActive = 1 AND r.authMode = 'radius'
     ORDER BY r.nasname, r.id
   `;
+  // A legacy localhost entry is never a remote NAS. Keep the stock internal
+  // client in clients.conf and exclude it from VPN gateway derivation as well.
+  const rows = all.filter(row=>!isReservedSource(row.nasname));
+  if (all.length && !rows.length) throw failed();
+  if (all.length!==rows.length) console.warn('[NAS] Reserved local source excluded', all.length-rows.length);
   const clients = rows.map(row => ({ address: row.nasname, secret: decryptSecret(row.secret) }));
   // Keep the existing masquerading CHR gateway only for a single shared secret.
   const gateways = new Map<string, Set<string>>();
