@@ -105,3 +105,7 @@
 
 - طُبّق قرار R005 في [قائمة المناطق](backend/src/app/api/pppoe/areas/route.ts) عند بناء شرط القراءة وحساب المشتركين، مع فصل قراءة الفرع عن الذاكرة المشتركة. أثبت [مختبر MariaDB](backend/tests/network-inventory.mariadb.lab.ts) عزل العدد ورفض إزالة قيد الموظف. يوضّح [عقد الواجهة](docs/API-MATRIX-AR.md) دلالات الردود وفق فصل الأفعال في R143.
 - استنادًا إلى فصل سجل المحاسبة عن إقرار الجهاز في R003، تحفظ [دالة الاستبدال](backend/src/server/services/external-task.service.ts) معرّفات المراجعة فقط عند تغيّر هدف الفصل. أثبت [اختبار التراجع](backend/tests/radius-retry.mariadb.lab.mjs) بقاء الجلسة مفتوحة. راجع [قياس عدد الصفوف](PERFORMANCE-REPORT.md). لم تتغير التبعيات أو التراخيص.
+
+## RP-02 · 22 ديسمبر 2026
+
+رُوجع R144 في سجل المراجع وقفل المصادر ثم [قسم os.networkInterfaces في Node.js 24.22.3](https://nodejs.org/download/release/v24.22.3/docs/api/os.json) مباشرة. تصف الوثيقة مصفوفات العناوين وعائلتي IPv4 وIPv6. قرار رفض الفحص الفارغ أو غير القابل للقراءة سياسة أمان محلية. اختبرنا عودة البيانات وتغيّرها والفشل بترتيب واضح قبل قراءة اعتماد الجهاز في [اختبارات الفحص](backend/tests/antenna-inspection.test.mjs). وحدة مدمجة في Node.js بترخيص MIT، بلا حزمة جديدة. تعذّر الوصول إلى مكتبة Notion من بيئة التنفيذ.
