@@ -82,7 +82,7 @@ beforeEach(() => {
 });
 
 test('redacted list → web edit sends only description and version, without network, migration or reload', async () => {
-  const list = await (await GET()).json();
+  const list = await (await GET(new Request('http://localhost/api/network/routers'))).json();
   expect(sensitive(list)).toBe(false);
   const source = list.routers[0];
   const form = routerForm(source);

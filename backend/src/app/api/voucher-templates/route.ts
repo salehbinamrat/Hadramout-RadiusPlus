@@ -5,7 +5,7 @@ import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scop
 import { saveVoucherTemplate, voucherTemplateSaveFailure } from '@/lib/voucher-template-save';
 
 // GET all templates (including linked profiles summary)
-export async function GET(_request: NextRequest) {
+export async function GET(request: NextRequest) {
   try {
     const authCheck = await requirePermission('vouchers.view');
     if (!authCheck.authorized) return authCheck.response;
@@ -13,6 +13,15 @@ export async function GET(_request: NextRequest) {
     const operatorScope = await resolveSessionOperatorScope(authCheck.session);
     if (operatorScope.isDenied) {
       return NextResponse.json({ error: 'ليس لديك صلاحية عرض قوالب الكروت.' }, { status: 403 });
+    }
+
+    if (new URL(request.url).searchParams.get('view') === 'picker') {
+      const choices = await prisma.voucherTemplate.findMany({
+        where: { isActive: true },
+        select: { id: true, name: true, isActive: true, isDefault: true },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+      });
+      return NextResponse.json(choices, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
     const templates = await prisma.voucherTemplate.findMany({
@@ -27,7 +36,7 @@ export async function GET(_request: NextRequest) {
       ],
     });
 
-    return NextResponse.json(templates);
+    return NextResponse.json(templates, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Get templates error:', error);
     return NextResponse.json(

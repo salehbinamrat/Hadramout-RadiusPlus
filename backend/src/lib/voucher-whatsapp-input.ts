@@ -6,7 +6,7 @@ export function normalizeVoucherRecipient(value: unknown): string | null {
 export interface VoucherMessageItem {
   code: string;
   profileName: string;
-  price: number;
+  price: number | null;
   validity: string;
 }
 
@@ -19,8 +19,8 @@ export function parseVoucherWhatsAppInput(body: unknown): { phone: string; vouch
   for (const item of input.vouchers) {
     if (!item || typeof item !== 'object') return null;
     const { code, profileName, price, validity } = item as Record<string, unknown>;
-    if (typeof code !== 'string' || !code.trim() || typeof profileName !== 'string' ||
-        typeof price !== 'number' || !Number.isFinite(price) || price < 0 || typeof validity !== 'string') return null;
+    if (typeof code !== 'string' || !code.trim() || code.length > 191 || typeof profileName !== 'string' ||
+        (price !== null && (typeof price !== 'number' || !Number.isFinite(price) || price < 0)) || typeof validity !== 'string') return null;
     vouchers.push({ code, profileName, price, validity });
   }
   return { phone, vouchers };

@@ -39,6 +39,21 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'ليس لديك صلاحية عرض وكلاء هذه الشبكة.' }, { status: 403 });
     }
 
+    // Assignment/filter menus do not consume account balances or sales aggregates.
+    if (new URL(request.url).searchParams.get('view') === 'picker') {
+      const choices = await prisma.agent.findMany({
+        where: routerScope.where,
+        select: {
+          id: true, name: true, phone: true, isActive: true, routerId: true,
+          allowedProfileIds: true, router: { select: { name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      return NextResponse.json({
+        agents: choices.map(a => ({ ...a, allowedProfileIds: allowedProfiles(a.allowedProfileIds) })),
+      }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
+
     const agents = await prisma.agent.findMany({
       where: routerScope.where as Record<string, unknown>,
       include: {
@@ -125,7 +140,7 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    return NextResponse.json({ agents: agentsWithStats });
+    return NextResponse.json({ agents: agentsWithStats }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     console.error('Get agents error:', error);
     return NextResponse.json({ error: 'حدث خطأ داخلي في الخادم.' }, { status: 500 });
