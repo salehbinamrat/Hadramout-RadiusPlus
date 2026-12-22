@@ -9,7 +9,7 @@
 .hr-gateway summary{cursor:pointer;list-style:none;padding:18px 22px}
 .hr-gateway summary::-webkit-details-marker{display:none}
 .hr-gateway summary:after{content:'＋';font-size:20px;color:var(--hr-accent);flex-shrink:0}
-.hr-gateway[open] summary:after{content:'−'}
+.hr-gateway[open]>summary:after,.hr-gateway .hr-device details[open]>summary:after{content:'−'}
 .hr-gateway summary b,.hr-gateway h3{font-size:16px;font-weight:700;margin:0}
 .hr-gateway small,.hr-gateway p{color:var(--hr-dim);display:block;font-weight:400;margin:0}
 .hr-gateway small{font-size:13px}
@@ -53,3 +53,19 @@
  .hr-gateway .hr-actions>*{width:100%}
 }
 .hr-gateway .hr-link{display:inline-block;color:var(--hr-accent);text-decoration:underline;margin-top:5px}
+.hr-gateway .hr-modes{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--hr-soft);border-radius:14px;padding:5px;margin-block:0 16px}
+.hr-gateway .hr-modes button{width:100%;padding:8px 6px;border-color:transparent;background:transparent;line-height:1.5}
+.hr-gateway .hr-modes button[aria-pressed=true]{background:#086860;color:#fff}
+.hr-gateway .hr-pair h4{margin:0}
+.hr-gateway .hr-pair .hr-grid{align-items:start}
+.hr-gateway .hr-device{display:grid;gap:8px;background:var(--hr-soft);border:1px solid var(--hr-rule);border-radius:14px;padding:14px}
+.hr-gateway .hr-device bdi{justify-self:start;font:14px monospace}
+.hr-gateway .hr-device summary{padding:8px 0;color:var(--hr-accent);font-weight:bold}
+.hr-gateway .hr-device button{width:100%}
+.hr-gateway .hr-device pre{font-size:12px;padding:10px}
+.hr-gateway .hr-pair .hr-grid .hr-step{margin:0;padding:0;border:none}
+@media(max-width:420px){
+ .hr-gateway .hr-modes{grid-template-columns:1fr}
+ .hr-gateway .hr-pair .hr-path{gap:2px;padding-inline:4px}
+ .hr-gateway .hr-pair .hr-path span{font-size:14px}
+}

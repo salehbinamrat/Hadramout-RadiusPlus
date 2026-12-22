@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState} from 'react';
 import {defaults,inspectReport,planGateway,type Gateway,type Site,type Template} from '../../lib/cloud-gateway';
+import {LightsailPair} from './LightsailPair';
 import './cloud-gateway.css';
 
 const message=(error:unknown)=>error instanceof Error?error.message:'تعذّر إعداد الخطة.';
@@ -13,7 +14,7 @@ function download(file:string,text:string){
   link.click();
   setTimeout(()=>URL.revokeObjectURL(url),5000);
 }
-function Report({devices}:{devices:Template[]}){
+function Report({devices,side}:{devices:Template[];side?:string}){
   const [data,setData]=useState('');
   const [error,setError]=useState('');
   const [now,setNow]=useState(0);
@@ -38,24 +39,25 @@ function Report({devices}:{devices:Template[]}){
   let report,problem=error;
   if(data)try{report=inspectReport(data,devices,now);}catch(e){problem=message(e);}
   return <div className="hr-step">
-    <h3><span>٤</span> قراءة تقرير Linux</h3>
-    <p>شغّل الفحص محليًا بعد إعداد النفق. استورد التقرير خلال خمس دقائق. لا تُدخل ملف الإعداد أو المفاتيح.</p>
-    <code dir="ltr">sudo python3 -I radiusplus-gateway.py check hrwg &gt; report.json</code>
+    {side?<h4>{side}</h4>:<h3><span>٤</span> قراءة تقرير Linux</h3>}
+    {!side&&<><p>شغّل الفحص محليًا بعد إعداد النفق. استورد التقرير خلال خمس دقائق. لا تُدخل ملف الإعداد أو المفاتيح.</p>
+    <code dir="ltr">sudo python3 -I radiusplus-gateway.py check hrwg &gt; report.json</code></>}
     <label className="hr-button hr-import">اختيار تقرير JSON
-      <input type="file" accept=".json,application/json" onChange={e=>{void open(e.target.files?.[0]);e.target.value='';}}/>
+      <input type="file" aria-label={side?'تقرير '+side:undefined} accept=".json,application/json" onChange={e=>{void open(e.target.files?.[0]);e.target.value='';}}/>
     </label>
     {problem&&<p role="alert" className="hr-warning">{problem}</p>}
     {report?<div role="status" className={report.healthy?'hr-good':'hr-warning'}>
       <strong>{report.name} · {report.healthy?'مؤشرات النفق متطابقة':'تحتاج المؤشرات إلى مراجعة'}</strong>
-      <p>وقت التقرير {new Date(report.at*1000).toLocaleTimeString('ar-YE')} · مصافحة خلال ٣ دقائق {report.recent} من {report.total} · بيانات بالاتجاهين في العدادات {report.active} من {report.total}</p>
+      <p>وقت التقرير {new Date(report.at*1000).toLocaleTimeString('ar-YE',{timeZone:'Asia/Aden'})} · مصافحة خلال ٣ دقائق {report.recent} من {report.total} · بيانات بالاتجاهين في العدادات {report.active} من {report.total}</p>
       <p>مجموعات عناوين ناقصة {report.missing} · إضافية أو مختلفة {report.extra}</p>
       {report.forwardingMissing&&<p>التمرير بين الواجهات متوقف. راجع سياسة العبور للمواقع البعيدة قبل تفعيله.</p>}
       <p>هذه لقطة لحالة النفق. يلزم اختبار المصادقة والمحاسبة والفصل بصورة مستقلة.</p>
     </div>:!problem&&<p>لم يُستورد تقرير. حالة الربط غير معروفة.</p>}
   </div>;
 }
-export function CloudGatewayPanel({initialHost='',expanded=false}:{initialHost?:string;expanded?:boolean}){
+export function CloudGatewayPanel({initialHost='',expanded=false,initialPair=false}:{initialHost?:string;expanded?:boolean;initialPair?:boolean}){
   const [form,setForm]=useState<Gateway>({...defaults,host:initialHost});
+  const [pair,setPair]=useState(initialPair);
   const [chosen,setChosen]=useState('hub');
   const [reviewed,setReviewed]=useState(false);
   const [revision,setRevision]=useState(0);
@@ -79,6 +81,12 @@ export function CloudGatewayPanel({initialHost='',expanded=false}:{initialHost?:
     <summary><span className="hr-icon" aria-hidden="true">⇄</span><span><b>ربط بوابة VPS مستقلة</b>
       <small>WireGuard بين السحابة وخادم راديوس المحلي</small></span><span className="hr-badge">تخطيط محلي</span></summary>
     <div className="hr-inner">
+      <div className="hr-modes" role="group" aria-label="طريقة ربط البوابة">
+        <button type="button" aria-pressed={!pair} onClick={()=>setPair(false)}>بوابة ومواقع بعيدة</button>
+        <button type="button" dir="ltr" aria-pressed={pair} onClick={()=>setPair(true)}>AWS Lightsail + Dell</button>
+      </div>
+      {pair&&<LightsailPair initialHost={initialHost} download={download} Report={Report}/>}
+      <div hidden={pair}>
       <p>يبقى راديوس على الـMini PC. لا تغيّر هذه الأداة إعدادات الخادم أو الراوتر، ولا تحفظ مدخلاتك بعد مغادرة الصفحة.</p>
       {!expanded&&<a className="hr-link" rel="noreferrer" target="_blank" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/blob/main/docs/RADIUSPLUS-CLOUD-GATEWAY-AR.md">دليل الإعداد وأداة الفحص على GitHub ↗</a>}
       <div className="hr-path" dir="ltr"><b>VPS<small>{devices[0]?.ip??'—'}</small></b><span>⇄</span>
@@ -133,6 +141,7 @@ export function CloudGatewayPanel({initialHost='',expanded=false}:{initialHost?:
         </>}
       </div>
       {current&&<Report key={revision} devices={devices}/>}
+      </div>
     </div>
   </details>;
 }
