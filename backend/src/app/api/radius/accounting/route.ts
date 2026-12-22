@@ -1,5 +1,6 @@
 import { disconnectSessions, sessionFields } from '@/server/services/radius/verified-disconnect';
-import { NextRequest, NextResponse } from "next/server";
+import { dispatchAfterAccounting } from '@/server/services/radius/accounting-dispatch';
+import { after, NextRequest, NextResponse } from "next/server";
 import { rejectNonLocal } from '@/server/middleware/internal-only';
 import { prisma } from "@/server/db/client";
 import { isIP } from "node:net";
@@ -42,11 +43,21 @@ export async function POST(request: NextRequest) {
 
     const normalizedStatus = String(statusType).toLowerCase();
 
+    // The traced site has already persisted SQL accounting. A slow or lost
+    // Disconnect response must not delay the NAS Accounting-Response.
+    const traced = body.traceVersion === '1';
+    const retryPause = async () => {
+      const { retryPausedSession } = await import('@/server/services/voucher-access');
+      await retryPausedSession(username);
+    };
+    const checkPause = async () => {
+      if (traced) after(() => dispatchAfterAccounting('pause:' + username, retryPause));
+      else await retryPause();
+    };
     if (normalizedStatus === "start") {
       const held = await prisma.hotspotVoucher.findUnique({where:{code:username},select:{pausedAt:true}});
       if (held?.pausedAt) {
-        const {retryPausedSession} = await import('@/server/services/voucher-access');
-        await retryPausedSession(username);
+        await checkPause();
       }
       return new NextResponse(null, { status: 204 });
     }
@@ -90,8 +101,7 @@ export async function POST(request: NextRequest) {
             AND NOT EXISTS (SELECT 1 FROM radacct a WHERE a.username=v.code AND a.acctstoptime IS NULL)`;
       }
       if (voucher?.pausedAt && normalizedStatus !== 'stop') {
-        const {retryPausedSession} = await import('@/server/services/voucher-access');
-        await retryPausedSession(username);
+        await checkPause();
         return new NextResponse(null, {status:204});
       }
       if (voucher) {
@@ -143,25 +153,33 @@ export async function POST(request: NextRequest) {
 
             // Actively disconnect ongoing session on Interim-Update / Alive and log verified NAS ACK/NAK
             if (normalizedStatus === "interim-update" || normalizedStatus === "alive") {
-              const sessions = await prisma.radacct.findMany({
-                where: { username: voucher.code, acctstoptime: null },
-                orderBy: { radacctid: 'asc' }, select: sessionFields,
-              });
-              const acknowledged = await disconnectSessions({
-                voucherId: voucher.id, username: voucher.code, routerId: voucher.routerId, createdAt: voucher.createdAt,
-              }, sendDisconnectRequest, async () => {
-                if (await prisma.pppoeUser.findUnique({ where: { username: voucher.code }, select: { id: true } }))
-                  return false;
-                const current = await prisma.hotspotVoucher.findFirst({
-                  where: { id: voucher.id, code: voucher.code, routerId: voucher.routerId,
-                    status: 'EXPIRED', pausedAt: null, profile: { updatedAt: voucher.profile.updatedAt } },
-                  select: { code: true },
+              const enforceExpiry = async () => {
+                const sessions = await prisma.radacct.findMany({
+                  where: { username: voucher.code, acctstoptime: null },
+                  orderBy: { radacctid: 'asc' }, select: sessionFields,
                 });
-                return current?.code === voucher.code;
-              }, sessions);
-              const unconfirmed = sessions.length - acknowledged;
-              if (unconfirmed) {
-                console.warn(`[ACCOUNTING] Disconnect unconfirmed for ${unconfirmed} session(s); next interim can retry`);
+                const acknowledged = await disconnectSessions({
+                  voucherId: voucher.id, username: voucher.code, routerId: voucher.routerId, createdAt: voucher.createdAt,
+                }, sendDisconnectRequest, async () => {
+                  if (await prisma.pppoeUser.findUnique({ where: { username: voucher.code }, select: { id: true } }))
+                    return false;
+                  const current = await prisma.hotspotVoucher.findFirst({
+                    where: { id: voucher.id, code: voucher.code, routerId: voucher.routerId,
+                      status: 'EXPIRED', pausedAt: null, profile: { updatedAt: voucher.profile.updatedAt } },
+                    select: { code: true },
+                  });
+                  return current?.code === voucher.code;
+                }, sessions);
+                const unconfirmed = sessions.length - acknowledged;
+                if (unconfirmed) {
+                  console.warn(`[ACCOUNTING] Disconnect unconfirmed for ${unconfirmed} session(s); next interim can retry`);
+                  return false;
+                }
+                return true;
+              };
+              if (traced) {
+                after(() => dispatchAfterAccounting('quota:' + voucher.id, enforceExpiry));
+              } else if (!await enforceExpiry()) {
                 return NextResponse.json({ error: 'Disconnect not confirmed' }, { status: 503 });
               }
             }

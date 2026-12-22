@@ -218,6 +218,9 @@ export function RadiusFieldCheck({ routerId }: { routerId: string }) {
                   UDP 1812.
                 </p>
               )}
+              {rows.some((r) => r.status === 'reboot') && (
+                <p>راجع سجل إقلاع الراوتر. إذا عاد المشترك، طابق مرجع الدخول الجديد قبل مقارنة الاستهلاك.</p>
+              )}
               {rows.some((r) => r.status === 'missing' || r.status === 'stale') && (
                 <p>راجع المحاسبة على UDP 1813 وإرجاع Class والفاصل الزمني للتحديثات.</p>
               )}

@@ -481,11 +481,20 @@ module.exports = async function centralLab(db) {
       assert.notEqual(data[0].acctuniqueid, data[1].acctuniqueid);
       assert.deepEqual(data[0].acctstoptime, row.acctstoptime);
       assert.equal(data[1].acctstoptime, null);
+      const started = performance.now();
       for (const port of [8, 11]) {
         assert.equal((await quota('Interim-Update', port)).kind, 'Accounting-Response');
       }
       const proof = () => db.radiusAttempt.findUniqueOrThrow({ where: { id: tag.slice(6) } });
+      const accounted = performance.now();
+      assert.equal((await proof()).disconnectAck, null);
+      assert.equal((await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).status, 'EXPIRED');
+      for (let i = 0; i < 100 && (await proof()).disconnectAck === null; i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
       assert.equal((await proof()).disconnectAck, true);
+      console.log('Two Interim replies before retried Disconnect ACK, elapsed ms',
+        Math.round(accounted - started), Math.round(performance.now() - started));
       assert.equal((await proof()).stoppedAt, null);
       assert.equal((await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).status, 'EXPIRED');
       assert.equal((await quota('Stop')).kind, 'Accounting-Response');

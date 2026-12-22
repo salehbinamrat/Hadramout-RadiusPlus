@@ -188,6 +188,7 @@ test('accounting retries expired vouchers, targets exact active session and refu
       else { assert.equal(where.status,'EXPIRED'); assert.equal(where.profile.updatedAt,profileVersion); }
       return stale ? null : {id:'v', code:'v'}; }, updateMany: async ({where,data}) => { updates++; checkVersion(where); assert.equal(data.status,'EXPIRED'); return { count: stale ? 0 : 1 }; } }, radacct: { findMany: async () => [{ username:'v',radacctid:1n,acctuniqueid:'e'.repeat(32),acctstarttime:new Date(2000),nasipaddress: '10.0.0.1', acctsessionid: 'session-1', framedipaddress: '' }] }, router: { findMany: async () => [{ id:'nas1', isActive:true, authMode:'radius', nasname: '10.0.0.1', secret: 'test-secret' }, ...(ambiguous ? [{ nasname: '10.0.0.1', secret: 'other' }] : [])] } } },
   };
+  adapters['@/server/services/radius/accounting-dispatch']=load('backend/src/server/services/radius/accounting-dispatch.ts');
   adapters['@/server/services/radius/verified-disconnect']=load('backend/src/server/services/radius/verified-disconnect.ts',adapters);
   const route=load('backend/src/app/api/radius/accounting/route.ts',adapters);
   const request = { json: async () => ({ username: 'v', statusType: 'Interim-Update' }) };

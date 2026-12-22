@@ -30,6 +30,15 @@ def main():
                     or not req.VerifyCoARequest() or req['User-Name'] != [user]
                     or req['Acct-Session-Id'] != [session] or req['NAS-IP-Address'] != ['127.0.0.1']):
                 raise RuntimeError('Unexpected Disconnect-Request')
+            if session == 'test-alpha':
+                # Drop the first request. The retry must be for this same session.
+                data, addr = listener.recvfrom(4096)
+                retry = packet.CoAPacket(packet=data, secret=secret, dict=attrs)
+                if (addr[0] != '127.0.0.1' or retry.code != packet.DisconnectRequest
+                        or not retry.VerifyCoARequest() or retry['User-Name'] != [user]
+                        or retry['Acct-Session-Id'] != [session] or retry['NAS-IP-Address'] != ['127.0.0.1']):
+                    raise RuntimeError('Unexpected disconnect retry')
+                req = retry
             reply = req.CreateReply()
             reply.code = result
             listener.sendto(reply.ReplyPacket(), addr)

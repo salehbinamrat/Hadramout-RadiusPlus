@@ -121,6 +121,19 @@ try {
                     time: start,
                     privateField: 'excluded',
                   },
+                  {
+                    ref: 'feed5678',
+                    source: '192.0.2.10',
+                    status: 'reboot',
+                    decision: 'قُبل الدخول',
+                    label: 'إغلاق مرتبط بإعادة تشغيل الراوتر دون وصول محاسبة النهاية',
+                    differentAddress: false,
+                    ack: null,
+                    inputBytes: null,
+                    outputBytes: null,
+                    lastReading: null,
+                    time: start,
+                  },
                 ]
               : [],
           });
@@ -179,17 +192,22 @@ try {
     const field = p.locator('details').filter({ hasText: 'تجربة الربط الميدانية' });
     await field.locator('summary').click();
     await field.getByText('بدء جولة').click();
-    await field.locator('select').selectOption('2');
+    await field.locator('select').selectOption('3');
     await p.getByText('تحديث الحالة').click();
     await field.getByText('قراءة نتائج الجولة').click();
     await field.getByText(/غياب المحاولة عن السجل/).waitFor();
     await field.getByText('9007199254740993').waitFor();
+    await field.getByText(/راجع سجل إقلاع الراوتر/).waitFor();
+    await field.getByText(/دون وصول محاسبة النهاية/).waitFor();
     const pending = p.waitForEvent('download');
     await field.getByText(/حفظ تقرير/).click();
     const raw = await (await import('node:fs/promises')).readFile(await (await pending).path(), 'utf8');
     assert.doesNotMatch(raw, /192\.0|excluded|privateField/);
     const downloaded = JSON.parse(raw);
-    assert.equal(downloaded.manualCount, 2);
+    assert.equal(downloaded.manualCount, 3);
+    assert.equal(downloaded.samples[1].status, 'reboot');
+    assert.equal(downloaded.samples[1].inputBytes, null);
+    assert.equal(downloaded.samples[1].outputBytes, null);
     assert.equal(downloaded.samples[0].inputBytes, '9007199254740993');
     await field.getByRole('button', { name: 'إنهاء الجولة' }).click();
     assert.equal(await field.getByText('feed1234').count(), 0);
