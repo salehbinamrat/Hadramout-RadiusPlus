@@ -100,7 +100,7 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
   });
 
   // ─── React Query: Users list ─────────────────────────────────────────────────
-  const { data: usersData, isLoading: loading } = useApiQuery<{ users: User[] } | User[]>('/api/admin/users', { cacheScope, staleTime: 30000 });
+  const { data: usersData, isLoading: loading, isError: directoryFailed, refetch: reloadDirectory } = useApiQuery<{ users: User[] } | User[]>('/api/admin/users', { cacheScope, staleTime: 30000 });
   // Collectors have their own page (Kelola Kolektor, with area assignment);
   // this one is for office staff. Technician admin accounts made before
   // technicians moved to Kelola Teknisi stay listed so they can be managed.
@@ -120,12 +120,12 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
   })();
 
   // ─── React Query: Role templates (rarely change - 5min stale) ───────────────
-  const { data: templatesData } = useApiQuery<{ success: boolean; templates: Record<string, string[]> }>('/api/permissions/role-templates', { cacheScope, staleTime: 5 * 60 * 1000 });
+  const { data: templatesData } = useApiQuery<{ success: boolean; templates: Record<string, string[]> }>('/api/permissions/role-templates', { enabled: showModal, cacheScope, staleTime: 5 * 60 * 1000 });
   const roleTemplates: Record<string, string[]> = (templatesData?.success && templatesData.templates) ? templatesData.templates : {};
   const access = staffAccess(formData, editingUser, roleTemplates);
 
   // Office staff can be assigned a branch independently of their role template.
-  const { data: areasData } = useApiQuery<{ areas: Area[] } | Area[]>('/api/pppoe/areas', { cacheScope, staleTime: 5 * 60 * 1000 });
+  const { data: areasData } = useApiQuery<{ areas: Area[] } | Area[]>('/api/pppoe/areas', { enabled: showModal, cacheScope, staleTime: 5 * 60 * 1000 });
   const areas: Area[] = Array.isArray(areasData) ? areasData : (areasData?.areas || []);
 
   const invalidateUsers = () => {
@@ -317,10 +317,15 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
     return roleConfig ? t(`management.${roleConfig.translationKey}`) : role.replace('_', ' ');
   };
 
-  const getPermissionLabel = (key: string) => {
-    const found = permissions.find((p) => p.key === key);
-    return permissionLabel(key, found?.name);
-  };
+  const permissionNames = new Map(permissions.map(item => [item.key, item.name]));
+  const getPermissionLabel = (key: string) => permissionLabel(key, permissionNames.get(key));
+
+  if (directoryFailed) {
+    return <div role="alert" className="ao-card p-4">
+      تعذّر تحميل قائمة المستخدمين.
+      <button className="ms-2 underline" onClick={() => void reloadDirectory()}>إعادة المحاولة</button>
+    </div>;
+  }
 
   if (loading) {
     return (
@@ -368,7 +373,7 @@ function StaffDirectory({ operatorId, cacheScope, hasPermission }: {
           <Link href="/admin/collectors" className="font-medium text-primary hover:underline">المحصّلين</Link>.
         </p>
 
-        <LoginLinks portals={['admin', 'technician', 'collector', 'agent', 'customer']} title="روابط تسجيل الدخول لكل بوابة" />
+        <LoginLinks pairApps={hasPermission(PERMISSIONS.SETTINGS_VIEW)} portals={['admin', 'technician', 'collector', 'agent', 'customer']} title="روابط تسجيل الدخول لكل بوابة" />
 
         {/* Stats */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">

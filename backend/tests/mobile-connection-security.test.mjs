@@ -23,14 +23,19 @@ test('pairing accepts only origin, trusted transport policy and no credentials i
  assert.deepEqual(JSON.parse(protocol.mobilePairingPayload('https://radius.example.org')),{product:'hadramout-radius',apiVersion:1,origin:'https://radius.example.org'});
 });
 test('probe rejects unknown role, DB failure and rate limit, distinguishes login configuration',async()=>{
- let queried=0,fail=false,limited=false;
- const db={company:{findFirst:async()=>{queried++;if(fail)throw Error('offline');return {name:'fixture'}}},agentLoginCredential:{findFirst:async()=>null},pppoeUser:{findFirst:async()=>null},whatsapp_reminder_settings:{findFirst:async()=>({otpEnabled:false})},whatsapp_providers:{findFirst:async()=>null}};
+ let queried=0,providers=0,otpEnabled=false,fail=false,limited=false;
+ const db={company:{findFirst:async()=>{queried++;if(fail)throw Error('offline');return {name:'fixture'}}},agentLoginCredential:{findFirst:async()=>null},pppoeUser:{findFirst:async()=>null},whatsapp_reminder_settings:{findFirst:async()=>({otpEnabled})},whatsapp_providers:{findFirst:async()=>{providers++;return null}}};
  const route=load('app/api/public/mobile-connection/route.ts',{...common,'@/server/db/client':{prisma:db},'@/server/app-version':{getAppVersion:()=> '1.1.0'},'@/lib/mobile-connection':protocol,'@/server/middleware/rate-limit':{rateLimit:async()=>limited,RateLimitPresets:{auth:{}}}});
  const req=role=>({nextUrl:new URL('https://example.org/?role='+role)});
  assert.equal((await route.GET(req('other'))).status,400);assert.equal(queried,0);
  // Agent login service is available without WhatsApp. Account policy is private until password verification.
  let r=await route.GET(req('agent'));assert.equal(r.body.loginConfigured,true);assert.equal(r.body.loginVerified,false);
  r=await route.GET(req('customer'));assert.equal(r.body.loginConfigured,true);assert.equal(r.body.databaseReady,true);
+ assert.equal(providers,0);
+ otpEnabled=true;
+ assert.equal((await route.GET(req('customer'))).body.loginConfigured,false);
+ assert.equal((await route.GET(req('agent'))).body.loginConfigured,true);
+ assert.equal(providers,1);
  fail=true;assert.equal((await route.GET(req('customer'))).status,503);
  limited=true;assert.equal((await route.GET(req('customer'))).status,429);
 });
@@ -74,4 +79,24 @@ test('OTP disabled cannot issue an agent session; five failed attempts exhaust c
  assert.equal(updates,1);
  for(let i=0;i<4;i++)assert.equal(await svc.consumeMobileOtp('agent',phone,'000000',challenge),null);assert.equal(updates,5);assert.equal(await svc.consumeMobileOtp('agent',phone,'123456',challenge),null);
  row={id:'row',otpCode:digest+':5',verified:false};const granted=await svc.consumeMobileOtp('agent',phone,'123456',challenge);assert.ok(granted);assert.equal(granted.token,null);assert.equal(await svc.consumeMobileOtp('agent',phone,'123456',challenge),null);
+});
+
+test('portal paths match all five roles without carrying credentials, HTTP, or the UI path into API calls',()=>{
+ const paths={admin:'/admin/login',agent:'/agent',collector:'/collector/login',technician:'/technician/login',customer:'/customer/login'};
+ for(const [role,path] of Object.entries(paths)){
+   for(const [base,expected] of [['http://10.0.3.39','https://10.0.3.39'],['http://172.31.0.1:80','https://172.31.0.1'],['https://isp.example.org:8443','https://isp.example.org:8443']]){
+     const payload=protocol.mobilePairingPayload(base+path,role);
+     assert.deepEqual(JSON.parse(payload),{product:'hadramout-radius',apiVersion:1,origin:expected,role});
+     assert.equal(protocol.mobilePairingPayload(base+path+'/'),payload);
+   }
+   for(const other of Object.keys(paths).filter(key=>key!==role)){
+     assert.equal(protocol.mobilePairingPayload('https://example.org'+path,other),null);
+   }
+ }
+ for(const url of ['http://10.0.3.39','http://172.32.0.1/agent','http://10.0.3.39:8000/agent','https://@host/agent',
+   'http://isp.org/agent','https://host/../agent','https://host/%2e/agent','https://host/agent?key','https://host/agent#',
+   'https://host/agent//','https://host:0/agent','https://host:/agent']){
+   assert.equal(protocol.mobilePairingPayload(url,'agent'),null,url);
+ }
+ for(const role of ['other','constructor',null,42])assert.equal(protocol.mobilePairingPayload('https://example.org',role),null);
 });

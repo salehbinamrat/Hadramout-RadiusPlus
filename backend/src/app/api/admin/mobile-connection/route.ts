@@ -7,8 +7,11 @@ export async function POST(request: NextRequest) {
   if (!auth.authorized) return auth.response;
   try {
     const body = await request.json();
-    let payload = mobilePairingPayload(body?.origin);
-    if (!payload) return NextResponse.json({ error: 'أدخل عنوان HTTPS صالحًا دون مسار أو بيانات دخول.' }, { status: 400 });
+    if (body?.local !== undefined && typeof body.local !== 'boolean') {
+      return NextResponse.json({ error: 'طريقة الربط غير صالحة.' }, { status: 400 });
+    }
+    let payload = mobilePairingPayload(body?.origin, body?.role);
+    if (!payload) return NextResponse.json({ error: 'أدخل عنوان HTTPS أو رابط البوابة المطابق للتطبيق دون بيانات دخول.' }, { status: 400 });
     if (body.local === true) {
       try {
         const { localPairing } = await import('@/server/network/mobile-pairing');

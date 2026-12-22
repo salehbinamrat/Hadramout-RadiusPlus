@@ -15,7 +15,42 @@ bool hadramoutTransportAllowed(Uri uri) => uri.scheme == 'https' || (!kReleaseMo
 
 const hadramoutMobileApiVersion = 1;
 const hadramoutMobileProduct = 'hadramout-radius';
-const _mobileRoles = {'admin', 'agent', 'collector', 'customer', 'technician'};
+const _portalPaths = {
+  'admin': '/admin/login',
+  'technician': '/technician/login',
+  'collector': '/collector/login',
+  'agent': '/agent',
+  'customer': '/customer/login',
+};
+
+bool _privateV4(String host) {
+  final address = InternetAddress.tryParse(host);
+  if (address == null || address.type != InternetAddressType.IPv4 ||
+      host != address.address) {
+    return false;
+  }
+  final ip = address.rawAddress;
+  return ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) ||
+      (ip[0] == 192 && ip[1] == 168);
+}
+
+// Check the raw path before Uri can normalize dot segments. A LAN web link
+// supplies the host only. All credential and discovery traffic uses TLS.
+String? _pairingOrigin(String text, String? role) {
+  final match = RegExp(
+    r'^(?:(https?)://)?([^/?#@\\\s%\x00-\x1F\x7F]+)(/[^?#\\\s%]*)?$',
+    caseSensitive: false,
+  ).firstMatch(text);
+  if (match == null || match[2]!.endsWith(':')) return null;
+  final path = (match[3] ?? '').replaceFirst(RegExp(r'/$'), '');
+  if (path.isNotEmpty && path != _portalPaths[role]) return null;
+  var host = match[2]!;
+  if (match[1]?.toLowerCase() == 'http') {
+    host = host.replaceFirst(RegExp(r':80$'), '');
+    if (path.isEmpty || !_privateV4(host)) return null;
+  }
+  return normalizeHadramoutServer('https://$host');
+}
 
 /// Local trust is scoped to one operator origin. The app never installs a device CA.
 class HadramoutEndpoint {
@@ -24,15 +59,18 @@ class HadramoutEndpoint {
   final String? _localCa;
   bool get local => _localCa != null;
 
-  static HadramoutEndpoint? parse(String raw) {
+  static HadramoutEndpoint? parse(String raw, {String? role, HadramoutEndpoint? saved}) {
+    if (role != null && !_portalPaths.containsKey(role)) return null;
     var text = raw.trim();
     if (text.length > 2048) return null;
     String? ca;
-    if (text.startsWith('{')) {
+    final encoded = text.startsWith('{');
+    if (encoded) {
       try {
         final data = jsonDecode(text);
         if (data is! Map || data['product'] != hadramoutMobileProduct ||
             data['apiVersion'] is! int || data['apiVersion'] != hadramoutMobileApiVersion ||
+            (data.containsKey('role') && (role == null || data['role'] != role)) ||
             data['origin'] is! String) {
           return null;
         }
@@ -47,20 +85,15 @@ class HadramoutEndpoint {
         }
       } catch (_) { return null; }
     }
-    final origin = normalizeHadramoutServer(text);
+    final origin = _pairingOrigin(text, encoded ? null : role);
     if (origin == null || Uri.parse(origin).scheme != 'https') return null;
     if (ca != null) {
       final host = Uri.parse(origin).host;
-      final address = InternetAddress.tryParse(host);
-      if (address == null || address.type != InternetAddressType.IPv4 ||
-          origin != 'https://$host' || host != address.address) {
-        return null;
-      }
-      final ip = address.rawAddress;
-      if (!(ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) ||
-          (ip[0] == 192 && ip[1] == 168))) {
-        return null;
-      }
+      if (origin != 'https://$host' || !_privateV4(host)) return null;
+    }
+    // An address alone must not discard previously verified local trust.
+    if (saved != null && saved.origin == origin && (ca == null || ca == saved._localCa)) {
+      return saved;
     }
     return HadramoutEndpoint._(origin, ca);
   }
@@ -139,7 +172,7 @@ class HadramoutConnectionInfo {
 }
 
 HadramoutConnectionInfo validateHadramoutConnection(Object? data, String role) {
-  if (!_mobileRoles.contains(role) || data is! Map || data['success'] != true || data['product'] != hadramoutMobileProduct ||
+  if (!_portalPaths.containsKey(role) || data is! Map || data['success'] != true || data['product'] != hadramoutMobileProduct ||
       data['role'] != role || data['databaseReady'] != true || data['loginConfigured'] is! bool) {
     throw const HadramoutConnectionException('تعذر التحقق من هوية الخادم أو جاهزية قاعدة البيانات.');
   }
@@ -151,10 +184,10 @@ HadramoutConnectionInfo validateHadramoutConnection(Object? data, String role) {
 }
 
 Future<HadramoutConnectionInfo> probeHadramoutConnection(String origin, String role) async {
-  if (!_mobileRoles.contains(role)) {
+  if (!_portalPaths.containsKey(role)) {
     throw const HadramoutConnectionException('نوع التطبيق غير متوافق مع خدمة الربط.');
   }
-  final endpoint = HadramoutEndpoint.parse(origin);
+  final endpoint = HadramoutEndpoint.parse(origin, role: role);
   if (endpoint == null) throw const HadramoutConnectionException('أدخل عنوان HTTPS موثوقًا.');
   final normalized = endpoint.origin;
   final client = endpoint.newClient()..connectionTimeout = const Duration(seconds: 10);
@@ -219,6 +252,9 @@ class _HadramoutServerSetupState extends State<HadramoutServerSetup> {
   late final TextEditingController _origin;
   final _code = TextEditingController();
   HadramoutEndpoint? _pending;
+  HadramoutEndpoint? _resolve(String raw) => HadramoutEndpoint.parse(
+    raw, role: widget.role, saved: widget.pairedEndpoint,
+  );
   void _select(HadramoutEndpoint endpoint) {
     setState(() {
       _pending = endpoint;
@@ -238,9 +274,9 @@ class _HadramoutServerSetupState extends State<HadramoutServerSetup> {
     try {
       final clip = await Clipboard.getData('text/plain');
       if (!mounted) return;
-      final origin = HadramoutEndpoint.parse(clip?.text ?? '');
+      final origin = _resolve(clip?.text ?? '');
       if (origin == null) {
-        setState(() => _message = 'بيانات الربط المنسوخة غير صالحة أو غير متوافقة.');
+        setState(() => _message = 'الرابط أو الرمز غير صالح لهذا التطبيق. انسخ رابط بوابتك من لوحة الإدارة.');
         return;
       }
       _select(origin);
@@ -254,9 +290,9 @@ class _HadramoutServerSetupState extends State<HadramoutServerSetup> {
     if (!mounted || _busy) return;
     setState(() => _message = null);
     try {
-      final scanned = await scanHadramoutPairingQr(context);
+      final scanned = await scanHadramoutPairingQr(context, role: widget.role);
       if (!mounted || scanned == null) return;
-      final endpoint = HadramoutEndpoint.parse(scanned);
+      final endpoint = _resolve(scanned);
       if (endpoint != null) _select(endpoint);
     } catch (_) {
       if (mounted) setState(() => _message = 'تعذر مسح رمز QR. تحقق من إذن الكاميرا أو الصق العنوان يدويًا.');
@@ -265,9 +301,8 @@ class _HadramoutServerSetupState extends State<HadramoutServerSetup> {
   Future<void> _test() async {
     if (!mounted || _busy) return;
     final stored = widget.pairedEndpoint;
-    final endpoint = _pending ?? (stored?.origin == _origin.text.trim()
-        ? stored : HadramoutEndpoint.parse(_origin.text));
-    if (endpoint == null) { setState(() => _message = 'أدخل عنوان HTTPS صالحًا دون مسار API أو بيانات اعتماد.'); return; }
+    final endpoint = _pending ?? _resolve(_origin.text);
+    if (endpoint == null) { setState(() => _message = 'أدخل رابط بوابة هذا التطبيق أو عنوان HTTPS للنظام دون بيانات دخول.'); return; }
     if (!identical(endpoint, stored) && !endpoint.verifies(_code.text)) {
       if (_pending == null) _select(endpoint);
       setState(() => _message = 'أدخل بصمة الربط المكوّنة من 16 خانة من شاشة الخادم أو من مسؤول الشبكة عبر قناة موثوقة.');
@@ -299,13 +334,13 @@ class _HadramoutServerSetupState extends State<HadramoutServerSetup> {
   Widget build(BuildContext context) => HadramoutAuthSurface(child: Scaffold(
     appBar: AppBar(title: const Text('ربط التطبيق بالخادم')),
     body: SafeArea(child: ListView(padding: const EdgeInsets.all(20), children: [
-      const Text('من لوحة إدارة حضرموت راديوس اختر الإعدادات ← تطبيقات الهاتف والربط بالخادم. احصل على عنوان HTTPS أو انسخ بيانات رمز الربط. اتصل بالشبكة المحلية أو VPN عند الحاجة.'),
+      const Text('من إدارة المستخدمين اختر «ربط التطبيق» بجانب بوابتك. امسح الرمز أو الصق بياناته. يمكنك أيضًا إدخال رابط بوابتك أو عنوان النظام البعيد. اتصل بالشبكة المحلية أو VPN عند الحاجة.'),
       const SizedBox(height: 20), TextField(controller: _origin, textDirection: TextDirection.ltr, enabled: !_busy,
         onChanged: (_) => setState(() { _pending = null; _code.clear(); _message = null; }),
         keyboardType: TextInputType.url, autocorrect: false, decoration: const InputDecoration(labelText: 'عنوان الخادم', prefixIcon: Icon(Icons.dns_outlined))),
       const SizedBox(height: 12), OutlinedButton.icon(onPressed: _busy ? null : _scanQr, icon: const Icon(Icons.qr_code_scanner_rounded), label: const Text('مسح رمز QR بالكاميرا')),
       const SizedBox(height: 8), OutlinedButton.icon(onPressed: _busy ? null : _paste, icon: const Icon(Icons.content_paste), label: const Text('لصق عنوان أو بيانات رمز الربط')),
-      if (_pending?.local == true) ...[
+      if (_pending?.local == true && !identical(_pending, widget.pairedEndpoint)) ...[
         const SizedBox(height: 14),
         const Text('تحقق من عنوان الشبكة وأدخل البصمة من شاشة جهاز الخادم مباشرة أو من مسؤول الشبكة عبر قناة موثوقة.'),
         TextField(controller: _code, enabled: !_busy, textDirection: TextDirection.ltr,
