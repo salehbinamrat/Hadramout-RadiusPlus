@@ -30,6 +30,15 @@ export async function issueVoucherRequest(request: Request, session: Session, re
     if (operatorScope.isDenied) {
       return NextResponse.json({ success: false, error: 'ليس لديك صلاحية إنشاء كروت.' }, { status: 403 });
     }
+    if (body.extraRouterIds !== undefined && (!Array.isArray(body.extraRouterIds) ||
+        body.extraRouterIds.length>32 || body.extraRouterIds.some((id:unknown)=>typeof id!=='string'||!id||id.length>191)))
+      return badRequest('نطاق استخدام الكروت غير صالح.');
+    if (body.extraRouterIds?.length && (!operatorScope.isGlobal || operatorScope.role!=='SUPER_ADMIN' || !body.routerId || body.agentId))
+      return NextResponse.json({error:'توسيع النطاق متاح للمدير العام للكروت غير المخصصة لموزع.'},{status:403});
+    if (body.allRadius === true && (body.routerId || !operatorScope.isGlobal))
+      return badRequest('لا يمكن الجمع بين نطاق عام وشبكة محددة أو مقيدة.');
+    if (operatorScope.isGlobal && !body.routerId && body.allRadius!==true)
+      return badRequest('حدّد الراوتر أو اختر جميع شبكات RADIUS صراحة.');
     if (!operatorScope.isGlobal) {
       const targetRouterId = body.routerId
         ? String(body.routerId)

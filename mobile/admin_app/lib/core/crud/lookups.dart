@@ -25,6 +25,19 @@ class Lookups {
 
   static Future<FieldOptions> routers() =>
       _get('/api/network/routers', listKey: 'routers', label: (r) => '${r['name']}${r['nasname'] != null ? ' (${r['nasname']})' : ''}');
+  static Future<FieldOptions> radiusRouters({bool includeAll = false}) async {
+    final data = await ApiClient.instance.get('/api/network/routers', query: {'view': 'picker'});
+    if (data is! Map || data['routers'] is! List) {
+      throw ApiException('تعذر تحميل شبكات RADIUS.');
+    }
+    return [
+      if (includeAll && data['canChooseAllRadius'] == true) ('*', 'عام (جميع شبكات RADIUS)'),
+      for (final r in (data['routers'] as List).whereType<Map>())
+        if (r['isActive'] == true && r['authMode'] == 'radius' && r['id'] is String && r['id'] != '*')
+          (r['id'] as String, '${r['name']}'),
+    ];
+  }
+
   static Future<FieldOptions> areas() => _get('/api/pppoe/areas', listKey: 'areas');
 
   /// Active installers for a customer form. [keep] is the customer's current

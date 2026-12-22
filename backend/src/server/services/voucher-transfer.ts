@@ -61,7 +61,9 @@ async function transferInTransaction(tx: Prisma.TransactionClient, ids: string[]
   const invalid = (message: string) => voucherInputError(message, 'CONFLICT');
   if (!ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
       ids.some(id => typeof id !== 'string' || !id.trim()) ||
-      Object.values(changes).some(x => x !== null && (typeof x !== 'string' || !x.trim()))) {
+      Object.entries(changes).some(([key,x]) => key==='extraRouterIds'
+        ? !Array.isArray(x) || x.length>32 || x.some(id=>typeof id!=='string'||!id.trim())
+        : x !== null && (typeof x !== 'string' || !x.trim()))) {
     throw voucherInputError('حدّد حتى 500 كرت مختلف من الصفحة الحالية.');
   }
   const where = { id: { in: ids }, ...scope, status: 'WAITING' as const, pausedAt: null, soldAt:null, cancelledAt:null,
@@ -78,6 +80,10 @@ async function transferInTransaction(tx: Prisma.TransactionClient, ids: string[]
   const nextAgent = changes.agentId as string | null | undefined;
   if (nextRouter && !await tx.router.findFirst({where:{id:nextRouter,isActive:true,authMode:'radius'}}))
     throw invalid('حدّد راوتر RADIUS نشطًا.');
+  const extra = changes.extraRouterIds as string[] | undefined;
+  if (extra && (!nextRouter || stock.some(v=>nextAgent===undefined ? v.agentId : nextAgent) ||
+      await tx.router.count({where:{id:{in:extra},isActive:true,authMode:'radius'}})!==extra.length))
+    throw invalid('راجع نشاط الراوترات. لا يتاح النطاق الإضافي للمخزون المخصص لموزع.');
   const agentIds = [...new Set(stock.map(v=>nextAgent === undefined ? v.agentId : nextAgent).filter((id): id is string=>!!id))];
   const agents = await tx.agent.findMany({where:{id:{in:agentIds},isActive:true},select:{...parentSelection,...tree,accrualPoint:true,balance:true,minBalance:true}});
   const rules = new Map(agents.map(a=>[a.id,distributionAccess(a)]));
@@ -133,7 +139,15 @@ async function transferInTransaction(tx: Prisma.TransactionClient, ids: string[]
       await syncVoucherToRadius(v.id,undefined,undefined,undefined,tx);
     }
   }
-  const result = await tx.hotspotVoucher.updateMany({where,data:changes as Prisma.hotspotVoucherUncheckedUpdateManyInput});
+  // Moving ownership or assigning a distributor must never carry hidden grants.
+  const reset=stock.filter(v=>extra!==undefined || (nextRouter!==undefined && v.routerId!==nextRouter) || nextAgent).map(v=>v.id);
+  if (reset.length) await tx.voucherRadiusGrant.deleteMany({where:{voucherId:{in:reset}}});
+  if (extra?.length && nextRouter) {
+    const data=ids.flatMap(voucherId=>extra.map(routerId=>({voucherId,ownerId:nextRouter,routerId})));
+    if ((await tx.voucherRadiusGrant.createMany({data})).count!==data.length) throw invalid('تعذّر تأكيد النطاق.');
+  }
+  const {extraRouterIds: _grants, ...fields}=changes;
+  const result = await tx.hotspotVoucher.updateMany({where,data:fields as Prisma.hotspotVoucherUncheckedUpdateManyInput});
   if (result.count!==stock.length) throw invalid('لم يكتمل النقل. أُلغي التعديل.');
   if (assigned.length && recipient) {
     const debit=await tx.agent.updateMany({where:{id:recipient.id,balance:recipient.balance,isActive:true,
@@ -163,7 +177,7 @@ async function transferInTransaction(tx: Prisma.TransactionClient, ids: string[]
     const agentId = nextAgent === undefined ? v.agentId : nextAgent;
     const routerId = nextRouter === undefined ? v.routerId : nextRouter;
     const profileId = target?.id ?? v.profileId;
-    if (agentId === v.agentId && routerId === v.routerId && profileId === v.profileId) return [];
+    if (extra===undefined && agentId === v.agentId && routerId === v.routerId && profileId === v.profileId) return [];
     // Persist today's recipients and integer amounts for a later first login.
     // Changes to the hierarchy must not reprice an already transferred card.
     const owner = agents.find(a=>a.id===agentId);
@@ -178,7 +192,7 @@ async function transferInTransaction(tx: Prisma.TransactionClient, ids: string[]
       metadata: JSON.stringify({
         voucherId: v.id, batchCode: v.batchCode, terms,
         from: { agentId: v.agentId, routerId: v.routerId, profileId: v.profileId },
-        to: { agentId, routerId, profileId },
+        to: { agentId, routerId, profileId, extraRouterIds:extra },
       }),
     }];
   });

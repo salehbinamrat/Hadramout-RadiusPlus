@@ -53,7 +53,7 @@ export async function GET(request: Request) {
         select: { id: true, name: true, shortname: true, isActive: true, authMode: true },
         orderBy: { createdAt: 'desc' },
       });
-      return NextResponse.json({ routers }, { headers: { 'Cache-Control': 'private, no-store' } });
+      return NextResponse.json({ routers, canChooseAllRadius: operatorScope.isGlobal }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     const fullAccess = (await isSuperAdmin(authCheck.userId)) || (await hasPermission(authCheck.userId, 'routers.view'));
     const radiusServerIp = radiusServerAddress();
@@ -440,9 +440,16 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Router not found' }, { status: 404 });
     }
 
-    await prisma.router.delete({
-      where: { id },
-    });
+    // The historical FK sets routerId to NULL on deletion, which would
+    // silently turn restricted stock into vouchers valid on every NAS.
+    const removed=await prisma.$transaction(async tx=>{
+      const locked=await tx.$queryRaw<{id:string}[]>`SELECT id FROM nas WHERE id=${id} FOR UPDATE`;
+      if (locked.length!==1 || await tx.hotspotVoucher.findFirst({where:{routerId:id},select:{id:true}}) ||
+          await tx.pppoeUser.findFirst({where:{routerId:id},select:{id:true}})) return false;
+      await tx.router.delete({where:{id}});
+      return true;
+    },{isolationLevel:'Serializable'});
+    if(!removed)return NextResponse.json({error:'راجع ارتباط الكروت والمشتركين قبل حذف الراوتر. يمكنك إيقافه مع حفظ نطاقهم.'},{status:409});
 
     const radiusWarning = await applyNasChanges();
 
