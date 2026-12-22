@@ -53,13 +53,10 @@ radiusplus_check_runtime() {
     sudo -u "$user" git -C "$app" ls-files --others --exclude-standard -z |
       node -e 'const names=require("node:fs").readFileSync(0,"utf8").split("\0");
         if(names.some(p=>p && !["ecosystem.config.js","INSTALLATION_INFO.txt"].includes(p))) process.exit(1)' || return 1
-    systemctl cat "pm2-$user.service" >/dev/null || return 1
-    sudo -Hu "$user" pm2 jlist | node -e '
-      const apps=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-      for (const name of ["salfanet-frontend","salfanet-backend","salfanet-cron","salfanet-wa"]) {
-        const rows=apps.filter(a=>a.name===name);
-        if(rows.length!==1 || rows[0].pm2_env.status!=="online") process.exit(1);
-      }' || return 1
+    source "$(dirname "${BASH_SOURCE[0]}")/pm2-readiness.sh" || return 1
+    rp_pm2_processes "$user" "$app" live || return 1
+    rp_pm2_processes "$user" "$app" saved || return 1
+    rp_pm2_boot_unit "$user" || return 1
     for endpoint in 3000/api/hadramout-health 3001/api/health; do
         curl --noproxy '*' --silent --fail --max-time 5 "http://127.0.0.1:$endpoint" |
           node -e 'const v=JSON.parse(require("node:fs").readFileSync(0,"utf8"));

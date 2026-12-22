@@ -71,7 +71,7 @@ const required = [
     .map(name => 'frontend/src/app/admin/' + name + '/page.tsx'),
   'frontend/vps-install/security-policy.py', 'scripts/rp01-security.test.sh',
   'backend/tests/radiusplus-panel.test.mjs', 'frontend/vps-install/safe-update/host-readiness.sh',
-  ...['install-radiusplus-debian', 'vps-installer-debian', 'vps-installer', 'common', 'install-nodejs', 'install-app', 'install-pm2',
+  ...['install-radiusplus-debian', 'vps-installer-debian', 'vps-installer', 'common', 'install-nodejs', 'install-app', 'install-pm2', 'pm2-readiness',
     'install-freeradius', 'install-nginx', 'install-redis', 'debian/install-system',
     'install-security', 'debian/install-mariadb', 'debian/install-security', 'safe-update/worker', 'safe-update/check-origin']
     .map(name => 'frontend/vps-install/' + name + '.sh'),

@@ -134,6 +134,128 @@ test('PM2 setup propagates failed builds, skips legacy launcher on a new panel i
   assert.match(install(0,0,'').stdout,/legacy/);
 });
 
+const processList = ['frontend', 'backend', 'cron', 'wa'];
+function pm2Fixture(app, failed) {
+  const saved = processList.map(part => ({ name:'salfanet-' + part, pm_cwd:app, status:part === failed ? 'offline' : 'online' }));
+  return {
+    LIVE:JSON.stringify(saved.map(row=>({ name:row.name, pm2_env:row }))),
+    DUMP:JSON.stringify(saved),
+  };
+}
+
+const pm2Stubs = `
+  systemctl(){
+    case "$1" in
+      list-unit-files) echo "$UNITS"; [ "$FAULT" != units ] ;;
+      cat) [ "$FAULT" != unit ] ;;
+      is-enabled) echo "$BOOT"; [ "$FAULT" != enable ] ;;
+      show) echo "$UNIT_USER" ;;
+      *) return 1 ;;
+    esac
+  }
+  pm2_stub(){
+    case "$*" in
+      *"pm2 start ecosystem.config.js"*) [ "$FAULT" != start ] ;;
+      *"pm2 save"*) [ "$FAULT" != save ] ;;
+      *"pm2 startup systemd"*)
+        if [ -n "$TRACE" ]; then echo registered >>"$TRACE"; fi
+        [ "$FAULT" != startup ] ;;
+      *"pm2 jlist"*) echo "$LIVE"; [ "$FAULT" != list ] ;;
+      *"dump.pm2"*) echo "$DUMP"; [ "$FAULT" != dump ] ;;
+      *) return 1 ;;
+    esac
+  }
+`;
+
+test('RP-01 installer does not report PM2 success on an incomplete process set or a failed boot setup', t => {
+  const dir = mkdtempSync(join(tmpdir(),'radiusplus-pm2-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  for (const part of ['frontend','backend']) {
+    const path=join(dir,part,'.next','standalone',part);
+    mkdirSync(path,{recursive:true}); writeFileSync(join(path,'server.js'),'');
+  }
+  for (const file of ['wa-service.js','cron-runner.ts']) writeFileSync(join(dir,'backend',file),'');
+  const setup = `
+    set -eo pipefail
+    source frontend/vps-install/install-pm2.sh
+    chown(){ :; }
+    chmod(){ :; }
+    mkdir(){ :; }
+    sleep(){ :; }
+    tee(){ cat >/dev/null; }
+    getent(){ echo "salfanet:x:1001:1001::$APP_DIR:/bin/bash"; }
+    ss(){
+      if [[ "$FAULT" == inspect ]]; then return 1; fi
+      if [[ -n "$BUSY" && "$*" == *":$BUSY" ]]; then echo 'private-listener-details'; fi
+    }
+    ${pm2Stubs}
+    sudo(){ pm2_stub "$@"; }
+    if start_pm2_app; then exit 0; else exit 1; fi
+  `;
+  const healthy={APP_USER:'salfanet',APP_GROUP:'salfanet',APP_DIR:dir,BOOT:'enabled',UNIT_USER:'salfanet',...pm2Fixture(dir)};
+  const live=JSON.parse(healthy.LIVE), saved=JSON.parse(healthy.DUMP);
+  const failures = [
+    ...['start','save','startup','unit','enable','list','dump'].map(FAULT=>[FAULT,{FAULT}]),
+    ['unavailable inspector',{FAULT:'inspect'}], ['unavailable systemd',{FAULT:'units'}],
+    ...['3000','3001','4000'].map(BUSY=>['occupied port '+BUSY,{BUSY}]),
+    ['existing service',{UNITS:'pm2-salfanet.service enabled enabled'}],
+    ['disabled',{BOOT:'disabled'}], ['runtime-only',{BOOT:'enabled-runtime'}],
+    ['wrong unit user',{UNIT_USER:'root'}],
+    ['one process',{LIVE:JSON.stringify(live.slice(0,1))}],
+    ['duplicate',{LIVE:JSON.stringify([...live,live[0]])}],
+    ['offline',{LIVE:healthy.LIVE.replace('online','stopped')}],
+    ['foreign directory',pm2Fixture('/tmp/other')],
+    ['missing worker',{DUMP:JSON.stringify(saved.slice(0,3))}],
+    ['empty dump',{DUMP:'[]'}], ['malformed',{DUMP:'invalid-private-value'}],
+  ];
+  const run=env=>shell(setup,{...healthy,...env});
+  assert.equal(run({}).status,0);
+  const missed=[];
+  for (const [name,override] of failures) {
+    const result=run(override);
+    if (result.status!==1 || /Applications started successfully|invalid-private-value|private-listener-details|اجتازت عمليات PM2/.test(result.stdout+result.stderr)) missed.push(name);
+  }
+  assert.deepEqual(missed,[]);
+  const trace=join(dir,'startup');
+  writeFileSync(trace,'');
+  assert.equal(run({TRACE:trace,DUMP:'[]'}).status,1);
+  assert.equal(readFileSync(trace,'utf8'),'');
+  assert.equal(run({TRACE:trace,UNITS:'pm2-other.service enabled enabled'}).status,0);
+  assert.equal(readFileSync(trace,'utf8'),'registered\n');
+  mkdirSync(join(dir,'.pm2'));
+  const previous=join(dir,'.pm2','dump.pm2');
+  writeFileSync(previous,'previous state');
+  assert.equal(run({}).status,1);
+  assert.equal(readFileSync(previous,'utf8'),'previous state');
+  assert.doesNotMatch(read('install-pm2.sh'),/pm2 (delete|kill)|\bpkill\b|\bkill -9/);
+});
+
+
+test('RP-01 checks existing PM2 state before installing anything globally', t => {
+  const dir=mkdtempSync(join(tmpdir(),'radiusplus-pm2-home-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const setup=`
+    source frontend/vps-install/install-pm2.sh
+    getent(){ echo "salfanet:x:1001:1001::$APP_DIR:/bin/bash"; }
+    ss(){ :; }
+    systemctl(){ echo "$UNITS"; }
+    npm(){ exit 51; }
+    pm2(){ exit 52; }
+    sudo(){ exit 53; }
+    if install_pm2; then exit 54; else exit 1; fi
+  `;
+  const env={APP_USER:'salfanet',APP_DIR:dir};
+  assert.equal(shell(setup,{...env,UNITS:'pm2-salfanet.service disabled disabled'}).status,1);
+  mkdirSync(join(dir,'.pm2'));
+  for (const file of ['pm2.pid','pub.sock','rpc.sock','dump.pm2','dump.pm2.bak']) {
+    const path=join(dir,'.pm2',file);
+    writeFileSync(path,'operator');
+    assert.equal(shell(setup,env).status,1,file);
+    assert.equal(readFileSync(path,'utf8'),'operator');
+    rmSync(path);
+  }
+});
+
 test('installation checks both running commits, database and all four PM2 processes', t => {
   const { dir, commit } = repository(t);
   const sha = commit('frontend/vps-install/safe-update/check-origin.sh',read('safe-update/check-origin.sh'));
@@ -141,25 +263,23 @@ test('installation checks both running commits, database and all four PM2 proces
     set -o pipefail
     source frontend/vps-install/install-radiusplus-debian.sh
     stat() { echo salfanet; }
-    systemctl() { return 0; }
+    ${pm2Stubs}
     sudo() {
-      shift 2
-      if [ "$1" = pm2 ]; then
-        node -e 'process.stdout.write(JSON.stringify(["frontend","backend","cron","wa"].map(s=>({
-          name:"salfanet-"+s,pm2_env:{status:s===process.env.FAILED?"offline":"online"}
-        }))))'
-      else "$@"; fi
+      case "$*" in
+        *"pm2 jlist"*|*"dump.pm2"*) pm2_stub "$@" ;;
+        *) shift 2; "$@" ;;
+      esac
     }
     curl() {
       if [[ "$*" == *3000/* ]]; then echo "$FRONT"; else echo "$BACK"; fi
     }
     radiusplus_check_runtime "$APP" "$HEAD" salfanet 2>/dev/null
   `;
-  const fake = { HEAD:sha, APP:dir, FRONT:JSON.stringify({commit:sha}),
+  const fake = { ...pm2Fixture(dir), BOOT:'enabled', UNIT_USER:'salfanet', HEAD:sha, APP:dir, FRONT:JSON.stringify({commit:sha}),
     BACK:JSON.stringify({commit:sha,dbReady:true,status:'ok'}) };
   assert.equal(shell(script,fake).status,0);
   for (const mismatch of [{ FRONT:'{}' }, { BACK:JSON.stringify({commit:sha,status:'ok',dbReady:false}) },
-    { BACK:JSON.stringify({commit:'old',status:'ok',dbReady:true}) }, { FAILED:'wa' }]) {
+    { BACK:JSON.stringify({commit:'old',status:'ok',dbReady:true}) }, { LIVE:pm2Fixture(dir, 'wa').LIVE }, {DUMP:'[]'}, {BOOT:'disabled'}]) {
     assert.notEqual(shell(script,{ ...fake,...mismatch }).status,0);
   }
   writeFileSync(join(dir,'deploy.sh'),'unexpected local file');
