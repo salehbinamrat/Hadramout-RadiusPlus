@@ -109,23 +109,24 @@ module.exports = async function centralLab(db) {
   assert.equal((await review()).healthy, 5);
   console.log('Central stock: scope, import, retries, stale preview and additive repair passed');
   // All UDP traffic stays inside the isolated network namespace.
-  const call = (op, data, endpoint = '127.0.0.1') =>
+  const call = (op, data, endpoint = '127.0.0.1', timeout = 5, port = 8) =>
     new Promise((resolve, reject) => {
       const proc = spawn(
         'radclient',
-        ['-x', '-S', '/run/radius-lab-key', '-r', '1', '-t', '5', endpoint, op],
+        ['-x', '-S', '/run/radius-lab-key', '-r', '1', '-t', String(timeout), endpoint, op],
         { timeout: 8000 },
       );
       let output = '';
       proc.stdout.on('data', (s) => (output += s));
+      proc.stderr.on('data', (s) => (output += s));
       proc.on('error', reject);
-      proc.on('close', () =>
+      proc.on('close', (code) =>
         resolve({
-          kind: output.match(/Received ([\w-]+)/)?.[1],
+          kind: output.match(/Received ([\w-]+)/)?.[1] ?? (code && /No reply/i.test(output) ? 'timeout' : undefined),
           tag: output.match(/\bClass = (0x[0-9a-f]+)/i)?.[1],
         }),
       );
-      proc.stdin.end(data + '\nNAS-IP-Address = 192.0.2.7\nNAS-Port = 8\nMessage-Authenticator = 0x00\n');
+      proc.stdin.end(data + '\nNAS-IP-Address = 192.0.2.7\nNAS-Port = ' + port + '\nMessage-Authenticator = 0x00\n');
     });
   const auth = (code, password = code) =>
     call('auth', 'User-Name = "' + code + '"\nUser-Password = "' + password + '"');
@@ -151,10 +152,10 @@ module.exports = async function centralLab(db) {
     assert.match(reply.tag, /^0x4852[0-9a-f]{32}$/i);
     opened.push(reply);
   }
-  const acct = (stage, n, tag = opened[0].tag) =>
+  const acct = (stage, n, tag = opened[0].tag, endpoint, timeout, sid = 'test-alpha') =>
     call(
       'acct',
-      'User-Name = "001234"\nAcct-Session-Id = "test-alpha"\nAcct-Status-Type = ' +
+      'User-Name = "001234"\nAcct-Session-Id = "' + sid + '"\nAcct-Status-Type = ' +
         stage +
         '\nAcct-Input-Gigawords = ' +
         (n ? 1 : 0) +
@@ -164,10 +165,11 @@ module.exports = async function centralLab(db) {
         n +
         '\nAcct-Output-Octets = ' +
         n * 2 +
-        '\nClass = ' +
-        tag,
+        (tag ? '\nClass = ' + tag : ''),
+      endpoint, timeout,
     );
-  assert.equal((await acct('Start', 0, opened[1].tag)).kind, 'Accounting-Response');
+  assert.equal((await acct('Start', 0, opened[1].tag, undefined, 1)).kind, 'timeout');
+  assert.equal(await db.radacct.count({ where: { username: '001234' } }), 0);
   assert.equal(await db.radiusAttempt.count({ where: { accountedAt: { not: null } } }), 0);
   for (const [stage, n] of [
     ['Start', 0],
@@ -178,6 +180,11 @@ module.exports = async function centralLab(db) {
   ]) {
     assert.equal((await acct(stage, n)).kind, 'Accounting-Response');
   }
+  for (const echo of [null, '0x1122']) {
+    assert.equal((await acct('Interim-Update', 200, echo, undefined, 1)).kind, 'timeout');
+  }
+  assert.equal((await acct('Start', 0, opened[0].tag, undefined, 1, 'changed')).kind, 'timeout');
+  assert.equal(await db.radacct.count({ where: { username: '001234' } }), 1);
   const row = await db.radacct.findFirstOrThrow({ where: { username: '001234' } });
   assert.equal(row.nasipaddress, '127.0.0.1');
   assert.equal(row.acctinputoctets, 4294967436n);
@@ -456,13 +463,26 @@ module.exports = async function centralLab(db) {
       }
       // First session already consumed a gigaword. A second hits the 8 GiB limit.
       const tag = reopened ?? (await auth('001234')).tag;
-      const quota = (stage) => call('acct', [
-        'User-Name = "001234"', 'Acct-Session-Id = "dc-quota"', 'Acct-Status-Type = ' + stage,
+      assert.notEqual(tag, opened[0].tag);
+      const pair = () => db.radacct.findMany({
+        where: { username: '001234', acctsessionid: 'test-alpha' },
+        orderBy: { radacctid: 'asc' },
+      });
+      const quota = (stage, port = 8) => call('acct', [
+        'User-Name = "001234"', 'Acct-Session-Id = "test-alpha"', 'Acct-Status-Type = ' + stage,
         'Class = ' + tag,
         ...(stage === 'Start' ? [] : ['Acct-Input-Gigawords = 1', 'Acct-Input-Octets = 100']),
-      ].join('\n'));
-      for (const stage of ['Start', 'Interim-Update', 'Interim-Update']) {
-        assert.equal((await quota(stage)).kind, 'Accounting-Response');
+      ].join('\n'), undefined, 3, port);
+      assert.equal((await quota('Start')).kind, 'Accounting-Response');
+      const replayPeer = process.env.HR_SECONDARY === 'yes' ? '127.0.0.1:2813' : undefined;
+      assert.equal((await acct('Stop', 140, opened[0].tag, replayPeer)).kind, 'Accounting-Response');
+      const data = await pair();
+      assert.equal(data.length, 2);
+      assert.notEqual(data[0].acctuniqueid, data[1].acctuniqueid);
+      assert.deepEqual(data[0].acctstoptime, row.acctstoptime);
+      assert.equal(data[1].acctstoptime, null);
+      for (const port of [8, 11]) {
+        assert.equal((await quota('Interim-Update', port)).kind, 'Accounting-Response');
       }
       const proof = () => db.radiusAttempt.findUniqueOrThrow({ where: { id: tag.slice(6) } });
       assert.equal((await proof()).disconnectAck, true);
@@ -470,6 +490,13 @@ module.exports = async function centralLab(db) {
       assert.equal((await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).status, 'EXPIRED');
       assert.equal((await quota('Stop')).kind, 'Accounting-Response');
       assert.ok((await proof()).stoppedAt);
+      const final = await pair();
+      assert.equal(final.length, 2);
+      assert.ok(final.every(r => r.acctstoptime));
+      assert.deepEqual(final.map(r => r.acctinputoctets), [4294967436n, 4294967396n]);
+      assert.equal(final.reduce((n, r) => n + r.acctinputoctets + r.acctoutputoctets, 0n), 8589935112n);
+      assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-001234' } }), 1);
+      console.log('Reused NAS session ID, late Stop and changed port: 2 rows, 8589935112 bytes, one sale');
       assert.equal((await auth('001234')).kind, 'Access-Reject');
       assert.equal((await done)[0], 0);
       console.log('UDP ACK/NAK, concurrent manual requests, pause, quota, delayed + duplicate Stops and resume passed');
@@ -477,4 +504,74 @@ module.exports = async function centralLab(db) {
       if (nas.exitCode === null) nas.kill();
     }
   }
+  // Only after other sessions close. Simulate a NAS startup message, never reboot hardware.
+  const boot = async (stage, tag, n = 0, sid = 'hr-boot') => {
+    const res = await call('acct', [
+      'User-Name = "' + first.code + '"', 'Acct-Session-Id = "' + sid + '"',
+      'Acct-Status-Type = ' + stage, 'Acct-Input-Octets = ' + n,
+      ...(tag ? ['Class = ' + tag] : []),
+    ].join('\n'));
+    assert.equal(res.kind, 'Accounting-Response');
+  };
+  const preBoot = race.find(a => a.kind === 'Access-Accept').tag;
+  const rebootRows = () => db.radacct.findMany({
+    where: { username: first.code, acctsessionid: 'hr-boot' }, orderBy: { radacctid: 'asc' },
+  });
+  await boot('Start', preBoot);
+  await boot('Interim-Update', preBoot, 300);
+  assert.equal(await db.radacct.count({ where: { acctstoptime: null } }), 1);
+  await new Promise(resolve => setTimeout(resolve, 1050));
+  assert.equal((await call('acct', 'Acct-Status-Type = Accounting-On\nAcct-Session-Id = "hr-sys-on"')).kind,
+    'Accounting-Response');
+  const [closed] = await rebootRows();
+  assert.ok(closed.acctstoptime);
+  assert.equal(closed.acctterminatecause, 'NAS-Reboot');
+  assert.equal((await db.radiusAttempt.findUniqueOrThrow({ where: { id: preBoot.slice(6) } })).stoppedAt, null);
+  const rebootSample = (await reviewField(+round.start)).samples.find(s => s.ref === preBoot.slice(-8));
+  assert.equal(rebootSample.status, 'reboot');
+  assert.equal(rebootSample.inputBytes, null);
+  const newLogin = await auth(first.code);
+  assert.equal(newLogin.kind, 'Access-Accept');
+  const postBoot = newLogin.tag;
+  assert.notEqual(postBoot, preBoot);
+  await boot('Start', postBoot);
+  await boot('Stop', preBoot, 275);
+  const both = await rebootRows();
+  assert.equal(both.length, 2);
+  assert.deepEqual(both[0].acctstoptime, closed.acctstoptime);
+  assert.equal(both[1].acctstoptime, null);
+  await boot('Interim-Update', postBoot, 80);
+  await boot('Interim-Update', postBoot, 80);
+  await boot('Stop', postBoot, 80);
+  assert.deepEqual((await rebootRows()).map(r => r.acctinputoctets), [300n, 80n]);
+  assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-' + first.code } }), 1);
+  console.log('Accounting-On without Stop, new admission on same port and ID, old Stop: 300 + 80 bytes');
+  // Simulate an open row originally keyed by stock acct_unique before a site upgrade.
+  const oldLogin = await auth(first.code);
+  assert.equal(oldLogin.kind, 'Access-Accept');
+  await boot('Start', null, 0, 'hr-native');
+  const oldWhere = { username: first.code, acctsessionid: 'hr-native' };
+  const native = await db.radacct.findFirstOrThrow({ where: oldWhere });
+  await db.radiusAttempt.update({
+    where: { id: oldLogin.tag.slice(6) },
+    data: { sessionKey: native.acctuniqueid, accountedAt: new Date() },
+  });
+  await boot('Interim-Update', oldLogin.tag, 70, 'hr-native');
+  await boot('Stop', oldLogin.tag, 75, 'hr-native');
+  const compatible = await db.radacct.findMany({ where: oldWhere });
+  assert.equal(compatible.length, 1);
+  assert.ok(compatible[0].acctstoptime);
+  assert.equal(compatible[0].acctinputoctets, 75n);
+  // Ongoing sessions can outlive the trace, but their tagged key remains stable.
+  const longLogin = await auth(first.code);
+  assert.equal(longLogin.kind, 'Access-Accept');
+  await boot('Start', longLogin.tag, 0, 'hr-long');
+  await db.radiusAttempt.delete({ where: { id: longLogin.tag.slice(6) } });
+  await boot('Interim-Update', longLogin.tag, 90, 'hr-long');
+  await boot('Stop', longLogin.tag, 95, 'hr-long');
+  const long = await db.radacct.findMany({ where: { username: first.code, acctsessionid: 'hr-long' } });
+  assert.equal(long.length, 1);
+  assert.ok(long[0].acctstoptime);
+  assert.equal(long[0].acctinputoctets, 95n);
+  console.log('Already linked native session + tagged long session after trace deletion passed');
 };

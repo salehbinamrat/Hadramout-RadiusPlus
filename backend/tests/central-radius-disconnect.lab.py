@@ -23,7 +23,7 @@ def main():
         print('ready', flush=True)
         for user, session, result in (('001235', 'dc-ok', packet.DisconnectACK),
                                       ('001236', 'dc-refused', packet.DisconnectNAK),
-                                      ('001234', 'dc-quota', packet.DisconnectACK)):
+                                      ('001234', 'test-alpha', packet.DisconnectACK)):
             data, addr = listener.recvfrom(4096)
             req = packet.CoAPacket(packet=data, secret=secret, dict=attrs)
             if (addr[0] != '127.0.0.1' or req.code != packet.DisconnectRequest

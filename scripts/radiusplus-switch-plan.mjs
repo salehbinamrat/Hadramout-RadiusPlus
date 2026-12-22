@@ -103,6 +103,8 @@ const radiusInputs = [
 // This fixture must rehearse both the 25 → 26 database step and the new
 // site/REST pair. It deliberately does not extend the signed panel policy.
 const centralRevision = '5a81613cc5ce4bf85342a9d85280bbefc8954b2c';
+// Additional lab-only revision. Qualify both site copies as a single change.
+const sessionRevision = '82c7918e98fdb895c14882d3851d5a4735e7d07e';
 const evidenceMigration = 'backend/prisma/migrations/20261222000100_radius_evidence/migration.sql';
 const centralInputs = [
   'backend/freeradius-config/mods-available/rest',
@@ -117,10 +119,17 @@ export function switchPlan(git, baseline, target) {
   if (changed.split('\0').some(path => path.startsWith('backend/freeradius-config/'))) {
     const diff = (a,b) => git(['diff','--name-only','--no-renames','-z',a,b,'--',...protectedAndGateway]);
     if (changed.split('\0').includes(evidenceMigration)) {
+      const afterCentral = diff(centralRevision,target);
       if (git(['merge-base',radiusRevision,centralRevision]).trim() === radiusRevision &&
           git(['merge-base',centralRevision,target]).trim() === centralRevision &&
           diff(radiusRevision,centralRevision) === centralInputs.join('\0')+'\0' &&
-          diff(centralRevision,target) === '' &&
+          (afterCentral === '' || (
+            afterCentral === radiusInputs.join('\0')+'\0' &&
+            git(['merge-base',centralRevision,sessionRevision]).trim() === centralRevision &&
+            git(['merge-base',sessionRevision,target]).trim() === sessionRevision &&
+            diff(centralRevision,sessionRevision) === radiusInputs.join('\0')+'\0' &&
+            diff(sessionRevision,target) === ''
+          )) &&
           switchPlan(git,baseline,radiusRevision) === 'maintenance-9-to-25-uploads-radius') {
         return 'maintenance-9-to-26-uploads-radius';
       }

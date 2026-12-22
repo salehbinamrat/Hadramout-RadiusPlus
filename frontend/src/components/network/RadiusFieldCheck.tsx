@@ -15,6 +15,7 @@ interface Sample {
     | 'stale'
     | 'waiting'
     | 'missing'
+    | 'reboot'
     | 'mismatch'
     | 'pending'
     | 'rejected'

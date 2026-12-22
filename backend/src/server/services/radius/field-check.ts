@@ -16,6 +16,7 @@ type FieldRow = {
   started: Date | null;
   updated: Date | null;
   closed: Date | null;
+  cause: string | null;
   inputBytes: bigint | null;
   outputBytes: bigint | null;
 };
@@ -25,6 +26,7 @@ const labels = {
   other: 'قبول حساب غير مرتبط بكرت',
   waiting: 'بانتظار المحاسبة',
   missing: 'قبول بلا محاسبة مرتبطة',
+  reboot: 'إغلاق مرتبط بإعادة تشغيل الراوتر دون وصول محاسبة النهاية',
   mismatch: 'تحتاج مطابقة الجلسة إلى مراجعة',
   stale: 'تأخرت قراءة الجلسة',
   active: 'جلسة مفتوحة بقراءة حديثة',
@@ -52,6 +54,14 @@ function state(row: FieldRow, now: Date, duplicate: boolean): keyof typeof label
     (row.outputBytes !== null && row.outputBytes < 0n)
   )
     return 'mismatch';
+  if (
+    row.closed &&
+    !row.stopped &&
+    row.cause === 'NAS-Reboot' &&
+    +row.closed >= +(row.updated ?? row.started) &&
+    +row.closed <= +now
+  )
+    return 'reboot';
   if (row.closed || row.stopped)
     return row.closed &&
       row.stopped &&
@@ -85,7 +95,7 @@ export async function fieldCheck(
     SELECT t.id,t.source_ip AS source,t.declared_ip AS declared,t.created_at AS time,t.outcome,
       t.voucher_id IS NOT NULL AS card,t.accounted_at AS accounted,t.stopped_at AS stopped,
       t.disconnect_ack AS ack,t.session_key AS sessionKey,
-      r.acctstarttime AS started,r.acctupdatetime AS updated,r.acctstoptime AS closed,
+      r.acctstarttime AS started,r.acctupdatetime AS updated,r.acctstoptime AS closed,r.acctterminatecause AS cause,
       r.acctinputoctets AS inputBytes,r.acctoutputoctets AS outputBytes
     FROM (
       SELECT id,source_ip,declared_ip,created_at,outcome,voucher_id,accounted_at,stopped_at,disconnect_ack,session_key
