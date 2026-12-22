@@ -24,8 +24,8 @@ CREATE TABLE voucher_radius_grants (
   router_id VARCHAR(191) NOT NULL,
   PRIMARY KEY (voucher_id,router_id),
   INDEX grant_router (router_id),
-  FOREIGN KEY (voucher_id) REFERENCES hotspot_vouchers(id) ON DELETE CASCADE ON UPDATE CASCADE,
-  FOREIGN KEY (router_id) REFERENCES nas(id) ON DELETE CASCADE ON UPDATE CASCADE
+  CONSTRAINT `voucher_radius_grants_voucher_id_fkey` FOREIGN KEY (voucher_id) REFERENCES hotspot_vouchers(id) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `voucher_radius_grants_router_id_fkey` FOREIGN KEY (router_id) REFERENCES nas(id) ON DELETE CASCADE ON UPDATE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE INDEX radius_ip_alias ON nas(ipAddress);
 CREATE INDEX radius_acct_recent ON radacct(nasipaddress,acctupdatetime);
