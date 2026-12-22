@@ -55,7 +55,7 @@ export function permissionLabel(key: string, name?: string) {
   return Object.hasOwn(permissionNamesAr, key) ? permissionNamesAr[key] : name || key
 }
 
-export function permissionGroup(category: string, key: string) {
-  const id = key.startsWith('antennas.') ? 'ANTENNAS' : category.toUpperCase()
+export function permissionGroup(category: string | undefined, key: string) {
+  const id = key.startsWith('antennas.') ? 'ANTENNAS' : (category?.trim() || key.split('.')[0]).toUpperCase()
   return Object.hasOwn(permissionGroupsAr, id) ? permissionGroupsAr[id] : 'صلاحيات أخرى'
 }

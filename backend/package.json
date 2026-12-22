@@ -1,6 +1,6 @@
 {
   "name": "@salfanet/backend",
-  "version": "24.0.6",
+  "version": "24.0.7",
   "private": true,
   "description": "Salfanet Radius — Next.js backend API server",
   "scripts": {

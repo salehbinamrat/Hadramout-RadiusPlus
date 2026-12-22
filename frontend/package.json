@@ -1,6 +1,6 @@
 {
   "name": "@salfanet/frontend",
-  "version": "24.0.6",
+  "version": "24.0.7",
   "private": true,
   "scripts": {
     "dev": "next dev",

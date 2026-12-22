@@ -42,6 +42,14 @@ class MobileTLS(unittest.TestCase):
         const qr=checkedLocalPairing(mobilePairingPayload(origin),config,cert)
         assert.equal(JSON.parse(qr).localCa,localCa)
         assert.ok(qr.length<2048)
+        for(const [role,path] of Object.entries({admin:'/admin/login',technician:'/technician/login',
+            collector:'/collector/login',agent:'/agent',customer:'/customer/login'})){
+          const link=origin.replace('https:', 'http:')+path
+          const appQR=checkedLocalPairing(mobilePairingPayload(link,role),config,cert)
+          assert.deepEqual(JSON.parse(appQR),{...JSON.parse(qr),role})
+          assert.ok(appQR.length<2048)
+          assert.ok((await QR.toDataURL(appQR,{margin:4,width:650})).startsWith('data:image/png'))
+        }
         assert.ok((await QR.toDataURL(qr,{margin:4,width:650})).startsWith('data:image/png'))
         for(const addr of ['https://10.0.3.40','https://example.org','https://127.0.0.1']){
           assert.throws(()=>checkedLocalPairing(mobilePairingPayload(addr),config,cert))

@@ -53,7 +53,7 @@ export async function GET(_request: NextRequest) {
     return NextResponse.json({
       success: true,
       users: usersWithPermissions,
-    });
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error: any) {
     console.error('Get admin users error:', error);
     return NextResponse.json(

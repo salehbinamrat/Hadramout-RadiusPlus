@@ -23,13 +23,24 @@ function validProfile(body: Record<string, unknown>) {
     ['isActive','agentAccess','eVoucherAccess'].every(k => body[k] === undefined || typeof body[k] === 'boolean')
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const authCheck = await requirePermission('hotspot.view');
     if (!authCheck.authorized) return authCheck.response;
     const operatorScope = await resolveSessionOperatorScope(authCheck.session);
     if (operatorScope.isDenied) {
       return NextResponse.json({ error: 'ليس لديك صلاحية عرض باقات الهوتسبوت.' }, { status: 403 });
+    }
+
+    if (new URL(request.url).searchParams.get('view') === 'picker') {
+      const profiles = await prisma.hotspotProfile.findMany({
+        select: {
+          id: true, name: true, sellingPrice: true, isActive: true, agentAccess: true,
+          voucherTemplate: { select: { name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      })
+      return NextResponse.json({ profiles }, { headers: { 'Cache-Control': 'private, no-store' } })
     }
 
     const profiles = await prisma.hotspotProfile.findMany({

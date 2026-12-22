@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from 'react';
+import { copyLink, localAddress, PORTALS, type PortalKey } from '@/lib/mobile-portal';
 import Link from 'next/link';
 import { apiAdmin, ApiError } from '@/lib/api';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
@@ -20,15 +21,6 @@ const routes = [
 ] as const;
 type Route = typeof routes[number][0];
 
-function localAddress(value: string) {
-  try {
-    const url = new URL(value.includes('://') ? value : 'https://' + value);
-    return url.protocol === 'https:' && !url.port &&
-      /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url.hostname) &&
-      /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname);
-  } catch { return false; }
-}
-
 function tunnelName(value: string) {
   try {
     const url = new URL(value.includes('://') ? value : 'https://' + value);
@@ -39,6 +31,7 @@ function tunnelName(value: string) {
 export default function MobileAppsPage() {
   const [origin, setOrigin] = useState('');
   const [pairing, setPairing] = useState<{ payload: string; qr: string } | null>(null);
+  const [role, setRole] = useState<PortalKey | ''>('');
   const [local, setLocal] = useState(false);
   const [route, setRoute] = useState<Route>('direct');
   const lan = (route === 'lan' || route === 'vpn') && localAddress(origin.trim());
@@ -48,11 +41,12 @@ export default function MobileAppsPage() {
   useEffect(() => {
     const suggested = window.location.protocol === 'http:' ? 'https://' + window.location.hostname : window.location.origin;
     setOrigin(suggested);
+    setLocal(localAddress(suggested));
     setRoute(localAddress(suggested) ? 'lan' : 'direct');
   }, []);
   function changeRoute(next: Route) {
     setRoute(next);
-    setLocal(false);
+    setLocal(next === 'lan' && localAddress(origin.trim()));
     setPairing(null);
     setMessage('');
     if (next === 'cloudflare' && !tunnelName(origin.trim())) setOrigin('');
@@ -60,14 +54,13 @@ export default function MobileAppsPage() {
   async function generate() {
     if (needsDomain) return;
     setBusy(true); setPairing(null); setMessage('');
-    try { setPairing(await apiAdmin<{ payload: string; qr: string }>('/api/admin/mobile-connection', { method: 'POST', body: JSON.stringify({ origin, local: lan && local }) })); }
-    catch (error) { setMessage(error instanceof ApiError && error.status === 409 ? error.message : 'تعذر إنشاء الرمز. تحقق من صلاحياتك وعنوان HTTPS.'); }
+    try { setPairing(await apiAdmin<{ payload: string; qr: string }>('/api/admin/mobile-connection', { method: 'POST', body: JSON.stringify({ origin, role: role || undefined, local: lan && local }) })); }
+    catch (error) { setMessage(error instanceof ApiError && [400, 409].includes(error.status) ? error.message : 'تعذر إنشاء الرمز. تحقق من صلاحياتك وعنوان HTTPS.'); }
     finally { setBusy(false); }
   }
   async function copy() {
     if (!pairing) return;
-    try { await navigator.clipboard.writeText(pairing.payload); setMessage('تم نسخ بيانات الربط.'); }
-    catch { setMessage('تعذر النسخ التلقائي؛ انسخ النص الظاهر يدويًا.'); }
+    setMessage(await copyLink(pairing.payload) ? 'تم نسخ بيانات الربط.' : 'تعذر النسخ التلقائي. انسخ النص الظاهر يدويًا.');
   }
   return <main dir="rtl" className="mx-auto max-w-5xl space-y-5 p-4">
     <header><h1 className="text-2xl font-bold text-foreground">تطبيقات الهاتف والربط بالخادم</h1><p className="mt-2 text-muted-foreground">دليل تثبيت وربط تطبيقات حضرموت راديوس</p></header>
@@ -82,8 +75,15 @@ export default function MobileAppsPage() {
         <p className="text-sm" aria-live="polite">{routes.find(([id]) => id === route)?.[2]}</p>
         {route === 'cloudflare' && <Link href="/admin/settings/cloudflare-tunnel" className="inline-block text-sm underline">فحص حالة النفق وإعداده</Link>}
       </fieldset>
-      <p className="text-sm text-muted-foreground">أدخل عنوان HTTPS فقط دون مسار API. اختبر الوصول من الهاتف قبل الحفظ. لا يُنشئ اختيار طريقة الربط نفقًا أو يغيّر إعدادات الشبكة.</p>
-      <label htmlFor="mobile-origin">عنوان الخادم</label><Input id="mobile-origin" dir="ltr" type="url" value={origin} disabled={busy} onChange={e=>{setOrigin(e.target.value);setLocal(false);setPairing(null);setMessage('');}} />
+      <p className="text-sm text-muted-foreground">أدخل عنوان النظام المشفّر أو الصق رابط بوابة التطبيق. يستخدم التطبيق HTTPS حتى عند نسخ رابط ويب محلي. اختبر الوصول من الهاتف قبل الحفظ. لا يُنشئ اختيار طريقة الربط نفقًا أو يغيّر إعدادات الشبكة.</p>
+      <label className="block">التطبيق
+        <select className="mt-1 block min-h-11 w-full rounded-md border border-border bg-card px-3 text-foreground" disabled={busy} value={role}
+          onChange={e => {setRole(e.target.value as PortalKey | '');setPairing(null);setMessage('');}}>
+          <option value="">تلقائي حسب الرابط أو لكل التطبيقات عند إدخال عنوان الخادم</option>
+          {Object.entries(PORTALS).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
+        </select>
+      </label>
+      <label htmlFor="mobile-origin">عنوان الخادم</label><Input id="mobile-origin" dir="ltr" type="url" value={origin} disabled={busy} onChange={e=>{setOrigin(e.target.value);setLocal(route === 'lan' && localAddress(e.target.value.trim()));setPairing(null);setMessage('');}} />
       {needsDomain && <p role="alert" className="text-sm text-destructive">أدخل اسم النطاق المربوط بالنفق بشهادة HTTPS موثوقة.</p>}
       {lan && <div className="space-y-2 rounded-xl border border-border bg-muted p-4 text-sm">
         <label className="flex items-center gap-2 font-bold"><input type="checkbox" checked={local} disabled={busy} onChange={e=>{setLocal(e.target.checked);setPairing(null);setMessage('');}}/>ربط محلي بشهادة حضرموت</label>

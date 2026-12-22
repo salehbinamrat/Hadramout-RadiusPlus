@@ -353,9 +353,13 @@ test('Shared portal navigation and search expose Arabic display labels', () => {
     ]
   },
   {
+    "path": "frontend/src/lib/mobile-portal.ts",
+    "expected": ["label: 'الإدارة وموظفو المكتب'", "label: 'الفنيون'", "label: 'المحصلون'", "label: 'موزعو الكروت'", "label: 'المشتركون'"]
+  },
+  {
     "path": "frontend/src/components/admin/LoginLinks.tsx",
     "expected": [
-      "label: 'الإدارة وموظفو المكتب'",
+      "ربط التطبيق",
       "نسخ رابط تسجيل دخول ${label}",
       "فتح صفحة تسجيل دخول ${label}"
     ]

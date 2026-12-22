@@ -11,7 +11,7 @@ import { prisma } from '@/server/db/client';
 import { encryptSecretIfConfigured } from '@/server/crypto/secret-vault';
 import { cacheAside, invalidateKey, CACHE_KEYS, CACHE_TTL } from '@/server/cache/redis';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
-import { canAccessRouter } from '@/server/auth/tenant-scope';
+import { canAccessRouter, intersectRouterScope } from '@/server/auth/tenant-scope';
 
 async function applyNasChanges() {
   try {
@@ -35,15 +35,27 @@ function invalidNas(address: string, secret: string) {
 // Customer, voucher and hotspot pages need the router names for their
 // filters and forms; those roles get the list without credentials (API
 // password, RADIUS secret, VPN logins). The full list needs routers.view.
-export async function GET() {
+export async function GET(request: Request) {
   const authCheck = await requireAnyPermission(['routers.view', 'customers.view', 'vouchers.view', 'hotspot.view']);
   if (!authCheck.authorized) return authCheck.response;
   const operatorScope = await resolveSessionOperatorScope(authCheck.session);
   if (operatorScope.isDenied) {
     return NextResponse.json({ error: 'ليس لديك صلاحية عرض الراوترات.' }, { status: 403 });
   }
-  const fullAccess = (await isSuperAdmin(authCheck.userId)) || (await hasPermission(authCheck.userId, 'routers.view'));
   try {
+    if (new URL(request.url).searchParams.get('view') === 'picker') {
+      const scope = intersectRouterScope(operatorScope, null, 'id');
+      if (!scope.allowed) {
+        return NextResponse.json({ error: 'لا توجد شبكة مصرّح بها.' }, { status: 403 });
+      }
+      const routers = await prisma.router.findMany({
+        where: scope.where,
+        select: { id: true, name: true, shortname: true, isActive: true, authMode: true },
+        orderBy: { createdAt: 'desc' },
+      });
+      return NextResponse.json({ routers }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
+    const fullAccess = (await isSuperAdmin(authCheck.userId)) || (await hasPermission(authCheck.userId, 'routers.view'));
     const radiusServerIp = radiusServerAddress();
 
     // Cache routers + vpnClients (static data, rarely changes)

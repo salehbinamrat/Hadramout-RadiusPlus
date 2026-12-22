@@ -1,5 +1,7 @@
 ﻿import { NextResponse } from 'next/server'
-import { requirePermission } from '@/server/middleware/api-auth'
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope'
+import { intersectRouterScope } from '@/server/auth/tenant-scope'
+import { checkPermission, requirePermission } from '@/server/middleware/api-auth'
 import { prisma } from '@/server/db/client'
 import { WhatsAppService } from '@/server/services/notifications/whatsapp.service'
 import { parseVoucherWhatsAppInput } from '@/lib/voucher-whatsapp-input'
@@ -8,15 +10,43 @@ export async function POST(request: Request) {
   try {
     const authCheck = await requirePermission('whatsapp.send')
     if (!authCheck.authorized) return authCheck.response
+    const view = await checkPermission(authCheck.userId, 'vouchers.view')
+    if (!view.authorized) return view.response
+    const scope = intersectRouterScope(await resolveSessionOperatorScope(authCheck.session))
+    const denied = () => NextResponse.json({ error: 'تأكد من إتاحة جميع الكروت ضمن الشبكات المصرّح بها.' }, { status: 403 })
+    if (!scope.allowed) return denied()
     const body: unknown = await request.json().catch(() => null)
     const input = parseVoucherWhatsAppInput(body)
     if (!input) {
       return NextResponse.json({ error: 'أدخل رقمًا دوليًا صحيح الصيغة وبيانات كروت صالحة (حتى 1000 كرت).' }, { status: 400 })
     }
-    const { phone, vouchers } = input
+    const { phone } = input
+    const codes = input.vouchers.map(item => item.code)
+    if (new Set(codes).size !== codes.length) {
+      return NextResponse.json({ error: 'تتضمن القائمة كروتًا مكررة.' }, { status: 400 })
+    }
+    // Only the recipient and selection come from the client. Preserve issue-time pricing.
+    const rows = await prisma.hotspotVoucher.findMany({
+      where: { ...scope.where, code: { in: codes }, pausedAt: null, cancelledAt: null, status: { not: 'EXPIRED' } },
+      select: {
+        code: true, snapshotSellingPrice: true, expiresAt: true,
+        profile: { select: { name: true, validityValue: true, validityUnit: true } },
+      },
+    })
+    const byCode = new Map(rows.map(row => [row.code, row]))
+    const units: Record<string, string> = { MINUTES: 'دقيقة', HOURS: 'ساعة', DAYS: 'يوم', MONTHS: 'شهر' }
+    const now = new Date()
+    const vouchers = []
+    for (const code of codes) {
+      const row = byCode.get(code)
+      if (!row || (row.expiresAt && row.expiresAt <= now)) return denied()
+      const { name, validityValue, validityUnit } = row.profile
+      vouchers.push({ code, profileName: name, price: row.snapshotSellingPrice,
+        validity: String(validityValue) + ' ' + (units[validityUnit] ?? validityUnit) })
+    }
 
-    const company = await prisma.company.findFirst()
-    const companyName = company?.name || 'حضرموت رايدوس'
+    const company = await prisma.company.findFirst({ select: { name: true, phone: true } })
+    const companyName = company?.name || 'حضرموت راديوس'
     const companyPhone = company?.phone || ''
 
     let message = '🎟️ *كروت إنترنت Hotspot*\n\n'
@@ -27,7 +57,7 @@ export async function POST(request: Request) {
       message += `*الكرت ${idx + 1}*\n`
       message += `🔑 الرمز: *${v.code}*\n`
       message += `📦 الباقة: ${v.profileName}\n`
-      message += `💰 السعر: ${v.price.toLocaleString('en-US')}\n`
+      message += `💰 السعر: ${v.price == null ? 'غير مسجل' : v.price.toLocaleString('en-US')}\n`
       message += `⏳ مدة الصلاحية: ${v.validity}\n\n`
     })
 
@@ -47,6 +77,7 @@ export async function POST(request: Request) {
     await WhatsAppService.sendMessage({
       phone,
       message,
+      sensitive: true,
       international: true
     })
 
@@ -54,10 +85,9 @@ export async function POST(request: Request) {
       success: true,
       message: 'WhatsApp sent successfully'
     })
-  } catch (error) {
-    console.error('Send WhatsApp error:', error)
+  } catch {
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: 'تعذّر إرسال الكروت. راجع حالة مزوّد واتساب قبل إعادة المحاولة.' },
       { status: 500 }
     )
   }

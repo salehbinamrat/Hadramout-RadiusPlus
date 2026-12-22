@@ -5,7 +5,8 @@ import 'hadramout_connection.dart';
 /// شاشة مسح رمز QR بالكاميرا لربط تطبيقات حضرموت راديوس الخمسة بالخادم.
 /// تتحقق من صيغة رمز الربط عبر `HadramoutEndpoint.parse` قبل إرجاع عنوان HTTPS صالح.
 class HadramoutQrScannerScreen extends StatefulWidget {
-  const HadramoutQrScannerScreen({super.key});
+  const HadramoutQrScannerScreen({super.key, this.role});
+  final String? role;
 
   @override
   State<HadramoutQrScannerScreen> createState() => _HadramoutQrScannerScreenState();
@@ -31,14 +32,14 @@ class _HadramoutQrScannerScreenState extends State<HadramoutQrScannerScreen> {
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue;
       if (raw == null || raw.trim().isEmpty) continue;
-      final origin = HadramoutEndpoint.parse(raw);
+      final origin = HadramoutEndpoint.parse(raw, role: widget.role);
       if (origin != null) {
         _handled = true;
-        Navigator.of(context).pop<String>(origin.stored);
+        Navigator.of(context).pop<String>(widget.role == null ? origin.stored : raw);
         return;
       }
       setState(() {
-        _statusMessage = 'الرمز الممسوح ليس رمز ربط HTTPS صالحًا لنظام حضرموت راديوس.';
+        _statusMessage = 'الرمز غير صالح لهذا التطبيق. امسح رمز بوابتك.';
       });
     }
   }
@@ -116,8 +117,8 @@ class _HadramoutQrScannerScreenState extends State<HadramoutQrScannerScreen> {
 }
 
 /// يفتح شاشة مسح QR ويعيد عنوان HTTPS الموثّق أو `null` عند الإلغاء.
-Future<String?> scanHadramoutPairingQr(BuildContext context) {
+Future<String?> scanHadramoutPairingQr(BuildContext context, {String? role}) {
   return Navigator.of(context).push<String>(
-    MaterialPageRoute(builder: (_) => const HadramoutQrScannerScreen()),
+    MaterialPageRoute(builder: (_) => HadramoutQrScannerScreen(role: role)),
   );
 }
