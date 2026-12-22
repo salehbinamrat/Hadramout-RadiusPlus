@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 const root=process.argv[2];
 const frontend=path.join(root,'frontend');
@@ -22,7 +22,9 @@ let status={phase:'idle'},offer={ready:true,hasUpdate:true,localCommit:a,remoteC
 let repaired=false;
 let offline=false,posts=0,dropPost=false,stallStatus=false,stallOffer=false,history=[];
 const received=[];
+let routeLab;
 const server=createServer(async(req,res)=>{
+ if(routeLab && req.url.startsWith('/api/'))return routeLab(req,res);
  const send=(code,data)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
  if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><body><div id="root"></div><script src="/bundle.js"></script></body></html>');}
  if(req.url==='/bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(js);}
@@ -206,5 +208,8 @@ try{
    assert.equal(await page.getByText('لم تطابق اللوحة',{exact:false}).count(),0);
  }
  assert.deepEqual(errors,[]);
+ await page.close();
+ const {exercisePanelRecovery}=await import(pathToFileURL(path.join(frontend,'scripts/update-panel-recovery.mjs')).href);
+ await exercisePanelRecovery({root,browser,build,url,connect:handler=>{routeLab=handler;}});
  console.log('PASS: actual Chromium panel: cancel, connection loss, ambiguous POST, reload, invalid completion, confirmed completion, rollback and malformed offer.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
