@@ -88,14 +88,41 @@ def preflight():
             "freeRootMiB": shutil.disk_usage("/").free // (1024 * 1024)}
 
 
+
+def route_check(subnet):
+    """Check all IPv4 routing tables without exporting local network inventory."""
+    target = ipaddress.IPv4Network(subnet, strict=True)
+    if target.prefixlen != 24 or not any(target.subnet_of(block) for block in PRIVATE):
+        raise ValueError()
+    routes = json.loads(read("ip", "-j", "-4", "route", "show", "table", "all"))
+    if not isinstance(routes, list):
+        raise ValueError()
+    overlaps = 0
+    for route in routes:
+        destination = route["dst"]
+        if destination in ("default", "0.0.0.0/0"):
+            continue
+        network = ipaddress.IPv4Network(destination, strict=False)
+        if target.overlaps(network):
+            overlaps += 1
+    return {"version": 1, "subnet": str(target), "overlapCount": overlaps,
+            "clear": overlaps == 0}
+
+
 def main():
     parser = argparse.ArgumentParser(description="فحص محلي للقراءة فقط دون اتصال بالخادم البعيد")
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("preflight")
     commands.add_parser("check").add_argument("iface")
+    commands.add_parser("routes").add_argument("subnet")
     args = parser.parse_args()
     try:
-        result = preflight() if args.mode == "preflight" else check(args.iface)
+        if args.mode == "preflight":
+            result = preflight()
+        elif args.mode == "routes":
+            result = route_check(args.subnet)
+        else:
+            result = check(args.iface)
         print(json.dumps(result, separators=(",", ":")))
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
         print("تعذّر الفحص. تحقق من الأدوات والصلاحيات وواجهة WireGuard النشطة وعناوين IPv4 الخاصة /32 والساعة.",
