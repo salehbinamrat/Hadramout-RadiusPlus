@@ -7,10 +7,8 @@ import { isIP } from "node:net";
 import { sendDisconnectRequest } from "@/server/services/radius/coa.service";
 import { readVoucherUsageSnapshot } from "@/server/services/radius/radacct-retention";
 import {
-  aggregateSessionsIdempotently,
   storedUsageDurationToSeconds,
   toNonNegativeBigInt,
-  type AccountingPacketSample,
 } from "@/lib/radius-quota";
 
 /**
@@ -115,18 +113,8 @@ export async function POST(request: NextRequest) {
         );
 
         if ((quotaLimit !== null && quotaLimit > 0n) || (durationLimit !== null && durationLimit > 0)) {
-          const { radacctRows, archivedUsage } = await readVoucherUsageSnapshot(voucher.code);
-
-          const samples: AccountingPacketSample[] = radacctRows.map((row) => ({
-            sessionKey: row.acctuniqueid || row.acctsessionid,
-            inputOctets: row.acctinputoctets ?? 0n,
-            outputOctets: row.acctoutputoctets ?? 0n,
-            sessionTimeSeconds: row.acctsessiontime ?? 0,
-          }));
-
-          // FreeRADIUS SQL accounting executes before REST. Use only persisted session identities
-          // so delayed packets with ambiguous IDs cannot be counted a second time here.
-          const totals = aggregateSessionsIdempotently(samples);
+          // FreeRADIUS SQL has already persisted the cumulative counters.
+          const { liveUsage: totals, archivedUsage } = await readVoucherUsageSnapshot(voucher.code);
           const cumulativeBytes = totals.totalBytes + archivedUsage.archivedTotalBytes;
           const cumulativeDuration = totals.totalSessionTimeSeconds + archivedUsage.archivedSessionTime;
           const quotaExhausted = quotaLimit !== null && quotaLimit > 0n && cumulativeBytes >= quotaLimit;

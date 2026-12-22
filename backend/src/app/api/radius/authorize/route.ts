@@ -7,7 +7,6 @@ import { voucherCalendarDeadlineMs } from "@/lib/voucher-calendar-validity";
 import {
   storedUsageDurationToSeconds,
   evaluateVoucherAuthorization,
-  type AccountingPacketSample,
 } from "@/lib/radius-quota";
 import { readVoucherUsageSnapshot } from "@/server/services/radius/radacct-retention";
 
@@ -86,17 +85,7 @@ export async function POST(request: NextRequest) {
     }
     const now = nowWIB();
 
-    // Load all accounting rows + archived historical consumption in parallel
-    const { radacctRows, archivedUsage } = await readVoucherUsageSnapshot(voucher.code);
-
-    const sessions: AccountingPacketSample[] = radacctRows.map((row) => ({
-      sessionKey: row.acctuniqueid || row.acctsessionid,
-      inputOctets: row.acctinputoctets ?? 0n,
-      outputOctets: row.acctoutputoctets ?? 0n,
-      sessionTimeSeconds: row.acctsessiontime ?? 0,
-    }));
-
-    const activeSessionCount = radacctRows.filter((row) => row.acctstoptime === null).length;
+    const { liveUsage, archivedUsage, activeSessionCount } = await readVoucherUsageSnapshot(voucher.code);
 
     const usageDurationSeconds = storedUsageDurationToSeconds(
       voucher.profile.usageDuration,
@@ -135,7 +124,7 @@ export async function POST(request: NextRequest) {
       assignedRouterNasIps,
       requestNasIp,
       speed: voucher.profile.speed,
-      sessions,
+      sessions: liveUsage,
     });
 
     if (!decision.allowed) {

@@ -123,6 +123,7 @@ module.exports = async function centralLab(db) {
       proc.on('close', (code) =>
         resolve({
           kind: output.match(/Received ([\w-]+)/)?.[1] ?? (code && /No reply/i.test(output) ? 'timeout' : undefined),
+          limits: [...output.matchAll(/Mikrotik-Total-Limit(?:-Gigawords)? = (\d+)/g)].map(m => m[1]),
           tag: output.match(/\bClass = (0x[0-9a-f]+)/i)?.[1],
         }),
       );
@@ -204,12 +205,12 @@ module.exports = async function centralLab(db) {
     for (const username of [archived, row.username]) {
       const usage = await readVoucherUsageSnapshot(username);
       assert.deepEqual(usage.archivedUsage, totals);
-      assert.equal(usage.radacctRows.length, username === archived ? 0 : 1);
+      assert.equal(usage.sessionCount, username === archived ? 0 : 1);
       if (username !== archived) {
-        const [live] = usage.radacctRows;
-        assert.equal(live.acctinputoctets, row.acctinputoctets);
-        assert.equal(live.acctsessiontime, row.acctsessiontime);
-        assert.equal(+live.acctstoptime, +row.acctstoptime);
+        const live = usage.liveUsage;
+        assert.equal(live.totalInputBytes, row.acctinputoctets);
+        assert.equal(live.totalSessionTimeSeconds, row.acctsessiontime);
+        assert.equal(usage.activeSessionCount, 0);
       }
     }
     await db.radacctUsageArchive.update({ where: { username: archived }, data: { archivedTotalBytes: 1n } });
@@ -256,6 +257,7 @@ module.exports = async function centralLab(db) {
     const rejoin = await call('auth', 'User-Name = "001234"\nUser-Password = "001234"', '127.0.0.1:2812');
     assert.equal(rejoin.kind, 'Access-Accept');
     reopened = rejoin.tag;
+    assert.deepEqual(rejoin.limits, ['4294966876']);
     assert.deepEqual(
       (await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).expiresAt,
       expiry,
@@ -576,11 +578,19 @@ module.exports = async function centralLab(db) {
   assert.equal(longLogin.kind, 'Access-Accept');
   await boot('Start', longLogin.tag, 0, 'hr-long');
   await db.radiusAttempt.delete({ where: { id: longLogin.tag.slice(6) } });
-  await boot('Interim-Update', longLogin.tag, 90, 'hr-long');
-  await boot('Stop', longLogin.tag, 95, 'hr-long');
+  const initial = await readVoucherUsageSnapshot(first.code);
+  for (const [stage, n, total] of [
+    ['Interim-Update',100,100], ['Interim-Update',150,150], ['Interim-Update',150,150],
+    ['Stop',180,180], ['Interim-Update',120,180],
+  ]) {
+    await boot(stage, longLogin.tag, n, 'hr-long');
+    const actual = await readVoucherUsageSnapshot(first.code);
+    assert.equal(actual.liveUsage.totalBytes - initial.liveUsage.totalBytes, BigInt(total));
+    assert.equal(actual.activeSessionCount, total === 180 ? 0 : 1);
+  }
   const long = await db.radacct.findMany({ where: { username: first.code, acctsessionid: 'hr-long' } });
   assert.equal(long.length, 1);
   assert.ok(long[0].acctstoptime);
-  assert.equal(long[0].acctinputoctets, 95n);
+  assert.equal(long[0].acctinputoctets, 180n);
   console.log('Already linked native session + tagged long session after trace deletion passed');
 };

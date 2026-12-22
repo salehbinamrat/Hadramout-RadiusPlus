@@ -48,6 +48,11 @@ test('legacy central voucher mutation functions never connect to a router or upd
   assert.equal((await service.cleanupOrphanedMikrotikUsers('nas-1', { dryRun: false })).removedCount, 0);
 });
 
+const noSessions = {
+  kind: 'summary', session_count: 0n, identities: 0n, invalid_rows: 0n, active_count: 0n,
+  input_count: 0n, output_count: 0n, duration_count: 0n,
+  input_bytes: '0', output_bytes: '0', duration_seconds: '0',
+};
 function usageSnapshot(query) {
   const prisma = {
     $transaction: async (fn, options) => {
@@ -61,9 +66,9 @@ function usageSnapshot(query) {
 test('archive read error propagates and an empty snapshot is not an error', async () => {
   const failed = usageSnapshot(async () => { throw new Error('database unavailable'); });
   await assert.rejects(failed.readVoucherUsageSnapshot('voucher'), /database unavailable/);
-  const none = await usageSnapshot(async () => []).readVoucherUsageSnapshot('voucher');
+  const none = await usageSnapshot(async () => [noSessions]).readVoucherUsageSnapshot('voucher');
   assert.equal(none.archivedUsage.archivedTotalBytes, 0n);
-  assert.equal(none.radacctRows.length, 0);
+  assert.equal(none.sessionCount, 0);
 });
 
 test('live and archive use one parameterized RepeatableRead query; retention cannot delete', async () => {
@@ -74,14 +79,15 @@ test('live and archive use one parameterized RepeatableRead query; retention can
     assert.deepEqual(args, ['voucher', 'voucher']);
     return [
       {kind:'archive', archived_total_bytes: 15n, archived_input_bytes: 7n, archived_output_bytes: 8n, archived_session_time: 60},
-      {kind:'session', acctuniqueid:'s1', acctinputoctets: '9007199254740993', acctoutputoctets: 0n, acctsessiontime: 1n},
+      {...noSessions, session_count:1n, identities:1n, input_count:1n, output_count:1n,
+        duration_count:1n, input_bytes:'9007199254740993', duration_seconds:'1'},
     ];
   });
   const snap = await service.readVoucherUsageSnapshot('voucher');
   assert.equal(snap.archivedUsage.archivedTotalBytes, 15n);
-  assert.equal(snap.radacctRows.length, 1);
-  assert.equal(snap.radacctRows[0].acctinputoctets, 9007199254740993n);
-  assert.equal(snap.radacctRows[0].acctsessiontime, 1);
+  assert.equal(snap.sessionCount, 1);
+  assert.equal(snap.liveUsage.totalInputBytes, 9007199254740993n);
+  assert.equal(snap.liveUsage.totalSessionTimeSeconds, 1);
   assert.equal(calls, 1);
   const retained = await service.pruneClosedRadacctHistory({ dryRun: false });
   assert.equal(retained.deletedCount, 0);
@@ -177,7 +183,7 @@ test('accounting retries expired vouchers, targets exact active session and refu
     'next/server': { NextResponse: Response }, 'node:net': { isIP: value => value === '10.0.0.1' ? 4 : 0 },
     '@/server/middleware/internal-only': { rejectNonLocal: () => null }, '@/lib/radius-quota': quota,
     '@/server/crypto/secret-vault': { decryptSecret: (v) => v },
-    '@/server/services/radius/radacct-retention': { readVoucherUsageSnapshot: async () => ({ radacctRows: [{ acctuniqueid: 's', acctinputoctets: 100n, acctoutputoctets: 0n }], archivedUsage: { archivedTotalBytes: 0n, archivedSessionTime: 0 } }) },
+    '@/server/services/radius/radacct-retention': { readVoucherUsageSnapshot: async () => ({ liveUsage: {totalBytes:100n,totalSessionTimeSeconds:0}, archivedUsage: { archivedTotalBytes: 0n, archivedSessionTime: 0 } }) },
     '@/server/services/radius/coa.service': { sendDisconnectRequest: async session => { calls.push(session); return { success }; } },
     '@/server/db/client': { prisma: {
       pppoeUser:{findUnique:async()=>null},
@@ -320,7 +326,7 @@ test('external task ownership prevents reset during processing and stale complet
 
 test('archive rows reject inconsistent, missing, negative or unsafe persisted counters', async () => {
   const valid = {kind:'archive', archived_input_bytes:'9007199254740993',archived_output_bytes:2n,archived_total_bytes:'9007199254740995',archived_session_time:60};
-  const read = async rows => (await usageSnapshot(async () => rows).readVoucherUsageSnapshot('voucher')).archivedUsage;
+  const read = async rows => (await usageSnapshot(async () => [noSessions,...rows]).readVoucherUsageSnapshot('voucher')).archivedUsage;
   assert.equal((await read([valid])).archivedTotalBytes,9007199254740995n);
   for (const patch of [
     {archived_input_bytes:null}, {archived_input_bytes:-1n},
@@ -336,18 +342,26 @@ test('archive rows reject inconsistent, missing, negative or unsafe persisted co
 
 test('snapshot rejects ambiguous live session identity and corrupt counters; retains nullable start counters', async () => {
   let rows = [];
-  let archive = [];
-  const service = usageSnapshot(async () => [...rows.map(r=>({kind:'session',...r})),...archive.map(r=>({kind:'archive',...r}))]);
+  const service = usageSnapshot(async (sql) => {
+    const text = sql.join('?');
+    assert.match(text, /COUNT\(DISTINCT acctuniqueid\)/);
+    assert.match(text, /acctinputoctets < 0 OR acctoutputoctets < 0/);
+    return rows;
+  });
   const read = () => service.readVoucherUsageSnapshot('voucher');
-  const valid = {acctuniqueid:'session-a',acctsessionid:'nas-local-1',acctinputoctets:null,acctoutputoctets:0n,acctsessiontime:null};
-  rows = [valid,{...valid,acctuniqueid:'session-b'}];
-  assert.equal((await read()).radacctRows.length,2);
-  for(const patch of [{acctuniqueid:''},{acctuniqueid:' session-a '},{acctinputoctets:-1n},{acctoutputoctets:1.5},{acctsessiontime:-1}]) {
+  const valid = {...noSessions, session_count:2n, identities:2n, output_count:1n, active_count:1n};
+  rows = [valid];
+  assert.equal((await read()).sessionCount, 2);
+  assert.equal((await read()).inputCount, 0);
+  assert.equal((await read()).outputCount, 1);
+  for (const patch of [{invalid_rows:1n},{identities:1n},{input_bytes:'-1'},{output_bytes:1.5},
+    {duration_seconds:-1},{input_count:3n},{active_count:null}]) {
     rows=[{...valid,...patch}]; await assert.rejects(read());
   }
+  rows=[]; await assert.rejects(read());
   rows=[valid,valid]; await assert.rejects(read());
-  rows=[{...valid,acctsessiontime:1}];
-  archive=[{archived_input_bytes:0n,archived_output_bytes:0n,archived_total_bytes:0n,archived_session_time:Number.MAX_SAFE_INTEGER}];
+  rows=[{...valid,duration_seconds:'1',duration_count:1n},
+    {kind:'archive',archived_input_bytes:0n,archived_output_bytes:0n,archived_total_bytes:0n,archived_session_time:Number.MAX_SAFE_INTEGER}];
   await assert.rejects(read(),/Unsafe combined accounting duration/);
   assert.equal((await service.pruneClosedRadacctHistory({dryRun:false})).deletedCount,0);
 });
