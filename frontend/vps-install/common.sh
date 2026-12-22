@@ -446,7 +446,7 @@ print_banner() {
     if [ -n "$DEPLOY_ENV_LABEL" ]; then
         echo -e "  Environment: ${GREEN}${DEPLOY_ENV_LABEL}${NC}"
         if [ "$SKIP_UFW" = "true" ]; then
-            echo -e "${YELLOW}تم تجاوز UFW في حاوية LXC${NC}"
+            echo -e "${YELLOW}يلزم فحص UFW أو تفويض جدار المضيف صراحةً في LXC${NC}"
         fi
     fi
     echo ""
@@ -478,8 +478,8 @@ show_installation_info() {
     echo "8. بناء تطبيق المشترك اختياريًا (20–40 دقيقة)"
     if [ "${SKIP_UFW:-false}" = "true" ]; then
         echo ""
-        echo -e "  ${YELLOW}[!] UFW firewall dilewati (Proxmox LXC).${NC}"
-        echo -e "${YELLOW}اضبط الجدار الناري على مضيف Proxmox.${NC}"
+        echo -e "  ${YELLOW}[!] يتطلب تفويض جدار مضيف LXC التحقق المستقل من قواعده.${NC}"
+        echo -e "${YELLOW}لا يفعّل اختيار البيئة هذا التفويض تلقائيًا.${NC}"
     fi
     echo ""
     echo -e "${YELLOW}تنبيه، تجنب إيقاف العملية أثناء التنفيذ.${NC}"

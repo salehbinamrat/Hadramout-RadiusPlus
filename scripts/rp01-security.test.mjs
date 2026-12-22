@@ -61,17 +61,53 @@ test('RP-01 external firewall skip requires actual LXC and explicit delegation, 
 test('RP-01 local health includes services and backend database state', () => {
   const result = helper(`
     systemctl(){ :; }
-    curl(){ echo '{"commit":"abc","dbReady":true,"status":"ok"}'; }
+    curl(){ echo '{"commit":"${'a'.repeat(40)}","dbReady":true,"status":"ok"}'; }
     verify_application_health mariadb
     systemctl(){ [[ "$3" != freeradius ]]; }
     if verify_application_health mariadb; then exit 2; fi
     systemctl(){ :; }
-    curl(){ echo '{"commit":"abc","dbReady":false,"status":"ok"}'; }
+    curl(){ echo '{"commit":"${'a'.repeat(40)}","dbReady":false,"status":"ok"}'; }
     if verify_application_health mariadb; then exit 3; fi
     curl(){ return 22; }
     if verify_application_health mariadb; then exit 4; fi
   `);
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('RP-01 health rejects mixed, malformed and stale builds even inside a conditional', () => {
+  const result = helper(`
+    systemctl(){ :; }
+    front=${'a'.repeat(40)}
+    back=${'b'.repeat(40)}
+    curl(){
+      local sha=$front
+      if [[ "$*" == *3001/* ]]; then sha=$back; fi
+      printf '{"commit":"%s","dbReady":true,"status":"ok"}' "$sha"
+    }
+    if verify_application_health mariadb; then exit 5; fi
+    front=unknown
+    if verify_application_health mariadb; then exit 6; fi
+    back=unknown
+    verify_application_health mariadb
+    NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT=${'b'.repeat(40)}
+    if verify_application_health mariadb; then exit 7; fi
+    front=${'a'.repeat(40)} back=$front
+    if verify_application_health mariadb; then exit 8; fi
+    front=$NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT back=$front
+    verify_application_health mariadb
+    unset NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT
+    front=abc back=abc
+    if verify_application_health mariadb; then exit 9; fi
+  `);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /تعذّرت مطابقة بصمة البناء/);
+});
+
+test('RP-01 environment selection does not report a verified firewall or an automatic exception', () => {
+  for (const file of ['common', 'vps-installer']) {
+    const script = readFileSync(cwd + 'frontend/vps-install/' + file + '.sh', 'utf8');
+    assert.doesNotMatch(script, /تم تجاوز UFW|UFW نشط|UFW firewall dilewati|تم تجاوزها في LXC/);
+  }
 });
 
 test('RP-01 scoped NAS rules and active SSH must match exactly, including the IPv6 chain', () => {

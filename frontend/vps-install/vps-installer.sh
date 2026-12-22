@@ -56,15 +56,15 @@ select_environment() {
     echo ""
     echo -e "  ${WHITE}2)${NC} Proxmox LXC Container"
     echo -e "     ${YELLOW}حاوية محلية على Proxmox بعنوان خاص أو شبكة VLAN${NC}"
-    echo -e "تم تجاوز UFW مع الوصول من الشبكة المحلية"
+    echo -e "يلزم فحص UFW أو تفويض جدار المضيف صراحةً"
     echo ""
     echo -e "  ${WHITE}3)${NC} Proxmox VM / KVM / VirtualBox"
     echo -e "     ${YELLOW}آلة افتراضية محلية بعنوان خاص${NC}"
-    echo -e "جدار UFW نشط مع الوصول من الشبكة المحلية"
+    echo -e "يلزم التحقق من قواعد UFW للشبكة المحلية"
     echo ""
     echo -e "${WHITE}4)${NC} خادم محلي فعلي"
     echo -e "${YELLOW}خادم فعلي في المكتب أو المنزل بعنوان خاص${NC}"
-    echo -e "جدار UFW نشط مع الوصول من الشبكة المحلية"
+    echo -e "يلزم التحقق من قواعد UFW للشبكة المحلية"
     echo ""
 
     # Tentukan default berdasarkan deteksi
@@ -94,7 +94,7 @@ select_environment() {
     if [ "$IS_CONTAINER" = "true" ]; then
         echo ""
         print_info "اكتُشفت حاوية LXC"
-        print_info "تم تجاوز UFW ويُضبط الجدار الناري على مضيف Proxmox"
+        print_info "تحقّق من جدار مضيف Proxmox قبل تفويضه عبر RADIUSPLUS_LXC_FIREWALL=external"
         print_info "  - أضف القواعد إلى جدار الحماية الخاص بمركز البيانات في Proxmox"
         print_info "قيّد الإدارة ومنافذ الويب بمصدر الإدارة، و1812 و1813 بمصادر NAS المصرح بها."
     fi
@@ -222,7 +222,7 @@ confirm_installation() {
     echo -e "  App Dir     : ${GREEN}${APP_DIR}${NC}"
     echo -e "  App User    : ${GREEN}${APP_USER}${NC}"
     echo -e "  Database    : ${GREEN}${DB_NAME}${NC}"
-    echo -e "  UFW         : ${GREEN}$([ "${SKIP_UFW}" = "true" ] && echo "تم تجاوزها في LXC" || echo "يتطلب التحقق")${NC}"
+    echo -e "  UFW         : ${YELLOW}يتطلب التحقق قبل التثبيت${NC}"
     echo -e "${WHITE}=====================================================${NC}"
     echo ""
     read -t 30 -p "هل تريد بدء التثبيت؟ [Y/n] " CONFIRM_START </dev/tty || CONFIRM_START="y"

@@ -172,14 +172,29 @@ verify_application_services() {
 }
 
 verify_application_health() {
-    local endpoint response
+    local endpoint response commit frontend_commit="" expected="${NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT:-}"
     verify_application_services "$1" || return 1
     for endpoint in 3000/api/hadramout-health 3001/api/health; do
         response=$(curl --noproxy '*' --silent --fail --max-time 5 "http://127.0.0.1:$endpoint") || return 1
-        node -e 'const v=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
-          if (typeof v?.commit!=="string" || !v.commit || (process.argv[1].startsWith("3001/") &&
-             (v.dbReady!==true || v.status!=="ok"))) process.exit(1)' "$endpoint" <<<"$response" || return 1
+        commit=$(node -e '
+          let v;
+          try { v = JSON.parse(require("node:fs").readFileSync(0, "utf8")) }
+          catch { process.exit(1) }
+          if (typeof v?.commit !== "string" || !/^(unknown|[0-9a-f]{40})$/.test(v.commit) ||
+              (process.argv[1].startsWith("3001/") && (v.dbReady !== true || v.status !== "ok"))) process.exit(1)
+          process.stdout.write(v.commit)' "$endpoint" <<<"$response") || return 1
+        if [[ -n "$frontend_commit" && "$frontend_commit" != "$commit" ]] ||
+           [[ -n "$expected" && ( "$expected" != "$commit" || "$commit" == unknown ) ]]; then
+            print_error "RP-01 راجع بصمة البناء المطلوبة وأعد تشغيل الواجهة والخادم من النسخة نفسها."
+            return 1
+        fi
+        frontend_commit="$commit"
     done
+    # A legacy archive may expose no revision at either endpoint.
+    if [[ "$frontend_commit" == unknown ]]; then
+        print_warning "تعذّرت مطابقة بصمة البناء للحزمة القديمة. فحص الخدمات وحده لا يؤهّل لتحديث اللوحة."
+    fi
+    return 0
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
