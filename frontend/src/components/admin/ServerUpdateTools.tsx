@@ -4,14 +4,14 @@ import {apiAdmin} from '@/lib/api';
 import type {UpdatePanelStatus} from '@/lib/server-update-panel-status';
 
 type Diagnostics = {
-  checkedAt:string; supervisor:boolean; publisher:boolean; recovery:boolean;
+  sameOrigin?:boolean; checkedAt:string; supervisor:boolean; publisher:boolean; recovery:boolean;
   nasHelper:boolean; tunnelHelper:boolean; invalidRouters:string[]; invalidCount:number; nasCount:number;
   freeMiB:number|null; backupMiB:number|null;
   categories:{id:string; name:string; state:'ready'|'missing'|'conflict'}[];
 };
 type Props = {
   status: UpdatePanelStatus|null; locked:boolean; onRefresh:()=>void;
-  version:string; installed?:string; latest?:string; tagPresent?:boolean|null; signed?:string;
+  checks?:Record<string,boolean>; version:string; installed?:string; latest?:string; tagPresent?:boolean|null; signed?:string;
 };
 const url='/api/admin/system/changelog';
 const button='rounded-lg border border-border px-3 py-2 font-semibold disabled:opacity-50';
@@ -26,8 +26,9 @@ export function ServerUpdateTools(props:Props) {
   const lock=useRef(false);
   const missing=data?.categories.filter(c=>c.state==='missing')??[];
   const blocked=props.locked||busy;
+  const repairBlocked=blocked||data?.sameOrigin===false||props.checks?.sameOrigin===false;
   async function inspect(repair=false) {
-    if(lock.current||blocked||(repair&&!confirm))return;
+    if(lock.current||blocked||(repair&&(!confirm||repairBlocked)))return;
     lock.current=true;
     setBusy(true);setConfirm(false);setError('');setMessage('');setData(null);
     try {
@@ -49,7 +50,9 @@ export function ServerUpdateTools(props:Props) {
     if(!data)return;
     // Exclude router names, secrets and operator identities from a shareable report.
     const {invalidRouters:_,...checks}=data;
-    const report={...checks,version:props.version,installed:props.installed,latest:props.latest,
+    const prerequisites=Object.fromEntries(['source','build','supervisor','publisher','recovery','request','space','measurement','sameOrigin','accounting']
+      .filter(key=>typeof props.checks?.[key]==='boolean').map(key=>[key,props.checks?.[key]]));
+    const report={...checks,prerequisites,version:props.version,installed:props.installed,latest:props.latest,
       tagPresent:props.tagPresent,signed:props.signed,phase:props.status?.phase,step:props.status?.step};
     const file=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
     const a=document.createElement('a'); a.href=file;a.download='hadramout-readiness.json';a.click();
@@ -76,12 +79,13 @@ export function ServerUpdateTools(props:Props) {
       {data.invalidCount>0&&<p role="alert">راجع مصدر الحزم في {data.invalidCount} من الراوترات. {data.invalidRouters.join('، ')}. تتجاهل المزامنة عناوين الاسترجاع المحلية المحجوزة.</p>}
       <div className="border-t border-border pt-2 space-y-2">
         <strong>محاسبة الكروت</strong>
+        {data.sameOrigin===false&&<p>افتح اللوحة من عنوان HTTPS موثوق لتأكيد الإصلاح.</p>}
         {data.categories.map(c=><div key={c.id}>{c.name} · {c.state==='ready'?'سليمة':c.state==='missing'?'ناقصة':'تعارض يتطلب مراجعة محاسبية'}</div>)}
         {!!missing.length&&!data.categories.some(c=>c.state==='conflict')&&
           (confirm?<div className="space-y-2"><p>سيُنشئ الخادم {missing.map(c=>c.name).join('، ')} دون تعديل القيود أو الأرصدة. هل تؤكد الإنشاء؟</p>
-            <button type="button" className={button} disabled={blocked} onClick={()=>inspect(true)}>تأكيد إنشاء الفئات</button>
+            <button type="button" className={button} disabled={repairBlocked} onClick={()=>inspect(true)}>تأكيد إنشاء الفئات</button>
             <button type="button" className={button} onClick={()=>setConfirm(false)}>إلغاء</button></div>:
-            <button type="button" disabled={blocked} className={button} onClick={()=>setConfirm(true)}>إصلاح الفئات الناقصة</button>)}
+            <button type="button" disabled={repairBlocked} className={button} onClick={()=>setConfirm(true)}>إصلاح الفئات الناقصة</button>)}
       </div>
     </>}
     {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}

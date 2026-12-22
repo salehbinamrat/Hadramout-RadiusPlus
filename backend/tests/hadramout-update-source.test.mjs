@@ -63,7 +63,9 @@ test('production call sites use shared policies', () => {
   const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
   const info = read('../src/app/api/admin/system/info/route.ts');
   const apk = read('../src/server/services/apk-release.service.ts');
-  assert.match(info, /readApprovedUpdate\(/);
+  assert.match(info, /panelOffer\(req\)/);
+  assert.match(read('../src/app/api/admin/system/changelog/route.ts'), /panelOffer\(req, true\)/);
+  assert.match(read('../src/server/panel-offer.ts'), /readApprovedUpdate\(fresh\)/);
   assert.doesNotMatch(info, /origin\/master|fetch origin master/);
   assert.match(apk, /apkGithubBase\(process\.env\.APK_GITHUB_REPO\)/);
   assert.match(apk, /selectApkAsset\(manifest, target, abi\)/);

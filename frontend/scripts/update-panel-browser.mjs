@@ -75,6 +75,7 @@ try{
  const pending=page.waitForEvent('download');
  await button('تنزيل تقرير الجاهزية').click();
  const data=await (await import('node:fs/promises')).readFile(await (await pending).path(),'utf8');
+ assert.equal(JSON.parse(data).prerequisites.publisher,false);
  assert.equal(JSON.parse(data).invalidCount,1);assert.ok(!data.includes('PrivateRouter'));
  await button('إصلاح الفئات الناقصة').click();
  assert.equal(repaired,false);
@@ -82,7 +83,7 @@ try{
  await visible('إيرادات الكروت · سليمة');
  assert.equal(posts,0);assert.equal(repaired,true);
  await page.getByText('بصمات اعتماد التحديث').click();
- await visible(a);await visible(b);
+ await page.getByText(a,{exact:true}).waitFor({state:'visible'});await page.getByText(b,{exact:true}).waitFor({state:'visible'});
  await enabled('تحديث الآن',false);
  assert.equal(await page.locator('a[href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main"]').count(),1);
  assert.equal(posts,0);
@@ -90,6 +91,21 @@ try{
  await page.reload();
  await visible('لم يُثبت فحص الاستعادة بعد الإقلاع');
  await enabled('تحديث الآن',false);
+ assert.equal(posts,0);
+ // Insecure browser, missing estimate and denied request permission must never offer a write.
+ offer={...accepted,tagPresent:false,hasUpdate:false,approval:null,remoteCommit:'unknown',ready:false,
+   checks:{source:true,build:true,supervisor:false,publisher:false,recovery:false,space:true,
+     measurement:false,accounting:false,sameOrigin:false,request:false},
+   storage:{appMiB:9500,backupMiB:8000,requiredMiB:null,retained:1,enough:true}};
+ await page.reload();await visible('تعذّر إثبات مصدر الطلب');await enabled('تحديث الآن',false);
+ await page.getByText('خطوات تجهيز التحديث على جهازك').click();
+ const stepsDownload=page.waitForEvent('download');
+ await button('تنزيل خطوات التجهيز').click();
+ const steps=await (await import('node:fs/promises')).readFile(await (await stepsDownload).path(),'utf8');
+ assert.ok(steps.includes('panel-setup.sh permit '+a));
+ assert.ok(steps.includes('MAIN_SHA='+b));
+ assert.ok(!steps.includes('PrivateRouter')&&!steps.includes('--lab-accepted'));
+ await button('فحص محلي للخادم').click();await visible('إيرادات الكروت');
  assert.equal(posts,0);
  // Both mounts exceed the old floor, but the smaller one is short for this installation.
  offer={...accepted,ready:false,checks:{source:true,build:true,supervisor:true,publisher:true,recovery:true,space:false},
