@@ -1,4 +1,4 @@
-import { decryptSecret } from '@/server/crypto/secret-vault';
+import { disconnectSessions, sessionFields } from '@/server/services/radius/verified-disconnect';
 import { NextRequest, NextResponse } from "next/server";
 import { rejectNonLocal } from '@/server/middleware/internal-only';
 import { prisma } from "@/server/db/client";
@@ -75,6 +75,20 @@ export async function POST(request: NextRequest) {
         },
       });
 
+      if (voucher?.pausedAt && normalizedStatus === 'stop' && body.traceVersion === '1' &&
+          typeof body.nasIp === 'string' && isIP(body.nasIp) === 4 &&
+          typeof body.uniqueSessionId === 'string' && /^[0-9a-f]{32}$/i.test(body.uniqueSessionId)) {
+        // Confirm only a persisted Stop for this pause and only once every session has closed.
+        await prisma.$executeRaw`
+          UPDATE hotspot_vouchers v
+          JOIN radacct r ON r.username=v.code AND r.acctuniqueid=${body.uniqueSessionId}
+            AND r.nasipaddress=${body.nasIp} AND r.acctstoptime IS NOT NULL
+          SET v.disconnectState='confirmed'
+          WHERE v.id=${voucher.id} AND v.pausedAt=${voucher.pausedAt} AND v.pauseAttempt IS NULL
+            AND v.disconnectState IN ('pending','awaiting_stop')
+            AND r.acctstarttime>=v.createdAt
+            AND NOT EXISTS (SELECT 1 FROM radacct a WHERE a.username=v.code AND a.acctstoptime IS NULL)`;
+      }
       if (voucher?.pausedAt && normalizedStatus !== 'stop') {
         const {retryPausedSession} = await import('@/server/services/voucher-access');
         await retryPausedSession(username);
@@ -131,43 +145,21 @@ export async function POST(request: NextRequest) {
             if (normalizedStatus === "interim-update" || normalizedStatus === "alive") {
               const sessions = await prisma.radacct.findMany({
                 where: { username: voucher.code, acctstoptime: null },
-                select: { nasipaddress: true, acctsessionid: true, framedipaddress: true,acctuniqueid:true,acctstarttime:true },
+                orderBy: { radacctid: 'asc' }, select: sessionFields,
               });
-              const addresses = { in: [...new Set(sessions.map(s=>s.nasipaddress))] };
-              const routers = await prisma.router.findMany({
-                where:{OR:[{nasname:addresses},{ipAddress:addresses}]},
-                select:{id:true,nasname:true,ipAddress:true,authMode:true,isActive:true,secret:true},
-              });
-              // Never use default secrets, ambiguous NAS identities or unvalidated RADIUS attributes.
-              let unconfirmed = 0;
-              for (const session of sessions) {
-                const matching = routers.filter(r => r.nasname === session.nasipaddress || r.ipAddress === session.nasipaddress);
-                const target=matching[0];
-                if (matching.length !== 1 || !target.secret || !target.isActive || target.authMode!=='radius' ||
-                    (session.acctstarttime && session.acctstarttime < voucher.createdAt) ||
-                    /^(hs-sync-|mt-sync-)/.test(session.acctsessionid) ||
-                    (voucher.routerId && target.id!==voucher.routerId && !await prisma.voucherRadiusGrant.findFirst({
-                      where:{voucherId:voucher.id,ownerId:voucher.routerId,routerId:target.id},select:{voucherId:true}})) ||
-                    !isIP(session.nasipaddress) ||
-                    !/^[a-zA-Z0-9_.@+-]{1,64}$/.test(voucher.code) ||
-                    !/^[a-zA-Z0-9_.:+-]{1,64}$/.test(session.acctsessionid)) {
-                  unconfirmed++;
-                  continue;
-                }
-                const result = await sendDisconnectRequest({
-                  username: voucher.code, nasIpAddress: session.nasipaddress,
-                  acctSessionId: session.acctsessionid,
-                  framedIpAddress: isIP(session.framedipaddress) ? session.framedipaddress : undefined,
-                  nasSecret: decryptSecret(matching[0].secret),
+              const acknowledged = await disconnectSessions({
+                voucherId: voucher.id, username: voucher.code, routerId: voucher.routerId, createdAt: voucher.createdAt,
+              }, sendDisconnectRequest, async () => {
+                if (await prisma.pppoeUser.findUnique({ where: { username: voucher.code }, select: { id: true } }))
+                  return false;
+                const current = await prisma.hotspotVoucher.findFirst({
+                  where: { id: voucher.id, code: voucher.code, routerId: voucher.routerId,
+                    status: 'EXPIRED', pausedAt: null, profile: { updatedAt: voucher.profile.updatedAt } },
+                  select: { code: true },
                 });
-                if (body.traceVersion==='1') {
-                  // ACK alone does not close the accounting row.
-                  await prisma.$executeRaw`UPDATE radius_attempts SET disconnect_ack=${result.success}
-                    WHERE voucher_id=${voucher.id} AND router_id=${target.id}
-                    AND session_key=${session.acctuniqueid} AND stopped_at IS NULL`;
-                }
-                if (!result.success) unconfirmed++;
-              }
+                return current?.code === voucher.code;
+              }, sessions);
+              const unconfirmed = sessions.length - acknowledged;
               if (unconfirmed) {
                 console.warn(`[ACCOUNTING] Disconnect unconfirmed for ${unconfirmed} session(s); next interim can retry`);
                 return NextResponse.json({ error: 'Disconnect not confirmed' }, { status: 503 });

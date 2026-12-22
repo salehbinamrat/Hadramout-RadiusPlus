@@ -31,6 +31,11 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
   let sent=[];
   const send=async args=>{sent.push(args.acctSessionId);return {success:args.acctSessionId==='s1'}};
   const act=(action,revision,id=user,transport=send)=>changeVoucherAccess(scope,request(action,revision,id),transport);
+  const ageClaim=async acctsessionid=>{
+    const row=await db.radacct.findFirstOrThrow({where:{username:user,acctsessionid}});
+    await db.cronLock.update({where:{jobKey:'card_dc_'+row.radacctid},data:{expiresAt:new Date(0)}});
+  };
+  const stop=acctsessionid=>db.radacct.updateMany({where:{username:user,acctsessionid},data:{acctstoptime:new Date()}});
   const session=(username,acctsessionid,nasipaddress=ip)=>db.radacct.create({data:{
     username,acctsessionid,acctuniqueid:root+acctsessionid,nasipaddress,acctstarttime:firstLoginAt,
     acctinputoctets:123n,acctoutputoctets:456n,acctsessiontime:300,calledstationid:'',callingstationid:'',
@@ -52,7 +57,11 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     const paused=await act('pause',0);
     assert.equal((await access(user))['control:Auth-Type'],'Reject');
     assert.equal(paused.disconnectState,'pending');
-    assert.equal(paused.remaining,1);
+    assert.equal(paused.remaining,2);
+    assert.equal(paused.outstanding,1);
+    assert.equal(await live(user),2);
+    await stop('s1');
+    await ageClaim('s2');
     assert.equal(await live(user),1);
     const initial=await card(user);
     assert.equal(initial.expiresAt,null);
@@ -66,7 +75,7 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     const gate=new Promise(r=>{release=r});
     let started;
     const start=new Promise(r=>{started=r});
-    const retry=act('retry',1,user,async s=>{sent.push(s.acctSessionId);started();await gate;return {success:true}});
+    const retry=act('retry',1,user,async s=>{sent.push(s.acctSessionId);started();await gate;await stop('s2');return {success:true}});
     await start;
     await assert.rejects(act('resume',1),{code:'CONFLICT'});
     await assert.rejects(act('retry',1),{code:'CONFLICT'});
@@ -185,8 +194,11 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     assert.equal((await expired(false)).disconnected,0);
     assert.equal(await live(user),1);
     assert.equal((await card(user)).status,'EXPIRED');
+    assert.equal((await expired(true)).disconnected,0);
+    await ageClaim('s4');
     assert.equal((await expired(true)).disconnected,1);
-    assert.equal(await live(user),0);
+    assert.equal(await live(user),1);
+    await stop('s4');
     assert.equal(await live(foreign),1);
     assert.deepEqual(attempts,['s4','s4']);
     assert.equal(await db.activityLog.count({where:{userId:root,action:'VOUCHER_RESUME'}}),4);
@@ -194,6 +206,8 @@ test('Freeze, disconnect, retry and restore only the suspended balance', async (
     assert.equal(await db.activityLog.count({where:{userId:root,action:'ACCESS_REJECTED'}}),1);
     console.log('PASS scoped reject, two sessions, partial ACK, pending retry, stale/concurrent resume, freeze, unused credential, independent ban, foreign NAS.');
   } finally {
+    const rows=await db.radacct.findMany({where:{username:{in:names}},select:{radacctid:true}});
+    await db.cronLock.deleteMany({where:{jobKey:{in:rows.map(s=>'card_dc_'+s.radacctid)}}});
     for(const model of ['radacct','radcheck']) await db[model].deleteMany({where:{username:{in:names}}});
     await db.radusergroup.deleteMany({where:{username:cold}});
     await db.radgroupreply.deleteMany({where:{groupname:'hotspot-'+root+'new-'+cold}});

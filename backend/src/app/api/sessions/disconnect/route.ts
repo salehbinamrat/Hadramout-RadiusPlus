@@ -2,6 +2,7 @@
 import { prisma } from '@/server/db/client';
 import { RouterOSAPI } from 'node-routeros';
 import { sendDisconnectRequest, isRadclientAvailable } from '@/server/services/radius/coa.service';
+import { disconnectSelectedVoucher, sessionFields } from '@/server/services/radius/verified-disconnect';
 import { logActivity } from '@/server/services/activity-log.service';
 import { requireAnyPermission } from '@/server/middleware/api-auth';
 import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
@@ -94,7 +95,7 @@ export async function POST(request: NextRequest) {
           where:{...(byId ? {acctsessionid:inputId} : {username:inputId}),
             acctstoptime:null,nasipaddress:{in:allowedNasIps}},
           take:2,
-          select:{radacctid:true,acctsessionid:true,username:true,nasipaddress:true,framedipaddress:true},
+          select:sessionFields,
         });
         if (matches.length!==1 || !coaAvailable) throw Error();
         const s = matches[0];
@@ -102,6 +103,11 @@ export async function POST(request: NextRequest) {
         if (!router?.secret || !s.acctsessionid) throw Error();
         const type = await sessionOwner(operatorScope,router.id,s.username);
         if (!type) throw Error();
+        if (type === 'hotspot') {
+          if (!await disconnectSelectedVoucher(router.id, s, sendDisconnectRequest)) throw Error();
+          results.push({...key,username:s.username,type,router:router.name,method:'coa',success:true,disconnectAck:true});
+          continue;
+        }
         const nasSecret = decryptSecret(router.secret);
         if (!nasSecret) throw Error();
         const result = await sendDisconnectRequest({username:s.username,acctSessionId:s.acctsessionid,
@@ -123,13 +129,12 @@ export async function POST(request: NextRequest) {
     // Log activity
     try {
       const session = authCheck.session;
-      const usernamesStr = Array.isArray(usernames) ? usernames.join(', ') : String(usernames || '');
       await logActivity({
         userId: authCheck.userId,
         username: (session?.user as any)?.username || 'Admin',
         userRole: (session?.user as any)?.role,
         action: 'DISCONNECT_SESSION',
-        description: `Disconnected ${successful} session(s): ${usernamesStr.substring(0, 100)}`,
+        description: `طلبات الفصل المؤكدة ${successful} من ${results.length}`,
         module: 'session',
         status: failed > 0 ? 'warning' : 'success',
         request,

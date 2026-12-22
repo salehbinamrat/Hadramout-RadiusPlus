@@ -151,11 +151,31 @@ function load(file, deps) {
   return exports;
 }
 
+test('manual session ownership rejects overlapping PPPoE and voucher identities', async () => {
+  let card = true, ppp = true;
+  const { sessionOwner } = load('../src/server/services/radius/target.ts', {
+    '@/server/auth/tenant-scope': { buildPppoeScopeWhere: () => ({ allowed:true, where:{routerId:'r'} }) },
+    '@/server/db/client': { prisma: {
+      hotspotVoucher: {
+        findUnique: async () => card ? {id:'v'} : null,
+        findFirst: async ({where}) => card && where.routerId==='r' ? {id:'v'} : null,
+      },
+      pppoeUser: { findFirst: async () => ppp ? {id:'p'} : null },
+    } },
+  });
+  assert.equal(await sessionOwner({},'r','card'),null);
+  ppp = false;
+  assert.equal(await sessionOwner({},'r','card'),'hotspot');
+  card = false; ppp = true;
+  assert.equal(await sessionOwner({},'r','card'),'pppoe');
+});
+
 test('hotspot preserves completed batches if a later batch and the final count fail', async () => {
   let batches = 0;
+  const cleanup = [];
   const cards = Array.from({length: 500}, (_, id) => ({id: String(id), code: 'v'+id, expiresAt: new Date(Date.now()+600000)}));
   const db = {
-    $executeRaw: async sql => { assert.match(sql[0],/DELETE FROM radius_attempts/); return 0; },
+    $executeRaw: async sql => { cleanup.push(sql[0]); return 0; },
     hotspotVoucher: {
       findFirst: async () => ({id:'501'}),
       count: async () => { throw Error('private database error'); },
@@ -178,6 +198,9 @@ test('hotspot preserves completed batches if a later batch and the final count f
     },
   });
   const hotspot = await jobs.runHotspotSync();
+  assert.equal(cleanup.length,2);
+  assert.match(cleanup[0],/DELETE FROM radius_attempts/);
+  assert.match(cleanup[1],/DELETE FROM cron_lock WHERE job_key LIKE 'card!_dc!_%' ESCAPE '!'\s+AND expires_at <= UTC_TIMESTAMP\(3\) ORDER BY job_key LIMIT 5000/);
   assert.equal(hotspot.activated, 3);
   assert.equal(hotspot.expired, 6);
   assert.equal(hotspot.timeoutUpdated, 1);

@@ -182,7 +182,9 @@ export async function GET(request: NextRequest) {
           ? { status: 'unconfigured', labelAr: 'غير مهيأ', detail: 'يتطلب عنوان NAS ومفتاح Secret' }
           : disconnect ? {
               status:disconnect.disconnectAck && disconnect.stopped?'online':'degraded',
-              labelAr:disconnect.disconnectAck?(disconnect.stopped?'تأكد انتهاء الجلسة':'استُلم الرد وبانتظار النهاية'):'فصل غير مؤكد',
+              labelAr:disconnect.disconnectAck
+                ? (disconnect.stopped?'تأكد انتهاء الجلسة':'أكّد الراوتر الفصل وبانتظار المحاسبة النهائية')
+                : (disconnect.stopped?'انتهت الجلسة دون تأكيد طلب الفصل':'فصل غير مؤكد'),
               detail:`UDP ${disconnect.source}:${coaPort}`,
             } : {
               status: 'unverified',labelAr:'لم يُختبر',

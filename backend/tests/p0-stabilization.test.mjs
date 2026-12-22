@@ -20,7 +20,7 @@ function load(file, dependencies = {}) {
     if (id === 'server-only') return {};
     if (Object.hasOwn(dependencies, id)) return dependencies[id];
     throw new Error(`Unmocked dependency ${id}`);
-  }, console: { log: noop, warn: noop, error: noop }, process, Date, BigInt, URL, Headers, Set, Map, Promise };
+  }, console: { log: noop, warn: noop, error: noop }, process, crypto:globalThis.crypto, Date, BigInt, URL, Headers, Set, Map, Promise };
   vm.runInNewContext(outputText, context, { filename: file });
   return module.exports;
 }
@@ -153,14 +153,23 @@ test('accounting retries expired vouchers, targets exact active session and refu
   const profileVersion = new Date('2026-12-12T00:00:00Z');
   const checkVersion = where => { assert.equal(where.id,'v'); assert.equal(where.status,status); assert.equal(where.updatedAt,cardVersion); assert.equal(where.profile.updatedAt,profileVersion); };
   class Response { constructor(body, options) { this.body = body; this.status = options.status; } static json = reply.json; }
-  const route = load('backend/src/app/api/radius/accounting/route.ts', {
+  const adapters = {
     'next/server': { NextResponse: Response }, 'node:net': { isIP: value => value === '10.0.0.1' ? 4 : 0 },
     '@/server/middleware/internal-only': { rejectNonLocal: () => null }, '@/lib/radius-quota': quota,
     '@/server/crypto/secret-vault': { decryptSecret: (v) => v },
     '@/server/services/radius/radacct-retention': { readVoucherUsageSnapshot: async () => ({ radacctRows: [{ acctuniqueid: 's', acctinputoctets: 100n, acctoutputoctets: 0n }], archivedUsage: { archivedTotalBytes: 0n, archivedSessionTime: 0 } }) },
     '@/server/services/radius/coa.service': { sendDisconnectRequest: async session => { calls.push(session); return { success }; } },
-    '@/server/db/client': { prisma: { hotspotVoucher: { findUnique: async () => ({ id: 'v', code: 'v', status, updatedAt:cardVersion, profile: { usageQuota: 100n, updatedAt:profileVersion } }), findFirst: async ({where}) => { checkVersion(where); return stale ? null : {id:'v'}; }, updateMany: async ({where,data}) => { updates++; checkVersion(where); assert.equal(data.status,'EXPIRED'); return { count: stale ? 0 : 1 }; } }, radacct: { findMany: async () => [{ nasipaddress: '10.0.0.1', acctsessionid: 'session-1', framedipaddress: '' }] }, router: { findMany: async () => [{ id:'nas1', isActive:true, authMode:'radius', nasname: '10.0.0.1', secret: 'test-secret' }, ...(ambiguous ? [{ nasname: '10.0.0.1', secret: 'other' }] : [])] } } },
-  });
+    '@/server/db/client': { prisma: {
+      pppoeUser:{findUnique:async()=>null},
+      cronLock:{createMany:async()=>({count:1}),updateMany:async()=>({count:1})},
+      radiusAttempt:{updateMany:async()=>({count:1})},
+      hotspotVoucher: { findUnique: async () => ({ id: 'v', code: 'v', routerId:'nas1',createdAt:new Date(0), status, updatedAt:cardVersion, profile: { usageQuota: 100n, updatedAt:profileVersion } }), findFirst: async ({where}) => {
+      if (where.updatedAt) checkVersion(where);
+      else { assert.equal(where.status,'EXPIRED'); assert.equal(where.profile.updatedAt,profileVersion); }
+      return stale ? null : {id:'v', code:'v'}; }, updateMany: async ({where,data}) => { updates++; checkVersion(where); assert.equal(data.status,'EXPIRED'); return { count: stale ? 0 : 1 }; } }, radacct: { findMany: async () => [{ username:'v',radacctid:1n,acctuniqueid:'e'.repeat(32),acctstarttime:new Date(2000),nasipaddress: '10.0.0.1', acctsessionid: 'session-1', framedipaddress: '' }] }, router: { findMany: async () => [{ id:'nas1', isActive:true, authMode:'radius', nasname: '10.0.0.1', secret: 'test-secret' }, ...(ambiguous ? [{ nasname: '10.0.0.1', secret: 'other' }] : [])] } } },
+  };
+  adapters['@/server/services/radius/verified-disconnect']=load('backend/src/server/services/radius/verified-disconnect.ts',adapters);
+  const route=load('backend/src/app/api/radius/accounting/route.ts',adapters);
   const request = { json: async () => ({ username: 'v', statusType: 'Interim-Update' }) };
   assert.equal((await route.POST(request)).status, 204);
   assert.equal(calls.length, 1); assert.equal(calls[0].acctSessionId, 'session-1'); assert.equal(calls[0].nasSecret, 'test-secret');

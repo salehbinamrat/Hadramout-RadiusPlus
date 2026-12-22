@@ -145,7 +145,9 @@ function ConnectionStatus() {
                   </div>
                   <div>المصدر الفعلي <bdi>{t.source}</bdi> · المعلن <bdi>{t.declared || '—'}</bdi></div>
                   {t.declared && t.declared!==t.source && <p className="font-semibold">العنوانان مختلفان. راجع التوجيه أو VPN أو NAT.</p>}
-                  {t.disconnectAck!=null&&<p>{t.disconnectAck?'أكّد الراوتر طلب الفصل':'لم يتأكد طلب الفصل'}</p>}
+                  {t.disconnectAck!=null&&<p>{t.disconnectAck
+                    ? (t.stopped?'أكّد الراوتر طلب الفصل':'أكّد الراوتر الفصل · بانتظار المحاسبة النهائية')
+                    : (t.stopped?'انتهت الجلسة دون تأكيد طلب الفصل':'لم يتأكد طلب الفصل')}</p>}
                   {t.accepted && t.card && <p>{t.stopped?'انتهت الجلسة':t.accounted?'وصلت محاسبة الجلسة':'لم تتأكد محاسبة هذه المحاولة'} {t.accounted && new Date(t.stopped || t.accounted).toLocaleString('ar-YE')}</p>}
                   <div className="text-muted-foreground">مرجع <bdi>{t.ref}</bdi>{t.elapsed!==null && ' · '+t.elapsed+' ملّي ثانية'}</div>
                 </div>)}

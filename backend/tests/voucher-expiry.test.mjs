@@ -18,7 +18,7 @@ const hooks = registerHooks({
       if (doubles.has(name)) return {shortCircuit:true, url:import.meta.url};
       if (name === './cron-lock.service' || name === './monitoring.service' || name === './radius/verified-disconnect')
         return {shortCircuit:true, url:new URL(name + '.ts', services).href};
-      if (name !== 'crypto') throw Error('Unexpected scanner import ' + name);
+      if (name !== 'crypto' && name !== 'node:net') throw Error('Unexpected scanner import ' + name);
     }
     return next(name, context);
   },
@@ -38,6 +38,7 @@ function fixture(rows) {
   const voucher = {id:'v', code:'card', status:'EXPIRED', routerId:'r', createdAt:new Date(1000),
     updatedAt:new Date(3000), expiresAt:new Date(5000), pausedAt:null};
   const pages = [], stops = [], attempts = [];
+  const claims = new Map(), recorded = [];
   let owner;
   const db = prisma = {
     cronLock:{
@@ -46,8 +47,22 @@ function fixture(rows) {
         return {count:0};
       },
       create:async ({data})=>{if (owner) throw Error('P2002'); owner = data;},
-      findUnique:async ()=>owner,
+      findUnique:async ({where})=>claims.get(where.jobKey) ?? owner,
+      createMany:async ({data:[data],skipDuplicates})=>{
+        assert.equal(skipDuplicates,true);
+        if (claims.has(data.jobKey)) return {count:0};
+        claims.set(data.jobKey,data);
+        return {count:1};
+      },
+      updateMany:async ({where,data})=>{
+        const old=claims.get(where.jobKey);
+        if (!old || (where.expiresAt ? old.expiresAt > where.expiresAt.lte : old.ownerToken!==where.ownerToken))
+          return {count:0};
+        Object.assign(old,data);
+        return {count:1};
+      },
     },
+    radiusAttempt:{updateMany:async args=>{recorded.push(args);return {count:1};}},
     radacct:{
       findFirst:async ()=>rows.filter(s=>!s.acctstoptime).at(-1),
       findMany:async ({where, take, orderBy})=>{
@@ -94,12 +109,12 @@ function fixture(rows) {
     },
   };
   const send = async ({acctSessionId})=>{attempts.push(acctSessionId); return {success:true};};
-  return {db, voucher, pages, stops, attempts, send};
+  return {db, voucher, claims, recorded, pages, stops, attempts, send};
 }
 
 test('keyset pages cover every session once, including failed ACKs, and defer new IDs', async ()=>{
   const rows = Array.from({length:1001},(_,i)=>row(i+1, i>=498 && i<540 ? 'card' : 'other'+i));
-  const {pages, stops, attempts, send} = fixture(rows);
+  const {pages, stops, attempts, send, claims, recorded} = fixture(rows);
   const result = await scan(async args=>{
     await send(args);
     if (args.acctSessionId==='s499') { rows.push(row(1002)); return {success:false}; }
@@ -108,10 +123,31 @@ test('keyset pages cover every session once, including failed ACKs, and defer ne
   });
   assert.deepEqual(pages,[500,500,1]);
   assert.deepEqual(attempts,rows.slice(498,540).map(s=>s.acctsessionid));
-  assert.deepEqual(stops,attempts.slice(2));
+  assert.deepEqual(stops,[]);
   assert.equal(result.disconnected,40);
+  assert.equal(recorded.length,42);
+  assert.deepEqual(recorded[2],{where:{voucherId:'v',routerId:'r',sourceIp:'192.0.2.1',sessionKey:'u501',outcome:'ACCEPT'},data:{disconnectAck:true}});
+  assert.equal(recorded[1].data.disconnectAck,false);
+  // Only real Stop events close the 40 sessions. The failure cooldown also elapses.
+  for (const s of rows.slice(500,540)) s.acctstoptime=new Date();
+  for (const claim of claims.values()) claim.expiresAt=new Date(0);
   assert.equal((await scan(send)).disconnected,3);
   assert.deepEqual(attempts.slice(42),['s499','s500','s1002']);
+});
+
+test('repeat scans respect both cooldowns without ever manufacturing Stop', async ()=>{
+  const {send, attempts, claims, recorded, stops}=fixture([row(1),row(2)]);
+  await scan(async args=>{await send(args);return {success:args.acctSessionId==='s1'};});
+  assert.equal((await scan(send)).disconnected,1);
+  assert.deepEqual(attempts,['s1','s2']);
+  assert.equal(recorded.length,2);
+  const ack=claims.get('card_dc_1'), failed=claims.get('card_dc_2');
+  assert.ok(ack.expiresAt - ack.acquiredAt >= 300000);
+  assert.equal(failed.expiresAt - failed.acquiredAt,30000);
+  failed.expiresAt=new Date(0);
+  assert.equal((await scan(send)).disconnected,2);
+  assert.deepEqual(attempts,['s1','s2','s2']);
+  assert.deepEqual(stops,[]);
 });
 
 test('overlapping scans cannot send twice, and errors release the lease for a retry', async ()=>{
@@ -141,7 +177,8 @@ test('secondary disconnect requires a grant for this exact voucher, owner and NA
 test('synthetic, old, ambiguous, conflicting, changed or unassigned sessions stay open', async ()=>{
   for (const mutate of [
     (db,s)=>{s.acctsessionid='hs-sync-1';}, (db,s)=>{s.acctsessionid='mt-sync-1';},
-    (db,s)=>{s.acctstarttime=new Date(500);}, (db,s,rows)=>rows.push({...row(2),acctsessionid:s.acctsessionid}),
+    (db,s)=>{s.nasipaddress='999.0.0.1';}, (db,s)=>{s.acctuniqueid='';},
+    (db,s)=>{s.acctstarttime=null;}, (db,s)=>{s.acctstarttime=new Date(500);}, (db,s,rows)=>rows.push({...row(2),acctsessionid:s.acctsessionid}),
     db=>{db.router.findMany=async ()=>[router,router];},
     db=>{db.router.findMany=async ()=>[{...router,id:'another'}];},
     db=>{db.router.findMany=async ()=>[{...router,isActive:false}];},
