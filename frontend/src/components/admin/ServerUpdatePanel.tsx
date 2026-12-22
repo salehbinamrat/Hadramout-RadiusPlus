@@ -1,4 +1,5 @@
 'use client';
+import { ServerUpdateTools } from './ServerUpdateTools';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiAdmin } from '@/lib/api';
 import { attemptStatus, readUpdateAttempt, rememberUpdateAttempt, forgetUpdateAttempt, type UpdateAttempt } from '@/lib/server-update-panel-status';
@@ -129,6 +130,8 @@ export function ServerUpdatePanel() {
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-bold">تحديث حضرموت راديوس</h2>
       <button type="button" className={button} disabled={checking||busy} onClick={check}>{checking?'جارٍ التحقق…':'التحقق من التحديثات'}</button></div>
     <p className="text-sm text-muted-foreground">مصدر التحديث <a className="underline break-all" dir="ltr" href="https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/main" target="_blank" rel="noopener noreferrer">salehbinamrat/Hadramout-RadiusPlus · main</a>. تظهر الترقية بعد اعتماد إصدار موقّع متوافق مع نسختك.</p>
+    <ServerUpdateTools version={version} installed={offer?.localCommit} latest={offer?.mainCommit} signed={offer?.approval?.commit}
+      tagPresent={offer?.tagPresent} status={status} locked={pending||status?.phase==='running'||!!status?.recoveryRequired||!!confirmed} onRefresh={check}/>
     {offer?.checks && <div className="space-y-2">
       <h3 className="font-semibold text-sm">متطلبات التحديث من اللوحة</h3>
       <ul className="grid gap-2 sm:grid-cols-2 text-sm" aria-live="polite">

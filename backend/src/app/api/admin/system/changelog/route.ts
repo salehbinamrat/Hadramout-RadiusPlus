@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { checkAuth } from '@/server/middleware/api-auth';
+import { localUpdateChecks, repairCategories, voucherCategoryHealth } from '@/server/update-tools';
 import { prisma } from '@/server/db/client';
 import { createHash } from 'node:crypto';
 import {getAppVersion} from '@/server/app-version';
@@ -40,6 +41,8 @@ async function panelOffer(fresh = false) {
 export async function GET(req:NextRequest) {
   try {
     const denied=await authorize();if(denied)return denied;
+    if(req.nextUrl.searchParams.get('action')==='diagnostics')
+      return json({success:true, diagnostics:await localUpdateChecks()});
     if(req.nextUrl.searchParams.get('action')==='status')return json({success:true,status:readServerUpdateStatus(),history:readUpdateHistory(),installedVersion:getAppVersion()});
     return json({success:true,...await panelOffer()});
   } catch {return json({error:'تعذر التحقق من التحديث.'},503);}
@@ -50,6 +53,18 @@ export async function POST(req:NextRequest) {
     if(req.headers.get('sec-fetch-site')!=='same-origin')return json({error:'الطلب من مصدر خارجي مرفوض.'},403);
     if(!req.headers.get('content-type')?.split(';')[0].trim().toLowerCase().match(/^application\/json$/))return json({error:'نوع الطلب غير صالح.'},415);
     const body=await req.json().catch(()=>null);
+    if(body?.action==='repair-voucher-categories') {
+      if(body.confirmed!==true || !Array.isArray(body.ids) || !body.ids.length || body.ids.length>2 ||
+          body.ids.some((s:unknown)=>typeof s!=='string')) return json({error:'يلزم تأكيد الفئات الناقصة.'},400);
+      const state=readServerUpdateStatus();
+      if(state.phase==='running'||('recoveryRequired' in state && state.recoveryRequired))
+        return json({error:'انتظر اكتمال التحديث أو الاستعادة.'},409);
+      let actor='';
+      const revoked=await authorize(id=>{actor=id});
+      if(revoked)return revoked;
+      if(!await repairCategories(actor,body.ids))return json({error:'تغيّرت الفئات أو تعارضت. أعد الفحص.'},409);
+      return json({success:true});
+    }
     if(!body||!['update','expand-antennas','restore-code'].includes(body.action)||typeof body.targetCommit!=='string'||!FULL_SHA.test(body.targetCommit)||
        typeof body.archiveSha256!=='string'||!SHA256.test(body.archiveSha256))return json({error:'حدد الإصدار الكامل المعتمد وبصمة الحزمة.'},400);
     if(typeof body.operationId!=='string'||!/^[0-9a-f]{32}$/.test(body.operationId)||body.confirmed!==true)
@@ -57,6 +72,8 @@ export async function POST(req:NextRequest) {
     const previous=readServerUpdateStatus();
     if('recoveryRequired' in previous && previous.recoveryRequired)return json({error:'يلزم إكمال الاستعادة أولًا.'},409);
     if(previous.phase==='running')return json({error:'يوجد تحديث قيد التنفيذ.'},409);
+    if((await voucherCategoryHealth()).some(c=>c.state!=='ready'))
+      return json({error:'راجع فئات محاسبة الكروت في أدوات التحديث قبل بدء الصيانة.'},409);
     const update=await panelOffer(true);
     if(update.checks?.space===false)return json({error:'راجع المساحة المتاحة للتحديث والنسخ الاحتياطي.'},503);
     if(!update.ready)return json({error:'مشرف التحديث غير مجهز. راجع دليل الترقية الأولى.'},503);

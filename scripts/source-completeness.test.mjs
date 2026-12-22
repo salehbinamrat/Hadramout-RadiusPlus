@@ -84,7 +84,7 @@ test('new panel install creates private persistent stores and refuses to adopt e
   const setup=()=>run('APP_USER=$(id -un); APP_GROUP=$(id -gn); prepare_radiusplus_storage "$PARENT"',{PARENT:parent});
   const first=setup();
   assert.equal(first.status,0,first.stderr);
-  for(const name of ['uploads','baileys_auth','backups','apk','firebase','gradle-cache']){
+  for(const name of ['uploads','baileys_auth','backups','apk','firebase','gradle-cache','print-jobs']){
     assert.equal(run('stat -c %a "$STORE"',{STORE:join(parent,'salfanet',name)}).stdout.trim(),'700');
   }
   const file=join(parent,'salfanet','uploads','keep');

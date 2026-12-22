@@ -19,17 +19,27 @@ const bundle=await build({
 const js=bundle.outputFiles[0].text;
 const a='a'.repeat(40),b='b'.repeat(40),digest='d'.repeat(64);
 let status={phase:'idle'},offer={ready:true,hasUpdate:true,localCommit:a,remoteCommit:b,mainCommit:b,approval:{commit:b,archiveSha256:digest,version:'24.0.5',fromVersion:'24.0.4',expiresAt:new Date(Date.now()+86400000).toISOString()},commits:[{hash:'bbbbbbb',subject:'CI fixture'}]};
+let repaired=false;
 let offline=false,posts=0,dropPost=false,stallStatus=false,stallOffer=false,history=[];
 const received=[];
 const server=createServer(async(req,res)=>{
  const send=(code,data)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
  if(req.url==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><body><div id="root"></div><script src="/bundle.js"></script></body></html>');}
  if(req.url==='/bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(js);}
+ if(req.url==='/api/admin/system/changelog?action=diagnostics')return send(200,{success:true,diagnostics:{
+   checkedAt:new Date().toISOString(),nasCount:2,invalidCount:1,invalidRouters:['PrivateRouter'],
+   categories:[{id:'cat-income-hotspot',state:repaired?'ready':'missing',name:'إيرادات الكروت'}],freeMiB:1024,backupMiB:null}});
  if(req.url==='/api/admin/system/changelog?action=status' && stallStatus) return;
  if(req.url==='/api/admin/system/changelog?action=status')return offline?send(503,{}):send(200,{status,history});
  if(req.url==='/api/admin/system/changelog'&&req.method==='GET')return stallOffer?undefined:send(200,offer);
  if(req.url==='/api/admin/system/changelog'&&req.method==='POST'){
-  posts++;let raw='';for await(const c of req)raw+=c;received.push(JSON.parse(raw));
+  let raw='';for await(const c of req)raw+=c;
+  const body=JSON.parse(raw);
+  if(body.action==='repair-voucher-categories'){
+   assert.deepEqual(body,{action:'repair-voucher-categories',ids:['cat-income-hotspot'],confirmed:true});
+   repaired=true;return send(200,{success:true});
+  }
+  posts++;received.push(body);
   status={operationId:received.at(-1).operationId,phase:'running',step:'switch',targetCommit:b,stepLabel:'تبديل الإصدار'};
   if(dropPost){
    // Deliver acceptance headers before truncating the body. Cutting a reused
@@ -60,6 +70,17 @@ try{
  await page.goto(url);
  await visible('متطلبات التحديث غير مكتملة');
  await visible('مفتاح التحقق العام للناشر');
+ await button('فحص محلي للخادم').click();
+ await visible('إيرادات الكروت · ناقصة');
+ const pending=page.waitForEvent('download');
+ await button('تنزيل تقرير الجاهزية').click();
+ const data=await (await import('node:fs/promises')).readFile(await (await pending).path(),'utf8');
+ assert.equal(JSON.parse(data).invalidCount,1);assert.ok(!data.includes('PrivateRouter'));
+ await button('إصلاح الفئات الناقصة').click();
+ assert.equal(repaired,false);
+ await button('تأكيد إنشاء الفئات').click();
+ await visible('إيرادات الكروت · سليمة');
+ assert.equal(posts,0);assert.equal(repaired,true);
  await page.getByText('بصمات اعتماد التحديث').click();
  await visible(a);await visible(b);
  await enabled('تحديث الآن',false);

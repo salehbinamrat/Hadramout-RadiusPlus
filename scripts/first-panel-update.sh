@@ -96,6 +96,7 @@ if [[ $1 == authorize ]]; then
 else
     rp_verify_authorization "$3" "$4" "$source_dir" "$base" || rp_stop 'إذن التثبيت أو البصمة غير صالح.'
     rp_installed_host "$source_dir" "$base" salfanet
+    bash "$root/scripts/prepare-print-store.sh"
     rp_apply_supervisor "$source_dir" salfanet "$3" "$4" "$base"
     bash "$root/frontend/vps-install/install-nas-sync.sh" salfanet
     bash "$root/frontend/vps-install/install-tunnel-helper.sh" salfanet

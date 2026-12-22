@@ -1,3 +1,4 @@
+import { voucherCategories } from '@/server/finance/voucher-categories';
 import { reservedCategory, legacyRequestCategory } from '@/server/finance/posted-ledger';
 import type { Prisma } from '@prisma/client';
 ﻿import { NextRequest, NextResponse } from 'next/server';
@@ -57,6 +58,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { name, type, description } = body;
 
+    if (voucherCategories.some(c=>c.name===name)) return NextResponse.json({error:'اسم محجوز لمحاسبة الكروت.'}, {status:409});
     if (reservedCategory(name)) return NextResponse.json({ success: false, error: 'هذه الفئة محجوزة لطلبات الشحن السابقة.' }, { status: 409 });
     if (!name || !type) {
       return NextResponse.json(
@@ -114,6 +116,8 @@ export async function PUT(request: NextRequest) {
       );
     }
 
+    if (typeof id !== 'string' || voucherCategories.some(c=>c.id===id || c.name===name))
+      return NextResponse.json({error:'فئة محاسبة الكروت محمية.'}, {status:409});
     if (reservedCategory(name) || (name != null && typeof name !== 'string')) {
       return NextResponse.json({ success: false, error: 'اسم الفئة غير متاح.' }, { status: 409 });
     }
@@ -159,6 +163,7 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
+    if (voucherCategories.some(c=>c.id===id)) return NextResponse.json({error:'فئة محاسبة الكروت محمية.'}, {status:409});
     const transactionCount = await prisma.transaction.count({
       where: { categoryId: id },
     });
