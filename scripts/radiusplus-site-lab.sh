@@ -7,6 +7,7 @@ umask 077
 [[ ${V24_DISPOSABLE_DB:-} == yes && ! -e /var/www/salfanet-radius ]]
 base=backend/freeradius-config
 cmp "$base/sites-available/default" "$base/sites-enabled/default"
+cmp "$base/mods-available/rest" "$base/mods-enabled/rest"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 chmod 711 "$work"

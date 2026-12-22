@@ -100,12 +100,32 @@ const radiusInputs = [
   'backend/freeradius-config/sites-enabled/default',
 ];
 
+// This fixture must rehearse both the 25 → 26 database step and the new
+// site/REST pair. It deliberately does not extend the signed panel policy.
+const centralRevision = '5a81613cc5ce4bf85342a9d85280bbefc8954b2c';
+const evidenceMigration = 'backend/prisma/migrations/20261222000100_radius_evidence/migration.sql';
+const centralInputs = [
+  'backend/freeradius-config/mods-available/rest',
+  'backend/freeradius-config/mods-enabled/rest',
+  ...radiusInputs, evidenceMigration, ...expected.slice(-3),
+];
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
   const protectedAndGateway=[...protectedPaths,...gatewayInputs];
   if (changed.split('\0').some(path => path.startsWith('backend/freeradius-config/'))) {
     const diff = (a,b) => git(['diff','--name-only','--no-renames','-z',a,b,'--',...protectedAndGateway]);
+    if (changed.split('\0').includes(evidenceMigration)) {
+      if (git(['merge-base',radiusRevision,centralRevision]).trim() === radiusRevision &&
+          git(['merge-base',centralRevision,target]).trim() === centralRevision &&
+          diff(radiusRevision,centralRevision) === centralInputs.join('\0')+'\0' &&
+          diff(centralRevision,target) === '' &&
+          switchPlan(git,baseline,radiusRevision) === 'maintenance-9-to-25-uploads-radius') {
+        return 'maintenance-9-to-26-uploads-radius';
+      }
+      throw new Error('Requires separate maintenance qualification');
+    }
     if (git(['merge-base',maintenanceSupervisor,radiusRevision]).trim() === maintenanceSupervisor &&
         git(['merge-base',radiusRevision,target]).trim() === radiusRevision &&
         diff(maintenanceSupervisor,radiusRevision) === radiusInputs.join('\0')+'\0' &&

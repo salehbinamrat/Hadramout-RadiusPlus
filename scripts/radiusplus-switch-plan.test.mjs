@@ -99,3 +99,28 @@ test('a modified RADIUS site cannot select a routine or an older maintenance reh
     assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
   }
 });
+
+test('central RADIUS rejects a modified protected tree or a partial rehearsal', () => {
+  const radius = 'e005b0a8f365d3b8843a94fd6dd974e611f400f3';
+  const central = '5a81613cc5ce4bf85342a9d85280bbefc8954b2c';
+  const inputs = [
+    'backend/freeradius-config/mods-available/rest', 'backend/freeradius-config/mods-enabled/rest',
+    'backend/freeradius-config/sites-available/default', 'backend/freeradius-config/sites-enabled/default',
+    'backend/prisma/migrations/20261222000100_radius_evidence/migration.sql', ...paths.slice(-3),
+  ];
+  for (const { ancestor = central, pinned = inputs, extra = [] } of [
+    { ancestor: base }, { pinned: inputs.slice(1) }, { pinned: [...inputs, 'deploy/nginx/extra'] },
+    { extra: [inputs[0]] }, { extra: [inputs[4]] }, { extra: ['frontend/vps-install/safe-update/worker.sh'] },
+  ]) {
+    const git = args => {
+      if (args[0] === 'merge-base') return args[1] === radius ? radius : ancestor;
+      if (args[4] !== base) {
+        assert.ok(args.includes('deploy/nginx'));
+        assert.ok(protectedPaths.every(p => args.includes(p)));
+      }
+      return (args[4] === base ? inputs : args[4] === radius ? pinned : extra).map(path => path + '\0').join('');
+    };
+    assert.equal(routineUpgrade(git, base, target), false);
+    assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
+  }
+});
