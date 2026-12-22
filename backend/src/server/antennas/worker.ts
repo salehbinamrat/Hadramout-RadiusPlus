@@ -2,7 +2,7 @@ import { alignmentAvailable } from './runtime.ts'
 import { randomUUID } from 'node:crypto'
 import { maxBatch, pollWindow, type PollWindow } from './poll-window.ts'
 import type { antennaNode, Prisma } from '@prisma/client'
-import { storedConfig as config, enabled, Denied, type Settings } from './policy.ts'
+import { storedConfig as config, enabled, Denied, InterfaceInspectionUnavailable, type Settings } from './policy.ts'
 import { rate, stationMeasurements, type Counter } from './telemetry.ts'
 import {
   continuity,
@@ -382,6 +382,7 @@ export async function tick(db: Db, concurrency = 4, transport: Collector = io, w
   })
   if (!rows.length) return 0
   const collect = window ?? pollWindow(0)
+  let inspectionFailures = 0
   const result = await withWorkerCredentials((readCredentials) =>
     collect(rows, limit, async (row) => {
       if (!enabled()) return false
@@ -418,10 +419,12 @@ export async function tick(db: Db, concurrency = 4, transport: Collector = io, w
             data: release,
           })
         }
+        if (e instanceof InterfaceInspectionUnavailable) inspectionFailures++
         throw Error('COLLECT')
       }
     }),
   )
-  if (result.failed) console.warn('[antennas] collection failed; retry is bounded')
+  if (inspectionFailures) console.warn('[antennas] local interface inspection unavailable; collection deferred')
+  if (result.failed > inspectionFailures) console.warn('[antennas] collection failed; retry is bounded')
   return result.completed
 }

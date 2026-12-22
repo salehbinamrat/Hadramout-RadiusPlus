@@ -104,6 +104,10 @@ for scenario in b01 b02 b03 b04 b05 b07 b08 b09 subscriber_payment; do
   )
 done
 
+# RP-02: repeat the real Debian interface lookup and fail-closed fixtures.
+# The SSH fixture is loopback-only. The inspection tests do not use a database.
+node --test backend/tests/antenna-{monitor,inspection,scheduling}.test.mjs
+
 # All network adapters are simulated. No router endpoint is used in this lab.
 (
   cd backend
