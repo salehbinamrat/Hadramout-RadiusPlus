@@ -48,21 +48,41 @@ test('legacy central voucher mutation functions never connect to a router or upd
   assert.equal((await service.cleanupOrphanedMikrotikUsers('nas-1', { dryRun: false })).removedCount, 0);
 });
 
-test('archive read error propagates instead of silently granting zero historic usage', async () => {
-  const service = load('backend/src/server/services/radius/radacct-retention.ts', { '@/server/db/client': { prisma: {} } });
-  await assert.rejects(service.getArchivedUsageForUser('voucher', { $queryRawUnsafe: async () => { throw new Error('database unavailable'); } }), /database unavailable/);
-  const none = await service.getArchivedUsageForUser('voucher', { $queryRawUnsafe: async () => [] });
-  assert.equal(none.archivedTotalBytes, 0n);
+function usageSnapshot(query) {
+  const prisma = {
+    $transaction: async (fn, options) => {
+      assert.equal(options.isolationLevel, 'RepeatableRead');
+      return fn({ $queryRaw: query });
+    },
+  };
+  return load('backend/src/server/services/radius/radacct-retention.ts', { '@/server/db/client': { prisma } });
+}
+
+test('archive read error propagates and an empty snapshot is not an error', async () => {
+  const failed = usageSnapshot(async () => { throw new Error('database unavailable'); });
+  await assert.rejects(failed.readVoucherUsageSnapshot('voucher'), /database unavailable/);
+  const none = await usageSnapshot(async () => []).readVoucherUsageSnapshot('voucher');
+  assert.equal(none.archivedUsage.archivedTotalBytes, 0n);
+  assert.equal(none.radacctRows.length, 0);
 });
 
-test('live and archive are read inside one RepeatableRead transaction; retention cannot delete', async () => {
-  let seen = [];
-  const tx = { radacct: { findMany: async () => { seen.push('live'); return [{ acctuniqueid: 's1' }]; } }, $queryRawUnsafe: async () => { seen.push('archive'); return [{ archived_total_bytes: 15n, archived_input_bytes: 7n, archived_output_bytes: 8n, archived_session_time: 60 }]; } };
-  const service = load('backend/src/server/services/radius/radacct-retention.ts', { '@/server/db/client': { prisma: { $transaction: async (fn, opts) => { assert.equal(opts.isolationLevel, 'RepeatableRead'); return fn(tx); } } } });
+test('live and archive use one parameterized RepeatableRead query; retention cannot delete', async () => {
+  let calls = 0;
+  const service = usageSnapshot(async (sql, ...args) => {
+    calls++;
+    assert.match(sql.join('?'), /FROM radacct WHERE username = \?\s+UNION ALL[\s\S]+FROM radacct_usage_archive WHERE username = \?/);
+    assert.deepEqual(args, ['voucher', 'voucher']);
+    return [
+      {kind:'archive', archived_total_bytes: 15n, archived_input_bytes: 7n, archived_output_bytes: 8n, archived_session_time: 60},
+      {kind:'session', acctuniqueid:'s1', acctinputoctets: '9007199254740993', acctoutputoctets: 0n, acctsessiontime: 1n},
+    ];
+  });
   const snap = await service.readVoucherUsageSnapshot('voucher');
   assert.equal(snap.archivedUsage.archivedTotalBytes, 15n);
   assert.equal(snap.radacctRows.length, 1);
-  assert.deepEqual(seen, ['live', 'archive']);
+  assert.equal(snap.radacctRows[0].acctinputoctets, 9007199254740993n);
+  assert.equal(snap.radacctRows[0].acctsessiontime, 1);
+  assert.equal(calls, 1);
   const retained = await service.pruneClosedRadacctHistory({ dryRun: false });
   assert.equal(retained.deletedCount, 0);
   assert.match(retained.skippedReason, /SUSPENDED/);
@@ -298,9 +318,8 @@ test('external task ownership prevents reset during processing and stale complet
 
 
 test('archive rows reject inconsistent, missing, negative or unsafe persisted counters', async () => {
-  const service = load('backend/src/server/services/radius/radacct-retention.ts', { '@/server/db/client': { prisma: {} } });
-  const valid = {archived_input_bytes:'9007199254740993',archived_output_bytes:2n,archived_total_bytes:'9007199254740995',archived_session_time:60};
-  const read = rows => service.getArchivedUsageForUser('voucher', { $queryRawUnsafe: async () => rows });
+  const valid = {kind:'archive', archived_input_bytes:'9007199254740993',archived_output_bytes:2n,archived_total_bytes:'9007199254740995',archived_session_time:60};
+  const read = async rows => (await usageSnapshot(async () => rows).readVoucherUsageSnapshot('voucher')).archivedUsage;
   assert.equal((await read([valid])).archivedTotalBytes,9007199254740995n);
   for (const patch of [
     {archived_input_bytes:null}, {archived_input_bytes:-1n},
@@ -309,6 +328,7 @@ test('archive rows reject inconsistent, missing, negative or unsafe persisted co
     {archived_session_time:'1.5'}, {archived_session_time:'9007199254740993'},
   ]) await assert.rejects(read([{...valid,...patch}]));
   await assert.rejects(read(null));
+  await assert.rejects(read([{...valid, kind:'unknown'}]));
   await assert.rejects(read([valid,valid]));
   assert.equal((await read([])).archivedTotalBytes,0n);
 });
@@ -316,8 +336,7 @@ test('archive rows reject inconsistent, missing, negative or unsafe persisted co
 test('snapshot rejects ambiguous live session identity and corrupt counters; retains nullable start counters', async () => {
   let rows = [];
   let archive = [];
-  const tx = {radacct:{findMany:async()=>rows},$queryRawUnsafe:async()=>archive};
-  const service = load('backend/src/server/services/radius/radacct-retention.ts', {'@/server/db/client':{prisma:{$transaction:async(fn)=>fn(tx)}}});
+  const service = usageSnapshot(async () => [...rows.map(r=>({kind:'session',...r})),...archive.map(r=>({kind:'archive',...r}))]);
   const read = () => service.readVoucherUsageSnapshot('voucher');
   const valid = {acctuniqueid:'session-a',acctsessionid:'nas-local-1',acctinputoctets:null,acctoutputoctets:0n,acctsessiontime:null};
   rows = [valid,{...valid,acctuniqueid:'session-b'}];

@@ -183,6 +183,34 @@ module.exports = async function centralLab(db) {
   assert.equal(row.acctinputoctets, 4294967436n);
   assert.equal(row.acctoutputoctets, 280n);
   assert.ok(row.acctstoptime);
+  const { readVoucherUsageSnapshot } = require('@/server/services/radius/radacct-retention');
+  const archived = 'archive-only-fixture';
+  const archivedInputBytes = 9007199254740993n;
+  const totals = {
+    archivedInputBytes, archivedOutputBytes: 2n, archivedTotalBytes: archivedInputBytes + 2n,
+    archivedSessionTime: 700,
+  };
+  await db.radacctUsageArchive.createMany({
+    data: [archived, row.username].map(username => ({ username, ...totals })),
+  });
+  try {
+    for (const username of [archived, row.username]) {
+      const usage = await readVoucherUsageSnapshot(username);
+      assert.deepEqual(usage.archivedUsage, totals);
+      assert.equal(usage.radacctRows.length, username === archived ? 0 : 1);
+      if (username !== archived) {
+        const [live] = usage.radacctRows;
+        assert.equal(live.acctinputoctets, row.acctinputoctets);
+        assert.equal(live.acctsessiontime, row.acctsessiontime);
+        assert.equal(+live.acctstoptime, +row.acctstoptime);
+      }
+    }
+    await db.radacctUsageArchive.update({ where: { username: archived }, data: { archivedTotalBytes: 1n } });
+    await assert.rejects(readVoucherUsageSnapshot(archived), /do not reconcile/);
+  } finally {
+    await db.radacctUsageArchive.deleteMany({ where: { username: { in: [archived, row.username] } } });
+  }
+  console.log('One SQL read with live + archive, archive only, exact octets and corrupt total passed');
   const evidence = await recentAttempts(db, owner, ['127.0.0.1']);
   assert.equal(evidence.filter((x) => x.accounted && x.stopped && x.declared === '192.0.2.7').length, 1);
   assert.doesNotMatch(JSON.stringify(evidence), /001234|fixture-only/);
