@@ -1,3 +1,4 @@
+import { pdfGrid, type DesignVersion } from '../../lib/print-sheet';
 import { distributionAccess, parentSelection, tree } from '@/server/auth/agent-distribution';
 import { availableVouchers } from './voucher-availability';
 import { agentInventory } from '@/server/auth/agent-inventory';
@@ -13,7 +14,7 @@ const fields = {
   id: true, code: true, updatedAt: true, createdAt: true, batchCode: true, routerId: true,
   agentId: true, profileId: true, snapshotSellingPrice: true, voucherType: true,
   pausedAt: true, password: true, expiresAt: true, status: true, firstLoginAt: true, orderId: true, lastUsedBy: true,
-  profile: { select: { name: true, speed: true, validityValue: true, validityUnit: true } },
+  profile: { select: { voucherTemplateId:true, name: true, speed: true, validityValue: true, validityUnit: true } },
 } as const;
 type Row = Prisma.hotspotVoucherGetPayload<{ select: typeof fields }>;
 const changed = () => voucherInputError(
@@ -36,8 +37,42 @@ function scopedWhere(scope: OperatorScope, routerId: string | null): Prisma.hots
 }
 
 export async function preparePrintStock(body: Record<string, unknown>, scope: OperatorScope, routerId: string | null) {
-  const { rows: _rows, ...job } = await readPrintStock(body, scope, routerId);
-  return job;
+  const { rows, ...job } = await readPrintStock(body, scope, routerId);
+  if (body.format==='csv' || body.format==='xlsx' || !rows.length) return job;
+  const explicit = typeof body.templateId==='string' && body.templateId.trim() || null;
+  const ids = explicit ? [explicit] : [...new Set(rows.flatMap(r=>r.profile.voucherTemplateId?[r.profile.voucherTemplateId]:[]))];
+  // Fetch each design once, never one raster per card.
+  const select = {id:true, updatedAt:true, visualConfig:true} as const;
+  const linked = new Map((ids.length ? await prisma.voucherTemplate.findMany({
+    where:{id:{in:ids},isActive:true}, select,
+  }):[]).map(t=>[t.id,t]));
+  if(explicit && !linked.has(explicit)) throw voucherInputError('القالب المحدد غير متاح.');
+  const fallback=explicit || rows.every(r=>linked.has(r.profile.voucherTemplateId??'')) ? null :
+    await prisma.voucherTemplate.findFirst({where:{isActive:true,isDefault:true}, orderBy:{id:'asc'}, select}) ??
+    await prisma.voucherTemplate.findFirst({where:{isActive:true},orderBy:[{createdAt:'desc'},{id:'asc'}], select});
+  const designs = new Map<string,DesignVersion>();
+  const cache = new Map<string,DesignVersion>();
+  for(const row of rows) {
+    const t=linked.get(explicit??row.profile.voucherTemplateId??'')??fallback;
+    if(!t)throw voucherInputError('حدّد قالبًا نشطًا للكروت.');
+    if(!cache.has(t.id)){
+      const config=t.visualConfig as {size?:{width:number;height:number};a4?:Record<string,number>}|null;
+      const grid=config?.size && pdfGrid(config.size.width,config.size.height,config.a4??{},body.paper==='58'||body.paper==='80');
+      if(body.format==='pdf' && !grid)throw voucherInputError('اختر قالبًا مرئيًا صالحًا لمقاس ورق PDF.');
+      cache.set(t.id,{id:t.id,updatedAt:t.updatedAt,capacity:grid?grid.cols*grid.rows:undefined});
+    }
+    designs.set(row.code,cache.get(t.id)!);
+  }
+  if (body.groupByTemplate===true && body.format==='pdf' && !explicit) {
+    const rank=new Map<string,number>();
+    for(const code of job.voucherCodes) {
+      const id=designs.get(code)!.id;
+      if (!rank.has(id)) rank.set(id,rank.size);
+    }
+    job.voucherCodes.sort((a,b)=>rank.get(designs.get(a)!.id)!-rank.get(designs.get(b)!.id)!);
+  }
+  return {...job, designs};
+
 }
 
 export async function readPrintStock(body: Record<string, unknown>, scope: OperatorScope, routerId: string | null) {

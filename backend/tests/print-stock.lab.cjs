@@ -83,6 +83,23 @@ async function checkFiles(codes) {
     assert.equal(bytes.toString('latin1').match(/\/Type \/Page\b/g).length,pages);
     assert.equal((await detail(job.id)).status,'completed');
   }
+  const other = root+'b';
+  await db.voucherTemplate.create({data:{id:other,name:other,htmlTemplate:saved.htmlTemplate,visualConfig,backgroundImage}});
+  await db.hotspotProfile.create({data:{id:other,name:other,costPrice:150,sellingPrice:200,speed:'1M',
+    validityUnit:'DAYS',validityValue:1,voucherTemplateId:other}});
+  const alternating = {code:{in:selected.filter((_,i)=>i%2)}};
+  await db.hotspotVoucher.updateMany({where:alternating,data:{profileId:other}});
+  for (const [groupByTemplate,pages] of [[false,100],[true,6]]) {
+    const job = await create({...args,format:'pdf',paper:'a4',groupByTemplate});
+    assert.equal(job.chunks[0].pageCount,pages);
+    const res = await expect(get(job.id,'chunk=0'),200);
+    assert.equal(Buffer.from(await res.arrayBuffer()).toString('latin1').match(/\/Type \/Page\b/g).length,pages);
+  }
+  await db.hotspotVoucher.updateMany({where:alternating,data:{profileId:root}});
+  const versioned=await create({...args,format:'pdf'});
+  await expect(get(versioned.id,'chunk=0'),200);
+  await db.voucherTemplate.update({where:{id:root},data:{backgroundImage:null}});
+  await expect(get(versioned.id,'chunk=0&expectedStatus=rendered'),409);
   const xlsx = await create({...args,format:'xlsx'});
   const file = await expect(get(xlsx.id,'chunk=0'),200);
   const wb = new Workbook();

@@ -1,5 +1,6 @@
 'use client';
 
+import { MeasurementSelect } from './MeasurementSelect';
 import { useEffect, useRef, useState, type PointerEvent, type ChangeEvent } from 'react';
 import {
   CARD_FIELDS,
@@ -721,14 +722,8 @@ export default function VoucherVisualEditor({
                     <option value="different">اسم المستخدم وكلمة المرور مختلفان</option>
                   </select>
                 </label>
-                <label className="text-sm">
-                  عرض الكرت (mm)
-                  <input className={input} type="number" min={20} max={210} step={0.5} value={size.width} onChange={(e) => resize({ ...size, width: e.target.valueAsNumber })} />
-                </label>
-                <label className="text-sm">
-                  ارتفاع الكرت (mm)
-                  <input className={input} type="number" min={10} max={297} step={0.5} value={size.height} onChange={(e) => resize({ ...size, height: e.target.valueAsNumber })} />
-                </label>
+                <MeasurementSelect label="عرض الكرت (mm)" min={20} max={210} value={size.width} onChange={width=>resize({...size,width})}/>
+                <MeasurementSelect label="ارتفاع الكرت (mm)" min={10} max={297} value={size.height} onChange={height=>resize({...size,height})}/>
                 <label className="text-sm">
                   صورة خلفية الكرت
                   <input className={input} type="file" accept="image/png,image/jpeg,image/webp" disabled={fileBusy} onChange={chooseImage} />
@@ -744,11 +739,11 @@ export default function VoucherVisualEditor({
               </div>
 
               {/* A4 Sheet settings */}
-              <div className="grid grid-cols-4 gap-2 rounded-lg border border-border p-2.5" dir="ltr">
-                <label className="text-xs">الأعمدة (A4)<input type="number" min={1} max={10} className={input} value={a4.columns} onChange={(e) => setA4({ ...a4, columns: Math.max(1, e.target.valueAsNumber || 1) })} /></label>
-                <label className="text-xs">الصفوف (A4)<input type="number" min={1} max={20} className={input} value={a4.rows} onChange={(e) => setA4({ ...a4, rows: Math.max(1, e.target.valueAsNumber || 1) })} /></label>
-                <label className="text-xs">الهوامش (mm)<input type="number" min={0} max={30} className={input} value={a4.marginMm} onChange={(e) => setA4({ ...a4, marginMm: Math.max(0, e.target.valueAsNumber || 0) })} /></label>
-                <label className="text-xs">المسافة (mm)<input type="number" min={0} max={20} className={input} value={a4.gapMm} onChange={(e) => setA4({ ...a4, gapMm: Math.max(0, e.target.valueAsNumber || 0) })} /></label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-lg border border-border p-2.5">
+                <MeasurementSelect label="الأعمدة (A4)" min={1} max={10} value={a4.columns} whole onChange={columns=>setA4({...a4,columns})}/>
+                <MeasurementSelect label="الصفوف (A4)" min={1} max={20} value={a4.rows} whole onChange={rows=>setA4({...a4,rows})}/>
+                <MeasurementSelect label="الهوامش (mm)" min={0} max={30} value={a4.marginMm} onChange={marginMm=>setA4({...a4,marginMm})}/>
+                <MeasurementSelect label="المسافة (mm)" min={0} max={20} value={a4.gapMm} onChange={gapMm=>setA4({...a4,gapMm})}/>
               </div>
 
               {image && (
@@ -849,25 +844,15 @@ export default function VoucherVisualEditor({
                   <div className="grid grid-cols-2 gap-2" dir="ltr">
                     {(
                       [
-                        { key: 'x', label: 'X (mm)', min: 0, max: size.width },
-                        { key: 'y', label: 'Y (mm)', min: 0, max: size.height },
+                        { key: 'x', label: 'X (mm)', min: 0, max: Math.round((size.width-active.width)*100)/100 },
+                        { key: 'y', label: 'Y (mm)', min: 0, max: Math.round((size.height-active.height)*100)/100 },
                         { key: 'width', label: 'العرض (mm)', min: 2, max: size.width },
                         { key: 'height', label: 'الارتفاع (mm)', min: 2, max: size.height },
                         { key: 'fontPt', label: 'الخط (pt)', min: 4, max: 72 },
                       ] as const
                     ).map((p) => (
-                      <label key={p.key} className="text-xs">
-                        {p.label}
-                        <input
-                          type="number"
-                          className={input}
-                          min={p.min}
-                          max={p.max}
-                          step={0.1}
-                          value={active[p.key]}
-                          onChange={(e) => patch(active.id, { [p.key]: e.target.valueAsNumber })}
-                        />
-                      </label>
+                      <MeasurementSelect key={active.id+p.key} label={p.label} min={p.min} max={p.max}
+                        value={active[p.key]} onChange={value=>patch(active.id,{[p.key]:value})}/>
                     ))}
                     <label className="text-xs">
                       لون الخط

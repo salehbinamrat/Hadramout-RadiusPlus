@@ -1,4 +1,5 @@
 import 'server-only';
+import { designDigest } from '../../lib/print-sheet';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
@@ -41,7 +42,7 @@ export async function printVoucherHtml(
   body: any,
   agentId?: string,
   operatorScope?: OperatorScope | null,
-  jobSlice?: { routerId: string | null; startOffset: number; jobId: string; part: number; totalParts: number; copy: number; pdf?: boolean },
+  jobSlice?: { routerId: string | null; startOffset: number; jobId: string; part: number; totalParts: number; copy: number; designVersion?:string; pdf?: boolean },
   track?: (templates: { id: string; version: string }[]) => Promise<string>,
 ) {
   try {
@@ -120,6 +121,10 @@ export async function printVoucherHtml(
         { error: `الكرت ${invalidCred.v.code} بياناته لا تتطابق مع نمط الدخول — تعذرت الطباعة لمنع طباعة بيانات خاطئة.` },
         { status: 409 },
       );
+    }
+
+    if (jobSlice && jobSlice.designVersion!==designDigest(resolved.map(item=>item.template!))) {
+      return NextResponse.json({error:'تغيّر قالب الطباعة أو لم تُحفظ نسخته. راجع التصميم وجهّز مهمة جديدة للمتبقي.'},{status:409});
     }
 
     if (jobSlice?.pdf) {

@@ -44,6 +44,7 @@ export type { PrintChunkStatus }
 
 export interface PrintJobChunk {
   index: number
+  pageCount?: number
   startOffset: number
   count: number
   status: PrintChunkStatus
@@ -183,6 +184,7 @@ export function BatchPrintJobModal({
   const [routerId, setRouterId] = useState<string>("all")
   const [agentId, setAgentId] = useState<string>("all")
   const [search, setSearch] = useState("")
+  const [groupByTemplate,setGroupByTemplate]=useState(false)
   const [templateId, setTemplateId] = useState<string>("__profile__")
   const [format, setFormat] = useState<PrintJobFormat>("html")
   const [paper, setPaper] = useState<PrintJobPaper>("a4")
@@ -294,6 +296,7 @@ export function BatchPrintJobModal({
           search: search.trim() || undefined,
           templateId: (format === "html" || format === "pdf") && templateId !== "__profile__" ? templateId : null,
           paper,
+          groupByTemplate: format==="pdf" && paper==="a4" && templateId==="__profile__" && groupByTemplate,
           format,
           chunkSize: selection ? 500 : Math.min(500, Math.max(50, Number.parseInt(chunkSize, 10) || 500)),
         }),
@@ -708,6 +711,12 @@ export function BatchPrintJobModal({
               </div>
             </div>
 
+            {format==="pdf" && paper==="a4" && templateId==="__profile__" && (
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={groupByTemplate} onChange={e=>{setGroupByTemplate(e.target.checked);resetIdempotencyKey()}}/>
+                تجميع الكروت حسب القالب لتقليل الورق (يغيّر ترتيب التحديد)
+              </label>
+            )}
             {format !== "html" && (
               <p className="text-xs text-muted-foreground">
                 {format === "pdf" && "يستخدم PDF القوالب المحفوظة من المصمم المرئي. "}
@@ -821,6 +830,9 @@ export function BatchPrintJobModal({
             <p className="text-xs text-muted-foreground">
               المهمة <bdi>{activeJob.id}</bdi>{activeJob.batchCode && <> · الدفعة <bdi>{activeJob.batchCode}</bdi></>}
             </p>
+            {activeJob.format==="pdf" && activeJob.chunks.every(c=>c.pageCount!=null) && (
+              <p className="text-sm font-bold">عدد الصفحات قبل التنزيل {activeJob.chunks.reduce((total,c)=>total+(c.pageCount??0),0)}</p>
+            )}
             {/* Active Job Header & Progress */}
             <div className="p-4 rounded-xl border border-[#800020]/25 bg-[#800020]/5 dark:bg-[#800020]/15 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -887,7 +899,7 @@ export function BatchPrintJobModal({
 
               {activeJob.requiresReview && (
                 <p className="text-xs text-amber-800 dark:text-amber-300">
-                  هذه المهمة القديمة لا تحفظ هوية كل كرت. راجع المطبوع وجهّز مهمة جديدة للمتبقي فقط.
+                  تنقص هذه المهمة القديمة هوية الكرت أو إصدار القالب. راجع المطبوع وجهّز مهمة جديدة للمتبقي فقط.
                 </p>
               )}
 

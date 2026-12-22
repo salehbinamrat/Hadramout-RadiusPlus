@@ -36,7 +36,31 @@ try{
  const restore=page.getByLabel('استيراد قالب JSON',{exact:true});
  await name.waitFor();
  await name.fill('قالب صورة تجريبي');
- await width.fill('90');
+ const height=page.getByLabel('ارتفاع الكرت (mm)',{exact:true});
+ for (const screen of [393,1440]) {
+   await page.setViewportSize({width:screen,height:870});
+   assert.equal(await height.inputValue(),'35');
+   await height.selectOption('19');
+   assert.equal(await height.inputValue(),'19');
+   await height.selectOption('custom');
+   const field=page.getByRole('textbox',{name:'القيمة المخصّصة'});
+   await field.fill('');
+   await field.pressSequentially('1');
+   assert.equal(await field.inputValue(),'1');
+   assert.equal(await height.inputValue(),'19');
+   assert.equal(await page.getByRole('button',{name:'تطبيق',exact:true}).isDisabled(),true);
+   await field.fill('١٩٫٥');
+   await field.press('Enter');
+   assert.equal(await height.inputValue(),'19.5');
+   await height.selectOption('custom');
+   await field.fill('111');
+   await field.press('Escape');
+   assert.equal(await height.inputValue(),'19.5');
+   await height.selectOption('35');
+ }
+ await page.setViewportSize({width:393,height:870});
+ await height.selectOption('19');
+ await width.selectOption('90');
  // Use Chromium's own encoder to create a valid raster image, no remote asset.
  const png=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=180;c.height=70;const ctx=c.getContext('2d');ctx.fillStyle='#176e61';ctx.fillRect(0,0,180,70);return c.toDataURL('image/png').split(',')[1];});
  await upload.setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
@@ -53,7 +77,7 @@ try{
  assert.equal(download.suggestedFilename(),'قالب-صورة-تجريبي.json');
  const data=await readFile(await download.path());
  const design=JSON.parse(data.toString('utf8'));
- assert.equal(design.version,1);assert.equal(design.name,'قالب صورة تجريبي');assert.equal(design.size.width,90);assert.equal(design.mode,'username-only');assert.equal(design.background.base64,png);
+ assert.equal(design.version,1);assert.equal(design.name,'قالب صورة تجريبي');assert.equal(design.size.width,90);assert.equal(design.size.height,19);assert.equal(design.mode,'username-only');assert.equal(design.background.base64,png);
  console.log('CHECK: malformed import preserves the current image and name');
  await restore.setInputFiles({name:'bad-with-image.json',mimeType:'application/json',buffer:Buffer.from('{"version":999}')});
  await page.getByText('ملف التصميم غير صالح أو الصورة غير قابلة للقراءة.',{exact:false}).waitFor();
@@ -85,6 +109,7 @@ try{
  const selector=page.getByRole('combobox',{name:'القوالب المحفوظة على الخادم'});
  await selector.locator('option[value="saved-template"]').waitFor({state:'attached'});
  await selector.selectOption('saved-template');
+ assert.equal(await height.inputValue(),'19');
  await image.waitFor({state:'visible'});
  const serverDownloaded=page.waitForEvent('download');
  await page.getByRole('button',{name:'تصدير JSON',exact:true}).click();
@@ -97,6 +122,7 @@ try{
  const saveReceived=new Promise(resolve=>{receivedSave=resolve;});
  await page.route('**/api/voucher-templates/saved-template',async route=>{
    assert.equal(route.request().method(),'PUT');
+   assert.equal(route.request().postDataJSON().visualConfig.size.height,19);
    receivedSave();
    await saveGate;
    await route.fulfill({json:{id:'unrelated-template',name:'قالب غير مرتبط'}});

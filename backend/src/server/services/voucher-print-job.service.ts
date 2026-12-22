@@ -14,6 +14,7 @@
  *  - Resumable cancel + retry of remaining/failed chunks without re-generating vouchers
  */
 
+import { designDigest, sheetCount, type DesignVersion } from '../../lib/print-sheet.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,6 +40,8 @@ export type PrintChunkStatus = 'pending' | 'rendered' | 'opened' | 'confirmed' |
 
 export interface PrintJobChunk {
   index: number; // 0-based
+  designVersion?: string;
+  pageCount?: number;
   startOffset: number;
   count: number;
   status: PrintChunkStatus;
@@ -92,6 +95,7 @@ export interface CreatePrintJobInput {
   operatorScope: OperatorScope;
   voucherCodes: string[];
   stockVersions?: ReadonlyMap<string, string>;
+  designs?: ReadonlyMap<string, DesignVersion>;
   issueProgress?: { issued: number; total: number };
   batchCode?: string | null;
   routerId?: string | null;
@@ -111,7 +115,12 @@ export interface PrintJobManagerOptions {
 function defaultStoreDir(): string {
   const configured = process.env.PRINT_JOBS_STORE_DIR?.trim();
   if (configured) return configured;
-  return path.join(process.cwd(), '.runtime-data', 'print-jobs');
+  // The supervisor backs up this external volume and rejects mutable stores in APP/data.
+  const cwd = process.cwd();
+  if (cwd === '/var/www/salfanet-radius' || cwd.startsWith('/var/www/salfanet-radius/')) {
+    return '/var/data/salfanet/print-jobs';
+  }
+  return path.join(cwd, '.runtime-data', 'print-jobs');
 }
 
 function computeRequestFingerprint(params: {
@@ -125,6 +134,7 @@ function computeRequestFingerprint(params: {
   chunkSize: number;
   snapshotCodes: string[];
   stockVersions?: ReadonlyMap<string, string>;
+  designs?: ReadonlyMap<string, DesignVersion>;
 }): string {
   const scopeSignature = params.operatorScope.isGlobal
     ? 'GLOBAL'
@@ -147,6 +157,7 @@ function computeRequestFingerprint(params: {
         format: params.format,
         chunkSize: params.chunkSize,
         codesHash,
+        designs: params.designs && designDigest(params.snapshotCodes.map(code=>params.designs!.get(code)!)),
         stock: params.stockVersions && digestOf(params.snapshotCodes, params.stockVersions),
       }),
     )
@@ -174,7 +185,7 @@ export class VoucherPrintJobManager {
 
   private ensureStoreDir(): void {
     if (!this.storeDir) return;
-    fs.mkdirSync(this.storeDir, { recursive: true });
+    fs.mkdirSync(this.storeDir, { recursive: true, mode:0o700 });
   }
 
   private jobFilePath(jobId: string): string {
@@ -321,6 +332,7 @@ export class VoucherPrintJobManager {
       chunkSize,
       snapshotCodes,
       stockVersions: input.stockVersions,
+      designs: input.designs,
     });
 
     if (cleanIdempotencyKey) {
@@ -342,7 +354,11 @@ export class VoucherPrintJobManager {
 
     const chunks: PrintJobChunk[] = [];
     for (let offset = 0; offset < snapshotCodes.length; offset += chunkSize) {
+      const designs=input.designs && snapshotCodes.slice(offset, offset+chunkSize).map(code=>input.designs!.get(code)!);
+      if(designs && new Set(designs.map(t=>t.id)).size>16)
+        throw Object.assign(new Error('قسّم الكروت حسب القالب أو اختر قالبًا واحدًا للجزء.'),{code:'VALIDATION'});
       chunks.push({
+        ...(designs && {designVersion:designDigest(designs), ...(format==='pdf' && {pageCount:sheetCount(designs)})}),
         index: chunks.length,
         startOffset: offset,
         count: Math.min(chunkSize, snapshotCodes.length - offset),
@@ -641,7 +657,8 @@ export class VoucherPrintJobManager {
       record.totalChunks > 0 ? Math.floor((completedChunks * 100) / record.totalChunks) : 0;
     return {
       ...rest,
-      requiresReview: !record.stockDigests || record.stockDigests.length !== record.chunks.length,
+      requiresReview: !record.stockDigests || record.stockDigests.length !== record.chunks.length ||
+        ((record.format==='html'||record.format==='pdf') && record.chunks.some(c=>!c.designVersion)),
       chunks: structuredClone(record.chunks),
       completedChunks,
       failedChunks,
