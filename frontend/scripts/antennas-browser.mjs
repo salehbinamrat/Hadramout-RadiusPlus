@@ -7,6 +7,11 @@ import { readFileSync } from 'node:fs'
 const frontend = path.join(process.argv[2], 'frontend')
 const tmp = path.dirname(fileURLToPath(import.meta.url))
 const shots = process.argv[3]
+// Include the shared tap-target sizing. A desktop mouse at phone width
+// otherwise misses the interaction between min-width: 44px and flex shrink.
+const touchTargets = readFileSync(path.join(frontend, 'src/app/globals.css'), 'utf8')
+  .match(/@media \(hover: none\) and \(pointer: coarse\)\s*\{[\s\S]*?\n\}/g)?.join('\n')
+assert.ok(touchTargets, 'Missing touch target rules')
 // Reduce the CSS viewport for reflow checks. This does not simulate a device
 // or an assistive technology. Keep the guide's two screenshot sizes stable.
 const matrix = process.env.ANTENNA_VIEWPORT_MATRIX === 'yes'
@@ -141,6 +146,7 @@ try {
     const width = size / zoom
     const page = await browser.newPage({
       viewport: { width, height: (size < 400 ? 860 : 980) / zoom },
+      hasTouch: size < 768,
       colorScheme: dark ? 'dark' : 'light',
     })
     page.setDefaultTimeout(5000)
@@ -159,6 +165,7 @@ try {
             '<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8"><style>@font-face{font-family:Cairo;src:url(/font)}body{margin:12px;font:14px Cairo,sans-serif;background:' +
             (dark ? '#14232f;color:#eef3fa' : '#fff;color:#182939') +
             '}' +
+            touchTargets +
             file('.css') +
             '</style><body>بيانات مختبر · عينة مصطنعة لدليل الاستخدام<div id="root"></div><script src="/bundle"></script></body></html>',
         })
@@ -195,6 +202,37 @@ try {
     await page.evaluate(() => document.fonts.ready)
     const checkWidth = async () =>
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+    // Page width alone misses labels overflowing shrunken flex items.
+    // Check actual rendered text at both ends of each RTL strip.
+    const checkNav = async (name) => {
+      const bar = page.getByRole('navigation', { name, exact: true })
+      await bar.waitFor()
+      for (const scale of [1, 1.5]) {
+        const overflow = await bar.evaluate((nav, scale) => {
+          nav.style.fontSize = scale + 'em'
+          const buttons = [...nav.querySelectorAll('button')]
+          const failures = []
+          for (const btn of buttons) {
+            const range = document.createRange()
+            range.selectNodeContents(btn)
+            const box = btn.getBoundingClientRect()
+            if (box.height < 44 || [...range.getClientRects()].some(r =>
+              r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1
+            )) failures.push(btn.textContent)
+          }
+          for (const btn of [buttons.at(-1), buttons[0]]) {
+            btn.scrollIntoView({behavior:'instant', block:'nearest', inline:'nearest'})
+            const parent = nav.getBoundingClientRect()
+            const item = btn.getBoundingClientRect()
+            if (item.left < parent.left - 1 || item.right > parent.right + 1) failures.push(btn.textContent)
+          }
+          nav.style.removeProperty('font-size')
+          return failures
+        }, scale)
+        assert.deepEqual(overflow, [], 'Navigation labels must fit at ' + width + 'px / ' + scale + 'em')
+      }
+    }
+    await checkNav('أقسام إدارة الأنتينات')
     await checkWidth()
     if (shots && width === 1280 && !dark)
       await page.screenshot({ path: path.join(shots, 'dashboard.png'), fullPage: true })
@@ -205,6 +243,7 @@ try {
     await click('محطة المكلا')
     await click('المحطات المتصلة')
     await button('محطة سيئون').waitFor()
+    await checkNav('أقسام الأنتينا المحددة')
     await checkWidth()
     await click('الرسوم البيانية')
     await page.locator('.ant-chart svg').waitFor()
