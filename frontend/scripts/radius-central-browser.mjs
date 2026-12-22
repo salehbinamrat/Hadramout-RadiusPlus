@@ -9,9 +9,13 @@ const { outputFiles } = await build({
     contents: `
     import {createRoot} from 'react-dom/client'
     import Connections from './src/components/network/RadiusConnectionStatusPanel'
+    import {VoucherAccess} from './src/app/admin/hotspot/voucher/_components/VoucherAccess'
     import {RadiusStockAudit} from './src/app/admin/hotspot/voucher/_components/RadiusStockAudit'
     createRoot(document.getElementById('root')).render(<><Connections/><RadiusStockAudit
-      routers={[{id:'n',name:'المختبر'}]} globalAdmin={false}/></>)
+      routers={[{id:'n',name:'المختبر'}]} globalAdmin={false}/>
+      <section id="paused"><VoucherAccess card={{id:'a',code:'lab',status:'ACTIVE',
+        pausedAt:new Date().toISOString(),disconnectState:'awaiting_stop'}}
+        canManage={false} refresh={()=>{}}/></section></>)
   `,
     resolveDir: root,
     loader: 'tsx',
@@ -22,7 +26,7 @@ const { outputFiles } = await build({
   format: 'iife',
   platform: 'browser',
   tsconfig: path.join(root, 'tsconfig.json'),
-  define: { 'process.env.NODE_ENV': '"production"' },
+  define: { 'process.env': '{}', 'process.env.NODE_ENV': '"production"' },
   plugins: [
     {
       name: 'isolated-session',
@@ -73,6 +77,19 @@ try {
                     elapsed: 12,
                     accounted: null,
                   },
+                  ...[true, false].map((ack) => ({
+                    ref: ack ? 'aaaabbbb' : 'ccccdddd',
+                    accepted: true,
+                    card: true,
+                    label: 'قُبل الدخول',
+                    time: new Date().toISOString(),
+                    source: '192.0.2.10',
+                    declared: '192.0.2.10',
+                    elapsed: 9,
+                    accounted: new Date().toISOString(),
+                    stopped: ack ? null : new Date().toISOString(),
+                    disconnectAck: ack,
+                  })),
                 ],
               },
             ],
@@ -97,6 +114,10 @@ try {
     await p.locator('summary').filter({ hasText: 'تتبّع الدخول' }).click();
     await p.getByText(/لم تتأكد محاسبة/).waitFor();
     await p.getByText(/العنوانان مختلفان/).waitFor();
+    await p.locator('details').getByText(/بانتظار المحاسبة النهائية/).waitFor();
+    await p.locator('details').getByText(/انتهت الجلسة دون تأكيد طلب الفصل/).waitFor();
+    await p.locator('#paused').getByText(/بانتظار المحاسبة النهائية/).waitFor();
+    assert.equal(await p.locator('#paused button').count(), 0);
     await p.locator('summary').filter({ hasText: 'مطابقة الكروت' }).click();
     assert.equal(await p.locator('option[value="*"]').count(), 0);
     await p.locator('select').selectOption('n');
@@ -117,7 +138,7 @@ try {
     );
     assert.deepEqual(errors, []);
     await p.close();
-    console.log('Diagnostics, scoped preview, repair and next page passed at', width);
+    console.log('Diagnostics, disconnect evidence, scoped preview, repair and next page passed at', width);
   }
 } finally {
   await browser.close();

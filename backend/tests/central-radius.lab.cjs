@@ -189,6 +189,7 @@ module.exports = async function centralLab(db) {
   console.log(
     'Class + SQL, different NAS attribute, 64-bit accounting, duplicate Stop and simultaneous use passed',
   );
+  let reopened;
   if (process.env.HR_SECONDARY === 'yes') {
     const other = await db.hotspotVoucher.findFirstOrThrow({
       where: { batchCode: 'issue-test', id: { not: first.id } },
@@ -203,6 +204,7 @@ module.exports = async function centralLab(db) {
     const expiry = (await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).expiresAt;
     const rejoin = await call('auth', 'User-Name = "001234"\nUser-Password = "001234"', '127.0.0.1:2812');
     assert.equal(rejoin.kind, 'Access-Accept');
+    reopened = rejoin.tag;
     assert.deepEqual(
       (await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).expiresAt,
       expiry,
@@ -330,5 +332,100 @@ module.exports = async function centralLab(db) {
       during,
       after,
     );
+  }
+  if (process.env.HR_DISCONNECT_LAB === 'yes') {
+    const { changeVoucherAccess } = require('@/server/services/voucher-access');
+    const { once } = require('node:events');
+    await db.router.update({
+      where: { id: owner },
+      data: { secret: require('node:fs').readFileSync('/run/radius-lab-key', 'utf8').trim() },
+    });
+    // SQL Start times are recorded at second precision.
+    await new Promise((resolve) => setTimeout(resolve, 1050));
+    const nas = spawn('python3', ['-B', __dirname + '/central-radius-disconnect.lab.py'], {
+      timeout: 35000,
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const done = once(nas, 'close');
+    try {
+      const ready = await Promise.race([once(nas.stdout, 'data'), done]);
+      assert.equal(String(ready[0]).trim(), 'ready');
+      for (const [index, code, sid, ack] of [
+        [1, '001235', 'dc-ok', true],
+        [2, '001236', 'dc-refused', false],
+      ]) {
+        const tag = opened[index].tag;
+        const card = () => db.hotspotVoucher.findUniqueOrThrow({ where: { code } });
+        const { id } = await card();
+        const receipt = () => db.radiusAttempt.findUniqueOrThrow({ where: { id: tag.slice(6) } });
+        const rows = () => db.radacct.findMany({ where: { username: code, acctsessionid: sid } });
+        const sendAccounting = async (stage) => {
+          const result = await call('acct', [
+            'User-Name = "' + code + '"',
+            'Acct-Session-Id = "' + sid + '"',
+            'Acct-Status-Type = ' + stage,
+            'Class = ' + tag,
+            ...(stage === 'Start' ? [] : [
+              'Acct-Session-Time = 2', 'Acct-Input-Octets = 456', 'Acct-Output-Octets = 123',
+            ]),
+          ].join('\n'));
+          assert.equal(result.kind, 'Accounting-Response');
+        };
+        const act = (action, revision) => changeVoucherAccess(scope, { id, action, revision, reason: 'lab' });
+        await sendAccounting('Start');
+        assert.ok((await receipt()).accountedAt);
+        if (ack) {
+          // Two operators select the same row, then a pause attempts the same action.
+          const { disconnectSelectedVoucher } = require('@/server/services/radius/verified-disconnect');
+          const { sendDisconnectRequest } = require('@/server/services/radius/coa.service');
+          const [row] = await rows();
+          const manual = (router) => disconnectSelectedVoucher(router, row, sendDisconnectRequest);
+          assert.equal(await manual('extra'), false);
+          const results = await Promise.all([manual(owner), manual(owner)]);
+          assert.ok(results.some(Boolean));
+          assert.equal((await receipt()).disconnectAck, true);
+        }
+        const state = ack ? 'awaiting_stop' : 'pending';
+        assert.equal((await act('pause', 0)).disconnectState, state);
+        assert.equal((await act('retry', 1)).disconnectState, state);
+        assert.equal((await receipt()).disconnectAck, ack);
+        assert.equal((await receipt()).stoppedAt, null);
+        assert.equal((await rows())[0].acctstoptime, null);
+        await assert.rejects(act('resume', 1), { code: 'CONFLICT' });
+        await sendAccounting('Stop');
+        await sendAccounting('Stop');
+        const final = await rows();
+        assert.equal(final.length, 1);
+        assert.ok(final[0].acctstoptime);
+        assert.equal(final[0].acctinputoctets, 456n);
+        assert.equal(final[0].acctoutputoctets, 123n);
+        assert.ok((await receipt()).stoppedAt);
+        assert.equal((await receipt()).disconnectAck, ack);
+        assert.equal((await card()).disconnectState, 'confirmed');
+        assert.equal((await act('resume', 1)).paused, false);
+        assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-' + code } }), 1);
+      }
+      // First session already consumed a gigaword. A second hits the 8 GiB limit.
+      const tag = reopened ?? (await auth('001234')).tag;
+      const quota = (stage) => call('acct', [
+        'User-Name = "001234"', 'Acct-Session-Id = "dc-quota"', 'Acct-Status-Type = ' + stage,
+        'Class = ' + tag,
+        ...(stage === 'Start' ? [] : ['Acct-Input-Gigawords = 1', 'Acct-Input-Octets = 100']),
+      ].join('\n'));
+      for (const stage of ['Start', 'Interim-Update', 'Interim-Update']) {
+        assert.equal((await quota(stage)).kind, 'Accounting-Response');
+      }
+      const proof = () => db.radiusAttempt.findUniqueOrThrow({ where: { id: tag.slice(6) } });
+      assert.equal((await proof()).disconnectAck, true);
+      assert.equal((await proof()).stoppedAt, null);
+      assert.equal((await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).status, 'EXPIRED');
+      assert.equal((await quota('Stop')).kind, 'Accounting-Response');
+      assert.ok((await proof()).stoppedAt);
+      assert.equal((await auth('001234')).kind, 'Access-Reject');
+      assert.equal((await done)[0], 0);
+      console.log('UDP ACK/NAK, concurrent manual requests, pause, quota, delayed + duplicate Stops and resume passed');
+    } finally {
+      if (nas.exitCode === null) nas.kill();
+    }
   }
 };
