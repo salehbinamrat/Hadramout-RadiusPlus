@@ -72,10 +72,11 @@ async function run() {
     const { stdout } = await promisify(execFile)('bash', [__dirname + '/radius-post-auth.lab.sh'], {timeout: 45000});
     const accepted = [['authorize', 204], ['post-auth', 204]];
     assert.deepEqual(outcomes, [
-      ...accepted, ...accepted, ['authorize', 200], ['authorize', 200], ...accepted,
+      ...accepted, ...accepted, ['authorize', 200], ['post-auth', 204], ['authorize', 200], ['post-auth', 204], ...accepted,
       ...Array.from({length:4}, () => ['accounting', 204]),
     ]);
     process.stdout.write(stdout);
+    if(process.env.HR_CENTRAL_LAB==='yes') return await require('./central-radius.lab.cjs')(db);
     if (process.env.ANTENNA_LAB_SHARED === 'yes') {
       outcomes.length = 0;
       const compare = require('./antennas/shared-load.cjs');

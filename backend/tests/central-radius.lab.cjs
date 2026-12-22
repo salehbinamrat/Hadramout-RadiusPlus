@@ -1,0 +1,334 @@
+// Use only from radius-post-auth.lab.cjs with an isolated empty Debian fixture.
+'use strict';
+const assert = require('node:assert/strict');
+const { readdirSync, existsSync } = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const { spawn } = require('node:child_process');
+
+module.exports = async function centralLab(db) {
+  assert.ok(existsSync('/.dockerenv'));
+  assert.deepEqual(readdirSync('/sys/class/net'), ['lo']);
+  assert.equal(new URL(process.env.DATABASE_URL).pathname, '/phase_radsql');
+  assert.equal(process.env.V24_DISPOSABLE_DB, 'yes');
+  process.env.NEXTAUTH_SECRET = randomUUID();
+  const { generateVouchers, patchVouchers } = require('@/server/services/hotspot.service');
+  const { importStock } = require('@/server/services/radius/import-stock');
+  const { auditStock } = require('@/server/services/radius/stock-audit');
+  const { loginPolicy } = require('@/server/services/radius/login-policy');
+  const { recentAttempts } = require('@/server/services/radius/attempts');
+  const owner = 'loopback-lab',
+    scope = { userId: 'test', username: 'user', role: 'SUPER_ADMIN', isGlobal: true, isDenied: false };
+  const session = { user: { id: 'test', username: 'user', role: scope.role } };
+  const base = { profileId: 'lab-plan', routerId: owner };
+  await db.transactionCategory.create({
+    data: { id: 'cat-income-hotspot', name: 'Hotspot', type: 'INCOME' },
+  });
+  await db.hotspotProfile.create({
+    data: {
+      id: base.profileId,
+      name: 'Test',
+      sharedUsers: 1,
+      costPrice: 0,
+      sellingPrice: 500,
+      speed: '4M/4M',
+      validityUnit: 'DAYS',
+      validityValue: 1,
+      usageQuota: 8589934592n,
+    },
+  });
+  await db.router.create({
+    data: {
+      id: 'extra',
+      name: 'extra',
+      shortname: 'extra',
+      ipAddress: '192.0.2.7',
+      nasname: '192.0.2.7',
+      secret: randomUUID(),
+    },
+  });
+  const { syncVoucherToMikrotik } = require('@/server/services/mikrotik/hotspot-voucher.service');
+  const issue = { ...base, batchCode: 'issue-test', quantity: 2, codeLength: 10, extraRouterIds: ['extra'] };
+  await db.router.update({ where: { id: 'extra' }, data: { authMode: 'local' } });
+  await assert.rejects(generateVouchers(issue, session), /RADIUS/);
+  await db.router.update({ where: { id: 'extra' }, data: { authMode: 'radius' } });
+  await generateVouchers(issue, session);
+  assert.equal((await generateVouchers(issue, session)).replayed, true);
+  const first = await db.hotspotVoucher.findFirstOrThrow();
+  assert.equal((await syncVoucherToMikrotik(owner, first.id)).success, false);
+  assert.equal((await loginPolicy(db, first.code, '192.0.2.7')).kind, 'voucher');
+  assert.equal((await loginPolicy(db, first.code, '192.0.2.8')).kind, 'deny');
+  for (const extraRouterIds of [[], ['extra']]) {
+    const fields = { routerId: owner, extraRouterIds };
+    const preview = await patchVouchers([first.id], { ...fields, preview: true }, session, scope);
+    await patchVouchers([first.id], { ...fields, snapshot: preview.snapshot }, session, scope);
+    assert.equal(
+      (await loginPolicy(db, first.code, '192.0.2.7')).kind,
+      extraRouterIds.length ? 'voucher' : 'deny',
+    );
+    await assert.rejects(
+      patchVouchers([first.id], { ...fields, preview: true }, session, { ...scope, role: 'STAFF' }),
+    );
+  }
+  const source = {
+    ignored: 0,
+    repeated: [4],
+    cards: [
+      { line: 1, code: '001234', voucherType: 'same', password: null },
+      { line: 2, code: '001235', voucherType: 'username_only', password: null },
+      { line: 3, code: '001236', voucherType: 'different', password: 'fixture-only' },
+    ],
+  };
+  const opts = { ...base, batchCode: 'imp-01', action: 'preview', snapshot: '' };
+  const preview = await importStock(scope, opts, source);
+  assert.equal(preview.count, 3);
+  const commit = { ...opts, snapshot: preview.snapshot, action: 'commit' };
+  assert.equal((await importStock(scope, commit, source)).count, 3);
+  assert.equal((await importStock(scope, commit, source)).replayed, true);
+  assert.equal((await loginPolicy(db, '001234', '192.0.2.7')).kind, 'deny');
+  const review = () => auditStock(db, scope, { routerId: owner, action: 'preview', after: '' });
+  const repair = (snapshot) =>
+    auditStock(db, scope, { routerId: owner, action: 'repair', after: '', snapshot });
+  await assert.rejects(
+    auditStock(
+      db,
+      { ...scope, isGlobal: false, allowedRouterIds: ['extra'] },
+      { routerId: owner, action: 'preview', after: '' },
+    ),
+  );
+  assert.equal((await review()).healthy, 5);
+  await db.radcheck.deleteMany({ where: { username: first.code } });
+  const old = await review();
+  assert.equal(old.repairable, 1);
+  assert.equal(old.differences[0].canRepair, true);
+  assert.ok(!JSON.stringify(old).includes(first.code));
+  await db.radcheck.create({ data: { username: first.code, attribute: 'Auth-Type', value: 'Reject' } });
+  assert.equal((await review()).conflicts, 1);
+  await assert.rejects(repair(old.snapshot));
+  await db.radcheck.deleteMany({ where: { username: first.code } });
+  assert.equal((await repair((await review()).snapshot)).repaired, 1);
+  assert.equal((await review()).healthy, 5);
+  console.log('Central stock: scope, import, retries, stale preview and additive repair passed');
+  // All UDP traffic stays inside the isolated network namespace.
+  const call = (op, data, endpoint = '127.0.0.1') =>
+    new Promise((resolve, reject) => {
+      const proc = spawn(
+        'radclient',
+        ['-x', '-S', '/run/radius-lab-key', '-r', '1', '-t', '5', endpoint, op],
+        { timeout: 8000 },
+      );
+      let output = '';
+      proc.stdout.on('data', (s) => (output += s));
+      proc.on('error', reject);
+      proc.on('close', () =>
+        resolve({
+          kind: output.match(/Received ([\w-]+)/)?.[1],
+          tag: output.match(/\bClass = (0x[0-9a-f]+)/i)?.[1],
+        }),
+      );
+      proc.stdin.end(data + '\nNAS-IP-Address = 192.0.2.7\nNAS-Port = 8\nMessage-Authenticator = 0x00\n');
+    });
+  const auth = (code, password = code) =>
+    call('auth', 'User-Name = "' + code + '"\nUser-Password = "' + password + '"');
+  const wrongMode = await db.radcheck.create({
+    data: { username: first.code, attribute: 'Auth-Type', op: ':=', value: 'Accept' },
+  });
+  assert.equal((await auth(first.code, 'fixture-wrong')).kind, 'Access-Reject');
+  assert.equal((await db.hotspotVoucher.findUniqueOrThrow({ where: { id: first.id } })).firstLoginAt, null);
+  await db.radcheck.delete({ where: { id: wrongMode.id } });
+  assert.equal(await db.radiusAttempt.count({ where: { outcome: 'INVALID_CREDENTIAL_CONFIG' } }), 1);
+  const times = [];
+  const opened = [];
+  for (const [code, pw] of [
+    ['001234', '001234'],
+    ['001235', ''],
+    ['001236', 'fixture-only'],
+  ]) {
+    const reply = await auth(code, pw);
+    assert.equal(reply.kind, 'Access-Accept');
+    assert.match(reply.tag, /^0x4852[0-9a-f]{32}$/i);
+    opened.push(reply);
+  }
+  const acct = (stage, n, tag = opened[0].tag) =>
+    call(
+      'acct',
+      'User-Name = "001234"\nAcct-Session-Id = "test-alpha"\nAcct-Status-Type = ' +
+        stage +
+        '\nAcct-Input-Gigawords = ' +
+        (n ? 1 : 0) +
+        '\nAcct-Session-Time = ' +
+        n +
+        '\nAcct-Input-Octets = ' +
+        n +
+        '\nAcct-Output-Octets = ' +
+        n * 2 +
+        '\nClass = ' +
+        tag,
+    );
+  assert.equal((await acct('Start', 0, opened[1].tag)).kind, 'Accounting-Response');
+  assert.equal(await db.radiusAttempt.count({ where: { accountedAt: { not: null } } }), 0);
+  for (const [stage, n] of [
+    ['Start', 0],
+    ['Interim-Update', 120],
+    ['Interim-Update', 60],
+    ['Stop', 140],
+    ['Stop', 140],
+  ]) {
+    assert.equal((await acct(stage, n)).kind, 'Accounting-Response');
+  }
+  const row = await db.radacct.findFirstOrThrow({ where: { username: '001234' } });
+  assert.equal(row.nasipaddress, '127.0.0.1');
+  assert.equal(row.acctinputoctets, 4294967436n);
+  assert.equal(row.acctoutputoctets, 280n);
+  assert.ok(row.acctstoptime);
+  const evidence = await recentAttempts(db, owner, ['127.0.0.1']);
+  assert.equal(evidence.filter((x) => x.accounted && x.stopped && x.declared === '192.0.2.7').length, 1);
+  assert.doesNotMatch(JSON.stringify(evidence), /001234|fixture-only/);
+  const race = await Promise.all([auth(first.code), auth(first.code)]);
+  assert.deepEqual(race.map((a) => a.kind).sort(), ['Access-Accept', 'Access-Reject']);
+  assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-' + first.code } }), 1);
+  console.log(
+    'Class + SQL, different NAS attribute, 64-bit accounting, duplicate Stop and simultaneous use passed',
+  );
+  if (process.env.HR_SECONDARY === 'yes') {
+    const other = await db.hotspotVoucher.findFirstOrThrow({
+      where: { batchCode: 'issue-test', id: { not: first.id } },
+    });
+    const results = await Promise.all(
+      ['127.0.0.1', '127.0.0.1:2812'].map((endpoint) =>
+        call('auth', 'User-Name = "' + other.code + '"\nUser-Password = "' + other.code + '"', endpoint),
+      ),
+    );
+    assert.deepEqual(results.map((r) => r.kind).sort(), ['Access-Accept', 'Access-Reject']);
+    assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-' + other.code } }), 1);
+    const expiry = (await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).expiresAt;
+    const rejoin = await call('auth', 'User-Name = "001234"\nUser-Password = "001234"', '127.0.0.1:2812');
+    assert.equal(rejoin.kind, 'Access-Accept');
+    assert.deepEqual(
+      (await db.hotspotVoucher.findUniqueOrThrow({ where: { code: '001234' } })).expiresAt,
+      expiry,
+    );
+    assert.equal(await db.transaction.count({ where: { reference: 'VOUCHER-001234' } }), 1);
+    console.log('Two FreeRADIUS processes: shared admission limit and original expiry, one sale');
+  }
+  if (process.env.HR_VOLUME === 'yes') {
+    const start = Date.now();
+    for (let part = 1; part <= 5; part++) {
+      const req = {
+        ...base,
+        batchCode: 'volume',
+        prefix: 'B',
+        codeLength: 12,
+        quantity: 2000,
+        totalQuantity: 10000,
+        part,
+      };
+      await generateVouchers(req, session);
+      assert.equal((await generateVouchers(req, session)).replayed, true);
+    }
+    assert.equal(await db.hotspotVoucher.count({ where: { batchCode: 'volume' } }), 10000);
+    assert.equal(
+      await db.radcheck.count({
+        where: {
+          username: {
+            startsWith: 'B',
+            notIn: (await db.hotspotVoucher.findMany({ where: { batchCode: 'issue-test' } })).map(
+              (v) => v.code,
+            ),
+          },
+        },
+      }),
+      10000,
+    );
+    assert.equal(await db.radusergroup.count(), 10005);
+    assert.equal(await db.radgroupreply.count(), 30015);
+    console.log('10,000 central cards / 5 parts + retries, exact SQL counts in ms', Date.now() - start);
+    const cards = await db.hotspotVoucher.findMany({ where: { batchCode: 'volume' }, take: 10 });
+    let accepts = 0;
+    for (let i = 0; i < 30; i++) {
+      const code = cards[i % 10].code;
+      const t = performance.now();
+      const res =
+        i < 10 ? await auth(code) : i < 20 ? await auth(code, 'fixture-wrong') : await auth('fixture-absent');
+      assert.equal(res.kind, i < 10 ? 'Access-Accept' : 'Access-Reject');
+      if (i < 10) {
+        times.push(performance.now() - t);
+        accepts++;
+      }
+    }
+    assert.equal(await db.radiusAttempt.count({ where: { outcome: 'UNKNOWN' } }), 10);
+    assert.equal(await db.radiusAttempt.count({ where: { outcome: 'AUTH', voucherId: null } }), 10);
+    assert.equal(await db.radpostauth.count({ where: { pass: { not: '' } } }), 0);
+    console.log(
+      '30 signed replies, accepted',
+      accepts,
+      'rejected',
+      30 - accepts,
+      'max accept ms',
+      Math.round(Math.max(...times)),
+    );
+
+    if (process.env.HR_BURST === 'yes') {
+      const stock = await db.hotspotVoucher.findMany({
+        where: { batchCode: 'volume', status: 'WAITING' },
+        take: 160,
+        select: { code: true },
+      });
+      const burst = spawn('python3', ['-B', __dirname + '/central-radius-burst.lab.py'], {
+        timeout: 60000,
+        stdio: ['pipe', 'inherit', 'inherit'],
+      });
+      burst.stdin.end(JSON.stringify(stock.map((v) => v.code)));
+      assert.equal((await require('node:events').once(burst, 'close'))[0], 0);
+      assert.equal(
+        await db.radacct.count({
+          where: { acctsessionid: { startsWith: 'hr-burst-' }, acctstoptime: { not: null } },
+        }),
+        160,
+      );
+      assert.equal(
+        await db.radiusAttempt.count({
+          where: { voucherId: { not: null }, accountedAt: { not: null }, stoppedAt: { not: null } },
+        }),
+        161,
+      );
+      console.log('160 admissions with 160 persisted Start/Stop pairs and matching Class');
+    }
+
+    const samples = async () => {
+      const values = [];
+      for (let index = 0; index < 60; index++) {
+        const start = performance.now();
+        assert.equal((await auth('phase5a', 'lab-only-5a')).kind, 'Access-Accept');
+        values.push(performance.now() - start);
+      }
+      return Math.round(values.sort((a, b) => a - b)[56]);
+    };
+    const incoming = {
+      ignored: 0,
+      repeated: [],
+      cards: Array.from({ length: 2000 }, (_, i) => ({
+        line: i + 1,
+        code: 'LAB-' + String(i).padStart(6, '0'),
+        voucherType: 'same',
+        password: null,
+      })),
+    };
+    const input = { ...opts, batchCode: 'parallel-import' };
+    const before = await samples();
+    const [during, stored] = await Promise.all([
+      samples(),
+      (async () => {
+        const preview = await importStock(scope, input, incoming);
+        return importStock(scope, { ...input, action: 'commit', snapshot: preview.snapshot }, incoming);
+      })(),
+    ]);
+    assert.equal(stored.count, 2000);
+    const after = await samples();
+    console.log(
+      '60 PPP authentications per series, p95 ms before, during and after import of 2000',
+      before,
+      during,
+      after,
+    );
+  }
+};
