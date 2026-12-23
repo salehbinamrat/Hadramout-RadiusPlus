@@ -90,10 +90,22 @@ export async function listVouchers(params: ListVouchersParams) {
   }
   const { scopedRouterIds } = selection;
   // The selected rows and their revision must describe the same read view.
-  const { total, stats, snapshot, vouchers } = await prisma.$transaction(async tx => ({
-    ...await voucherSummary(tx, selection),
-    vouchers: await voucherRows(tx, selection, limit, (page - 1) * limit),
-  }), { isolationLevel: 'RepeatableRead', timeout: 30_000 });
+  const { total, stats, snapshot, vouchers } = await prisma.$transaction(async tx => {
+    const summary=await voucherSummary(tx, selection);
+    const rows=await voucherRows(tx, selection, limit, (page - 1) * limit);
+    if(!params.operatorScope?.isGlobal || params.operatorScope.role!=='SUPER_ADMIN' || !rows.length)
+      return {...summary,vouchers:rows};
+    const grants=await tx.voucherRadiusGrant.findMany({
+      where:{voucherId:{in:rows.map(v=>v.id)}},select:{voucherId:true,routerId:true},
+    });
+    const grouped=new Map<string,string[]>();
+    for(const g of grants){
+      const ids=grouped.get(g.voucherId)??[];
+      ids.push(g.routerId);
+      grouped.set(g.voucherId,ids);
+    }
+    return {...summary,vouchers:rows.map(v=>({...v,extraRouterIds:grouped.get(v.id)??[]}))};
+  }, { isolationLevel: 'RepeatableRead', timeout: 30_000 });
 
   const batchesWhere = scopedRouterIds !== null
     ? { routerId: { in: scopedRouterIds } }
@@ -145,6 +157,7 @@ export interface GenerateVouchersInput {
   routerId?: string;
   agentId?: string;
   assignmentSnapshot?: string;
+  extraRouterIds?: string[];
   codeLength?: number;
   prefix?: string;
   voucherType?: string;
@@ -169,7 +182,17 @@ export async function insertVoucherStock(
   tx: Prisma.TransactionClient,
   profile: Pick<import('@prisma/client').hotspotProfile, 'name' | 'groupProfile' | 'speed' | 'validityUnit' | 'validityValue'>,
   voucherData: Prisma.hotspotVoucherCreateManyInput[],
-) {
+): Promise<{ count: number }> {
+  // Limit time spent serializing large INSERTs on the authentication event
+  // loop. All chunks still share the caller's transaction and one receipt.
+  if (voucherData.length > 250) {
+    let count = 0;
+    for (let offset = 0; offset < voucherData.length; offset += 250) {
+      const batch = await insertVoucherStock(tx, profile, voucherData.slice(offset, offset + 250));
+      count += batch.count;
+    }
+    return { count };
+  }
   const profileName = profile.name.toLowerCase().replace(/[^a-z0-9]/g, '');
   const result = await tx.hotspotVoucher.createMany({ data: voucherData });
   if (result.count !== voucherData.length) throw new Error('Incomplete voucher issuance');
@@ -203,9 +226,11 @@ export async function insertVoucherStock(
     );
   }
 
-  await tx.radcheck.createMany({ data: radcheckRows });
-  await tx.radusergroup.createMany({ data: radusergroupRows });
-  await tx.radgroupreply.createMany({ data: radgroupreplyRows });
+  const checks = await tx.radcheck.createMany({ data: radcheckRows });
+  const memberships = await tx.radusergroup.createMany({ data: radusergroupRows });
+  const replies = await tx.radgroupreply.createMany({ data: radgroupreplyRows });
+  if (checks.count !== result.count || memberships.count !== result.count || replies.count !== radgroupreplyRows.length)
+    throw voucherInputError('لم تكتمل قواعد RADIUS. أُلغي حفظ الجزء بأكمله.');
   return result;
 }
 
@@ -273,9 +298,12 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
     throw voucherInputError('عدد الرموز الممكنة أقل من الكمية المطلوبة. زد طول الرمز أو قصّر البادئة.');
   }
   const batchCode = normalizedBatchInput || 'BATCH-' + crypto.randomUUID();
+  const extra = [...(data.extraRouterIds ?? [])].sort();
+  if (extra.length && (!routerId || agentId || extra.length>32 || new Set([routerId,...extra]).size!==extra.length+1))
+    throw voucherInputError('راجع نطاق استخدام الكروت والشبكات المختارة.');
   const fingerprint = createHash('sha256').update(JSON.stringify([
     session?.user?.id, batchCode, total, perPart, profileId, routerId || null, agentId || null,
-    codeLength, normalizedPrefix, codeType, voucherType, _lockMac,
+    codeLength, normalizedPrefix, codeType, voucherType, _lockMac, ...extra,
   ])).digest('hex');
   // Preserve unoccupied candidates even if a concurrent write forces a transaction retry.
   const choices = new Map<string, string>();
@@ -307,9 +335,9 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
 
     const profile = await tx.hotspotProfile.findUnique({ where: { id: profileId } });
     if (!profile?.isActive) throw voucherInputError('الباقة غير موجودة أو موقوفة.', 'NOT_FOUND');
-    if (routerId && !(await tx.router.findUnique({ where: { id: routerId }, select: { id: true } }))) {
-      throw voucherInputError('الراوتر غير موجود.', 'NOT_FOUND');
-    }
+    if (routerId && await tx.router.count({
+      where:{id:{in:[routerId,...extra]},isActive:true,authMode:'radius'},
+    }) !== extra.length+1) throw voucherInputError('اختر راوترات نشطة تعمل بنظام RADIUS.');
     const prices = snapshotVoucherPrices(profile);
     const profileSnapshot = voucherProfileSnapshot(profile);
     if (batch.issued && batch.profileSnapshot !== profileSnapshot) {
@@ -326,6 +354,15 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       status: 'WAITING', ...prices,
     }));
     const result = await insertVoucherStock(tx, profile, voucherData);
+    if (routerId && extra.length) {
+      for (let start=0;start<voucherData.length;start+=250) {
+        const rows=voucherData.slice(start,start+250).flatMap(v=>extra.map(id=>({
+          voucherId:v.id!, ownerId:routerId, routerId:id,
+        })));
+        const saved=await tx.voucherRadiusGrant.createMany({data:rows});
+        if (saved.count!==rows.length) throw voucherInputError('لم يكتمل حفظ نطاق الكروت.');
+      }
+    }
     const issued = batch.issued + result.count;
     await tx.voucherIssueBatch.update({
       where: { batchCode },
@@ -361,7 +398,7 @@ export async function generateVouchers(data: GenerateVouchersInput, session: Ses
       description: `Generated ${result.count} vouchers in batch ${batchCode}`,
       module: 'hotspot',
       status: 'success',
-      metadata: { batchCode, profileId, agentId, part, total, quantity: result.count },
+      metadata: { batchCode, profileId, agentId, routerId, extraRouterIds:extra, part, total, quantity: result.count },
     });
   } catch (logError) {
     console.error('Activity log error:', logError);
@@ -437,7 +474,7 @@ export async function patchVouchers(
     routerId?: string | null;
     agentId?: string | null;
     clearAgent?: boolean;
-    clearRouter?: boolean; preview?: boolean; snapshot?: string;
+    extraRouterIds?:string[]; clearRouter?: boolean; preview?: boolean; snapshot?: string;
   },
   session: Session | null,
   operatorScope?: OperatorScope | null
@@ -452,6 +489,15 @@ export async function patchVouchers(
   }
 
   const updateData: Record<string, unknown> = {};
+  if (fields.extraRouterIds!==undefined) {
+    const extra=fields.extraRouterIds;
+    if (!operatorScope?.isGlobal || operatorScope.role!=='SUPER_ADMIN')
+      throw voucherInputError('تعديل النطاق الإضافي يتطلب صلاحية المدير العام.', 'FORBIDDEN');
+    if (!fields.routerId || fields.clearRouter || fields.agentId || !Array.isArray(extra) || extra.length>32 ||
+        extra.some(id=>typeof id!=='string'||!id||id.length>191) || new Set([fields.routerId,...extra]).size!==extra.length+1)
+      throw voucherInputError('راجع النطاق الإضافي والراوتر الرئيسي.');
+    updateData.extraRouterIds=[...extra].sort();
+  }
   if (fields.profileId) updateData.profileId = fields.profileId;
   if (fields.routerId) updateData.routerId = fields.routerId;
   else if (fields.clearRouter) updateData.routerId = null;

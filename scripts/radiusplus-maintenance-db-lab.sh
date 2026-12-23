@@ -134,8 +134,17 @@ prior_version=$(sql "SELECT sessionVersion FROM agents WHERE id='distribution-fi
 git archive 11e4043c9e985b92dc12839aa7002684101f3fa2 -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
 prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
 check_history login
+readonly airmax_schema=c60217cb4ab1e3c437b05f38158b51ee8b970810
+git merge-base --is-ancestor "$airmax_schema" HEAD
+git archive "$airmax_schema" -- backend/prisma/schema.prisma backend/prisma/migrations | tar -xf - -C "$base_dir"
+prisma migrate deploy --schema "$base_dir/backend/prisma/schema.prisma"
+check_history airmax
+[[ $(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('radius_attempts','voucher_radius_grants')") = 0 ]]
 prisma migrate deploy
 check_history complete
+[[ $(sql 'SELECT COUNT(*) FROM radius_attempts') = 0 ]]
+[[ $(sql 'SELECT COUNT(*) FROM voucher_radius_grants') = 0 ]]
+[[ $(sql "SELECT COUNT(*) FROM information_schema.referential_constraints WHERE constraint_schema=DATABASE() AND table_name='voucher_radius_grants' AND delete_rule='CASCADE'") = 2 ]]
 [[ $(sql "SELECT COUNT(*) FROM antenna_nodes") = 0 ]]
 ANTENNA_DISPOSABLE=yes node backend/tests/antennas/database.lab.mjs
 [[ $(sql "SELECT COUNT(*) FROM antenna_nodes") = 0 ]]
@@ -171,4 +180,4 @@ sql "UPDATE radacct SET acctstarttime='2026-01-01 11:02:00',acctstoptime=NULL,ac
 [[ $(sql "SELECT COUNT(*) FROM radacct WHERE acctuniqueid='maintenance-closed'
           AND acctstarttime='2026-01-01 11:00:00' AND acctstoptime='2026-01-01 11:01:00'
           AND acctinputoctets=7200 AND acctsessiontime=60") = 1 ]]
-echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 25 migrations, schema parity, retained data and both accounting triggers.'
+echo 'PASS: 24.0.3 maintenance, verified backup and restore, 9 to 26 migrations, schema parity, retained data and both accounting triggers.'

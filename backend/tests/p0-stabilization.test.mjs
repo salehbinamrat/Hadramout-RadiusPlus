@@ -20,7 +20,7 @@ function load(file, dependencies = {}) {
     if (id === 'server-only') return {};
     if (Object.hasOwn(dependencies, id)) return dependencies[id];
     throw new Error(`Unmocked dependency ${id}`);
-  }, console: { log: noop, warn: noop, error: noop }, process, Date, BigInt, URL, Headers, Set, Map, Promise };
+  }, console: { log: noop, warn: noop, error: noop }, process, crypto:globalThis.crypto, Date, BigInt, URL, Headers, Set, Map, Promise };
   vm.runInNewContext(outputText, context, { filename: file });
   return module.exports;
 }
@@ -48,21 +48,47 @@ test('legacy central voucher mutation functions never connect to a router or upd
   assert.equal((await service.cleanupOrphanedMikrotikUsers('nas-1', { dryRun: false })).removedCount, 0);
 });
 
-test('archive read error propagates instead of silently granting zero historic usage', async () => {
-  const service = load('backend/src/server/services/radius/radacct-retention.ts', { '@/server/db/client': { prisma: {} } });
-  await assert.rejects(service.getArchivedUsageForUser('voucher', { $queryRawUnsafe: async () => { throw new Error('database unavailable'); } }), /database unavailable/);
-  const none = await service.getArchivedUsageForUser('voucher', { $queryRawUnsafe: async () => [] });
-  assert.equal(none.archivedTotalBytes, 0n);
+const noSessions = {
+  kind: 'summary', session_count: 0n, identities: 0n, invalid_rows: 0n, active_count: 0n,
+  input_count: 0n, output_count: 0n, duration_count: 0n,
+  input_bytes: '0', output_bytes: '0', duration_seconds: '0',
+};
+function usageSnapshot(query) {
+  const prisma = {
+    $transaction: async (fn, options) => {
+      assert.equal(options.isolationLevel, 'RepeatableRead');
+      return fn({ $queryRaw: query });
+    },
+  };
+  return load('backend/src/server/services/radius/radacct-retention.ts', { '@/server/db/client': { prisma } });
+}
+
+test('archive read error propagates and an empty snapshot is not an error', async () => {
+  const failed = usageSnapshot(async () => { throw new Error('database unavailable'); });
+  await assert.rejects(failed.readVoucherUsageSnapshot('voucher'), /database unavailable/);
+  const none = await usageSnapshot(async () => [noSessions]).readVoucherUsageSnapshot('voucher');
+  assert.equal(none.archivedUsage.archivedTotalBytes, 0n);
+  assert.equal(none.sessionCount, 0);
 });
 
-test('live and archive are read inside one RepeatableRead transaction; retention cannot delete', async () => {
-  let seen = [];
-  const tx = { radacct: { findMany: async () => { seen.push('live'); return [{ acctuniqueid: 's1' }]; } }, $queryRawUnsafe: async () => { seen.push('archive'); return [{ archived_total_bytes: 15n, archived_input_bytes: 7n, archived_output_bytes: 8n, archived_session_time: 60 }]; } };
-  const service = load('backend/src/server/services/radius/radacct-retention.ts', { '@/server/db/client': { prisma: { $transaction: async (fn, opts) => { assert.equal(opts.isolationLevel, 'RepeatableRead'); return fn(tx); } } } });
+test('live and archive use one parameterized RepeatableRead query; retention cannot delete', async () => {
+  let calls = 0;
+  const service = usageSnapshot(async (sql, ...args) => {
+    calls++;
+    assert.match(sql.join('?'), /FROM radacct WHERE username = \?\s+UNION ALL[\s\S]+FROM radacct_usage_archive WHERE username = \?/);
+    assert.deepEqual(args, ['voucher', 'voucher']);
+    return [
+      {kind:'archive', archived_total_bytes: 15n, archived_input_bytes: 7n, archived_output_bytes: 8n, archived_session_time: 60},
+      {...noSessions, session_count:1n, identities:1n, input_count:1n, output_count:1n,
+        duration_count:1n, input_bytes:'9007199254740993', duration_seconds:'1'},
+    ];
+  });
   const snap = await service.readVoucherUsageSnapshot('voucher');
   assert.equal(snap.archivedUsage.archivedTotalBytes, 15n);
-  assert.equal(snap.radacctRows.length, 1);
-  assert.deepEqual(seen, ['live', 'archive']);
+  assert.equal(snap.sessionCount, 1);
+  assert.equal(snap.liveUsage.totalInputBytes, 9007199254740993n);
+  assert.equal(snap.liveUsage.totalSessionTimeSeconds, 1);
+  assert.equal(calls, 1);
   const retained = await service.pruneClosedRadacctHistory({ dryRun: false });
   assert.equal(retained.deletedCount, 0);
   assert.match(retained.skippedReason, /SUSPENDED/);
@@ -153,14 +179,24 @@ test('accounting retries expired vouchers, targets exact active session and refu
   const profileVersion = new Date('2026-12-12T00:00:00Z');
   const checkVersion = where => { assert.equal(where.id,'v'); assert.equal(where.status,status); assert.equal(where.updatedAt,cardVersion); assert.equal(where.profile.updatedAt,profileVersion); };
   class Response { constructor(body, options) { this.body = body; this.status = options.status; } static json = reply.json; }
-  const route = load('backend/src/app/api/radius/accounting/route.ts', {
+  const adapters = {
     'next/server': { NextResponse: Response }, 'node:net': { isIP: value => value === '10.0.0.1' ? 4 : 0 },
     '@/server/middleware/internal-only': { rejectNonLocal: () => null }, '@/lib/radius-quota': quota,
     '@/server/crypto/secret-vault': { decryptSecret: (v) => v },
-    '@/server/services/radius/radacct-retention': { readVoucherUsageSnapshot: async () => ({ radacctRows: [{ acctuniqueid: 's', acctinputoctets: 100n, acctoutputoctets: 0n }], archivedUsage: { archivedTotalBytes: 0n, archivedSessionTime: 0 } }) },
+    '@/server/services/radius/radacct-retention': { readVoucherUsageSnapshot: async () => ({ liveUsage: {totalBytes:100n,totalSessionTimeSeconds:0}, archivedUsage: { archivedTotalBytes: 0n, archivedSessionTime: 0 } }) },
     '@/server/services/radius/coa.service': { sendDisconnectRequest: async session => { calls.push(session); return { success }; } },
-    '@/server/db/client': { prisma: { hotspotVoucher: { findUnique: async () => ({ id: 'v', code: 'v', status, updatedAt:cardVersion, profile: { usageQuota: 100n, updatedAt:profileVersion } }), findFirst: async ({where}) => { checkVersion(where); return stale ? null : {id:'v'}; }, updateMany: async ({where,data}) => { updates++; checkVersion(where); assert.equal(data.status,'EXPIRED'); return { count: stale ? 0 : 1 }; } }, radacct: { findMany: async () => [{ nasipaddress: '10.0.0.1', acctsessionid: 'session-1', framedipaddress: '' }] }, router: { findMany: async () => [{ nasname: '10.0.0.1', secret: 'test-secret' }, ...(ambiguous ? [{ nasname: '10.0.0.1', secret: 'other' }] : [])] } } },
-  });
+    '@/server/db/client': { prisma: {
+      pppoeUser:{findUnique:async()=>null},
+      cronLock:{createMany:async()=>({count:1}),updateMany:async()=>({count:1})},
+      radiusAttempt:{updateMany:async()=>({count:1})},
+      hotspotVoucher: { findUnique: async () => ({ id: 'v', code: 'v', routerId:'nas1',createdAt:new Date(0), status, updatedAt:cardVersion, profile: { usageQuota: 100n, updatedAt:profileVersion } }), findFirst: async ({where}) => {
+      if (where.updatedAt) checkVersion(where);
+      else { assert.equal(where.status,'EXPIRED'); assert.equal(where.profile.updatedAt,profileVersion); }
+      return stale ? null : {id:'v', code:'v'}; }, updateMany: async ({where,data}) => { updates++; checkVersion(where); assert.equal(data.status,'EXPIRED'); return { count: stale ? 0 : 1 }; } }, radacct: { findMany: async () => [{ username:'v',radacctid:1n,acctuniqueid:'e'.repeat(32),acctstarttime:new Date(2000),nasipaddress: '10.0.0.1', acctsessionid: 'session-1', framedipaddress: '' }] }, router: { findMany: async () => [{ id:'nas1', isActive:true, authMode:'radius', nasname: '10.0.0.1', secret: 'test-secret' }, ...(ambiguous ? [{ nasname: '10.0.0.1', secret: 'other' }] : [])] } } },
+  };
+  adapters['@/server/services/radius/accounting-dispatch']=load('backend/src/server/services/radius/accounting-dispatch.ts');
+  adapters['@/server/services/radius/verified-disconnect']=load('backend/src/server/services/radius/verified-disconnect.ts',adapters);
+  const route=load('backend/src/app/api/radius/accounting/route.ts',adapters);
   const request = { json: async () => ({ username: 'v', statusType: 'Interim-Update' }) };
   assert.equal((await route.POST(request)).status, 204);
   assert.equal(calls.length, 1); assert.equal(calls[0].acctSessionId, 'session-1'); assert.equal(calls[0].nasSecret, 'test-secret');
@@ -289,9 +325,8 @@ test('external task ownership prevents reset during processing and stale complet
 
 
 test('archive rows reject inconsistent, missing, negative or unsafe persisted counters', async () => {
-  const service = load('backend/src/server/services/radius/radacct-retention.ts', { '@/server/db/client': { prisma: {} } });
-  const valid = {archived_input_bytes:'9007199254740993',archived_output_bytes:2n,archived_total_bytes:'9007199254740995',archived_session_time:60};
-  const read = rows => service.getArchivedUsageForUser('voucher', { $queryRawUnsafe: async () => rows });
+  const valid = {kind:'archive', archived_input_bytes:'9007199254740993',archived_output_bytes:2n,archived_total_bytes:'9007199254740995',archived_session_time:60};
+  const read = async rows => (await usageSnapshot(async () => [noSessions,...rows]).readVoucherUsageSnapshot('voucher')).archivedUsage;
   assert.equal((await read([valid])).archivedTotalBytes,9007199254740995n);
   for (const patch of [
     {archived_input_bytes:null}, {archived_input_bytes:-1n},
@@ -300,25 +335,33 @@ test('archive rows reject inconsistent, missing, negative or unsafe persisted co
     {archived_session_time:'1.5'}, {archived_session_time:'9007199254740993'},
   ]) await assert.rejects(read([{...valid,...patch}]));
   await assert.rejects(read(null));
+  await assert.rejects(read([{...valid, kind:'unknown'}]));
   await assert.rejects(read([valid,valid]));
   assert.equal((await read([])).archivedTotalBytes,0n);
 });
 
 test('snapshot rejects ambiguous live session identity and corrupt counters; retains nullable start counters', async () => {
   let rows = [];
-  let archive = [];
-  const tx = {radacct:{findMany:async()=>rows},$queryRawUnsafe:async()=>archive};
-  const service = load('backend/src/server/services/radius/radacct-retention.ts', {'@/server/db/client':{prisma:{$transaction:async(fn)=>fn(tx)}}});
+  const service = usageSnapshot(async (sql) => {
+    const text = sql.join('?');
+    assert.match(text, /COUNT\(DISTINCT acctuniqueid\)/);
+    assert.match(text, /acctinputoctets < 0 OR acctoutputoctets < 0/);
+    return rows;
+  });
   const read = () => service.readVoucherUsageSnapshot('voucher');
-  const valid = {acctuniqueid:'session-a',acctsessionid:'nas-local-1',acctinputoctets:null,acctoutputoctets:0n,acctsessiontime:null};
-  rows = [valid,{...valid,acctuniqueid:'session-b'}];
-  assert.equal((await read()).radacctRows.length,2);
-  for(const patch of [{acctuniqueid:''},{acctuniqueid:' session-a '},{acctinputoctets:-1n},{acctoutputoctets:1.5},{acctsessiontime:-1}]) {
+  const valid = {...noSessions, session_count:2n, identities:2n, output_count:1n, active_count:1n};
+  rows = [valid];
+  assert.equal((await read()).sessionCount, 2);
+  assert.equal((await read()).inputCount, 0);
+  assert.equal((await read()).outputCount, 1);
+  for (const patch of [{invalid_rows:1n},{identities:1n},{input_bytes:'-1'},{output_bytes:1.5},
+    {duration_seconds:-1},{input_count:3n},{active_count:null}]) {
     rows=[{...valid,...patch}]; await assert.rejects(read());
   }
+  rows=[]; await assert.rejects(read());
   rows=[valid,valid]; await assert.rejects(read());
-  rows=[{...valid,acctsessiontime:1}];
-  archive=[{archived_input_bytes:0n,archived_output_bytes:0n,archived_total_bytes:0n,archived_session_time:Number.MAX_SAFE_INTEGER}];
+  rows=[{...valid,duration_seconds:'1',duration_count:1n},
+    {kind:'archive',archived_input_bytes:0n,archived_output_bytes:0n,archived_total_bytes:0n,archived_session_time:Number.MAX_SAFE_INTEGER}];
   await assert.rejects(read(),/Unsafe combined accounting duration/);
   assert.equal((await service.pruneClosedRadacctHistory({dryRun:false})).deletedCount,0);
 });
@@ -380,4 +423,53 @@ test('agent splits conserve the package fee or configured percentage in integer 
     assert.equal(terms.costPrice,1000-p*10);
   }
   assert.throws(()=>allocateCommission({...pos,parentShareBps:10001},50));
+});
+
+test('only a scoped voucher viewer can read a balance, never cached or inferred from a missing row', async () => {
+  let allowed = false, denied = false, lookups = 0;
+  const operator = { isGlobal: false, allowedRouterIds: ['west'] };
+  const adapters = {
+    'next/server': { NextResponse: reply },
+    '@/server/middleware/api-auth': { requirePermission: async permission => {
+      assert.equal(permission, 'vouchers.view');
+      return allowed ? { authorized: true, session: {} } : { authorized: false, response: { status: 401 } };
+    } },
+    '@/server/auth/resolve-operator-scope': { resolveSessionOperatorScope: async () => denied ? { isDenied: true } : operator },
+    '@/server/auth/tenant-scope': { intersectRouterScope: s => ({ allowed: s === operator }) },
+    '@/server/db/client': { prisma: {} }, '../send-whatsapp/route': {},
+    '@/server/services/voucher-deletion': {}, '@/server/services/agent-notification.service': {},
+    '@/server/services/radius/voucher-balance': { readVoucherBalance: async (_, scope, id) => {
+      lookups++;
+      assert.equal(scope, operator);
+      if (id === 'other') return null;
+      if (id === 'broken') throw new Error('private data');
+      return { remainingBytes: '9007199254740993' };
+    } },
+  };
+  const route = load('backend/src/app/api/hotspot/voucher/[id]/route.ts', adapters);
+  const get = id => route.GET({}, { params: Promise.resolve({ id }) });
+  assert.equal((await get('card')).status, 401);
+  allowed = true;
+  denied = true;
+  assert.equal((await get('card')).status, 403);
+  denied = false;
+  assert.equal((await get('a/b')).status, 400);
+  assert.equal(lookups, 0);
+  assert.equal((await get('other')).status, 404);
+  const failed = await get('broken');
+  assert.equal(failed.status, 503);
+  assert.doesNotMatch(JSON.stringify(failed.body), /private data/);
+  const ok = await get('card');
+  assert.equal(ok.status, 200);
+  assert.match(ok.headers['Cache-Control'], /no-store/);
+  assert.equal(ok.body.balance.remainingBytes, '9007199254740993');
+  assert.equal(lookups, 3);
+});
+
+test('central stock deletion routes never enqueue or invoke RouterOS account cleanup', () => {
+  for (const subpath of ['[id]', 'delete-multiple']) {
+    const source = fs.readFileSync(path.join(root, 'backend/src/app/api/hotspot/voucher', subpath, 'route.ts'), 'utf8');
+    assert.match(source, /await deleteVoucherSelection\(/);
+    assert.doesNotMatch(source, /services\/mikrotik|remove\w*Voucher\w*From\w*Mikrotik/);
+  }
 });

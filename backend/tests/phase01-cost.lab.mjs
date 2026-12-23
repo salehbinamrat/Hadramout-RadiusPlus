@@ -18,7 +18,7 @@ const round=x=>+x.toFixed(2);
 const p95=arr=>round([...arr].sort((x,y)=>x-y)[Math.ceil(arr.length*.95)-1]);
 const adapters=new Set([
   '@/server/db/client','@/server/auth/tenant-scope','@/server/crypto/secret-vault',
-  '@/lib/voucher-calendar-validity','@/lib/voucher-creation-mode','./radius/coa.service','./voucher-deletion',
+  '@/lib/voucher-calendar-validity','@/lib/voucher-creation-mode','./radius/coa.service','./voucher-deletion','./agent-access-request',
   'next/server','node:fs/promises','@/server/services/notifications/event-notices.service',
   '@/server/middleware/rate-limit','@/lib/upload-dir'
 ]);
@@ -27,13 +27,13 @@ const hooks=()=>registerHooks({
     if(context.parentURL?.startsWith(src(''))) {
       if(adapters.has(name)) return {shortCircuit:true,url:import.meta.url};
       if(name==='@/server/finance/topup-request')return {shortCircuit:true,url:src('server/finance/topup-request.ts')};
-      if(!['sharp','node:path','node:crypto'].includes(name)) throw Error('non-isolated dependency: '+name);
+      if(!['sharp','node:path','node:crypto','node:net'].includes(name)) throw Error('non-isolated dependency: '+name);
     }
     return next(name,context)
   }
 });
 const unsupported=()=>{throw Error('unsupported in fixture')};
-export const intersectRouterScope=unsupported, decryptSecret=v=>v,
+export const decideAccessRequest=unsupported, intersectRouterScope=unsupported, decryptSecret=v=>v,
   voucherCalendarDeadlineMs=unsupported,normalizeVoucherCreationMode=unsupported,
   sendDisconnectRequest=unsupported,voucherInputError=unsupported;
 export const NextRequest=Request, NextResponse=Response,
@@ -129,7 +129,7 @@ async function measureVoucher() {
   for(const expired of [false,true])for(const n of [100,1000,25000]){
     const keys=Array.from({length:n},(_,i)=>'name'+(i+1));
     const session=username=>({username,acctsessionid:username,nasipaddress:'192.0.2.1',
-      radacctid:BigInt(username.slice(4)),acctuniqueid:username});
+      radacctid:BigInt(username.slice(4)),acctuniqueid:username,acctstarttime:new Date(2000)});
     const m=expired?n/10:0;
     const calls={};
     let outstanding=0,maxConcurrent=0,attempts=0;
@@ -141,7 +141,8 @@ async function measureVoucher() {
       return fn(arg)
     };
     prismaState={
-      cronLock:{deleteMany:probe('lockDelete',()=>({count:0})),create:probe('lockCreate',()=>({}))},
+      radiusAttempt:{updateMany:probe('receipt',()=>({count:1}))},
+      cronLock:{createMany:probe('claim',()=>({count:1})),updateMany:probe('ack',()=>({count:1})),deleteMany:probe('lockDelete',()=>({count:0})),create:probe('lockCreate',()=>({}))},
       radacct:{
         findFirst:probe('highWater',()=>({radacctid:BigInt(n)})),
         findMany:arg=>arg.where.radacctid?probe('pages',({where:{radacctid:{gt,lte}},take})=>{
@@ -153,7 +154,7 @@ async function measureVoucher() {
       hotspotVoucher:{
         findMany:probe('batches',({where:{code}})=>{
           assert.ok(code.in.length<=500);
-          return code.in.filter(key=>expired&&key.endsWith('0')).map(code=>({id:code,code,routerId:'R',status:'EXPIRED'}))
+          return code.in.filter(key=>expired&&key.endsWith('0')).map(code=>({id:code,code,routerId:'R',status:'EXPIRED',createdAt:new Date(1000)}))
         }),
         findFirst:probe('check',({where:{code}})=>({code})),
       },
@@ -165,7 +166,9 @@ async function measureVoucher() {
     assert.equal(result.disconnected,m);assert.equal(attempts,m);
     assert.equal(maxConcurrent,1);
     assert.equal(calls.pages,Math.ceil(n/500));assert.equal(calls.batches,calls.pages);
-    assert.ok(callsTotal<=4+2*Math.ceil(n/500)+5*m);
+    assert.equal(calls.stop,undefined);
+    assert.equal(calls.receipt??0,m);
+    assert.ok(callsTotal<=4+2*Math.ceil(n/500)+7*m);
 
     console.log(JSON.stringify({n,m,calls,callsTotal,maxConcurrent,attempts}))
   }

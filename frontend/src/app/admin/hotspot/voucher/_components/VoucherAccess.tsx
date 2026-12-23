@@ -26,24 +26,27 @@ export function VoucherAccess({card, canManage, refresh}: {card: AccessCard; can
   const [choice,setChoice] = useState<{action: Action; revision: number}>()
   const [reason,setReason] = useState('')
   const [error,setError] = useState('')
+  const [notice,setNotice] = useState('')
   const [busy,setBusy] = useState(false)
   const lock = useRef(false)
   const working = card.disconnectState === 'working' && Date.parse(card.pauseLeaseUntil || '') > Date.now()
   const begin = (action: Action) => {
-    setReason(''); setError(''); setChoice({action,revision:card.pauseRevision ?? 0})
+    setReason(''); setError(''); setNotice(''); setChoice({action,revision:card.pauseRevision ?? 0})
   }
   async function submit() {
     if (!choice || !reason.trim() || lock.current) return
     lock.current = true
     setBusy(true)
     try {
-      const reply = await apiAdmin<{paused:boolean; remaining:number; revision:number}>('/api/hotspot/voucher/access',{
+      const reply = await apiAdmin<{paused:boolean; remaining:number; outstanding?:number; revision:number; disconnectState?:string}>('/api/hotspot/voucher/access',{
         method:'POST',body:JSON.stringify({ id:card.id, ...choice, reason:reason.trim() }),
       })
       if (reply.paused !== (choice.action !== 'resume') || reply.revision !== choice.revision + (choice.action === 'retry' ? 0 : 1))
         throw new Error('تعذّر مطابقة النتيجة. حدّث القائمة.')
-      if (reply.remaining) setError('الكرت موقوف. لم يتأكد فصل ' + reply.remaining + ' من الجلسات. أغلق النافذة وأعد محاولة الفصل.')
-      else setChoice(undefined)
+      if (reply.disconnectState === 'awaiting_stop')
+        setNotice('أكّد الراوتر الفصل. انتظر المحاسبة النهائية ثم حدّث القائمة. يمكن إعادة إرسال الطلب بعد 5 دقائق إذا بقيت الجلسة مفتوحة.')
+      else if (reply.remaining) setNotice('الكرت موقوف. عدد الجلسات التي لم يؤكّد الراوتر فصلها ' + (reply.outstanding ?? reply.remaining) + '. راجع المحاسبة ثم أعد المحاولة بعد 30 ثانية.')
+      setChoice(undefined)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'تعذّر تأكيد النتيجة. حدّث القائمة.')
     } finally {
@@ -58,8 +61,10 @@ export function VoucherAccess({card, canManage, refresh}: {card: AccessCard; can
       <strong className="text-destructive">{card.pauseFreeze ? 'معلّق · المدة مجمّدة' : 'موقوف · الصلاحية مستمرة'}</strong>
       {card.pauseFreeze && <p>المتبقي <bdi className="font-mono">{balance(card.frozenMs)}</bdi></p>}
       <p>{working ? 'جارٍ التحقق من الفصل' : card.disconnectState === 'confirmed' ? 'تأكد فصل الجلسات' :
+        card.disconnectState === 'awaiting_stop' ? 'أكّد الراوتر الفصل · بانتظار المحاسبة النهائية' :
         card.disconnectState === 'idle' ? 'لا جلسات مفتوحة' : 'الفصل غير مؤكد'}</p>
     </div>}
+    {notice && card.pausedAt && ['pending','awaiting_stop'].includes(card.disconnectState ?? '') && <p role="status">{notice}</p>}
     {canManage && !working && (card.pausedAt ? <>
       {card.status !== 'EXPIRED' && <button type="button" className="underline py-2 text-primary" onClick={()=>begin('resume')}>إعادة التفعيل</button>}
       <button type="button" className="underline py-2" onClick={()=>begin('retry')}>إعادة محاولة الفصل</button>

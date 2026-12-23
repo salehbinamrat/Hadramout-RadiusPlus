@@ -100,6 +100,38 @@ test('a modified RADIUS site cannot select a routine or an older maintenance reh
   }
 });
 
+test('central RADIUS rejects a modified protected tree or a partial rehearsal', () => {
+  const radius = 'e005b0a8f365d3b8843a94fd6dd974e611f400f3';
+  const central = '5a81613cc5ce4bf85342a9d85280bbefc8954b2c';
+  const inputs = [
+    'backend/freeradius-config/mods-available/rest', 'backend/freeradius-config/mods-enabled/rest',
+    'backend/freeradius-config/sites-available/default', 'backend/freeradius-config/sites-enabled/default',
+    'backend/prisma/migrations/20261222000100_radius_evidence/migration.sql', ...paths.slice(-3),
+  ];
+  const sessions = '82c7918e98fdb895c14882d3851d5a4735e7d07e';
+  const sites = inputs.slice(2,4);
+  for (const { ancestor = central, pinned = inputs, extra = [], pair = sites, tip = sessions, later = [] } of [
+    { extra: sites, pair: sites.slice(1) }, { extra: sites, pair: [...sites, inputs[0]] },
+    { extra: sites, tip: base }, { extra: sites, later: [sites[0]] },
+    { extra: sites, later: ['frontend/vps-install/safe-update/worker.sh'] },
+    { ancestor: base }, { pinned: inputs.slice(1) }, { pinned: [...inputs, 'deploy/nginx/extra'] },
+    { extra: [inputs[0]] }, { extra: [inputs[4]] }, { extra: ['frontend/vps-install/safe-update/worker.sh'] },
+  ]) {
+    const git = args => {
+      if (args[0] === 'merge-base') return args[1] === radius ? radius : args[1] === sessions ? tip : ancestor;
+      if (args[4] !== base) {
+        assert.ok(args.includes('deploy/nginx'));
+        assert.ok(protectedPaths.every(p => args.includes(p)));
+      }
+      const changes = args[4] === base ? inputs : args[4] === radius ? pinned :
+        args[4] === sessions ? later : args[5] === sessions ? pair : extra;
+      return changes.map(path => path + '\0').join('');
+    };
+    assert.equal(routineUpgrade(git, base, target), false);
+    assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
+  }
+});
+
 test('RP-01 rejects a different installer blob, wrong mode, missing file or an additional gateway change', () => {
   const path = 'frontend/vps-install/install-nginx.sh';
   const pinned = '9dd22920f1f6a64d70058d56ec5b310bbc915045';
@@ -120,5 +152,30 @@ test('RP-01 rejects a different installer blob, wrong mode, missing file or an a
     };
     assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
     assert.equal(reads, extra ? 0 : 1);
+  }
+});
+
+test('central RADIUS with RP-01 rejects a changed installer, incomplete sites or extra protected edits', () => {
+  const central = '5a81613cc5ce4bf85342a9d85280bbefc8954b2c';
+  const sessions = '82c7918e98fdb895c14882d3851d5a4735e7d07e';
+  const nginx = 'frontend/vps-install/install-nginx.sh';
+  const pinned = '9dd22920f1f6a64d70058d56ec5b310bbc915045';
+  const sites = ['backend/freeradius-config/sites-available/default', 'backend/freeradius-config/sites-enabled/default'];
+  const inputs = ['backend/freeradius-config/mods-available/rest', 'backend/freeradius-config/mods-enabled/rest',
+    ...sites, 'backend/prisma/migrations/20261222000100_radius_evidence/migration.sql', ...paths.slice(-3)];
+  const exact = '100755 blob ' + pinned + '\t' + nginx + '\0';
+  for (const [entry, pair, extra] of [
+    ['', sites, []], [exact.replace('755', '644'), sites, []], [exact.replace(pinned, target), sites, []],
+    [exact, sites.slice(1), []], [exact, sites, [sites[0]]], [exact, sites, ['deploy/nginx/extra']],
+  ]) {
+    const git = args => {
+      if (args[0] === 'merge-base') return args[1];
+      if (args[0] === 'ls-tree') return entry;
+      const changes = args[4] === central ? (args[5] === sessions ? sites : [...pair, nginx]) :
+        args[4] === sessions ? [...extra, nginx] : inputs;
+      return changes.map(p => p + '\0').join('');
+    };
+    assert.equal(routineUpgrade(git, base, target), false);
+    assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
   }
 });

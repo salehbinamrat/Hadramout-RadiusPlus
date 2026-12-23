@@ -653,7 +653,9 @@ CrudConfig vouchersConfig() {
         initial: 'APP-${DateTime.now().microsecondsSinceEpoch}-${math.Random.secure().nextInt(1 << 30)}',
         helper: 'عند انقطاع الاتصال أعد الإرسال من هذا النموذج حتى لا يتكرر الإصدار.'),
       const FieldSpec('quantity', 'عدد الكروت', type: FieldType.integer, required: true, initial: 10, min: 1, max: 25000),
-      FieldSpec('routerId', 'الراوتر', type: FieldType.select, loadOptions: Lookups.routers, helper: 'اتركه فارغاً ليعمل على جميع الراوترات.'),
+      FieldSpec('routerId', 'نطاق استخدام الكروت', type: FieldType.select, required: true,
+        loadOptions: () => Lookups.radiusRouters(includeAll: true),
+        helper: 'يبقى الكرت في حضرموت. اختر الشبكة التي يُسمح بالدخول منها.'),
       const FieldSpec.note('للتخصيص بعد الإصدار، حدّد الكروت واختر تعديل الوكيل لمراجعة صافي الخصم قبل الطباعة.'),
       const FieldSpec.section('تنسيق رمز الكرت'),
       const FieldSpec('prefix', 'البادئة (حروف إنجليزية وأرقام)', helper: 'يُسمح بالحروف الإنجليزية والأرقام والرموز (- _ .) مثل HS-'),
@@ -691,6 +693,8 @@ CrudConfig vouchersConfig() {
     createLabel: 'إنشاء كروت',
     create: (v) async {
       if (v['lockMac'] == true) throw ApiException('ربط الكرت بأول جهاز غير مدعوم في خدمة الإصدار الحالية.');
+      final router = v['routerId'];
+      if (router is! String || router.trim().isEmpty) throw ApiException('حدّد نطاق استخدام الكروت.');
       final total = v['quantity'];
       if (total is! int || total < 1 || total > 25000) throw ApiException('راجع عدد الكروت.');
       // The first replay returns the last committed count, even after a lost response.
@@ -699,7 +703,8 @@ CrudConfig vouchersConfig() {
         final part = issued ~/ 2000 + 1;
         final quantity = math.min(2000, total - issued);
         final data = await _api.postLong('/api/hotspot/voucher/issue/part', data: {
-          ...v, 'part': part, 'quantity': quantity, 'totalQuantity': total,
+          ...v, 'routerId': router == '*' ? '' : router, 'allRadius': router == '*',
+          'part': part, 'quantity': quantity, 'totalQuantity': total,
         });
         final next = data is Map ? data['issued'] : null;
         if (data is! Map || data['batchCode'] != v['batchCode'] || data['part'] != part ||
@@ -765,7 +770,7 @@ CrudConfig vouchersConfig() {
           fields: [
             const FieldSpec.note('اترك الحقول التي لا تريد تعديلها فارغة.'),
             FieldSpec('profileId', 'الباقة', type: FieldType.select, loadOptions: Lookups.hotspotProfiles),
-            FieldSpec('routerId', 'الراوتر', type: FieldType.select, loadOptions: Lookups.routers),
+            FieldSpec('routerId', 'الراوتر', type: FieldType.select, loadOptions: Lookups.radiusRouters),
             const FieldSpec('clearRouter', 'إلغاء تخصيص الراوتر', type: FieldType.toggle),
             FieldSpec('agentId', 'الوكيل', type: FieldType.select, loadOptions: Lookups.agents),
             const FieldSpec('clearAgent', 'إلغاء تخصيص الوكيل', type: FieldType.toggle),
@@ -834,7 +839,7 @@ CrudConfig vouchersConfig() {
           fields: [
             const FieldSpec.note('اختر باقة واحدة للكروت الجديدة والمستخدمة. تحصل كل إضافة على رصيد كامل عند أول دخول.'),
             FieldSpec('profileId', 'الباقة', type: FieldType.select, required: true, loadOptions: Lookups.hotspotProfiles),
-            FieldSpec('routerId', 'راوتر RADIUS', type: FieldType.select, required: true, loadOptions: Lookups.routers),
+            FieldSpec('routerId', 'راوتر RADIUS', type: FieldType.select, required: true, loadOptions: Lookups.radiusRouters),
             const FieldSpec('voucherType', 'عند غياب كلمة المرور', type: FieldType.select, required: true, initial: 'same',
               options: [('same', 'كلمة المرور هي رقم الكرت'), ('username_only', 'الدخول بالرقم فقط')]),
             const FieldSpec('batchCode', 'رمز الدفعة (اختياري)', hint: 'تلقائي'),

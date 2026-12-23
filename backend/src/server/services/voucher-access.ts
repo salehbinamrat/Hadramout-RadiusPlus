@@ -93,7 +93,7 @@ export async function disconnectExpiredVoucherSessions(send: Send = sendDisconne
           if (!expired.count) { byCode.delete(v.code); continue; }
           v.status = 'EXPIRED';
         }
-        disconnected += await disconnectSessions({ username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => {
+        disconnected += await disconnectSessions({ voucherId: v.id, username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => {
           if (await collision()) return false;
           const current = await prisma.hotspotVoucher.findFirst({
             where: { ...identity, status: 'EXPIRED', expiresAt: v.expiresAt }, select: { code: true },
@@ -113,20 +113,29 @@ async function disconnect(v: hotspotVoucher, actor: Actor, send: Send) {
   const token = v.pauseAttempt;
   if (!token) throw conflict();
   const live = openSessions(v.code);
-  const confirmed = await disconnectSessions({ username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => Boolean(await prisma.hotspotVoucher.findFirst({
+  const acknowledged = new Set<bigint>();
+  const confirmed = await disconnectSessions({ voucherId: v.id, username: v.code, routerId: v.routerId, createdAt: v.createdAt }, send, async () => Boolean(await prisma.hotspotVoucher.findFirst({
     where: { id: v.id, pauseAttempt: token, pausedAt: { not: null }, pauseLeaseUntil: { gt: new Date(Date.now() + 25000) } },
     select: { id: true },
-  })));
+  })), undefined, acknowledged);
   return prisma.$transaction(async tx => {
+    // Serialize the final snapshot with the Stop callback. An ACK for a row
+    // closed during transport cannot count towards another, still-open session.
+    await tx.$queryRaw`SELECT id FROM hotspot_vouchers WHERE id=${v.id} FOR UPDATE`;
     const remaining = await tx.radacct.count({ where: live });
-    const disconnectState = remaining ? 'pending' : confirmed ? 'confirmed' : 'idle';
+    const outstanding = remaining && acknowledged.size ? await tx.radacct.count({
+      where: { ...live, radacctid: { notIn: [...acknowledged] } },
+    }) : remaining;
+    const disconnectState = remaining
+      ? outstanding ? 'pending' : 'awaiting_stop'
+      : confirmed ? 'confirmed' : 'idle';
     const changed = await tx.hotspotVoucher.updateMany({
       where: { id: v.id, pauseAttempt: token, pauseRevision: v.pauseRevision, pausedAt: { not: null } },
       data: { pauseAttempt: null, pauseLeaseUntil: null, disconnectState },
     });
     if (!changed.count) throw conflict();
     await audit(tx, actor, v.id, 'VOUCHER_DISCONNECT', 'نتيجة فصل جلسات الكرت', { confirmed, remaining, disconnectState, revision: v.pauseRevision });
-    return { paused: true, revision: v.pauseRevision, disconnectState, confirmed, remaining };
+    return { paused: true, revision: v.pauseRevision, disconnectState, confirmed, remaining, outstanding };
   });
 }
 

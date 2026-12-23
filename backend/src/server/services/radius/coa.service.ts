@@ -106,7 +106,7 @@ async function executeRadclient(
     const packetFile = dir + '/packet';
     const secretFile = dir + '/secret';
     await writeFile(packetFile, attributes + '\n', { mode: 0o600, flag: 'wx' });
-    await writeFile(secretFile, secret + '\n', { mode: 0o600, flag: 'wx' });
+    await writeFile(secretFile, resolvedSecret + '\n', { mode: 0o600, flag: 'wx' });
     const args = ['-x', '-d', '/usr/share/freeradius', '-t', '3', '-r', '1',
       '-f', packetFile, '-S', secretFile, safeHost + ':' + safePort, type];
     const label = type === 'coa' ? 'CoA' : 'Disconnect';
@@ -212,7 +212,7 @@ export async function sendDisconnectRequest(
   
   const attributes = attributeLines.join('\n');
   
-  console.log(`[CoA] Sending Disconnect-Request to NAS ${host} for user: ${session.username}`);
+  console.log('[CoA] Sending Disconnect-Request');
   
   return executeRadclient(host, port, 'disconnect', secret, attributes);
 }
@@ -304,7 +304,7 @@ export async function sendCoARequest(
   
   const attributes = attributeLines.join('\n');
   
-  console.log(`[CoA] Sending CoA-Request to NAS ${host} for user: ${session.username}`);
+  console.log('[CoA] Sending CoA-Request');
   
   return executeRadclient(host, port, 'coa', secret, attributes);
 }
@@ -391,7 +391,7 @@ export async function applyProfileChangeToActiveSessions(
   // If CoA failed and fallback is enabled, disconnect instead
   // User will reconnect and get new attributes
   if (!anySuccess && options?.fallbackToDisconnect && sessions.length > 0) {
-    console.log(`[CoA] CoA failed, falling back to disconnect for user: ${username}`);
+    console.log('[CoA] CoA failed, falling back to disconnect');
     
     const disconnectResults = await disconnectUserSessions(username, sessions, options);
     

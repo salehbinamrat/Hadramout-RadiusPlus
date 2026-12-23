@@ -1,49 +1,46 @@
-﻿import { NextResponse } from 'next/server'
-import { requirePermission } from '@/server/middleware/api-auth'
-import { prisma } from '@/server/db/client'
-import { syncVoucherToRadius } from '@/server/services/radius/hotspot-sync.service'
+import { NextResponse } from 'next/server';
+import { requirePermission } from '@/server/middleware/api-auth';
+import { resolveSessionOperatorScope } from '@/server/auth/resolve-operator-scope';
+import { canAccessRouter } from '@/server/auth/tenant-scope';
+import { prisma } from '@/server/db/client';
+import { workloadGuard } from '@/server/runtime/workload-guard';
+import { auditStock, StockConflict } from '@/server/services/radius/stock-audit';
 
-/**
- * POST /api/hotspot/voucher/resync
- * Re-sync all vouchers to RADIUS with correct structure
- */
-export async function POST() {
+const error = (message: string, status: number) => NextResponse.json({ error: message }, { status });
+
+export async function POST(request: Request) {
   try {
-    const authCheck = await requirePermission('hotspot.manage')
-    if (!authCheck.authorized) return authCheck.response
-    const vouchers = await prisma.hotspotVoucher.findMany({
-      where: {
-        status: { in: ['WAITING', 'ACTIVE'] }
-      }
-    })
-
-    let successCount = 0
-    const errors = []
-
-    for (const voucher of vouchers) {
-      try {
-        // Central RADIUS Policy (P0): Resync vouchers exclusively to central RADIUS tables
-        await syncVoucherToRadius(voucher.id)
-        successCount++
-      } catch (error: any) {
-        errors.push({
-          code: voucher.code,
-          error: error.message
-        })
-      }
+    const auth = await requirePermission('hotspot.manage');
+    if (!auth.authorized) return auth.response;
+    const scope = await resolveSessionOperatorScope(auth.session);
+    const body = await request.json().catch(() => null);
+    const after = body?.after ?? '';
+    if (
+      !body ||
+      !['preview', 'repair'].includes(body.action) ||
+      (body.routerId !== null &&
+        (typeof body.routerId !== 'string' || !body.routerId || body.routerId.length > 191)) ||
+      typeof after !== 'string' ||
+      after.length > 191 ||
+      (body.action === 'repair' && typeof body.snapshot !== 'string')
+    )
+      return error('اختر الشبكة وابدأ بالمعاينة.', 400);
+    if (!canAccessRouter(scope, body.routerId)) return error('الشبكة غير مصرح بها.', 403);
+    const lease = workloadGuard.acquire('voucher_bulk', body.routerId || scope.userId);
+    if (!lease.acquired) return error(lease.messageAr || 'أعد المحاولة بعد قليل.', 429);
+    try {
+      const report = await auditStock(prisma, scope, {
+        routerId: body.routerId,
+        after,
+        action: body.action,
+        snapshot: body.snapshot,
+      });
+      return NextResponse.json(report, { headers: { 'Cache-Control': 'private, no-store' } });
+    } finally {
+      lease.release?.();
     }
-
-    return NextResponse.json({
-      success: true,
-      total: vouchers.length,
-      synced: successCount,
-      failed: errors.length,
-      errors
-    })
-  } catch (error: any) {
-    return NextResponse.json({
-      success: false,
-      error: error.message
-    }, { status: 500 })
+  } catch (e) {
+    if (e instanceof StockConflict) return error(e.message, 409);
+    return error('تعذرت مطابقة الكروت. أعد معاينة الصفحة.', 500);
   }
 }

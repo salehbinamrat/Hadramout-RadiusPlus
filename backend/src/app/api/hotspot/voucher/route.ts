@@ -114,7 +114,7 @@ export async function PATCH(request: Request) {
     if (operatorScope.isDenied) {
       return NextResponse.json({ success: false, error: 'ليس لديك صلاحية تعديل الكروت.' }, { status: 403 });
     }
-    const result = await patchVouchers(ids, { profileId, routerId, agentId, clearAgent, clearRouter, preview:body.preview, snapshot:body.snapshot }, session, operatorScope);
+    const result = await patchVouchers(ids, { profileId, routerId, agentId, clearAgent, clearRouter, extraRouterIds:body.extraRouterIds, preview:body.preview, snapshot:body.snapshot }, session, operatorScope);
     return ok(result);
   } catch (error: unknown) {
     const err = error as { code?: string; message?: string };

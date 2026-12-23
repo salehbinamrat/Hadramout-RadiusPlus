@@ -100,6 +100,18 @@ const radiusInputs = [
   'backend/freeradius-config/sites-enabled/default',
 ];
 
+// This fixture must rehearse both the 25 → 26 database step and the new
+// site/REST pair. It deliberately does not extend the signed panel policy.
+const centralRevision = '5a81613cc5ce4bf85342a9d85280bbefc8954b2c';
+// Additional lab-only revision. Qualify both site copies as a single change.
+const sessionRevision = '82c7918e98fdb895c14882d3851d5a4735e7d07e';
+const evidenceMigration = 'backend/prisma/migrations/20261222000100_radius_evidence/migration.sql';
+const centralInputs = [
+  'backend/freeradius-config/mods-available/rest',
+  'backend/freeradius-config/mods-enabled/rest',
+  ...radiusInputs, evidenceMigration, ...expected.slice(-3),
+];
+
 // Lab-only RP-01 rehearsal. Bind the removal of automatic UFW grants to the
 // exact executable blob, independent of whether the branch is squash-merged.
 const nginxInstaller = 'frontend/vps-install/install-nginx.sh';
@@ -111,6 +123,26 @@ export function switchPlan(git, baseline, target) {
   const protectedAndGateway=[...protectedPaths,...gatewayInputs];
   if (changed.split('\0').some(path => path.startsWith('backend/freeradius-config/'))) {
     const diff = (a,b) => git(['diff','--name-only','--no-renames','-z',a,b,'--',...protectedAndGateway]);
+    if (changed.split('\0').includes(evidenceMigration)) {
+      const afterCentral = diff(centralRevision,target);
+      // Only the mode-pinned RP-01 installer may accompany the complete site pair.
+      const rp01 = afterCentral === [...radiusInputs, nginxInstaller].join('\0')+'\0' &&
+        git(['ls-tree', '-z', target, '--', nginxInstaller]) === installerEntry;
+      if (git(['merge-base',radiusRevision,centralRevision]).trim() === radiusRevision &&
+          git(['merge-base',centralRevision,target]).trim() === centralRevision &&
+          diff(radiusRevision,centralRevision) === centralInputs.join('\0')+'\0' &&
+          (afterCentral === '' || (
+            (afterCentral === radiusInputs.join('\0')+'\0' || rp01) &&
+            git(['merge-base',centralRevision,sessionRevision]).trim() === centralRevision &&
+            git(['merge-base',sessionRevision,target]).trim() === sessionRevision &&
+            diff(centralRevision,sessionRevision) === radiusInputs.join('\0')+'\0' &&
+            diff(sessionRevision,target) === (rp01 ? nginxInstaller+'\0' : '')
+          )) &&
+          switchPlan(git,baseline,radiusRevision) === 'maintenance-9-to-25-uploads-radius') {
+        return rp01 ? 'maintenance-9-to-26-uploads-radius-rp01' : 'maintenance-9-to-26-uploads-radius';
+      }
+      throw new Error('Requires separate maintenance qualification');
+    }
     const later = diff(radiusRevision, target);
     const rp01 = later === nginxInstaller + '\0' &&
       git(['ls-tree', '-z', target, '--', nginxInstaller]) === installerEntry;

@@ -1,15 +1,14 @@
-import { decryptSecret } from '@/server/crypto/secret-vault';
-import { NextRequest, NextResponse } from "next/server";
+import { disconnectSessions, sessionFields } from '@/server/services/radius/verified-disconnect';
+import { dispatchAfterAccounting } from '@/server/services/radius/accounting-dispatch';
+import { after, NextRequest, NextResponse } from "next/server";
 import { rejectNonLocal } from '@/server/middleware/internal-only';
 import { prisma } from "@/server/db/client";
 import { isIP } from "node:net";
 import { sendDisconnectRequest } from "@/server/services/radius/coa.service";
 import { readVoucherUsageSnapshot } from "@/server/services/radius/radacct-retention";
 import {
-  aggregateSessionsIdempotently,
   storedUsageDurationToSeconds,
   toNonNegativeBigInt,
-  type AccountingPacketSample,
 } from "@/lib/radius-quota";
 
 /**
@@ -26,6 +25,11 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
+    if (body?.traceVersion === '1' && typeof body.username === 'string') {
+      body.username = decodeURIComponent(body.username);
+      const { linkAccounting } = await import('@/server/services/radius/attempts');
+      await linkAccounting(prisma,body);
+    }
     const {
       username,
       statusType,
@@ -37,11 +41,21 @@ export async function POST(request: NextRequest) {
 
     const normalizedStatus = String(statusType).toLowerCase();
 
+    // The traced site has already persisted SQL accounting. A slow or lost
+    // Disconnect response must not delay the NAS Accounting-Response.
+    const traced = body.traceVersion === '1';
+    const retryPause = async () => {
+      const { retryPausedSession } = await import('@/server/services/voucher-access');
+      await retryPausedSession(username);
+    };
+    const checkPause = async () => {
+      if (traced) after(() => dispatchAfterAccounting('pause:' + username, retryPause));
+      else await retryPause();
+    };
     if (normalizedStatus === "start") {
       const held = await prisma.hotspotVoucher.findUnique({where:{code:username},select:{pausedAt:true}});
       if (held?.pausedAt) {
-        const {retryPausedSession} = await import('@/server/services/voucher-access');
-        await retryPausedSession(username);
+        await checkPause();
       }
       return new NextResponse(null, { status: 204 });
     }
@@ -56,7 +70,7 @@ export async function POST(request: NextRequest) {
         where: { code: username },
         select: {
           id: true,
-          code: true,
+          code: true, routerId:true, createdAt:true,
           status: true, pausedAt: true,
           updatedAt: true,
           profile: {
@@ -70,9 +84,22 @@ export async function POST(request: NextRequest) {
         },
       });
 
+      if (voucher?.pausedAt && normalizedStatus === 'stop' && body.traceVersion === '1' &&
+          typeof body.nasIp === 'string' && isIP(body.nasIp) === 4 &&
+          typeof body.uniqueSessionId === 'string' && /^[0-9a-f]{32}$/i.test(body.uniqueSessionId)) {
+        // Confirm only a persisted Stop for this pause and only once every session has closed.
+        await prisma.$executeRaw`
+          UPDATE hotspot_vouchers v
+          JOIN radacct r ON r.username=v.code AND r.acctuniqueid=${body.uniqueSessionId}
+            AND r.nasipaddress=${body.nasIp} AND r.acctstoptime IS NOT NULL
+          SET v.disconnectState='confirmed'
+          WHERE v.id=${voucher.id} AND v.pausedAt=${voucher.pausedAt} AND v.pauseAttempt IS NULL
+            AND v.disconnectState IN ('pending','awaiting_stop')
+            AND r.acctstarttime>=v.createdAt
+            AND NOT EXISTS (SELECT 1 FROM radacct a WHERE a.username=v.code AND a.acctstoptime IS NULL)`;
+      }
       if (voucher?.pausedAt && normalizedStatus !== 'stop') {
-        const {retryPausedSession} = await import('@/server/services/voucher-access');
-        await retryPausedSession(username);
+        await checkPause();
         return new NextResponse(null, {status:204});
       }
       if (voucher) {
@@ -86,18 +113,8 @@ export async function POST(request: NextRequest) {
         );
 
         if ((quotaLimit !== null && quotaLimit > 0n) || (durationLimit !== null && durationLimit > 0)) {
-          const { radacctRows, archivedUsage } = await readVoucherUsageSnapshot(voucher.code);
-
-          const samples: AccountingPacketSample[] = radacctRows.map((row) => ({
-            sessionKey: row.acctuniqueid || row.acctsessionid,
-            inputOctets: row.acctinputoctets ?? 0n,
-            outputOctets: row.acctoutputoctets ?? 0n,
-            sessionTimeSeconds: row.acctsessiontime ?? 0,
-          }));
-
-          // FreeRADIUS SQL accounting executes before REST. Use only persisted session identities
-          // so delayed packets with ambiguous IDs cannot be counted a second time here.
-          const totals = aggregateSessionsIdempotently(samples);
+          // FreeRADIUS SQL has already persisted the cumulative counters.
+          const { liveUsage: totals, archivedUsage } = await readVoucherUsageSnapshot(voucher.code);
           const cumulativeBytes = totals.totalBytes + archivedUsage.archivedTotalBytes;
           const cumulativeDuration = totals.totalSessionTimeSeconds + archivedUsage.archivedSessionTime;
           const quotaExhausted = quotaLimit !== null && quotaLimit > 0n && cumulativeBytes >= quotaLimit;
@@ -105,7 +122,7 @@ export async function POST(request: NextRequest) {
             durationLimit !== null && durationLimit > 0 && cumulativeDuration >= durationLimit;
 
           if (quotaExhausted || durationExhausted) {
-            const reason = quotaExhausted ? 'DATA_QUOTA_EXCEEDED' : 'USAGE_DURATION_EXCEEDED';
+
             // Compare the card and profile versions used by the usage decision.
             // A concurrent renewal must not be overwritten by stale accounting.
             const expiryWhere = { id: voucher.id, status: voucher.status, updatedAt: voucher.updatedAt,
@@ -124,34 +141,33 @@ export async function POST(request: NextRequest) {
 
             // Actively disconnect ongoing session on Interim-Update / Alive and log verified NAS ACK/NAK
             if (normalizedStatus === "interim-update" || normalizedStatus === "alive") {
-              const sessions = await prisma.radacct.findMany({
-                where: { username: voucher.code, acctstoptime: null },
-                select: { nasipaddress: true, acctsessionid: true, framedipaddress: true },
-              });
-              const routers = await prisma.router.findMany({
-                where: { nasname: { in: [...new Set(sessions.map(s => s.nasipaddress))] }, isActive: true, authMode: 'radius' },
-                select: { nasname: true, secret: true },
-              });
-              // Never use default secrets, ambiguous NAS identities or unvalidated RADIUS attributes.
-              let unconfirmed = 0;
-              for (const session of sessions) {
-                const matching = routers.filter(r => r.nasname === session.nasipaddress);
-                if (matching.length !== 1 || !matching[0].secret || !isIP(session.nasipaddress) ||
-                    !/^[a-zA-Z0-9_.@+-]{1,64}$/.test(voucher.code) ||
-                    !/^[a-zA-Z0-9_.:+-]{1,64}$/.test(session.acctsessionid)) {
-                  unconfirmed++;
-                  continue;
-                }
-                const result = await sendDisconnectRequest({
-                  username: voucher.code, nasIpAddress: session.nasipaddress,
-                  acctSessionId: session.acctsessionid,
-                  framedIpAddress: isIP(session.framedipaddress) ? session.framedipaddress : undefined,
-                  nasSecret: decryptSecret(matching[0].secret),
+              const enforceExpiry = async () => {
+                const sessions = await prisma.radacct.findMany({
+                  where: { username: voucher.code, acctstoptime: null },
+                  orderBy: { radacctid: 'asc' }, select: sessionFields,
                 });
-                if (!result.success) unconfirmed++;
-              }
-              if (unconfirmed) {
-                console.warn(`[ACCOUNTING] Disconnect unconfirmed for ${unconfirmed} session(s); next interim can retry`);
+                const acknowledged = await disconnectSessions({
+                  voucherId: voucher.id, username: voucher.code, routerId: voucher.routerId, createdAt: voucher.createdAt,
+                }, sendDisconnectRequest, async () => {
+                  if (await prisma.pppoeUser.findUnique({ where: { username: voucher.code }, select: { id: true } }))
+                    return false;
+                  const current = await prisma.hotspotVoucher.findFirst({
+                    where: { id: voucher.id, code: voucher.code, routerId: voucher.routerId,
+                      status: 'EXPIRED', pausedAt: null, profile: { updatedAt: voucher.profile.updatedAt } },
+                    select: { code: true },
+                  });
+                  return current?.code === voucher.code;
+                }, sessions);
+                const unconfirmed = sessions.length - acknowledged;
+                if (unconfirmed) {
+                  console.warn(`[ACCOUNTING] Disconnect unconfirmed for ${unconfirmed} session(s); next interim can retry`);
+                  return false;
+                }
+                return true;
+              };
+              if (traced) {
+                after(() => dispatchAfterAccounting('quota:' + voucher.id, enforceExpiry));
+              } else if (!await enforceExpiry()) {
                 return NextResponse.json({ error: 'Disconnect not confirmed' }, { status: 503 });
               }
             }

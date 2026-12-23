@@ -8,6 +8,7 @@ export interface VoucherIssueDraft {
   stockOnly?: boolean;
   totalQuantity: number;
   options: {
+    allRadius?: boolean; extraRouterIds?: string[];
     profileId: string; routerId: string; agentId: string; assignmentSnapshot?: string; codeLength: number;
     prefix: string; voucherType: string; codeType: string; lockMac?: boolean;
   };

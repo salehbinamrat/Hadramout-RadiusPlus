@@ -125,13 +125,15 @@ test('M07 | resumable 2 × 2,000 numeric vouchers with collisions and lost ackno
     assert.equal((await post(mobile)).status,400);
     assert.equal((await post(numbered)).status,403);
     await db.adminUser.update({where:{id},data:{isActive:true}});
+    assert.equal((await post(numbered)).status,400);
+    numbered.allRadius = true;
     const issued = await post(numbered);
     assert.equal(issued.status,201);
     assert.equal((await issued.json()).issued,3);
     const replay = await post(numbered);
     assert.equal(replay.status,200);
     assert.equal((await replay.json()).replayed,true);
-    const single = {...mobile,batchCode:id+'-single'};
+    const single = {...mobile,allRadius:true,batchCode:id+'-single'};
     assert.equal((await post(single,false)).status,201);
     assert.equal((await post(single,false)).status,409);
     assert.equal((await stock()).length,4006);
@@ -140,7 +142,7 @@ test('M07 | resumable 2 × 2,000 numeric vouchers with collisions and lost ackno
     if (process.env.V24_LARGE_ISSUE === 'yes') {
       const started = Date.now();
       for (let part=1;part<=13;part++) {
-        const result = await post({...base,batchCode:largeBatch,part,totalQuantity:25000,quantity:part===13?1000:2000});
+        const result = await post({...base,allRadius:true,batchCode:largeBatch,part,totalQuantity:25000,quantity:part===13?1000:2000});
         assert.equal(result.status,201);
         assert.equal((await result.json()).issued,Math.min(25000,part*2000));
       }

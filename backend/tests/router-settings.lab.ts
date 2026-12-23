@@ -8,6 +8,7 @@ import { GET, POST, PUT, DELETE } from '@/app/api/network/routers/route';
 import { routerForm, routerPayload } from '../../frontend/src/app/admin/network/routers/router-form';
 
 const fixture = vi.hoisted(() => ({
+  dependency: 'other', deletion: [] as string[],
   probes: 0, closed: 0, reloads: 0, failSync: false, writes: 0, fail: false, denied: false, scoped: false, leaked: false,
   password: crypto.randomUUID(), secret: crypto.randomUUID(), community: crypto.randomUUID(),
   row: {} as Record<string, unknown>, keys: [] as string[],
@@ -39,6 +40,30 @@ vi.mock('@/server/services/activity-log.service', () => ({
   logActivity: ({ metadata }: { metadata: unknown }) => { fixture.leaked ||= sensitive(metadata); },
 }));
 vi.mock('@/server/db/client', () => ({ prisma: {
+  $transaction: async (work: (tx: unknown) => Promise<boolean>, opts: { isolationLevel: string }) => {
+    expect(opts.isolationLevel).toBe('Serializable');
+    const lookup = (name: string) => ({ findFirst: ({ where }: {where: {routerId: string}}) => {
+      expect(where).toEqual({ routerId: 'r' });
+      fixture.deletion.push(name);
+      return fixture.dependency === name ? { id: 'linked' } : null;
+    } });
+    return work({
+      $queryRaw: (parts: TemplateStringsArray, id: string) => {
+        expect(parts.join('?')).toMatch(/FROM nas WHERE id=\? FOR UPDATE/);
+        expect(id).toBe('r');
+        fixture.deletion.push('lock');
+        return fixture.dependency === 'gone' ? [] : [{id}];
+      },
+      hotspotVoucher: lookup('voucher'),
+      pppoeUser: lookup('subscriber'),
+      router: { delete: ({where}: {where: {id:string}}) => {
+        expect(where).toEqual({id:'r'});
+        fixture.deletion.push('delete');
+        if (fixture.dependency === 'other') throw Object.assign(new Error(), {code:'P2003'});
+        fixture.writes++;
+      } },
+    });
+  },
   router: {
     findUnique: () => fixture.row,
     findMany: () => [fixture.row],
@@ -54,7 +79,6 @@ vi.mock('@/server/db/client', () => ({ prisma: {
       fixture.row = { ...fixture.row, ...data };
       return fixture.row;
     },
-    delete: () => { throw Object.assign(new Error(), { code: 'P2003' }); },
   },
   vpnClient: { findMany: () => [] },
 } }));
@@ -71,7 +95,7 @@ function metadataPreserved(before: Record<string, unknown>, allowed: string[]) {
 }
 beforeEach(() => {
   vi.stubEnv("RADIUS_SERVER_IP", "192.0.2.111");
-  Object.assign(fixture, { probes: 0, closed: 0, reloads: 0, failSync: false, writes: 0, fail: false, denied: false, scoped: false, leaked: false, keys: [] });
+  Object.assign(fixture, { dependency:'other', deletion:[], probes: 0, closed: 0, reloads: 0, failSync: false, writes: 0, fail: false, denied: false, scoped: false, leaked: false, keys: [] });
   fixture.row = {
     id: 'r', name: 'fixture', shortname: 'legacy', description: 'original',
     type: 'mikrotik', authMode: 'radius', ipAddress: '192.0.2.1', nasname: '192.0.2.2',
@@ -157,9 +181,29 @@ test('scope, unsupported device, invalid fields, stale form and linked device de
   expect((await POST(make('POST', { type: 'invalid', name: 'test', ipAddress: '192.0.2.7' }))).status).toBe(400);
   expect((await PUT(make('PUT', { id: 'r', name: 'x', expectedUpdatedAt: '2035-01-01T00:00:00.000Z' }))).status).toBe(409);
   expect((await DELETE(new NextRequest(endpoint + '?id=r', { method: 'DELETE' }))).status).toBe(409);
+  expect(fixture.deletion).toEqual(['lock','voucher','subscriber','delete']);
   fixture.denied = true;
   expect((await PUT(make('PUT', { id: 'r', name: 'x' }))).status).toBe(403);
   expect(fixture.probes + fixture.writes + fixture.reloads).toBe(0);
+});
+
+test.each([
+  ['gone', ['lock']],
+  ['voucher', ['lock', 'voucher']],
+  ['subscriber', ['lock', 'voucher', 'subscriber']],
+] as const)('deletion stops before mutation or reload on %s', async (dependency, steps) => {
+  fixture.dependency = dependency;
+  const response = await DELETE(new NextRequest(endpoint + '?id=r', { method: 'DELETE' }));
+  expect(response.status).toBe(409);
+  expect(fixture.deletion).toEqual(steps);
+  expect(fixture.probes + fixture.writes + fixture.reloads).toBe(0);
+});
+
+test('deleting an unlinked router locks it first and refreshes the NAS list once', async () => {
+  fixture.dependency = 'none';
+  expect((await DELETE(new NextRequest(endpoint + '?id=r', { method: 'DELETE' }))).status).toBe(200);
+  expect(fixture.deletion).toEqual(['lock','voucher','subscriber','delete']);
+  expect([fixture.writes, fixture.reloads, fixture.probes]).toEqual([1,1,0]);
 });
 
 test('a router mode change cannot implicitly migrate credentials or disconnect subscribers', async () => {

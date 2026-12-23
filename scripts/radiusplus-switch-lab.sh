@@ -20,26 +20,26 @@ console.log(switchPlan(git,process.env.PLUS_BASE,process.env.GITHUB_SHA));
 NODE
 )
 echo "RadiusPlus switch baseline=$baseline candidate=$GITHUB_SHA"
-if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius-rp01 ]]; then
+if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius-rp01 || "$switch_plan" == maintenance-9-to-26-uploads-radius-rp01 ]]; then
   echo 'Testing the pinned RP-01 installer before the full gateway and RADIUS rehearsals.'
   if ! command -v python3 >/dev/null; then
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3
   fi
   node --test scripts/rp01-security.test.mjs
-  switch_plan=maintenance-9-to-25-uploads-radius
+  switch_plan=${switch_plan%-rp01}
 fi
-if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius ]]; then
+if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius || "$switch_plan" == maintenance-9-to-26-uploads-radius ]]; then
   echo 'Routine upgrade denied. Qualifying the pinned FreeRADIUS site before all prior rehearsals.'
   DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends freeradius-mysql freeradius-rest
   V24_DISPOSABLE_DB=yes bash scripts/radiusplus-site-lab.sh
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
-    bash scripts/airmax-bridge-lab.sh
+    bash scripts/airmax-bridge-lab.sh "$switch_plan"
   node --test backend/tests/p0-hardening-suite.test.mjs scripts/radiusplus-switch-plan.test.mjs
-  switch_plan=maintenance-9-to-25-uploads
+  switch_plan=${switch_plan%-radius}
 fi
 # Minimal Bookworm lacks the interpreter used by the site migration.
 # The disposable runner has already refreshed its Debian package indexes.
-if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads || "$switch_plan" == maintenance-9-to-21-uploads || "$switch_plan" == maintenance-9-to-22-uploads || "$switch_plan" == maintenance-9-to-23-uploads || "$switch_plan" == maintenance-9-to-24-uploads || "$switch_plan" == maintenance-9-to-25-uploads ]] && ! command -v python3 >/dev/null; then
+if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads || "$switch_plan" == maintenance-9-to-21-uploads || "$switch_plan" == maintenance-9-to-22-uploads || "$switch_plan" == maintenance-9-to-23-uploads || "$switch_plan" == maintenance-9-to-24-uploads || "$switch_plan" == maintenance-9-to-25-uploads || "$switch_plan" == maintenance-9-to-26-uploads ]] && ! command -v python3 >/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3
 fi
 # Reuse the candidate health checks and the PM2, Nginx, MariaDB and FreeRADIUS fixture.
@@ -48,8 +48,8 @@ source frontend/vps-install/safe-update/debian-runtime-test.sh independent-fresh
 
 case "$switch_plan" in
   routine) echo 'Routine switch rehearsal with unchanged protected files.' ;;
-  maintenance-9-to-18|maintenance-9-to-18-uploads|maintenance-9-to-19-uploads|maintenance-9-to-20-uploads|maintenance-9-to-21-uploads|maintenance-9-to-22-uploads|maintenance-9-to-23-uploads|maintenance-9-to-24-uploads|maintenance-9-to-25-uploads)
-    if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads || "$switch_plan" == maintenance-9-to-21-uploads || "$switch_plan" == maintenance-9-to-22-uploads || "$switch_plan" == maintenance-9-to-23-uploads || "$switch_plan" == maintenance-9-to-24-uploads || "$switch_plan" == maintenance-9-to-25-uploads ]]; then
+  maintenance-9-to-18|maintenance-9-to-18-uploads|maintenance-9-to-19-uploads|maintenance-9-to-20-uploads|maintenance-9-to-21-uploads|maintenance-9-to-22-uploads|maintenance-9-to-23-uploads|maintenance-9-to-24-uploads|maintenance-9-to-25-uploads|maintenance-9-to-26-uploads)
+    if [[ "$switch_plan" == maintenance-9-to-18-uploads || "$switch_plan" == maintenance-9-to-19-uploads || "$switch_plan" == maintenance-9-to-20-uploads || "$switch_plan" == maintenance-9-to-21-uploads || "$switch_plan" == maintenance-9-to-22-uploads || "$switch_plan" == maintenance-9-to-23-uploads || "$switch_plan" == maintenance-9-to-24-uploads || "$switch_plan" == maintenance-9-to-25-uploads || "$switch_plan" == maintenance-9-to-26-uploads ]]; then
       echo 'Running the pinned gateway maintenance checks after the real attachment access and revocation fixture.'
       bash frontend/vps-install/safe-update/host-readiness-test.sh
       node --test scripts/upload-proxy.test.mjs

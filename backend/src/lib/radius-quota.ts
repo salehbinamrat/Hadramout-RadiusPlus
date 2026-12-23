@@ -69,7 +69,8 @@ export interface VoucherQuotaInput {
   requestNasIp?: string | null;
   /** Profile speed string (to detect open-speed profiles) */
   speed?: string | null;
-  sessions: AccountingPacketSample[];
+  /** Raw samples or an exact aggregation of the persisted unique session rows. */
+  sessions: AccountingPacketSample[] | { totalBytes: bigint; totalSessionTimeSeconds: number };
 }
 
 export interface MikrotikByteLimitAttrs {
@@ -318,7 +319,10 @@ export function evaluateVoucherAuthorization(
   const password = loginMode === 'username_only' ? '' :
     loginMode === 'same' ? input.code : (input.password ?? '');
 
-  const aggregated = aggregateSessionsIdempotently(input.sessions);
+  const aggregated = Array.isArray(input.sessions) ? aggregateSessionsIdempotently(input.sessions) : input.sessions;
+  if (typeof aggregated.totalBytes !== 'bigint' || aggregated.totalBytes < 0n ||
+      !Number.isSafeInteger(aggregated.totalSessionTimeSeconds) || aggregated.totalSessionTimeSeconds < 0)
+    throw new Error('Invalid session usage');
   const archivedBytes = toNonNegativeBigInt(input.archivedBytes);
   const archivedDurationSeconds = toNonNegativeInt(input.archivedDurationSeconds);
 

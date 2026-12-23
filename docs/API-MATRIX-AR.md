@@ -44,6 +44,7 @@
 | [سجل FreeRADIUS العام](../backend/src/app/api/freeradius/auth-log/route.ts) | تشترط الصفوف والبحث والإحصاءات معًا `settings.view` ودور المدير العام النشط من قاعدة البيانات. يُرفض المشغّل المقيّد برمز 403. لا يظهر حقل كلمة المرور. |
 | [تفويض RADIUS](../backend/src/app/api/radius/authorize/route.ts) و[تثبيت القبول](../backend/src/app/api/radius/post-auth/route.ts) | طلبان داخليان محليان. يتحقق كل منهما من عنوان مصدر الحزمة وفرادة الراوتر ونشاطه وملكية الحساب وحالته. يُرفض تعارض الكرت والمشترك. ردّ HTTP 200 قد يحمل `control:Auth-Type=Reject`. الحكم النهائي هو ردّ FreeRADIUS. [التحقق](antennas/RADIUS-SQL-AR.md#live-policy) |
 | [حالة الاتصالات](../backend/src/app/api/radius/connection-status/route.ts) | حالة `unverified` عند غياب دليل على المصادقة الخاصة بالجهاز، أو عدم إجراء الفحص. لا تُسند آخر محاولات جميع المواقع لكل راوتر. |
+| [تجربة الربط الميدانية](../backend/src/app/api/radius/field-check/route.ts) | يتطلب `network.view` وراوترًا نشطًا ضمن النطاق ومصدرًا فريدًا. يبدأ `routerId` الجولة بتوقيت قاعدة البيانات، وتعرض إعادة الطلب مع `since` أول 30 محاولة خلال 24 ساعة. لا يرسل طلبات إلى الراوتر. |
 
 أكملت [مراجعة فروع الويب](PHASE-04-INDIRECT-AR.md) مطابقة العناوين والأفعال المتبقية. يُختبر كل دور وحقل استجابة على حدة.
 
@@ -418,7 +419,7 @@
 | [`/api/hotspot/rekap-voucher`](../backend/src/app/api/hotspot/rekap-voucher/route.ts) | `GET` ويب، إ |
 | [`/api/hotspot/rekap-voucher/export`](../backend/src/app/api/hotspot/rekap-voucher/export/route.ts) | `GET` — |
 | [`/api/hotspot/voucher`](../backend/src/app/api/hotspot/voucher/route.ts) | `DELETE` ويب، إ<br>`GET` ويب، إ<br>`PATCH` ويب، إ<br>`POST` — |
-| [`/api/hotspot/voucher/[id]`](../backend/src/app/api/hotspot/voucher/%5Bid%5D/route.ts) | `DELETE` ويب<br>`POST` — |
+| [`/api/hotspot/voucher/[id]`](../backend/src/app/api/hotspot/voucher/%5Bid%5D/route.ts) | `GET` رصيد الكرت للموظف المخوّل ضمن الشبكة المالكة<br>`DELETE` ويب<br>`POST` — |
 | [`/api/hotspot/voucher/bulk`](../backend/src/app/api/hotspot/voucher/bulk/route.ts) | `GET` ويب، إ<br>`POST` توافق CSV |
 | [`/api/hotspot/voucher/bulk-delete`](../backend/src/app/api/hotspot/voucher/bulk-delete/route.ts) | `POST` — |
 | [`/api/hotspot/voucher/cleanup-mikrotik`](../backend/src/app/api/hotspot/voucher/cleanup-mikrotik/route.ts) | `POST` — |
@@ -633,7 +634,7 @@
 |---|---|
 | [`/api/pwa/icon`](../backend/src/app/api/pwa/icon/route.ts) | `GET` — |
 
-## `radius` · 5
+## `radius` · 6
 
 | المسار | الفعل ومصدر الاستدعاء المباشر |
 |---|---|
@@ -641,6 +642,7 @@
 | [`/api/radius/authorize`](../backend/src/app/api/radius/authorize/route.ts) | `POST` — |
 | [`/api/radius/coa`](../backend/src/app/api/radius/coa/route.ts) | `GET` —<br>`POST` — |
 | [`/api/radius/connection-status`](../backend/src/app/api/radius/connection-status/route.ts) | `GET` ويب |
+| [`/api/radius/field-check`](../backend/src/app/api/radius/field-check/route.ts) | `GET` ويب |
 | [`/api/radius/post-auth`](../backend/src/app/api/radius/post-auth/route.ts) | `POST` — |
 
 ## `registrations` · 1

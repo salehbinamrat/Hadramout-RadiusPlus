@@ -5,19 +5,10 @@ import { workloadGuard } from '@/server/runtime/workload-guard';
 import { deleteVoucherSelection } from '@/server/services/voucher-deletion';
 import { intersectRouterScope } from '@/server/auth/tenant-scope';
 import { prisma } from '@/server/db/client';
-import { removeBatchVouchersFromMikrotik } from '@/server/services/mikrotik/hotspot-voucher.service';
 import { createAgentNotificationAndPush } from '@/server/services/agent-notification.service';
 
 const MAX_DELETE_IDS = 2000;
 const DELETE_CHUNK_SIZE = 200;
-
-function chunkArray<T>(items: T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size));
-  }
-  return chunks;
-}
 
 // POST - Delete multiple vouchers safely in bounded chunks under WorkloadGuard
 export async function POST(request: NextRequest) {
@@ -96,32 +87,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // MikroTik local cleanup - batch remove per router
-    const routerGroups = new Map<string, string[]>();
-    for (const v of vouchers) {
-      const rid = v.routerId || 'all';
-      if (!routerGroups.has(rid)) routerGroups.set(rid, []);
-      routerGroups.get(rid)!.push(v.code);
-    }
-    for (const [rid, codes] of routerGroups) {
-      try {
-        if (rid === 'all') {
-          const { removeVoucherFromAllMikrotik } = await import(
-            '@/server/services/mikrotik/hotspot-voucher.service'
-          );
-          for (const code of codes) {
-            await removeVoucherFromAllMikrotik(code);
-          }
-        } else {
-          for (const codeChunk of chunkArray(codes, DELETE_CHUNK_SIZE)) {
-            await removeBatchVouchersFromMikrotik(rid, codeChunk);
-          }
-        }
-      } catch (err) {
-        console.error('[DELETE-MULTIPLE] MikroTik cleanup failed for router', rid, err);
-      }
-    }
-
+    // Central stock deletion never owns or removes RouterOS accounts.
     return NextResponse.json({
       success: true,
       deleted: totalDeleted,

@@ -36,7 +36,7 @@ export function resolveRetentionDays(envValue = process.env.RADACCT_RETENTION_DA
 function readExactCounter(value: bigint | number | string | null, field: string): bigint {
   if (typeof value === 'bigint' && value >= 0n) return value;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
-  if (typeof value === 'string' && /^\d{1,20}$/.test(value)) return BigInt(value);
+  if (typeof value === 'string' && /^\d{1,40}$/.test(value)) return BigInt(value);
   throw new Error(`Invalid stored accounting counter: ${field}`);
 }
 
@@ -46,78 +46,103 @@ function readExactDuration(value: bigint | number | string | null, field: string
   return Number(seconds);
 }
 
-/**
- * Fetch persistent archived cumulative usage for a given username.
- * A missing table or failed query is an error, never zero usage.
- */
-export async function getArchivedUsageForUser(username: string, db: Prisma.TransactionClient): Promise<ArchivedUserUsage> {
-    const rows = await db.$queryRawUnsafe<
-      Array<{
-        archived_input_bytes: bigint | number | string | null;
-        archived_output_bytes: bigint | number | string | null;
-        archived_total_bytes: bigint | number | string | null;
-        archived_session_time: number | string | null;
-      }>
-    >(
-      `SELECT archived_input_bytes, archived_output_bytes, archived_total_bytes, archived_session_time
-       FROM radacct_usage_archive
-       WHERE username = ?
-       LIMIT 1`,
-      username,
-    );
+type ArchiveRow = {
+  kind: 'archive';
+  archived_input_bytes: bigint;
+  archived_output_bytes: bigint;
+  archived_total_bytes: bigint;
+  archived_session_time: number | bigint;
+};
+type SummaryRow = {
+  kind: 'summary';
+  session_count: bigint;
+  identities: bigint;
+  invalid_rows: bigint;
+  active_count: bigint;
+  input_count: bigint;
+  output_count: bigint;
+  duration_count: bigint;
+  input_bytes: string;
+  output_bytes: string;
+  duration_seconds: string;
+};
 
-    if (!Array.isArray(rows) || rows.length > 1) throw new Error('Invalid archive query result');
-    if (rows.length === 0) {
-      return {
-        archivedInputBytes: 0n,
-        archivedOutputBytes: 0n,
-        archivedTotalBytes: 0n,
-        archivedSessionTime: 0,
-      };
-    }
-
-    const r = rows[0];
-    const archivedInputBytes = readExactCounter(r.archived_input_bytes, 'archived_input_bytes');
-    const archivedOutputBytes = readExactCounter(r.archived_output_bytes, 'archived_output_bytes');
-    const archivedTotalBytes = readExactCounter(r.archived_total_bytes, 'archived_total_bytes');
-    if (archivedInputBytes + archivedOutputBytes !== archivedTotalBytes) {
-      throw new Error('Archived accounting totals do not reconcile');
-    }
-    const archivedSessionTime = readExactDuration(r.archived_session_time, 'archived_session_time');
-    return { archivedInputBytes, archivedOutputBytes, archivedTotalBytes, archivedSessionTime };
-
+function archivedCounters(row?: ArchiveRow): ArchivedUserUsage {
+  if (!row) {
+    return { archivedInputBytes: 0n, archivedOutputBytes: 0n, archivedTotalBytes: 0n, archivedSessionTime: 0 };
+  }
+  const archivedInputBytes = readExactCounter(row.archived_input_bytes, 'archived_input_bytes');
+  const archivedOutputBytes = readExactCounter(row.archived_output_bytes, 'archived_output_bytes');
+  const archivedTotalBytes = readExactCounter(row.archived_total_bytes, 'archived_total_bytes');
+  if (archivedInputBytes + archivedOutputBytes !== archivedTotalBytes) {
+    throw new Error('Archived accounting totals do not reconcile');
+  }
+  const archivedSessionTime = readExactDuration(row.archived_session_time, 'archived_session_time');
+  return { archivedInputBytes, archivedOutputBytes, archivedTotalBytes, archivedSessionTime };
 }
 
-/** One consistent snapshot: archive and live rows cannot straddle a retention commit. */
-export async function readVoucherUsageSnapshot(username: string) {
-  return prisma.$transaction(async (tx) => {
-    const radacctRows = await tx.radacct.findMany({
-      where: { username },
-      select: { acctuniqueid: true, acctsessionid: true, acctinputoctets: true,
-        acctoutputoctets: true, acctsessiontime: true, acctstoptime: true },
-    });
-    // acctuniqueid is a unique, non-null column in Prisma and FreeRADIUS SQL.
-    // A blank identity must not fall back to acctsessionid (not globally unique).
-    const identities = new Set<string>();
-    let liveDuration = 0;
-    for (const row of radacctRows) {
-      const identity = row.acctuniqueid;
-      if (typeof identity !== 'string' || !identity.trim() || identity !== identity.trim() || identities.has(identity)) {
-        throw new Error('Invalid or duplicate persisted accounting session identity');
-      }
-      identities.add(identity);
-      // Null live counters are allowed by the existing SQL schema for early packets.
-      readExactCounter(row.acctinputoctets ?? 0n, 'acctinputoctets');
-      readExactCounter(row.acctoutputoctets ?? 0n, 'acctoutputoctets');
-      liveDuration += readExactDuration(row.acctsessiontime ?? 0, 'acctsessiontime');
-      if (!Number.isSafeInteger(liveDuration)) throw new Error('Unsafe accumulated live session duration');
-    }
-    const archivedUsage = await getArchivedUsageForUser(username, tx);
-    if (!Number.isSafeInteger(liveDuration + archivedUsage.archivedSessionTime)) {
-      throw new Error('Unsafe combined accounting duration');
-    }
-    return { radacctRows, archivedUsage };
-  }, { isolationLevel: 'RepeatableRead' });
+/**
+ * radacct has a unique, persisted high-water mark per session. Aggregate only
+ * these rows, never raw packets. SUM returns DECIMAL; transport sums as decimal
+ * strings to avoid rounding or overflowing BIGINT. Preserve missing readings.
+ */
+export async function readVoucherUsageWithin(tx: Pick<Prisma.TransactionClient, '$queryRaw'>, username: string) {
+  const rows = await tx.$queryRaw<Array<SummaryRow | ArchiveRow>>`
+    SELECT 'summary' AS kind, COUNT(*) AS session_count, COUNT(DISTINCT acctuniqueid) AS identities,
+           COUNT(CASE WHEN acctuniqueid = '' OR acctuniqueid REGEXP '^[[:space:]]|[[:space:]]$'
+                     OR acctinputoctets < 0 OR acctoutputoctets < 0 OR acctsessiontime < 0
+                     THEN 1 END) AS invalid_rows,
+           COUNT(*) - COUNT(acctstoptime) AS active_count,
+           COUNT(acctinputoctets) AS input_count, COUNT(acctoutputoctets) AS output_count,
+           COUNT(acctsessiontime) AS duration_count,
+           CAST(COALESCE(SUM(acctinputoctets),0) AS CHAR) AS input_bytes,
+           CAST(COALESCE(SUM(acctoutputoctets),0) AS CHAR) AS output_bytes,
+           CAST(COALESCE(SUM(acctsessiontime),0) AS CHAR) AS duration_seconds,
+           NULL AS archived_input_bytes, NULL AS archived_output_bytes,
+           NULL AS archived_total_bytes, NULL AS archived_session_time
+      FROM radacct WHERE username = ${username}
+    UNION ALL
+    SELECT 'archive', NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+           archived_input_bytes, archived_output_bytes, archived_total_bytes, CAST(archived_session_time AS SIGNED)
+      FROM radacct_usage_archive WHERE username = ${username}`;
+  let summary: SummaryRow | undefined;
+  let archive: ArchiveRow | undefined;
+  for (const row of rows) {
+    if (row.kind === 'archive' && !archive) archive = row;
+    else if (row.kind === 'summary' && !summary) summary = row;
+    else throw new Error('Unexpected or duplicate accounting row');
+  }
+  if (!summary) throw new Error('Missing accounting summary');
+  const sessionCount = readExactDuration(summary.session_count, 'session_count');
+  if (readExactDuration(summary.identities, 'identities') !== sessionCount ||
+      readExactDuration(summary.invalid_rows, 'invalid_rows') !== 0) {
+    throw new Error('Invalid accounting counter or session identity');
+  }
+  const count = (n: bigint, field: string) => {
+    const value = readExactDuration(n, field);
+    if (value > sessionCount) throw new Error('Invalid accounting count');
+    return value;
+  };
+  const activeSessionCount = count(summary.active_count, 'active_count');
+  const inputCount = count(summary.input_count, 'input_count');
+  const outputCount = count(summary.output_count, 'output_count');
+  const durationCount = count(summary.duration_count, 'duration_count');
+  const totalInputBytes = readExactCounter(summary.input_bytes, 'input_bytes');
+  const totalOutputBytes = readExactCounter(summary.output_bytes, 'output_bytes');
+  const totalSessionTimeSeconds = readExactDuration(summary.duration_seconds, 'duration_seconds');
+  const archivedUsage = archivedCounters(archive);
+  if (!Number.isSafeInteger(totalSessionTimeSeconds + archivedUsage.archivedSessionTime)) {
+    throw new Error('Unsafe combined accounting duration');
+  }
+  return {
+    sessionCount, activeSessionCount, inputCount, outputCount, durationCount,
+    hasArchive: !!archive, archivedUsage,
+    liveUsage: { totalInputBytes, totalOutputBytes, totalBytes: totalInputBytes + totalOutputBytes, totalSessionTimeSeconds },
+  };
+}
+
+export function readVoucherUsageSnapshot(username: string) {
+  return prisma.$transaction(tx => readVoucherUsageWithin(tx, username), { isolationLevel: 'RepeatableRead' });
 }
 
 /**

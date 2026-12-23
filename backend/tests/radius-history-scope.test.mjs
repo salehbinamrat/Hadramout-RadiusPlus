@@ -17,7 +17,7 @@ export const getTimezoneOffsetMs = () => 0;
 export const todayWIBStr = () => '2026-12-20';
 const staff = { id: 'staff', role: 'COLLECTOR', collectorRouterIds: ['west'] };
 const superAdmin = { id: 'admin', role: 'SUPER_ADMIN' };
-let operator, grant, logReads, accounting, routerReads, sockets, conflict;
+let newStart, operator, grant, logReads, accounting, routerReads, sockets, conflict, stale, evidence;
 export const resolveSessionOperatorScope = async () => buildOperatorScope(operator);
 export const requirePermission = async key => grant === key
   ? { authorized: true, session: { user: superAdmin } } // stale role in session
@@ -29,6 +29,11 @@ const west = { id: 'west', name: 'West', nasname: '192.0.2.1', ipAddress: '192.0
 const east = { ...west, id: 'east', name: 'East', nasname: '192.0.2.2', ipAddress: '192.0.2.22' };
 const authdate = new Date('2026-12-19T10:00Z');
 export const prisma = {
+  $queryRaw: async (sql,routerId) => {
+    if (sql[0].includes('SELECT UTC_TIMESTAMP(3) AS now')) return [{now:new Date()}];
+    assert.match(sql.join('?'),/FROM radius_attempts WHERE router_id=/);
+    return evidence.filter(row=>row.routerId===routerId);
+  },
   radpostauth: {
     findFirst: async () => { logReads++; return { authdate, reply: 'Access-Accept' }; },
     findMany: async ({select, where, take, skip}) => {
@@ -49,8 +54,17 @@ export const prisma = {
     return routers.filter(r => (!where.isActive || r.isActive) && (!where.id || where.id.in.includes(r.id)));
   } },
   radacct: {
-    count: async ({where}) => { accounting.push(where.nasipaddress.in); return 1; },
-    findFirst: async ({where}) => { accounting.push(where.nasipaddress.in); return { acctupdatetime: new Date() }; },
+    count: async ({where}) => {
+      accounting.push(where.nasipaddress.in);
+      assert.equal(where.acctstoptime,null);
+      return where.OR ? stale : 1;
+    },
+    findFirst: async ({where}) => {
+      accounting.push(where.nasipaddress.in);
+      assert.deepEqual(where.NOT.map(w=>w.acctsessionid.startsWith),['mt-sync-','hs-sync-']);
+      if (where.acctupdatetime===null) return {acctstarttime:newStart};
+      return {acctupdatetime:newStart?new Date(0):new Date()};
+    },
   },
 };
 
@@ -69,6 +83,9 @@ before(async () => {
 });
 const request = { url: 'http://localhost/?reply=reject&search=fixture&limit=999', nextUrl: new URL('http://localhost/?probe=false') };
 beforeEach(() => {
+  newStart = null;
+  stale = 0;
+  evidence = [];
   operator = staff;
   grant = 'settings.view';
   logReads = routerReads = sockets = 0;
@@ -121,6 +138,24 @@ test('connection status cannot infer a NAS authentication from the global log, e
   }
 });
 
+test('an explicit decision only proves admission while stale accounting and CoA await confirmation', async () => {
+  grant = 'network.view';
+  stale = 1;
+  evidence.push({routerId:'west',source:west.nasname,declared:east.nasname,outcome:'ACCEPT',
+    id:'0123456789abcdef0123456789abcdef',time:new Date(),elapsed:7,card:1n,disconnectAck:1n,stopped:null});
+  const [r] = (await (await status(request)).json()).routers;
+  assert.equal(r.planes.radiusAuth.status,'online');
+  assert.equal(r.planes.radiusAccounting.labelAr,'قراءة متأخرة');
+  assert.equal(r.planes.coaDisconnect.status,'degraded');
+  assert.equal(r.attempts[0].ref,'89abcdef');
+  assert.equal(r.attempts[0].source,west.nasname);
+  assert.equal(logReads,0);
+  conflict = 'both';
+  const [ambiguous] = (await (await status(request)).json()).routers;
+  assert.deepEqual(ambiguous.attempts,[]);
+  assert.equal(ambiguous.planes.radiusAuth.status,'unverified');
+});
+
 test('a reused NAS address gives no accounting evidence, even when the other router is out of scope', async () => {
   grant = 'network.view';
   const withProbe = { nextUrl: new URL('http://localhost/') };
@@ -131,7 +166,7 @@ test('a reused NAS address gives no accounting evidence, even when the other rou
   conflict = 'host';
   const partial = await (await status(withProbe)).json();
   assert.equal(partial.routers[0].planes.radiusAccounting.status, 'online');
-  assert.deepEqual(accounting, [[west.nasname], [west.nasname]]);
+  assert.deepEqual(accounting, Array(4).fill([west.nasname]));
   assert.equal(logReads, 0);
   assert.equal(sockets, 0);
 });
@@ -149,4 +184,41 @@ test('a stale management endpoint or mode is rejected before starting a live rea
   await assert.rejects(listPppActive(west.id, {host: east.ipAddress, authMode: 'radius'}), /changed before polling/);
   await assert.rejects(listPppActive(west.id, {host: west.ipAddress, authMode: 'local'}), /changed before polling/);
   assert.equal(sockets, 0);
+});
+
+test('a fresh Start supersedes an old Interim from another session', async () => {
+  grant = 'network.view';
+  newStart = new Date();
+  const [r] = (await (await status(request)).json()).routers;
+  assert.equal(r.planes.radiusAccounting.status,'online');
+  assert.equal(r.planes.radiusAccounting.lastActivityAt,newStart.toISOString());
+});
+
+test('field rounds require the current scope and a unique registered NAS and never make a live probe', async () => {
+  const { GET }=await import('../src/app/api/radius/field-check/route.ts');
+  const read = query=>GET(new Request('http://localhost/?'+query));
+  assert.equal((await read('routerId=west')).status,403);
+  grant='network.view';
+  assert.equal((await read('routerId=east')).status,403);
+  assert.equal((await read('routerId=west&routerId=east')).status,400);
+  assert.equal(routerReads,0);
+  conflict='both';
+  assert.equal((await read('routerId=west')).status,409);
+  conflict=false;
+  const opened=await read('routerId=west');
+  assert.equal(opened.status,200);
+  assert.match(opened.headers.get('Cache-Control'),/no-store/);
+  const {start,samples}=await opened.json();
+  assert.deepEqual(samples,[]);
+  for (const bad of ['x','','1000000000000','9999999999999']) {
+    assert.equal((await read('routerId=west&since='+bad)).status,400);
+  }
+  const query='routerId=west&since='+Date.parse(start);
+  const result=await read(query);
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).start,start);
+  operator={...superAdmin,isActive:false};
+  assert.equal((await read(query)).status,403);
+  assert.equal(sockets,0);
+  assert.equal(logReads,0);
 });

@@ -17,7 +17,19 @@ async function run() {
   assert.equal(url.host, '127.0.0.1:3306');
   assert.equal(url.pathname, '/phase_radsql');
   assert.equal(url.search + url.hash, '');
-  const { NextRequest } = require('next/server');
+  // This isolated HTTP harness has no Next request lifecycle. Flush the
+  // same after() callbacks when each individual HTTP response finishes.
+  const { AsyncLocalStorage } = require('node:async_hooks');
+  const current = new AsyncLocalStorage();
+  const jobs = new Set();
+  const next = require('next/server');
+  const { NextRequest } = next;
+  const savedAfter = next.after;
+  next.after = run => current.getStore().once('finish', () => {
+    const job = Promise.resolve().then(run);
+    jobs.add(job);
+    job.finally(() => jobs.delete(job));
+  });
   const { prisma: db } = require('@/server/db/client');
   const routes = new Map([
     ['/api/radius/authorize', require('@/app/api/radius/authorize/route').POST],
@@ -46,7 +58,7 @@ async function run() {
         });
         assert.equal(held.count, 1);
       }
-      const response = await handler(new NextRequest('http://127.0.0.1:3001' + req.url, {
+      const response = await current.run(res, handler, new NextRequest('http://127.0.0.1:3001' + req.url, {
         method: 'POST', headers: req.headers, body: Buffer.concat(parts),
       }));
       outcomes.push([req.url.split('/').pop(), response.status]);
@@ -72,10 +84,11 @@ async function run() {
     const { stdout } = await promisify(execFile)('bash', [__dirname + '/radius-post-auth.lab.sh'], {timeout: 45000});
     const accepted = [['authorize', 204], ['post-auth', 204]];
     assert.deepEqual(outcomes, [
-      ...accepted, ...accepted, ['authorize', 200], ['authorize', 200], ...accepted,
+      ...accepted, ...accepted, ['authorize', 200], ['post-auth', 204], ['authorize', 200], ['post-auth', 204], ...accepted,
       ...Array.from({length:4}, () => ['accounting', 204]),
     ]);
     process.stdout.write(stdout);
+    if(process.env.HR_CENTRAL_LAB==='yes') return await require('./central-radius.lab.cjs')(db);
     if (process.env.ANTENNA_LAB_SHARED === 'yes') {
       outcomes.length = 0;
       const compare = require('./antennas/shared-load.cjs');
@@ -92,6 +105,8 @@ async function run() {
   } finally {
     server.close();
     server.closeAllConnections();
+    await Promise.all(jobs);
+    next.after = savedAfter;
     await db.$disconnect();
   }
 }

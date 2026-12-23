@@ -58,9 +58,16 @@ void main() {
     expect(key.initial, isNotNull);
     final form = <String, dynamic>{'profileId': 'fixture', 'quantity': 4000, 'batchCode': key.initial};
     await expectLater(config.create!(form), throwsA(isA<ApiException>()));
+    expect(receipts.calls, isEmpty);
+    form['routerId'] = 'nas-test';
+    await expectLater(config.create!(form), throwsA(isA<ApiException>()));
     await config.create!(form);
     expect(receipts.calls.map((r) => r['part']), orderedEquals([1, 2, 1]));
     expect(receipts.calls.every((r) => r['batchCode'] == key.initial && r['quantity'] == 2000 && r['totalQuantity'] == 4000), isTrue);
+    expect(receipts.calls.every((r) => r['routerId'] == 'nas-test' && r['allRadius'] == false), isTrue);
+    await config.create!({...form, 'routerId': '*', 'batchCode': 'new-batch'});
+    expect(receipts.calls.last['routerId'], isEmpty);
+    expect(receipts.calls.last['allRadius'], isTrue);
     receipts.mismatch = true;
     await expectLater(config.create!(form), throwsA(isA<ApiException>()));
   });

@@ -108,6 +108,9 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'يجب تحديد شبكة مصرح بها لاستيراد الكروت' }, { status: 403 });
       }
     }
+    if (!routerId || typeof routerId!=='string' || !await prisma.router.findFirst({
+      where:{id:routerId,isActive:true,authMode:'radius'},select:{id:true},
+    })) return NextResponse.json({error:'اختر راوتر RADIUS نشطًا.'},{status:400});
     const defaultVoucherTypeRaw = (formData.get('voucherType') as string | null) || 'same';
 
 
@@ -134,7 +137,11 @@ export async function POST(request: NextRequest) {
     if (!/^[a-zA-Z0-9._-]{1,64}$/.test(finalBatchCode))
       return NextResponse.json({ error: 'رمز الدفعة غير صالح.' }, { status: 400 });
     const results = await importVoucherCsv(prisma,
-      (id, tx) => syncVoucherToRadius(id, undefined, undefined, undefined, tx),
+      async (id, tx) => {
+        if (!await tx.router.findFirst({where:{id:routerId!,isActive:true,authMode:'radius'},select:{id:true}}))
+          throw new ImportFormatError('تغيرت حالة الشبكة.');
+        return syncVoucherToRadius(id, undefined, undefined, undefined, tx);
+      },
       await file.text(), { batchCode: finalBatchCode, profileId, routerId }, defaultVoucherTypeRaw);
     return NextResponse.json({ success: results.failed === 0, batchCode: finalBatchCode, results });
   } catch (error) {

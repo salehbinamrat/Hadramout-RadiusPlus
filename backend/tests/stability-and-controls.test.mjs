@@ -175,7 +175,8 @@ test('RuntimeIntegration: all stability modules are wired into production routes
   checkContains('backend/src/app/api/hotspot/agent-report/route.ts', 'snapshotResellerFee');
   checkContains('backend/src/server/services/hotspot.service.ts', 'snapshotVoucherPrices');
   checkContains('backend/src/app/api/agent/generate-voucher/route.ts', 'snapshotVoucherPrices');
-  checkContains('backend/src/app/api/radius/accounting/route.ts', 'decryptSecret');
+  checkContains('backend/src/app/api/radius/accounting/route.ts', 'disconnectSessions');
+  checkContains('backend/src/server/services/radius/verified-disconnect.ts', 'decryptSecret');
   checkContains('backend/src/app/api/network/routers/[id]/diagnostics/route.ts', 'noProductionMutation: true');
   checkContains('backend/src/app/api/admin/system/health-center/route.ts', 'workloadGuard.getTelemetry()');
   checkContains('backend/src/app/api/admin/activity-logs/route.ts', 'resolveSessionOperatorScope');

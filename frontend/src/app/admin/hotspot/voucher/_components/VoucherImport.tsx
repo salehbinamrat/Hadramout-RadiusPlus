@@ -24,7 +24,7 @@ export function VoucherImport({ profiles, routers, onClose, onSaved }: {
   profiles: Option[]; routers: Option[]; onClose: () => void
   onSaved: (batchCode: string, count: number) => void
 }) {
-  const networks = routers.filter(r => r.isActive !== false && (!r.authMode || r.authMode === 'radius'))
+  const networks = routers.filter(r => r.isActive === true && r.authMode === 'radius')
   const [routerId, setRouter] = useState(networks.length === 1 ? networks[0].id : '')
   const [profileId, setProfile] = useState('')
   const [batch, setBatch] = useState('')

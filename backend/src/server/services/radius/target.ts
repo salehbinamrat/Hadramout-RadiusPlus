@@ -25,7 +25,11 @@ export async function sessionOwner(scope:OperatorScope, routerId:string, usernam
   const customers = buildPppoeScopeWhere(scope,routerId);
   if (!customers.allowed) return null;
   const ppp = await prisma.pppoeUser.findFirst({ where:{...customers.where,username},select:{id:true} });
-  if (ppp) return 'pppoe';
+  if (ppp) {
+    // An overlapping card must never be disconnected via the PPPoE write path.
+    if (await prisma.hotspotVoucher.findUnique({where:{code:username},select:{id:true}})) return null;
+    return 'pppoe';
+  }
   const card = await prisma.hotspotVoucher.findFirst({ where:{code:username,routerId},select:{id:true} });
   return card ? 'hotspot' : null;
 }
