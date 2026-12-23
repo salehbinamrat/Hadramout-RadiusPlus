@@ -20,6 +20,14 @@ console.log(switchPlan(git,process.env.PLUS_BASE,process.env.GITHUB_SHA));
 NODE
 )
 echo "RadiusPlus switch baseline=$baseline candidate=$GITHUB_SHA"
+if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius-rp01 || "$switch_plan" == maintenance-9-to-26-uploads-radius-rp01 ]]; then
+  echo 'Testing the pinned RP-01 installer before the full gateway and RADIUS rehearsals.'
+  if ! command -v python3 >/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3
+  fi
+  node --test scripts/rp01-security.test.mjs
+  switch_plan=${switch_plan%-rp01}
+fi
 if [[ "$switch_plan" == maintenance-9-to-25-uploads-radius || "$switch_plan" == maintenance-9-to-26-uploads-radius ]]; then
   echo 'Routine upgrade denied. Qualifying the pinned FreeRADIUS site before all prior rehearsals.'
   DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends freeradius-mysql freeradius-rest
@@ -103,6 +111,10 @@ for scenario in b01 b02 b03 b04 b05 b07 b08 b09 subscriber_payment; do
     esac
   )
 done
+
+# RP-02: repeat the real Debian interface lookup and fail-closed fixtures.
+# The SSH fixture is loopback-only. The inspection tests do not use a database.
+node --test backend/tests/antenna-{monitor,inspection,scheduling}.test.mjs
 
 # All network adapters are simulated. No router endpoint is used in this lab.
 (

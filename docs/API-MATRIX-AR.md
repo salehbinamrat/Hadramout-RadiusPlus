@@ -1,5 +1,19 @@
 # فهرس مسارات البيانات والجهات التي تستدعيها
 
+## جرد 22 ديسمبر 2026 · 9039326
+
+يوجد 477 ملف `route.ts` في `backend/src/app/api` وثلاثة في `frontend/src/app/api`. لا تدخل معالجات بيانات البيان الخمسة خارج مجلد api في هذا العد. الجرد لا يثبت تنفيذ كل فعل. لا مسار جديد في [دفعة الملحق](../MASTER-DEVELOPMENT-PLAN.md).
+
+| الطلب الحالي | القرار الموجود وحدود التوسّع |
+|---|---|
+| GET وPOST على `/api/antennas` | جلسة وصلاحية `antennas.view` ثم نطاق الراوتر والمنطقة ومنح الفعل. C01 وC03 وC05 تحتاج اختبار سحب الإذن قبل تنفيذ الطلب المؤجل. |
+| GET على `/api/network/inventory` و`/api/network/connections` | الجرد يفحص `routers.view` والنطاق، والروابط تفحص `network.view` ونطاقًا عامًا. يلزم حصر طرفي العلاقة خادميًا في C02 دون منح مستخدم محدود صلاحية عامة. |
+| GET على `/api/dashboard/revenue-trend` و`/api/keuangan/expenses` | `dashboard.view` و`keuangan.view` تباعًا. يلزم تفويض البنود المساهمة في C04 وC06 مستقلًا عن حق رؤية الإجمالي. لا ينشئ C07 قيدًا. |
+| GET على `/api/admin/system/health-center` | يتحقق من `dashboard.view` أو `network.view`. يلزم رد خاص بالعرض المقيد في C08. يحظر تمرير حمولة الإدارة الكاملة للشاشة. |
+| GET وPOST على `/api/admin/system/changelog` | جلسة مدير عام وتحقق من الحساب الفعلي. لا تعني صلاحية العرض في C03 أو C08 أمرًا بالتحديث في C09. |
+
+## فهرس التدقيق السابق
+
 [الفحص والجدول](FUNCTIONAL-AUDIT-AR.md) · [صفحات الويب](OPTIONS-MATRIX-AR.md) · [نسخة الفحص 970f453](https://github.com/salehbinamrat/Hadramout-RadiusPlus/tree/970f4535297cb9b0158792abeb4bdf4e58328e89)
 
 ### تحديث المرحلة 01 · [الطلب 22](https://github.com/salehbinamrat/Hadramout-RadiusPlus/pull/22)

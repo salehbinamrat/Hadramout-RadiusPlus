@@ -494,42 +494,6 @@ configure_pppoe_support() {
     fi
 }
 
-configure_firewall() {
-    if [ "${SKIP_UFW:-false}" = "true" ]; then
-        # إضافة قواعد RADIUS وL2TP فقط عند تفعيل UFW في الحاوية.
-        if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-            print_warning "يعمل UFW في بيئة ${DEPLOY_ENV_LABEL:-LXC/Container}. إضافة قواعد RADIUS وL2TP"
-            ufw allow 1812/udp comment 'RADIUS Authentication' 2>/dev/null || true
-            ufw allow 1813/udp comment 'RADIUS Accounting' 2>/dev/null || true
-            ufw allow 3799/udp comment 'RADIUS CoA' 2>/dev/null || true
-            ufw allow 500/udp  comment 'IPSec IKE' 2>/dev/null || true
-            ufw allow 4500/udp comment 'IPSec NAT-T' 2>/dev/null || true
-            ufw allow 1701/udp comment 'L2TP Tunnel' 2>/dev/null || true
-        else
-            print_info "UFW firewall dilewati (${DEPLOY_ENV_LABEL:-LXC/Container})"
-            print_info "راجع المنافذ التالية في جدار حماية مركز بيانات Proxmox"
-            print_info "  1812/udp - RADIUS Authentication"
-            print_info "  1813/udp - RADIUS Accounting"
-            print_info "  3799/udp - RADIUS CoA (Change of Authorization)"
-            print_info "  500/udp  - IPSec IKE (L2TP/IPSec VPN)"
-            print_info "  4500/udp - IPSec NAT-T (L2TP/IPSec VPN)"
-            print_info "  1701/udp - L2TP Tunnel (L2TP/IPSec VPN)"
-        fi
-        return 0
-    fi
-
-    print_info "Configuring firewall for FreeRADIUS and L2TP/IPSec..."
-    ufw allow 22/tcp   comment 'SSH' 2>/dev/null || true
-    ufw allow 1812/udp comment 'RADIUS Authentication' 2>/dev/null || true
-    ufw allow 1813/udp comment 'RADIUS Accounting' 2>/dev/null || true
-    ufw allow 3799/udp comment 'RADIUS CoA' 2>/dev/null || true
-    # L2TP/IPSec ports — required for MikroTik CHR to connect as L2TP client
-    ufw allow 500/udp  comment 'IPSec IKE' 2>/dev/null || true
-    ufw allow 4500/udp comment 'IPSec NAT-T' 2>/dev/null || true
-    ufw allow 1701/udp comment 'L2TP Tunnel' 2>/dev/null || true
-    print_success "Firewall configured (RADIUS + L2TP/IPSec ports opened)"
-}
-
 fix_freeradius_permissions() {
     print_info "Fixing FreeRADIUS file ownership and permissions..."
 
@@ -669,7 +633,6 @@ install_freeradius() {
     configure_clients_d || return 1
     configure_pppoe_support || return 1
     configure_openssl_mschapv2 || return 1
-    configure_firewall
     configure_sudoers || return 1
     bash "$SCRIPT_DIR/install-nas-sync.sh" "$APP_USER" || return 1
     install_watchdog

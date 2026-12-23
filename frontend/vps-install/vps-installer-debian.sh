@@ -89,10 +89,8 @@ run_installation() {
     run_step "Step 7: PM2 & Build"         install-pm2.sh            install_pm2_and_build
 
     print_info "Running Step 8: Security Setup..."
-    source "$BASE_DIR/debian/install-security.sh"
-    install_security_debian || {
-        print_warning "اكتمل جزء من إعدادات الحماية. لإكمالها يدويًا شغّل bash frontend/vps-install/debian/install-security.sh"
-    }
+    source "$BASE_DIR/debian/install-security.sh" || return 1
+    install_security_debian || return 1
 
     print_info "Running Step 9: Auth Self-Heal..."
     if [ -f "$BASE_DIR/fix-auth-after-update.sh" ]; then
@@ -107,7 +105,7 @@ run_installation() {
     if [ -n "${RADIUSPLUS_PANEL_SHA:-}" ]; then
         local attempt
         for attempt in {1..12}; do
-            if radiusplus_check_runtime "$APP_DIR" "$RADIUSPLUS_PANEL_SHA" "$APP_USER"; then
+            if verify_application_services mariadb && radiusplus_check_runtime "$APP_DIR" "$RADIUSPLUS_PANEL_SHA" "$APP_USER"; then
                 print_success "تطابقت بصمة الواجهة والخادم مع RadiusPlus وفرع main عند التثبيت $RADIUSPLUS_PANEL_SHA"
                 if [ "${RADIUSPLUS_WITH_UPDATES:-}" = 1 ]; then
                     print_info "سيبدأ تجهيز مشرف التحديث بعد انتهاء تثبيت التطبيق."
@@ -118,10 +116,10 @@ run_installation() {
             fi
             sleep 3
         done
-        print_error "تعذر إثبات سلامة التثبيت. افحص Git وعمليات PM2 وبصمتي الواجهة والخادم واتصال القاعدة."
+        print_error "RP-01 تعذر إثبات سلامة التثبيت. افحص Git وعمليات PM2 وبصمتي الواجهة والخادم واتصال القاعدة."
         return 1
     fi
-    print_success "All installation steps completed successfully!"
+    verify_application_health mariadb || { print_error "RP-01 راجع الخدمات ونقطتَي صحة التطبيق."; return 1; }
 }
 
 main "$@"

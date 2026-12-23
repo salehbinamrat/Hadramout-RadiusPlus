@@ -36,6 +36,8 @@ export function verifyReport(raw, expectedSHA, expectedDebian, expectedBoot) {
     'لم يثبت عزل شبكة الضيف.');
   check(Array.isArray(raw.pm2) && raw.pm2.length === apps.length && apps.every(app => raw.pm2.includes(app)),
     'تعذّر إثبات تشغيل عمليات PM2 الأربع.');
+  check(passed(raw.pm2Installer, ['saved', 'retryBlocked', 'unitRestored']),
+    'لم تكتمل أدلة حفظ PM2 وحماية التثبيت القائم والاستعادة عبر وحدة المثبّت.');
   for (const name of services) check(raw[name] === true, 'لم ينجح فحص ' + name + '.');
   check(duration(raw.recoveryMs), 'زمن عودة الخدمة غير صالح.');
   check(passed(raw.login, ['loopbackOnly', 'rebooted', 'nginx', 'loginRecorded', 'scopedDashboard', 'signedOut', 'fixtureDisabled']),
@@ -57,6 +59,7 @@ export function verifyReport(raw, expectedSHA, expectedDebian, expectedBoot) {
   return {
     commit: expectedSHA, debian: expectedDebian, firstBoot: expectedBoot, secondBoot: raw.secondBoot,
     interfaces: ['lo'], uptimeMs: raw.uptimeMs, pm2: [...apps],
+    pm2Installer: { ok: true, saved:true, retryBlocked:true, unitRestored:true },
     nginx: true, mariadb: true, freeradius: true, health: true, outage503: true,
     recoveryMs: raw.recoveryMs, login: { ok: true, loopbackOnly:true, rebooted:true, nginx:true, loginRecorded:true, scopedDashboard:true, signedOut:true, fixtureDisabled:true },
     rollback: { ok: true, restoredCommit:expectedSHA, prePm2:true, healthVerified:true,
@@ -72,7 +75,7 @@ function summary(report) {
     '',
     'طابقت نسخة الضيف الإيداع `' + report.commit + '`. تغيّر معرّف الإقلاع ونجح الدخول المحلي مع اقتصار الشبكة على `lo`.',
     '',
-    'نجحت فحوص عمليات PM2 الأربع وNginx وMariaDB وFreeRADIUS. أعادت نقطة الصحة HTTP 503 أثناء الانقطاع ثم تعافت الخدمة.',
+    'استُخدمت خطوة PM2 من المثبّت مع حزمة مبنية مسبقًا. رُفضت إعادة التثبيت وحُمّلت العمليات الأربع من الوحدة المولّدة. نجحت فحوص PM2 وNginx وMariaDB وFreeRADIUS. أعادت نقطة الصحة HTTP 503 أثناء الانقطاع ثم تعافت الخدمة.',
     '',
     'أعاد المشرف النسخة المختبرة قبل PM2 بعد تبديل تجريبي منقطع. اجتازت الخدمة فحص الصحة وبقيت الإعدادات والرصيد وسُجلت نتيجة استعادة واحدة. لم يُختبر نشر إصدار موقّع.',
     '',

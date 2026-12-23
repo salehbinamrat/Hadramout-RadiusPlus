@@ -13,61 +13,65 @@ source "$SCRIPT_DIR/common.sh"
 # PM2 INSTALLATION
 # ============================================================================
 
-fix_node_permissions() {
-    print_info "Fixing Node.js execution permissions for ${APP_USER}..."
-    
-    # Set executable permissions on Node.js binaries
-    chmod 755 /usr/bin/node 2>/dev/null || true
-    chmod 755 /usr/bin/npm 2>/dev/null || true
-    chmod 755 /usr/bin/npx 2>/dev/null || true
-    
-    # If npm is a symlink, fix the target too
-    if [ -L "/usr/bin/npm" ]; then
-        NPM_TARGET=$(readlink -f /usr/bin/npm)
-        chmod 755 "$NPM_TARGET" 2>/dev/null || true
-    fi
-    
-    # Fix PM2 binary and modules
-    chmod 755 /usr/bin/pm2 2>/dev/null || true
-    chmod -R 755 /usr/lib/node_modules/pm2 2>/dev/null || true
-    
-    # Test if user can execute node using su -
-    if sudo su - ${APP_USER} -c 'node --version' &>/dev/null; then
-        print_success "Node.js executable by ${APP_USER}"
-    else
-        print_warning "Node.js test failed, but continuing..."
-    fi
+# This is a fresh install. A previous supervisor or a busy application port
+# belongs to the operator. Never clear it or print process arguments.
+rp_pm2_preflight() {
+    local port busy units unit item
+    for port in 3000 3001 4000; do
+        busy=$(ss -H -lnt "sport = :$port") || {
+            print_error "RP-01 تعذّر فحص منافذ التطبيق. تحقّق من توفر ss وصلاحيات القراءة."
+            return 1
+        }
+        if [[ -n "$busy" ]]; then
+            print_error "RP-01 المنفذ $port مستخدم. راجع الخدمة القائمة قبل التثبيت. لم تُوقف أي عملية."
+            return 1
+        fi
+    done
+    units=$(systemctl list-unit-files --type=service --no-legend --no-pager) || {
+        print_error "RP-01 تعذّر فحص وحدات systemd. راجع حالة مدير الخدمات."
+        return 1
+    }
+    while read -r unit _; do
+        if [[ "$unit" == "pm2-$APP_USER.service" ]]; then
+            print_error "RP-01 توجد وحدة PM2 سابقة لحساب الخدمة. راجع مسار الترقية بدل استبدالها."
+            return 1
+        fi
+    done <<<"$units"
+    for item in pm2.pid rpc.sock pub.sock dump.pm2 dump.pm2.bak; do
+        if [[ -L "$1/.pm2" || -e "$1/.pm2/$item" || -L "$1/.pm2/$item" ]]; then
+            print_error "RP-01 توجد حالة PM2 محفوظة أو نشطة. افحصها بحساب الخدمة واستخدم مسار الترقية."
+            return 1
+        fi
+    done
+    return 0
+}
+
+rp_pm2_home() {
+    local account home
+    account=$(getent passwd "$APP_USER") || return 1
+    home=$(cut -d: -f6 <<<"$account") || return 1
+    [[ -n "$APP_USER" && "${account%%:*}" == "$APP_USER" && "$home" == /* && "$home" != / ]] || return 1
+    printf '%s\n' "$home"
 }
 
 install_pm2() {
-    print_info "Installing PM2 globally..."
-    
-    npm install -g pm2 || {
-        print_error "Failed to install PM2"
+    local home
+    home=$(rp_pm2_home) || { print_error "RP-01 راجع حساب الخدمة ومجلده المنزلي."; return 1; }
+    rp_pm2_preflight "$home" || return 1
+    if ! command -v pm2 >/dev/null; then
+        npm install -g pm2 || { print_error "تعذّر تثبيت PM2."; return 1; }
+    fi
+    # Avoid starting a root daemon to query a version or recursively changing
+    # the permissions of the system-wide Node installation and the user's home.
+    sudo -Hu "$APP_USER" sh -ec '
+        umask 077
+        command -v pm2 >/dev/null
+        node --version >/dev/null
+        mkdir -p "$HOME/.pm2/logs" "$HOME/.pm2/pids"
+    ' || {
+        print_error "RP-01 تحقّق من تشغيل Node وPM2 وصلاحيات المجلد المنزلي بحساب الخدمة."
         return 1
     }
-    
-    print_success "PM2 installed: $(pm2 --version)"
-    
-    # Fix Node.js permissions BEFORE configuring PM2
-    fix_node_permissions
-    
-    # Setup PM2 for app user
-    print_info "Configuring PM2 for user: ${APP_USER}..."
-    
-    # Create PM2 directories for app user
-    mkdir -p /home/${APP_USER}/.pm2/logs
-    mkdir -p /home/${APP_USER}/.pm2/pids
-    chown -R ${APP_USER}:${APP_GROUP} /home/${APP_USER}/.pm2
-    
-    # Fix PM2 binary permission too
-    chmod 755 /usr/bin/pm2 2>/dev/null || true
-    if [ -L "/usr/bin/pm2" ]; then
-        PM2_TARGET=$(readlink -f /usr/bin/pm2)
-        chmod 755 "$PM2_TARGET" 2>/dev/null || true
-    fi
-    
-    print_success "PM2 configured for ${APP_USER}"
 }
 
 # ============================================================================
@@ -375,132 +379,15 @@ EOF
     print_success "PM2 ecosystem configured (salfanet-frontend + salfanet-backend + salfanet-cron + salfanet-wa)"
 }
 
-check_port_conflict() {
-    print_info "Checking for port conflicts on ports 3000 (frontend) and 3001 (backend)..."
-    
-    local CONFLICT_FOUND=0
-
-    for PORT in 3000 3001; do
-        local PORT_CHECK=$(lsof -ti:${PORT} 2>/dev/null || netstat -tlnp 2>/dev/null | grep :${PORT} | awk '{print $7}' | cut -d'/' -f1)
-        
-        if [ -n "$PORT_CHECK" ]; then
-            print_warning "Port ${PORT} is already in use by PID(s): $PORT_CHECK"
-            
-            # Show process details
-            echo ""
-            print_info "Process details:"
-            ps aux | grep -E "$PORT_CHECK|PID" | grep -v grep
-            echo ""
-            
-            read -p "Kill conflicting processes on port ${PORT}? [Y/n]: " KILL_CONFIRM
-            if [[ ! "$KILL_CONFIRM" =~ ^[Nn]$ ]]; then
-                kill_conflicting_processes ${PORT}
-            else
-                print_error "Cannot start application with port ${PORT} in use"
-                print_info "Please manually kill the process or change the application port"
-                return 1
-            fi
-        else
-            print_success "Port ${PORT} is available"
-        fi
-    done
-}
-
-kill_conflicting_processes() {
-    local PORT=${1:-3000}
-    print_info "Killing processes using port ${PORT}..."
-    
-    # Get all PIDs using port ${PORT}
-    local PIDS=$(lsof -ti:${PORT} 2>/dev/null)
-    
-    if [ -z "$PIDS" ]; then
-        # Try netstat method
-        PIDS=$(netstat -tlnp 2>/dev/null | grep :${PORT} | awk '{print $7}' | cut -d'/' -f1 | grep -v '-')
-    fi
-    
-    if [ -n "$PIDS" ]; then
-        for PID in $PIDS; do
-            print_info "Killing PID $PID..."
-            
-            # Force kill immediately with sudo (no graceful kill during install)
-            kill -9 $PID 2>/dev/null || sudo kill -9 $PID 2>/dev/null || true
-        done
-        
-        # Verify port is free
-        sleep 2
-        if lsof -ti:${PORT} >/dev/null 2>&1 || netstat -tlnp 2>/dev/null | grep -q :${PORT}; then
-            print_error "Failed to free port ${PORT}!"
-            print_info "Try manually: sudo lsof -ti:${PORT} | xargs sudo kill -9"
-            return 1
-        else
-            print_success "Port ${PORT} is now free"
-        fi
-    else
-        print_success "No processes to kill on port ${PORT}"
-    fi
-}
-
-cleanup_pm2_processes() {
-    print_info "Cleaning up old PM2 processes..."
-    
-    # Kill any processes on ports 3000 (frontend) and 3001 (backend) first
-    print_info "Ensuring ports 3000 and 3001 are free..."
-    lsof -ti:3000 2>/dev/null | xargs -r kill -9 2>/dev/null || true
-    lsof -ti:3001 2>/dev/null | xargs -r kill -9 2>/dev/null || true
-    
-    # Cleanup root PM2 processes
-    pm2 delete all 2>/dev/null || true
-    pm2 delete salfanet-frontend 2>/dev/null || true
-    pm2 delete salfanet-backend 2>/dev/null || true
-    pm2 delete salfanet-cron 2>/dev/null || true
-    pm2 delete salfanet-radius 2>/dev/null || true
-    pm2 kill 2>/dev/null || true
-
-    # Remove stale root PM2 dump so old processes don't resurrect on reboot
-    rm -f /root/.pm2/dump.pm2 /root/.pm2/dump.pm2.bak 2>/dev/null || true
-
-    # Cleanup app user PM2 processes using su - for proper environment
-    sudo su - ${APP_USER} -c 'pm2 delete all 2>/dev/null || true'
-    sudo su - ${APP_USER} -c 'pm2 delete salfanet-frontend 2>/dev/null || true'
-    sudo su - ${APP_USER} -c 'pm2 delete salfanet-backend 2>/dev/null || true'
-    sudo su - ${APP_USER} -c 'pm2 delete salfanet-cron 2>/dev/null || true'
-    sudo su - ${APP_USER} -c 'pm2 delete salfanet-radius 2>/dev/null || true'
-    sudo su - ${APP_USER} -c 'pm2 kill 2>/dev/null || true'
-
-    # Remove stale PM2 dumps for app user as well
-    sudo su - ${APP_USER} -c 'rm -f ~/.pm2/dump.pm2 ~/.pm2/dump.pm2.bak 2>/dev/null || true'
-
-    # Stop root PM2 startup service if app should run as non-root to avoid duplicate resurrection
-    if [ -n "${APP_USER}" ] && [ "${APP_USER}" != "root" ]; then
-        systemctl stop pm2-root 2>/dev/null || true
-        systemctl disable pm2-root 2>/dev/null || true
-    fi
-    
-    # Kill any Node processes that might be lingering
-    pkill -9 -f "node.*next-server" 2>/dev/null || true
-    pkill -9 -f "PM2.*salfanet" 2>/dev/null || true
-    pkill -9 -f "/root/salfanet-radius" 2>/dev/null || true
-    pkill -9 -f "/home/.*/salfanet-radius" 2>/dev/null || true
-    pkill -9 -f "/var/www/salfanet-radius" 2>/dev/null || true
-    
-    # Final check on ports 3000 and 3001
-    lsof -ti:3000 2>/dev/null | xargs -r kill -9 2>/dev/null || true
-    lsof -ti:3001 2>/dev/null | xargs -r kill -9 2>/dev/null || true
-    
-    # Wait for cleanup
-    sleep 2
-
-    # Best-effort visibility for troubleshooting duplicate instances
-    print_info "Remaining salfanet-related processes after cleanup:"
-    ps -ef | grep -i salfanet | grep -v grep || true
-    
-    print_success "PM2 processes cleaned"
-}
-
 start_pm2_app() {
+    local home part
+    source "$SCRIPT_DIR/pm2-readiness.sh" || return 1
+    home=$(rp_pm2_home) || { print_error "RP-01 تعذّر تحديد مجلد حساب الخدمة."; return 1; }
+    # Recheck after the build in case a port or account became occupied.
+    rp_pm2_preflight "$home" || return 1
     print_info "Starting applications (frontend + backend + cron) with PM2 as user: ${APP_USER}..."
     
-    cd ${APP_DIR} || return 1
+    cd "$APP_DIR" || return 1
     
     # Ensure ownership is correct
     chown -R "$APP_USER:$APP_GROUP" "$APP_DIR" || return 1
@@ -512,91 +399,35 @@ start_pm2_app() {
             return 1
         }
     done
-    # Check and fix port conflicts
-    check_port_conflict || return 1
-    
-    # Cleanup old PM2 processes
-    cleanup_pm2_processes
-    
-    # Start all apps with PM2 as app user using su - for proper environment
-    print_info "Launching applications (frontend + backend + cron) as ${APP_USER}..."
-    if ! sudo su - ${APP_USER} -c "cd ${APP_DIR} && pm2 start ecosystem.config.js" 2>&1 | tee /tmp/pm2-start.log; then
-        print_error "PM2 start failed!"
-        cat /tmp/pm2-start.log
+    # The ecosystem already includes cron and WhatsApp. Starting WhatsApp again
+    # here can reset a healthy process before its configuration is saved.
+    if ! sudo -Hu "$APP_USER" pm2 start ecosystem.config.js >/dev/null 2>&1; then
+        print_error "RP-01 تعذّر بدء عمليات PM2. راجع سجل مدير العمليات محليًا بحساب الخدمة."
         return 1
     fi
-
-    # Save PM2 configuration for app user
-    sudo su - ${APP_USER} -c 'pm2 save'
-    
-    # Setup PM2 startup for app user
-    print_info "Configuring PM2 startup for ${APP_USER}..."
-    
-    # Handle root user or empty user: pm2 startup without -u/--hp flags
-    if [ -z "${APP_USER}" ] || [ "${APP_USER}" = "root" ]; then
-        # Running as root - use standard startup without user flags
-        env PATH=$PATH:/usr/bin /usr/lib/node_modules/pm2/bin/pm2 startup systemd -u root --hp /root || \
-        pm2 startup systemd || true
-    else
-        # Dedicated user - pass user and home path
-        sudo /usr/lib/node_modules/pm2/bin/pm2 startup systemd -u ${APP_USER} --hp /home/${APP_USER} || true
-    fi
-    
-    # Wait for apps to stabilize
-    print_info "Waiting for applications to stabilize..."
     sleep 5
-
-    # ── Start Baileys WhatsApp service ────────────────────────────────────
-    print_info "Starting salfanet-wa (Baileys WhatsApp service)..."
-    mkdir -p /var/data/salfanet/baileys_auth
-    if [ -f "${APP_DIR}/backend/wa-service.js" ]; then
-        if sudo su - ${APP_USER} -c "cd ${APP_DIR} && pm2 describe salfanet-wa" &>/dev/null; then
-            sudo su - ${APP_USER} -c "pm2 restart salfanet-wa --update-env" 2>/dev/null || true
-        else
-            sudo su - ${APP_USER} -c "cd ${APP_DIR} && pm2 start ecosystem.config.js --only salfanet-wa" 2>&1 | tail -3 || true
-        fi
-        print_success "salfanet-wa started"
-    else
-        print_warning "backend/wa-service.js not found — skipping salfanet-wa startup"
-    fi
-
-    # Save updated PM2 config (includes salfanet-wa)
-    sudo su - ${APP_USER} -c 'pm2 save'
-
-    # Check if apps are running using su -
-    if sudo su - ${APP_USER} -c 'pm2 list' | grep -qE "salfanet-frontend.*online|salfanet-backend.*online"; then
-        print_success "Applications started successfully!"
-        echo ""
-        print_info "Application status:"
-        sudo su - ${APP_USER} -c 'pm2 list'
-        echo ""
-        print_info "Application URLs:"
-        echo "  Frontend: http://${VPS_IP} (via Nginx port 80)"
-        echo "  Backend API: http://127.0.0.1:3001 (internal)"
-        echo "  Cron Service: Running in background"
-        echo "  WhatsApp Service: Running in background"
-        echo ""
-        print_info "Monitor logs:"
-        echo "  sudo su - ${APP_USER} -c 'pm2 logs salfanet-frontend'"
-        echo "  sudo su - ${APP_USER} -c 'pm2 logs salfanet-backend'"
-        echo "  sudo su - ${APP_USER} -c 'pm2 logs salfanet-cron'"
-        echo ""
-        print_info "Restart apps:"
-        echo "  sudo su - ${APP_USER} -c 'pm2 restart salfanet-frontend'"
-        echo "  sudo su - ${APP_USER} -c 'pm2 restart salfanet-backend'"
-        echo "  sudo su - ${APP_USER} -c 'pm2 restart all'"
-    else
-        print_error "Applications failed to start!"
-        echo ""
-        print_info "راجع سجلات PM2 محليًا بعد حجب معلومات الاتصال."
-        echo ""
-        print_info "Troubleshooting commands:"
-        echo "  sudo su - ${APP_USER} -c 'pm2 logs'"
-        echo "  sudo su - ${APP_USER} -c 'pm2 restart all'"
-        echo "  lsof -i:3000"
-        echo "  lsof -i:3001"
+    rp_pm2_processes "$APP_USER" "$APP_DIR" live || {
+        print_error "RP-01 تحقّق من تشغيل الواجهة والخادم والمهام وواتساب مرة واحدة من مسار التطبيق."
         return 1
-    fi
+    }
+    sudo -Hu "$APP_USER" pm2 save >/dev/null 2>&1 || {
+        print_error "RP-01 فشل حفظ عمليات PM2. افحص المساحة وصلاحيات مجلد الخدمة."
+        return 1
+    }
+    # Do not register an invalid dump for the next boot.
+    rp_pm2_processes "$APP_USER" "$APP_DIR" saved || {
+        print_error "RP-01 لم يثبت حفظ العمليات الأربع. راجع ملف dump.pm2 بحساب الخدمة دون نشر محتوياته."
+        return 1
+    }
+    sudo pm2 startup systemd -u "$APP_USER" --hp "$home" >/dev/null 2>&1 || {
+        print_error "RP-01 تعذّر إعداد PM2 للإقلاع. راجع تثبيت PM2 ووحدة systemd لحساب الخدمة."
+        return 1
+    }
+    rp_pm2_boot_unit "$APP_USER" || {
+        print_error "RP-01 تحقّق من تمكين pm2-$APP_USER.service ومطابقة حسابها لحساب الخدمة."
+        return 1
+    }
+    print_success "اجتازت عمليات PM2 وفحوص الحفظ وإعداد الإقلاع الاختبار. يلزم اختبار إعادة التشغيل مستقلًا."
 }
 
 start_cron_service() {

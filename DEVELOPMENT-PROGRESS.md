@@ -1,6 +1,18 @@
 # تقدّم التطوير
 
+## 22 ديسمبر 2026 · دمج 54–58 ومتابعة PM2
+
+طابق محتوى الدمج عند `3c186f4` الشجرة المختبرة `9e971c7d0051b1a757ca92249c020f76ecdc9645`. نجح فحص المصدر واختبار التبديل المعزول من `b1bcfcf`. بقيت نسخة المشروع 24.0.9. [متابعة مدير العمليات](docs/RP-01-INSTALLER-AR.md) مستقلة عن ذلك الدمج، وتحتاج إلى مراجعة واختبار إقلاع جديدين.
+
+## 22 ديسمبر 2026 · RP-01
+
+أُعيد إنتاج النجاح الخاطئ للمثبّت على أساس 24.0.9. [إصلاح محدود واختبارات الحماية](TEST-RESULTS.md) في فرع `fix/rp01-installer-readiness` مستقل عن عمل الكروت في الطلب 53. لا قرار دمج أو اعتماد. [الاستئناف](NEXT-TASK.md).
+
 [الخطة](MASTER-DEVELOPMENT-PLAN.md) · [المشكلات](ISSUES-REGISTER.md) · [الاختبارات](TEST-RESULTS.md) · [القياسات](PERFORMANCE-REPORT.md) · [الاستئناف](NEXT-TASK.md)
+
+## 22 ديسمبر 2026 · اعتماد ملحق القدرات
+
+أضيف الملحق الإنجليزي بحروفه الأصلية إلى [الخطة المركزية](MASTER-DEVELOPMENT-PLAN.md). وُثّق أساس 10 قدرات من 10 وقرار قبول متكامل لـ0 من 10. [فحص الربط](docs/FUNCTIONAL-AUDIT-AR.md) · [سجل الأدلة](TEST-RESULTS.md#capability-acceptance) · [تعليمات المتابعة](NEXT-TASK.md). لا تغيير لسلوك النظام أو نسخته في دفعة التوثيق.
 
 ## 21 ديسمبر 2026 · استيراد كروت User Manager حسب الباقة
 
@@ -98,3 +110,7 @@
 1. [نموذج الويب](frontend/src/app/customer/topup-request/page.tsx) يمرّ من `handleSubmit` إلى [حفظ المحاولة](frontend/src/lib/manual-topup.ts) ثم [customerApi.topupRequest](frontend/src/lib/api/customer.ts). [تطبيق المشترك](mobile/customer_app/lib/features/topup/topup_screen.dart) يمرّ من `_submit` إلى [topupManual](mobile/customer_app/lib/features/topup/topup_provider.dart).
 2. يتحقق [POST](backend/src/app/api/customer/topup-request/route.ts) من جلسة المشترك ومحتوى النموذج عبر [topupRequestId وparseTopupForm](backend/src/server/finance/topup-request.ts). تُسلسل طلبات الحساب نفسه بقفل صفّه. يجمع مفتاح الطلب بين هوية الحساب ومعرّف المحاولة، وتربط بصمة ثانية المبلغ والطريقة والملاحظة ومحتوى الصورة. لا يُنشأ ملف إثبات أو إشعار جديد في الإعادة المطابقة.
 3. يعرض [مسار الإدارة](backend/src/app/api/admin/topup-requests/route.ts) طلبات النطاق. تُراجع صلاحية `invoices.approve` عند القرار، ويفحص [decideTopup](backend/src/server/finance/review-topup.ts) المشترك والقيد السابق. عند الاعتماد وحده ينشئ الفاتورة ويستدعي [settleInvoice](backend/src/server/finance/settle-invoice.ts) لتحديث الدفع والرصيد ودفتر الدخل معًا. تبقى الفاتورة السابقة وحالة الرفض كما هما عند الإعادة.
+
+## 22 ديسمبر 2026 · RP-02 · مراجعة مستقلة
+
+أصبح فشل فحص واجهات الأنتينات حالة مؤقتة تمنع الاتصال، مع استمرار رفض العناوين والمنافذ غير المخوّلة. راجع [نتائج RP-02](TEST-RESULTS.md) و[تعليمات التشغيل](docs/antennas/OPERATIONS.md) و[نقطة الاستئناف](NEXT-TASK.md). تبقى مراجعة التشغيل واعتماد المالك معلّقين.

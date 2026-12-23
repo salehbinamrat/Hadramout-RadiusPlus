@@ -131,3 +131,51 @@ test('central RADIUS rejects a modified protected tree or a partial rehearsal', 
     assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
   }
 });
+
+test('RP-01 rejects a different installer blob, wrong mode, missing file or an additional gateway change', () => {
+  const path = 'frontend/vps-install/install-nginx.sh';
+  const pinned = '9dd22920f1f6a64d70058d56ec5b310bbc915045';
+  const site = 'backend/freeradius-config/sites-enabled/default';
+  for (const [entry, extra] of [
+    ['', ''], ['100644 blob ' + pinned, ''], ['100755 blob ' + target, ''],
+    ['100755 blob ' + pinned, 'deploy/nginx/uploads.inc\0'],
+  ]) {
+    let reads = 0;
+    const git = args => {
+      if (args[0] === 'ls-tree') {
+        assert.deepEqual(args, ['ls-tree', '-z', target, '--', path]);
+        reads++;
+        return entry ? entry + '\t' + path + '\0' : '';
+      }
+      assert.equal(args[0], 'diff');
+      return args[4] === base ? site + '\0' : extra + path + '\0';
+    };
+    assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
+    assert.equal(reads, extra ? 0 : 1);
+  }
+});
+
+test('central RADIUS with RP-01 rejects a changed installer, incomplete sites or extra protected edits', () => {
+  const central = '5a81613cc5ce4bf85342a9d85280bbefc8954b2c';
+  const sessions = '82c7918e98fdb895c14882d3851d5a4735e7d07e';
+  const nginx = 'frontend/vps-install/install-nginx.sh';
+  const pinned = '9dd22920f1f6a64d70058d56ec5b310bbc915045';
+  const sites = ['backend/freeradius-config/sites-available/default', 'backend/freeradius-config/sites-enabled/default'];
+  const inputs = ['backend/freeradius-config/mods-available/rest', 'backend/freeradius-config/mods-enabled/rest',
+    ...sites, 'backend/prisma/migrations/20261222000100_radius_evidence/migration.sql', ...paths.slice(-3)];
+  const exact = '100755 blob ' + pinned + '\t' + nginx + '\0';
+  for (const [entry, pair, extra] of [
+    ['', sites, []], [exact.replace('755', '644'), sites, []], [exact.replace(pinned, target), sites, []],
+    [exact, sites.slice(1), []], [exact, sites, [sites[0]]], [exact, sites, ['deploy/nginx/extra']],
+  ]) {
+    const git = args => {
+      if (args[0] === 'merge-base') return args[1];
+      if (args[0] === 'ls-tree') return entry;
+      const changes = args[4] === central ? (args[5] === sessions ? sites : [...pair, nginx]) :
+        args[4] === sessions ? [...extra, nginx] : inputs;
+      return changes.map(p => p + '\0').join('');
+    };
+    assert.equal(routineUpgrade(git, base, target), false);
+    assert.throws(() => switchPlan(git, base, target), /separate maintenance/);
+  }
+});

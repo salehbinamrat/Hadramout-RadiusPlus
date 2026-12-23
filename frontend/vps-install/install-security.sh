@@ -1,320 +1,203 @@
 #!/bin/bash
-# ============================================================================
-# SALFANET RADIUS VPS Installer - Security Module
-# ============================================================================
-# Step 8: Fail2ban (brute-force protection) + UFW Firewall configuration
-# + Daily disk cleanup cronjob
-# ============================================================================
-# Dijalankan otomatis oleh vps-installer.sh dan updater.sh
-# Bisa juga dijalankan manual: bash vps-install/install-security.sh
-# ============================================================================
+# RP-01. Every required control must return its own status, even inside "if" or "||".
+SECURITY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 1
+source "$SECURITY_DIR/common.sh" || return 1
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-# Load common functions jika tersedia, atau define minimal printer
-if [ -f "$SCRIPT_DIR/common.sh" ]; then
-    source "$SCRIPT_DIR/common.sh"
-else
-    RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-    CYAN='\033[0;36m'; WHITE='\033[1;37m'; NC='\033[0m'
-    print_step()    { echo -e "\n${CYAN}▶ $1${NC}"; }
-    print_success() { echo -e "${GREEN}✓ $1${NC}"; }
-    print_info()    { echo -e "${YELLOW}  $1${NC}"; }
-    print_error()   { echo -e "${RED}✗ $1${NC}" >&2; }
-    print_warning() { echo -e "${YELLOW}⚠ $1${NC}"; }
-fi
-
-# ============================================================================
-# FAIL2BAN — Proteksi Brute-Force SSH & Nginx
-# ============================================================================
-
-install_fail2ban() {
-    print_step "Step 8a: Installing fail2ban (brute-force protection)"
-
-    # Install jika belum ada
-    if ! command -v fail2ban-client &>/dev/null; then
-        print_info "Installing fail2ban..."
-        apt-get install -y fail2ban python3-pyinotify || {
-            print_error "Failed to install fail2ban"
-            return 1
-        }
-        print_success "fail2ban installed"
-    else
-        print_info "أداة fail2ban مثبتة. جارٍ إكمال الإعداد"
-    fi
-
-    # Konfigurasi jail
-    print_info "Writing /etc/fail2ban/jail.local..."
-    cat > /etc/fail2ban/jail.local << 'JAILCONF'
-[DEFAULT]
-# Durasi ban: 1 jam (default)
-bantime  = 3600
-# Jendela pantau: 10 menit
-findtime = 600
-# Maks percobaan gagal sebelum di-ban
-maxretry = 5
-# Backend
-banaction = iptables-multiport
-# Jangan ban jaringan lokal/private
-ignoreip = 127.0.0.1/8 ::1 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12
-
-[sshd]
-enabled  = true
-port     = ssh
-filter   = sshd
-logpath  = /var/log/auth.log
-maxretry = 5
-# SSH lebih ketat: ban 2 jam
-bantime  = 7200
-
-[nginx-http-auth]
-enabled  = true
-port     = http,https
-logpath  = /var/log/nginx/error.log
-
-[nginx-limit-req]
-enabled  = true
-port     = http,https
-logpath  = /var/log/nginx/error.log
-maxretry = 10
-JAILCONF
-
-    # Enable & restart
-    systemctl enable fail2ban
-    systemctl restart fail2ban
-    sleep 2
-
-    if systemctl is-active --quiet fail2ban; then
-        print_success "القواعد النشطة في fail2ban $(fail2ban-client status 2>/dev/null | grep 'Jail list' | sed 's/.*Jail list://;s/ //g')"
-    else
-        print_warning "تعذّر تشغيل fail2ban. راجع journalctl -u fail2ban -n 20"
-    fi
-}
-
-# ============================================================================
-# UFW FIREWALL — Hanya untuk VPS publik (bukan LXC container)
-# ============================================================================
-
-configure_ufw() {
-    # LXC container: UFW/iptables biasanya tidak didukung di container unprivileged,
-    # jadi secara default kita skip dan asumsikan firewall diatur di Proxmox host.
-    # NAMUN: beberapa LXC (privileged, atau unprivileged dengan capability yang cukup)
-    # tetap punya UFW aktif dari base image. Jika itu terjadi dan kita skip total,
-    # admin bisa terkunci — port 80/443 tidak pernah dibuka meski Nginx sudah jalan.
-    # Jadi: kalau UFW sudah aktif, tetap tambahkan rules (best-effort), tapi jangan
-    # coba enable/ubah default policy (itu yang paling mungkin gagal di container).
-    if [ "${IS_CONTAINER:-false}" = "true" ] || [ "${SKIP_UFW:-false}" = "true" ]; then
-        if command -v ufw &>/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-            print_warning "يعمل UFW رغم وجود حاوية LXC. ستُضاف قواعد للحفاظ على إمكانية الوصول"
-            ufw allow 22/tcp   comment 'SSH'                    2>/dev/null || true
-            ufw allow 80/tcp   comment 'HTTP'                   2>/dev/null || true
-            ufw allow 443/tcp  comment 'HTTPS'                  2>/dev/null || true
-            ufw allow 8080/tcp comment 'HTTP Alt (Nginx)'        2>/dev/null || true
-            ufw allow 1812/udp comment 'RADIUS Authentication'  2>/dev/null || true
-            ufw allow 1813/udp comment 'RADIUS Accounting'      2>/dev/null || true
-            ufw allow 3799/udp comment 'RADIUS CoA'             2>/dev/null || true
-            print_success "أُضيفت القواعد إلى جدار UFW النشط"
-            ufw status | head -10
-        else
-            print_info "تجاوز UFW في حاوية LXC. استخدم جدار الحماية على مضيف Proxmox"
-        fi
-        return 0
-    fi
-
-    print_step "Step 8b: Configuring UFW firewall"
-
-    # Pastikan ufw terinstall
-    if ! command -v ufw &>/dev/null; then
-        apt-get install -y ufw || { print_error "UFW installation failed"; return 1; }
-    fi
-
-    # Tambah rules yang diperlukan
-    print_info "Adding UFW rules..."
-    ufw allow 22/tcp   comment 'SSH'               2>/dev/null || true
-    ufw allow 80/tcp   comment 'HTTP'              2>/dev/null || true
-    ufw allow 443/tcp  comment 'HTTPS'             2>/dev/null || true
-    ufw allow 8080/tcp comment 'HTTP Alt (Nginx)'  2>/dev/null || true
-    ufw allow 1812/udp comment 'RADIUS Authentication' 2>/dev/null || true
-    ufw allow 1813/udp comment 'RADIUS Accounting' 2>/dev/null || true
-    ufw allow 3799/udp comment 'RADIUS CoA'        2>/dev/null || true
-
-    # Default policy: deny incoming, allow outgoing
-    ufw default deny incoming  2>/dev/null || true
-    ufw default allow outgoing 2>/dev/null || true
-
-    # Enable tanpa prompt interaktif
-    echo "y" | ufw enable 2>/dev/null || ufw --force enable
-
-    print_success "جدار UFW نشط"
-    ufw status | head -5
-}
-
-# ============================================================================
-# GENIEACS NBI FIREWALL — Port 7557 tidak punya auth bawaan sama sekali.
-# Kalau GenieACS jalan di VPS ini, blok akses eksternal ke port itu lewat UFW
-# (aplikasi ini selalu memanggil NBI dari localhost, jadi loopback tidak
-# terpengaruh). Idempotent — aman dipanggil berkali-kali (install & update).
-# ============================================================================
-
-secure_genieacs_nbi() {
-    print_step "Step 8d: Securing GenieACS NBI (port 7557)"
-
-    if ! ss -tln 2>/dev/null | grep -q ':7557 '; then
-        print_info "لم تُرصد خدمة GenieACS NBI على الخادم. تم تجاوز الخطوة"
-        return 0
-    fi
-
-    if ss -tln 2>/dev/null | grep ':7557 ' | grep -qE '127\.0\.0\.1:7557|\[::1\]:7557'; then
-        print_success "تقبل خدمة GenieACS NBI الاتصال المحلي فقط عبر 127.0.0.1:7557"
-    else
-        print_warning "تستمع خدمة GenieACS NBI على جميع الواجهات"
-        print_info "لا توفر NBI مصادقة افتراضية. سيمنع الجدار الناري الوصول الخارجي"
-        print_info "يمكن تقييد الوصول بضبط NBI_INTERFACE=127.0.0.1 ثم إعادة تشغيل الخدمة"
-    fi
-
-    if [ "${IS_CONTAINER:-false}" = "true" ] || [ "${SKIP_UFW:-false}" = "true" ]; then
-        if ! command -v ufw &>/dev/null || ! ufw status 2>/dev/null | grep -q "Status: active"; then
-            print_info "جدار UFW متوقف في الحاوية. راجع حماية NBI على مضيف Proxmox"
+verify_ssh_action() {
+    local actions action actual
+    actions=$(fail2ban-client get sshd actions) || return 1
+    # Use the action actually loaded by the distribution. Debian 13 uses nftables.
+    for action in nftables iptables-multiport; do
+        if grep -Fxq "$action" <<<"$actions"; then
+            case "$action" in
+                nftables) nft list tables >/dev/null || return 1 ;;
+                iptables-multiport) iptables -S INPUT >/dev/null || return 1 ;;
+            esac
+            actual=$(fail2ban-client get sshd action "$action" port) || return 1
+            [[ $actual == "$1" ]] || return 1
             return 0
         fi
-    elif ! command -v ufw &>/dev/null; then
-        print_info "لم يُثبت UFW. تم تجاوز حجب NBI"
+    done
+    return 1
+}
+
+verify_jails() {
+    local ports=$1
+    systemctl is-enabled --quiet fail2ban &&
+        systemctl is-active --quiet fail2ban &&
+        fail2ban-client status sshd >/dev/null &&
+        fail2ban-client status nginx-http-auth >/dev/null &&
+        fail2ban-client status nginx-limit-req >/dev/null &&
+        verify_ssh_action "$ports"
+}
+
+wait_for_fail2ban() {
+    local attempt
+    for attempt in {1..10}; do
+        if fail2ban-client ping >/dev/null 2>&1; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+
+install_fail2ban() {
+    local ports file=/etc/fail2ban/jail.d/hadramout-radiusplus.local tmp created=false attempt
+    ports=$(python3 -I "$SECURITY_DIR/security-policy.py" ssh) || {
+        print_error "RP-01 تحقق من تطابق منافذ sshd -T مع مستمعي SSH الفعليين."
+        return 1
+    }
+    if ! command -v fail2ban-client >/dev/null; then
+        apt-get install -y fail2ban python3-systemd || return 1
+    fi
+    systemctl is-active --quiet nginx && test -f /var/log/nginx/error.log || return 1
+    tmp=$(mktemp /etc/fail2ban/jail.d/.radiusplus.XXXXXXXX) || return 1
+    if ! cat >"$tmp" <<EOF
+# Managed by Hadramout RadiusPlus. Preserve operator settings in other files.
+[sshd]
+enabled = true
+backend = systemd
+port = $ports
+maxretry = 5
+bantime = 7200
+
+[nginx-http-auth]
+enabled = true
+backend = polling
+logpath = /var/log/nginx/error.log
+
+[nginx-limit-req]
+enabled = true
+backend = polling
+logpath = /var/log/nginx/error.log
+maxretry = 10
+EOF
+    then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    if ln -T -- "$tmp" "$file" 2>/dev/null; then
+        created=true
+    elif [[ ! -f "$file" || -L "$file" ]] || ! cmp -s "$tmp" "$file"; then
+        rm -f -- "$tmp"
+        print_error "RP-01 راجع الملف المحلي $file. لم يُستبدل."
+        return 1
+    fi
+    rm -f -- "$tmp" || return 1
+    if fail2ban-client -t && systemctl enable --now fail2ban && wait_for_fail2ban &&
+        fail2ban-client reload >/dev/null; then
+        for attempt in 1 2 3; do
+            if verify_jails "$ports"; then return 0; fi
+            if (( attempt < 3 )); then sleep 1; fi
+        done
+    fi
+    # Undo only the file created by this invocation. Never replace jail.local.
+    if [[ $created == true ]]; then
+        rm -f -- "$file" && fail2ban-client reload >/dev/null ||
+            print_error "RP-01 راجع استعادة إعداد fail2ban السابق يدويًا."
+    fi
+    return 1
+}
+
+configure_ufw() {
+    # The firewall belongs to the operator. No reset, implicit enable, or blanket grants.
+    local container status
+    if [[ ${DEPLOY_ENV:-} == lxc && ${IS_CONTAINER:-} == true && ${SKIP_UFW:-} == true &&
+          ${RADIUSPLUS_LXC_FIREWALL:-} == external ]] &&
+        container=$(systemd-detect-virt --container) && [[ $container == lxc ]]; then
+        if command -v ufw >/dev/null; then
+            status=$(LC_ALL=C ufw status) || return 1
+        else
+            status='Status: inactive'
+        fi
+        if [[ $status == 'Status: inactive' ]]; then
+            print_warning "RP-01 حماية LXC خارجية ولم تُفحص. لا توصل المشتركين قبل اختبار جدار المضيف."
+            return 0
+        fi
+    fi
+    python3 -I "$SECURITY_DIR/security-policy.py" firewall || {
+        print_error "RP-01 راجع UFW وواجهة الإدارة ومصدر SSH وعناوين NAS المصرّح بها وفق دليل التثبيت. لم تتغير قواعدك."
+        return 1
+    }
+}
+
+secure_genieacs_nbi() {
+    local listeners
+    listeners=$(ss -H -ltn 'sport = :7557') || return 1
+    if [[ -z $listeners ]]; then
+        print_info "RP-01 لا يوجد مستمع NBI على المنفذ 7557. تم تجاوز فحص الربط."
         return 0
     fi
-
-    # Hapus kemungkinan rule allow lama untuk 7557 (mis. dibuka manual saat troubleshooting), lalu deny eksplisit.
-    ufw delete allow 7557/tcp 2>/dev/null || true
-    ufw deny 7557/tcp comment 'GenieACS NBI - no built-in auth, block external' 2>/dev/null || true
-
-    print_success "مُنع الوصول الخارجي إلى منفذ GenieACS NBI رقم 7557"
+    # Check every IPv4 and IPv6 listener, including mixed loopback/wildcard binds.
+    awk '$4 != "127.0.0.1:7557" && $4 != "[::1]:7557" {exit 1}' <<<"$listeners"
 }
-
-# ============================================================================
-# DISK CLEANUP CRONJOB — Hapus log lama otomatis setiap hari jam 02:00
-# ============================================================================
 
 setup_cleanup_cron() {
-    print_step "Step 8c: Setting up daily disk cleanup"
-
-    # Tulis cleanup script ke /usr/local/bin/
-    print_info "Writing /usr/local/bin/salfanet-cleanup.sh..."
-    cat > /usr/local/bin/salfanet-cleanup.sh << 'CLEANUPSCRIPT'
-#!/bin/bash
-# ============================================================
-# Salfanet VPS Disk Cleanup Script
-# Berjalan via cron setiap hari jam 02:00 WIB
-# Log di /var/log/salfanet-cleanup.log
-# ============================================================
-
-LOG=/var/log/salfanet-cleanup.log
-TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
-
-echo "[$TIMESTAMP] === Salfanet Cleanup Start ===" >> $LOG
-echo "[$TIMESTAMP] Disk before: $(df -h / | tail -1)" >> $LOG
-
-# 1. Systemd journal - simpan max 200MB / 7 hari
-journalctl --vacuum-size=200M --vacuum-time=7d >> $LOG 2>&1
-
-# 2. Syslog rotated lama (> 7 hari)
-find /var/log -name "syslog.*" -mtime +7 -delete 2>/dev/null
-find /var/log -name "*.gz" -mtime +30 -delete 2>/dev/null
-
-# 3. btmp (failed login log) - truncate jika > 50MB
-BTMP_SIZE=$(stat -c%s /var/log/btmp 2>/dev/null || echo 0)
-if [ "$BTMP_SIZE" -gt 52428800 ]; then
-    echo "[$TIMESTAMP] Truncating btmp (${BTMP_SIZE} bytes)" >> $LOG
-    > /var/log/btmp
-fi
-find /var/log -name "btmp.*" -delete 2>/dev/null
-
-# 4. APT cache
-apt-get clean -y >> $LOG 2>&1
-
-# 5. /tmp - hapus file sampah > 3 hari
-find /tmp -maxdepth 1 -mtime +3 -name "*.zip" -delete 2>/dev/null
-find /tmp -maxdepth 1 -mtime +3 -name "*.log" -delete 2>/dev/null
-find /tmp -maxdepth 1 -mtime +3 -name "kotlin-daemon.*" -delete 2>/dev/null
-find /tmp -maxdepth 1 -mtime +1 -name "salfanet-build-*" -type d -exec rm -rf {} + 2>/dev/null
-find /tmp -maxdepth 1 -mtime +1 -name "salfanet-next-build*" -delete 2>/dev/null
-
-# 6. PM2 logs - truncate jika > 20MB per file
-find /root/.pm2/logs -name "*.log" -size +20M -exec truncate -s 10M {} \; 2>/dev/null
-
-# 7. Gradle cache lama (> 30 hari tidak dipakai)
-find /var/data/salfanet/gradle-cache -type f -atime +30 -delete 2>/dev/null
-find /var/data/salfanet/gradle-cache -type d -empty -delete 2>/dev/null
-
-# 8. APK build temp > 1 hari
-find /tmp -maxdepth 1 -name "salfanet-apk-*" -type d -mtime +1 -exec rm -rf {} + 2>/dev/null
-
-# 9. FreeRADIUS old logs
-find /var/log/freeradius -name "*.log.*" -mtime +30 -delete 2>/dev/null
-
-# 10. Backup source hasil update lama — tidak dipakai (kode ada di git, DB punya backup sendiri)
-rm -rf /root/salfanet-backups 2>/dev/null
-# Cache build Next.js — dibuat ulang otomatis saat build
-rm -rf /var/www/salfanet-radius/backend/.next/cache /var/www/salfanet-radius/frontend/.next/cache 2>/dev/null
-
-# 11. NPM cache — hapus jika > 1GB
-NPM_CACHE_SIZE=$(du -sb /root/.npm 2>/dev/null | cut -f1 || echo 0)
-if [ "$NPM_CACHE_SIZE" -gt 1073741824 ]; then
-    npm cache clean --force >> $LOG 2>&1
-    echo "[$TIMESTAMP] NPM cache cleaned (was $(( NPM_CACHE_SIZE / 1048576 ))MB)" >> $LOG
-fi
-
-# 12. Cleanup log file sendiri jika > 5MB
-SELF_SIZE=$(stat -c%s $LOG 2>/dev/null || echo 0)
-if [ "$SELF_SIZE" -gt 5242880 ]; then
-    tail -200 $LOG > /tmp/cleanup-log-trim && mv /tmp/cleanup-log-trim $LOG
-fi
-
-TIMESTAMP_END=$(date '+%Y-%m-%d %H:%M:%S')
-echo "[$TIMESTAMP_END] Disk after: $(df -h / | tail -1)" >> $LOG
-echo "[$TIMESTAMP_END] === Cleanup Done ===" >> $LOG
-echo "" >> $LOG
-CLEANUPSCRIPT
-
-    chmod +x /usr/local/bin/salfanet-cleanup.sh
-
-    # Pasang cronjob harian jam 02:00 (idempotent — hapus entry lama dulu)
-    ( crontab -l 2>/dev/null | grep -v salfanet-cleanup
-      echo "0 2 * * * /usr/local/bin/salfanet-cleanup.sh"
-    ) | crontab -
-
-    print_success "ثُبّت برنامج التنظيف في /usr/local/bin/salfanet-cleanup.sh"
-    print_success "المهمة المجدولة يوميًا عند الثانية صباحًا بتوقيت الخادم"
-    print_info "Log: /var/log/salfanet-cleanup.log"
+    # The legacy task removes backups. Never schedule it or rewrite an operator's crontab.
+    print_info "RP-01 تم تجاوز جدولة التنظيف التلقائي. تبقى مهام المشغّل كما هي."
+    if [[ -e /usr/local/bin/salfanet-cleanup.sh || -e /etc/cron.d/salfanet-cleanup ]]; then
+        return 1
+    fi
+    return 0
 }
-
-# ============================================================================
-# MAIN — Jalankan semua langkah security
-# ============================================================================
 
 install_security() {
-    install_fail2ban
-    configure_ufw
-    secure_genieacs_nbi
-    setup_cleanup_cron
-
-    echo ""
-    print_success "اكتمل إعداد الحماية"
-    print_info "تعمل fail2ban بحظر محاولات SSH بعد خمسة إخفاقات لمدة ساعتين"
-    print_info "يعمل UFW بمنع افتراضي مع إتاحة 22 و80 و443 و1812 و1813 و3799"
-    print_info "يُمنع الوصول الخارجي إلى GenieACS NBI عند اكتشاف الخدمة"
-    print_info "تُنظف السجلات والملفات المؤقتة وذاكرة apt يوميًا في الثانية صباحًا"
-    echo ""
-    print_info "أوامر مفيدة"
-    print_info "fail2ban-client status sshd          # عرض العناوين المحظورة"
-    print_info "fail2ban-client set sshd unbanip IP  # رفع الحظر عن عنوان محدد"
-    print_info "  ufw status verbose                   # Status firewall"
-    print_info "  bash /usr/local/bin/salfanet-cleanup.sh  # Cleanup manual"
+    local failed=0
+    if ! configure_ufw; then
+        print_error "RP-01 تعذّر إثبات سياسة الجدار. افحص ufw status verbose وعناوين المصادر."
+        failed=1
+    fi
+    if ! install_fail2ban; then
+        print_error "RP-01 تعذّر إثبات حماية SSH وNginx. افحص fail2ban-client -t وحالة الخدمة."
+        failed=1
+    fi
+    if ! secure_genieacs_nbi; then
+        print_error "RP-01 افحص مستمعي 7557 واضبط NBI_INTERFACE=127.0.0.1 قبل المتابعة."
+        failed=1
+    fi
+    if ! setup_cleanup_cron; then
+        print_warning "RP-01 راجع مهمة التنظيف القديمة قبل تشغيلها لحماية النسخ الاحتياطية."
+    fi
+    if (( failed )); then return 1; fi
+    print_success "RP-01 اجتازت ضوابط الحماية المحلية المطلوبة الفحص."
 }
 
-# Jika dijalankan langsung (bukan di-source)
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    if [ "$EUID" -ne 0 ]; then
-        echo "شغّل بصلاحيات المسؤول sudo bash vps-install/install-security.sh"
-        exit 1
+verify_application_services() {
+    local service
+    for service in nginx "$1" freeradius; do
+        systemctl is-active --quiet "$service" || {
+            print_error "RP-01 افحص الخدمة $service عبر systemctl status قبل المتابعة."
+            return 1
+        }
+    done
+}
+
+verify_application_health() {
+    local endpoint response commit frontend_commit="" expected="${NEXT_PUBLIC_HADRAMOUT_BUILD_COMMIT:-}"
+    verify_application_services "$1" || return 1
+    for endpoint in 3000/api/hadramout-health 3001/api/health; do
+        response=$(curl --noproxy '*' --silent --fail --max-time 5 "http://127.0.0.1:$endpoint") || return 1
+        commit=$(node -e '
+          let v;
+          try { v = JSON.parse(require("node:fs").readFileSync(0, "utf8")) }
+          catch { process.exit(1) }
+          if (typeof v?.commit !== "string" || !/^(unknown|[0-9a-f]{40})$/.test(v.commit) ||
+              (process.argv[1].startsWith("3001/") && (v.dbReady !== true || v.status !== "ok"))) process.exit(1)
+          process.stdout.write(v.commit)' "$endpoint" <<<"$response") || return 1
+        if [[ -n "$frontend_commit" && "$frontend_commit" != "$commit" ]] ||
+           [[ -n "$expected" && ( "$expected" != "$commit" || "$commit" == unknown ) ]]; then
+            print_error "RP-01 راجع بصمة البناء المطلوبة وأعد تشغيل الواجهة والخادم من النسخة نفسها."
+            return 1
+        fi
+        frontend_commit="$commit"
+    done
+    # A legacy archive may expose no revision at either endpoint.
+    if [[ "$frontend_commit" == unknown ]]; then
+        print_warning "تعذّرت مطابقة بصمة البناء للحزمة القديمة. فحص الخدمات وحده لا يؤهّل لتحديث اللوحة."
     fi
-    install_security
+    return 0
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    check_root
+    install_security || exit 1
 fi

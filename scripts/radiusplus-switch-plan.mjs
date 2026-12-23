@@ -112,6 +112,11 @@ const centralInputs = [
   ...radiusInputs, evidenceMigration, ...expected.slice(-3),
 ];
 
+// Lab-only RP-01 rehearsal. Bind the removal of automatic UFW grants to the
+// exact executable blob, independent of whether the branch is squash-merged.
+const nginxInstaller = 'frontend/vps-install/install-nginx.sh';
+const installerEntry = '100755 blob 9dd22920f1f6a64d70058d56ec5b310bbc915045\t' + nginxInstaller + '\0';
+
 export function switchPlan(git, baseline, target) {
   if (routineUpgrade(git, baseline, target)) return 'routine';
   const changed = git(['diff', '--name-only', '--no-renames', '-z', baseline, target, '--', ...protectedPaths]);
@@ -120,27 +125,33 @@ export function switchPlan(git, baseline, target) {
     const diff = (a,b) => git(['diff','--name-only','--no-renames','-z',a,b,'--',...protectedAndGateway]);
     if (changed.split('\0').includes(evidenceMigration)) {
       const afterCentral = diff(centralRevision,target);
+      // Only the mode-pinned RP-01 installer may accompany the complete site pair.
+      const rp01 = afterCentral === [...radiusInputs, nginxInstaller].join('\0')+'\0' &&
+        git(['ls-tree', '-z', target, '--', nginxInstaller]) === installerEntry;
       if (git(['merge-base',radiusRevision,centralRevision]).trim() === radiusRevision &&
           git(['merge-base',centralRevision,target]).trim() === centralRevision &&
           diff(radiusRevision,centralRevision) === centralInputs.join('\0')+'\0' &&
           (afterCentral === '' || (
-            afterCentral === radiusInputs.join('\0')+'\0' &&
+            (afterCentral === radiusInputs.join('\0')+'\0' || rp01) &&
             git(['merge-base',centralRevision,sessionRevision]).trim() === centralRevision &&
             git(['merge-base',sessionRevision,target]).trim() === sessionRevision &&
             diff(centralRevision,sessionRevision) === radiusInputs.join('\0')+'\0' &&
-            diff(sessionRevision,target) === ''
+            diff(sessionRevision,target) === (rp01 ? nginxInstaller+'\0' : '')
           )) &&
           switchPlan(git,baseline,radiusRevision) === 'maintenance-9-to-25-uploads-radius') {
-        return 'maintenance-9-to-26-uploads-radius';
+        return rp01 ? 'maintenance-9-to-26-uploads-radius-rp01' : 'maintenance-9-to-26-uploads-radius';
       }
       throw new Error('Requires separate maintenance qualification');
     }
-    if (git(['merge-base',maintenanceSupervisor,radiusRevision]).trim() === maintenanceSupervisor &&
+    const later = diff(radiusRevision, target);
+    const rp01 = later === nginxInstaller + '\0' &&
+      git(['ls-tree', '-z', target, '--', nginxInstaller]) === installerEntry;
+    if ((later === '' || rp01) &&
+        git(['merge-base',maintenanceSupervisor,radiusRevision]).trim() === maintenanceSupervisor &&
         git(['merge-base',radiusRevision,target]).trim() === radiusRevision &&
         diff(maintenanceSupervisor,radiusRevision) === radiusInputs.join('\0')+'\0' &&
-        diff(radiusRevision,target) === '' &&
         switchPlan(git,baseline,maintenanceSupervisor) === 'maintenance-9-to-25-uploads') {
-      return 'maintenance-9-to-25-uploads-radius';
+      return rp01 ? 'maintenance-9-to-25-uploads-radius-rp01' : 'maintenance-9-to-25-uploads-radius';
     }
     throw new Error('Requires separate maintenance qualification');
   }

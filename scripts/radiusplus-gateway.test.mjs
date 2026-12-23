@@ -47,3 +47,31 @@ test('malformed interface never produces a status report',()=>{
   assert.equal(child.stdout,'');
   assert.doesNotMatch(child.stderr,/Traceback|bad/);
 });
+
+
+test('route preflight detects overlaps across tables without exporting inventory',()=>{
+  const child=run('-c',String.raw`
+import sys,runpy,json
+check=runpy.run_path(sys.argv[1])["route_check"]
+routes=[{"dst":"default"},{"dst":"172.26.0.0/20"},{"dst":"10.242.31.128/25","table":100}]
+def read(*args):
+    assert args==("ip","-j","-4","route","show","table","all")
+    return json.dumps(routes)
+check.__globals__["read"]=read
+assert check("10.242.31.0/24")=={"version":1,"subnet":"10.242.31.0/24","overlapCount":1,"clear":False}
+routes.pop()
+assert check("10.242.31.0/24")["clear"]
+routes.append({"dst":"10.0.0.0/8"})
+assert not check("10.242.31.0/24")["clear"]
+for bad in ["0.0.0.0/0","8.8.8.0/24","10.242.31.1/24","10.242.0.0/16"]:
+    try: check(bad)
+    except ValueError: pass
+    else: raise AssertionError()
+routes.append({})
+try: check("10.242.31.0/24")
+except KeyError: pass
+else: raise AssertionError()
+`,tool);
+  assert.equal(child.status,0,child.stderr);
+  assert.equal(child.stdout,'');
+});
